@@ -25,7 +25,7 @@ migrations and multi-file architectural refactors; gpt-6.2-sol (high by default,
 higher requirements, precision/math/science work and escalation) handles scoped clear-spec
 coding, test suites and parallel execution alongside Opus; Sonnet high handles restricted
 simple-medium edits, network/package installs and Codex overflow; cross-family review on
-Neon/Google work goes to gpt-6.2-astra medium or Opus high; cross-family review on
+Neon/Google work goes to gpt-6.3-astra medium or Opus high; cross-family review on
 GPT/Claude work goes to a fresh isolated gemini-4-neon high delegate;
 media/PDFs/screenshots/wide reading/search go to gemini-4-hydrogen high (via Native Swarm
 or agy); and bulk cleanup goes to gpt-6.1-terra medium (after sample qualification), Haiku high, gpt-6-luna
@@ -140,7 +140,7 @@ thinking, directing, reviewing or record-keeping? If not, it is a brief.
      workers to keep the board clean; and end with a plain `[done]` post
      without `@` mentions.
    - **Codex (`codex exec`)** carries all GPT lanes (`gpt-6.2-sol` `high`
-     default / `xhigh` for higher requirements & escalation, `gpt-6.2-astra`
+     default / `xhigh` for higher requirements & escalation, `gpt-6.3-astra`
      `medium`, `gpt-6.1-terra` `medium`, `gpt-6-luna` `high`).
    - **The configured Gemini CLI** remains the headless option when a task
      needs CLI isolation, limited tool permissions, or a separate worktree.
@@ -153,16 +153,16 @@ thinking, directing, reviewing or record-keeping? If not, it is a brief.
      `high`** delegate (Swarm worker or the configured Gemini runner, without the author's
      reasoning). That review is cross-family against GPT/Claude, and the fresh
      delegate's report stays separate from the main loop's own read/test check.
-   - **Google-authored work (Hydrogen or Neon)** → **`gpt-6.2-astra`
+   - **Google-authored work (Hydrogen or Neon)** → **`gpt-6.3-astra`
      `medium`** (`codex exec -s read-only`), or **Opus `high`** if Codex is
-     unavailable. Never send GPT-authored work to `gpt-6.2-astra` for
+     unavailable. Never send GPT-authored work to `gpt-6.3-astra` for
      independent cross-family review; if `gemini-4-neon` `high` is down and
      `Opus` `high` is unavailable, queue GPT-authored review rather than doing
      same-family GPT-on-GPT. For Google-authored work, if both Codex and
      Claude are unavailable, a fresh isolated Neon `high` check is
      **same-family** and must be labeled `same-family review` in the report.
    - **Peer question / second opinion on the Neon main loop's own calls** →
-     **`gpt-6.2-astra` `medium`** (different company!). `Mythos/Fable` `medium`
+     **`gpt-6.3-astra` `medium`** (different company!). `Mythos/Fable` `medium`
      (advisor) or `Opus` `high` are also valid cross-family options when
      available. Never count another Gemini model as a cross-family second
      opinion; a fresh isolated Neon `high` delegate is used only as a last
@@ -181,7 +181,7 @@ thinking, directing, reviewing or record-keeping? If not, it is a brief.
 | Pool | Models in it | How it limits | Check with |
 |---|---|---|---|
 | **Gemini** subscription | Orchestrator (Neon) / `gemini-4-neon` (main loop and delegates), `gemini-4-hydrogen` | Antigravity Neon/Orchestrator has a rolling five-hour window and weekly cap shared with Hydrogen and agy/Swarm workers. Hydrogen also has plan-based CLI request limits where installed. | `swarm{action:"models"}` (`quotas`), Gemini runner usage logs, Antigravity usage, `/stats` if Gemini CLI is installed |
-| **ChatGPT** subscription | `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-luna` | A weekly allowance shared by Work and Codex; lower plans also have a five-hour window. Astra drains it several times faster than Sol; Luna barely touches it. | `/status` in Codex |
+| **ChatGPT** subscription | `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-luna` | A weekly allowance shared by Work and Codex; lower plans also have a five-hour window. Astra drains it several times faster than Sol; Luna barely touches it. | `/status` in Codex |
 | **Claude** subscription | Mythos/Fable, Opus, Sonnet, Haiku | A five-hour window and a weekly limit, shared by all models and by chat, Claude Code and `claude -p`. A Mythos/Fable model may have a separate allowance; check the selected model and plan. | `.orchestration/provider-state.json`, operator `/usage` report |
 | **DeepSeek** API (metered) | `deepseek-flash` | Prepaid balance or the configured gateway's request and token limits. | Provider balance or gateway quota reporting |
 
@@ -249,7 +249,7 @@ and apply the final high-stakes check separately.
      (and optional standard code-debugging qualification runs in the Routing
      ledger).
 9. **Is it a high-stakes call or a Neon/Google review?** Add a peer question
-   to `gpt-6.2-astra` `medium` in parallel (`codex exec -s read-only`), or
+   to `gpt-6.3-astra` `medium` in parallel (`codex exec -s read-only`), or
    to `Mythos/Fable` `medium` advisor when available. This is an addition to the lane
    above, not a replacement.
 
@@ -258,15 +258,15 @@ and apply the final high-stakes check separately.
 | Work | Goes to | How to call it | Brief style |
 |---|---|---|---|
 | Architecture, specs, hard judgment, briefs, direction, review, final synthesis (no execution) | **Main loop** (Orchestrator (Neon) / `gemini-4-neon` `high`) | itself (`Plan` + `Execute` phases together if Orchestrator) | n/a |
-| Advice on the hardest calls, or cross-family second opinion on Neon's call | **gpt-6.2-astra** `medium` (primary cross-family peer; plus Mythos/Fable `medium` advisor when available) | `codex exec -m gpt-6.2-astra -c model_reasoning_effort=medium -s read-only -o <file> "…" < /dev/null` | One peer question: problem, evidence, options, where unsure |
+| Advice on the hardest calls, or cross-family second opinion on Neon's call | **gpt-6.3-astra** `medium` (primary cross-family peer; plus Mythos/Fable `medium` advisor when available) | `codex exec -m gpt-6.3-astra -c model_reasoning_effort=medium -s read-only -o <file> "…" < /dev/null` | One peer question: problem, evidence, options, where unsure |
 | Real PG/HTTP pipelines requiring network/ports, migrations, multi-file architectural refactors, restricted data, localized UI/prompt quality, open-ended architectural debugging | **Opus** `medium` (`claude -p`; escalate to **Opus** `high` for higher requirements or on two failures) — independent Claude pool, no local-port sandbox block | `CI=true claude -p --model opus --effort <medium\|high> --permission-mode acceptEdits --no-session-persistence "…" < /dev/null` | Goal, context, constraints and acceptance criteria (fairly loose) |
 | Execution with a clear spec: precision coding, test suites, math/SymPy/algorithm scripts, fixed-scope refactors (and parallel units beside Opus) | **gpt-6.2-sol** (`high` by default, `xhigh` for higher requirements, reasoning- or science-heavy sensitive work and escalation); balance large batches with **Opus** `medium` by headroom | `codex exec --skip-git-repo-check -m gpt-6.2-sol -c model_reasoning_effort=<high\|xhigh> -s workspace-write -o <file> "…" < /dev/null` | Detailed and step by step, nothing left implicit |
 | Simple-medium: scoped edits, pattern clones, lookups, templated work, network/package installs | **gpt-6.2-sol** `high`, or **Sonnet** `high` (`claude -p`) for restricted data, required network/package installs, or Codex overflow/outages | `codex exec -m gpt-6.2-sol` (`high`) or `claude -p --model sonnet --effort high` | Named files, steps, output shape and boundaries |
 | Video, audio, long PDFs, screenshot sets turned into structured text or visual checks | **gemini-4-hydrogen** `high` (video/audio backup only: **gemini-4-neon** `high`) | Native Swarm (`model:"gemini-4-hydrogen-high"`, `workspace:"inherit"`) or configured Gemini runner with Hydrogen at `high` effort | Bounded: what to extract/inspect, output schema or checklist, timestamp/page/filename on every item |
 | Wide reading and search-grounded lookups that return a conclusion with sources | **gemini-4-hydrogen** `high` | Native Swarm or the configured Gemini runner | The question, the scope, a stop condition, URLs or file paths required |
 | Very large bulk jobs, long-prompt bulk, bulk overflow from Haiku or luna | **deepseek-flash** (publishable material only) | OpenAI- or Anthropic-compatible client using the configured DeepSeek endpoint | Exact rules, output schema, shared material first, per-item part last |
-| Independent check from a different model family | GPT or Claude wrote it → fresh **gemini-4-neon** `high`. Google wrote it → **gpt-6.2-astra** `medium`, or **Opus** `high` if Codex is down | Neon via Native Swarm (`model:"gemini-4-neon-high"`) or the configured runner with scoped review tools; Astra via `codex exec -m gpt-6.2-astra` `medium` `-s read-only` | The artifact, file list and acceptance criteria. Omit the author's reasoning |
-| Second eye on a scoped question | **gemini-4-neon** `medium` (for GPT/Claude artifacts or neutral lookups) or **gpt-6.2-astra** `medium` (for Google artifacts) | Swarm (`model:"gemini-4-neon-medium"`) / the configured runner with Neon at `medium` or `codex exec -m gpt-6.2-astra` `medium` | Name the files, the question and the evidence to check |
+| Independent check from a different model family | GPT or Claude wrote it → fresh **gemini-4-neon** `high`. Google wrote it → **gpt-6.3-astra** `medium`, or **Opus** `high` if Codex is down | Neon via Native Swarm (`model:"gemini-4-neon-high"`) or the configured runner with scoped review tools; Astra via `codex exec -m gpt-6.3-astra` `medium` `-s read-only` | The artifact, file list and acceptance criteria. Omit the author's reasoning |
+| Second eye on a scoped question | **gemini-4-neon** `medium` (for GPT/Claude artifacts or neutral lookups) or **gpt-6.3-astra** `medium` (for Google artifacts) | Swarm (`model:"gemini-4-neon-medium"`) / the configured runner with Neon at `medium` or `codex exec -m gpt-6.3-astra` `medium` | Name the files, the question and the evidence to check |
 | Bulk cleanup: normalizing, deduplicating, classifying, extracting | **terra (qualified sample) / Haiku** (small and medium) / **luna** (large). Sample the first Terra job on a new runner; if clean, use Terra first for unrestricted small/medium jobs. Use **Haiku** `high` (`claude-haiku-5-5`) before qualification, for restricted data, or during Codex outages (or `gemini-4-hydrogen` `medium` if unavailable) | `codex exec -m gpt-6.1-terra` at `medium`, `claude -p --model haiku --effort high`, or `codex exec -m gpt-6-luna` at `high` | Exact rules with examples, small batches and spot checks |
 
 Integration (merging several delegates' outputs, resolving conflicts between
@@ -279,7 +279,7 @@ main loop Orchestrator (Neon) / `gemini-4-neon` `high`, Mythos/Fable advisor
 `medium`, Opus delegates `medium`, Sonnet `high`, Haiku `high`,
 `gpt-6.2-sol` `high`, Sol `xhigh` for higher
 requirements, reasoning- or science-heavy sensitive work and escalation,
-`gpt-6.1-terra` `medium` (cleanup batches), `gpt-6.2-astra` `medium`, `gpt-6-luna` `high`, `gemini-4-hydrogen` `high`, `gemini-4-neon`
+`gpt-6.1-terra` `medium` (cleanup batches), `gpt-6.3-astra` `medium`, `gpt-6-luna` `high`, `gemini-4-hydrogen` `high`, `gemini-4-neon`
 `high` (independent review) or `medium` (second eye), `deepseek-flash` at its
 highest reasoning setting. Measured profile of each in "Model notes".
 

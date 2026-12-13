@@ -51,7 +51,7 @@ How tightly to write depends on who reads it.
   keep open architectural decisions with the main loop. Warn when local ports
   (`listen EPERM`) or browser caches are blocked in sandbox so Sol writes
   tests without assuming port access inside `codex exec`.
-- **gpt-6.2-astra (peer question or cross-family review of Google code).**
+- **gpt-6.3-astra (peer question or cross-family review of Google code).**
   At **`medium` effort**. For a peer question, give
   it the problem, the evidence, the options you see and where you are unsure,
   and ask what may be missing — never hand it your conclusion to confirm.
@@ -123,7 +123,7 @@ A report with no `EVIDENCE` is treated as `partial`.
 For a cross-family check, send Claude- or GPT-authored
 work to a fresh isolated `gemini-4-neon` `high` (Swarm worker or the configured Gemini runner).
 Send Google-authored work (or skill/policy/script changes authored by the Neon
-main loop) to `gpt-6.2-astra` `medium` (`codex exec -s read-only`), or to Opus
+main loop) to `gpt-6.3-astra` `medium` (`codex exec -s read-only`), or to Opus
 `high` if Codex is unavailable. When the Neon main loop inspects GPT work
 itself before or after delegation, record the main loop's read/test run
 separately from the fresh `gemini-4-neon` `high` reviewer's report so no
@@ -131,7 +131,7 @@ reasoning leaks between author, main loop, and independent reviewer. If both
 Codex and Claude are unavailable, a fresh Neon `high` second eye on
 Google-authored work is **same-family** and must be labeled as such in the
 final report. Use `gemini-4-neon` `medium` for a scoped second eye on GPT or
-Claude artifacts (or `gpt-6.2-astra` `medium` on Google artifacts).
+Claude artifacts (or `gpt-6.3-astra` `medium` on Google artifacts).
 `deepseek-flash` checks only bulk or low-stakes output.
 
 ### Independent review rules and Test Integrity Invariant

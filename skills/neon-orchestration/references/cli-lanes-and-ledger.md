@@ -62,7 +62,7 @@ effort accepted by the worker’s configured Claude client.
 `codex exec --skip-git-repo-check -m <model> -c model_reasoning_effort=<medium|high|xhigh> -s <read-only|workspace-write> -o <report_file> "<prompt>" < /dev/null`
 Execution lanes run on `-m gpt-6.2-sol` (`high` default, `xhigh` for higher
 requirements, reasoning-/science-heavy sensitive work and escalation); pass
-`-m gpt-6.2-astra` (`medium`) for peer questions and Google-authored reviews,
+`-m gpt-6.3-astra` (`medium`) for peer questions and Google-authored reviews,
 `-m gpt-6.1-terra` (`medium`) for cleanup qualification/batches, and `-m gpt-6-luna`
 (`high`) for large cleanup jobs. Check the selected model and client's requirements in the [Codex model guide](https://learn.chatgpt.com/docs/models). Use the project's approved sandbox for the task.
 

@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.3.3] - 2026-12-13
+
+### Changed
+- **OpenAI/Codex Astra reference model updated to `gpt-6.3-astra`:** Updated the Astra model ID from the previous 6.2 release to `gpt-6.3-astra` across all five coordinator presets (`SKILL.md`, `project-profile.example.md`, and `references/`), the updater catalog anchor (`provider-catalogs.json`) and bundled routing reference (`model-measurements.md`), the interactive simulator (`docs/index.html`), `README.md` (EN/TR), and unit tests (`tests/test_resolve_lanes.py`, `tests/test_resolve_lanes_quota.py`). Other model families and IDs (`sol`, `terra`, `luna`, `neon`, `hydrogen`, Claude, DeepSeek) remain unchanged. Astra 6.3 rows reuse 6.2 measurements as a proxy until verified 6.3 sub-scores exist.
+
 ## [1.3.2] - 2026-11-26
 
 ### Added

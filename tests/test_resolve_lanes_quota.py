@@ -277,7 +277,7 @@ class QuotaFreshnessTests(unittest.TestCase):
         # normalize_state_key consistency for alias/pool slash forms without breaking namespaced model IDs.
         self.assertEqual(resolve_lanes.normalize_state_key("OpenAI/codex"), "codex")
         self.assertEqual(resolve_lanes.normalize_state_key("Anthropic/claude"), "claude")
-        self.assertEqual(resolve_lanes.normalize_state_key("OpenAI/gpt-6.2-astra"), "openai/gpt-6.2-astra")
+        self.assertEqual(resolve_lanes.normalize_state_key("OpenAI/gpt-6.3-astra"), "openai/gpt-6.3-astra")
         self.assertEqual(resolve_lanes.normalize_state_key("example/alpha"), "example/alpha")
 
 
@@ -643,8 +643,8 @@ class PreDispatchQuotaAndCalibrationTests(unittest.TestCase):
                 )
 
             cal = resolve_lanes.parse_calibration(json.loads(state_path.read_text(encoding="utf-8")))
-            # New model in codex pool with 0 lane samples: gpt-6.2-astra (weight=1.6) on 'm' (mult=1.0)
-            est = resolve_lanes.estimate_burn("codex", "gpt-6.2-astra", "high", "m", calibration=cal)
+            # New model in codex pool with 0 lane samples: gpt-6.3-astra (weight=1.6) on 'm' (mult=1.0)
+            est = resolve_lanes.estimate_burn("codex", "gpt-6.3-astra", "high", "m", calibration=cal)
             self.assertEqual(est["source"], "pool_scaled")
             self.assertEqual(est["samples"], 3)
             # pool five_hour_per_m == 8.0 * weight 1.6 * mult 1.0 = 12.8; weekly == 3.0 * 1.6 = 4.8

@@ -51,7 +51,7 @@ How tightly to write depends on who reads it.
   Use `high` by default and `xhigh` for higher-requirement, reasoning- or science-heavy sensitive
   work and escalation. Set an evidence target for standard code debugging
   and keep open architectural decisions with the main loop.
-- **gpt-6.2-astra (peer question).** Give it the problem, the evidence, the
+- **gpt-6.3-astra (peer question).** Give it the problem, the evidence, the
   options you see and where you are unsure, and ask for what you may be
   missing. Do not hand it your conclusion to confirm. Treat the answer as a
   peer review and disagree on evidence. **`medium` effort** by default;
@@ -113,7 +113,7 @@ A report with no `EVIDENCE` is treated as `partial`.
 
 For a cross-family check, send Claude- or GPT-authored
 work to gemini-4-neon `high`. Send Google-authored work to
-gpt-6.2-astra `medium`, or to Opus `high` if Codex is down. In an Astra-led
+gpt-6.3-astra `medium`, or to Opus `high` if Codex is down. In an Astra-led
 handover, the Astra main-loop check is separate from independent review.
 If Opus is unavailable, a Neon `high` second eye on Google-authored work
 is same-family. Use gemini-4-neon `medium` for a scoped second eye. Deepseek-flash checks only bulk or low-stakes

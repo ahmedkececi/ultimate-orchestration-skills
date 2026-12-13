@@ -104,7 +104,7 @@ thinking, directing, reviewing or record-keeping? If not, it is a brief.
 
 1. **Shared ChatGPT / Codex pool — offload execution to Claude, Gemini &
    DeepSeek first.** The `gpt-6.2-sol` `xhigh` main loop and every GPT delegate (`gpt-6.2-sol`,
-   `gpt-6.1-terra`, `gpt-6-luna`, `gpt-6.2-astra`) draw from the **same
+   `gpt-6.1-terra`, `gpt-6-luna`, `gpt-6.3-astra`) draw from the **same
    ChatGPT/Codex five-hour and weekly pool**. Running the main loop on Sol
    `xhigh` instead of Astra `medium` cuts Codex pool burn ~2.5×, and
    offloading execution to Claude + Gemini stretches that allowance further.
@@ -172,7 +172,7 @@ thinking, directing, reviewing or record-keeping? If not, it is a brief.
 
 | Pool | Models in it | How it limits | Check with |
 |---|---|---|---|
-| **ChatGPT** subscription | `gpt-6.2-sol` (`xhigh` main loop, `high`/`xhigh` overflow), `gpt-6.2-astra`, `gpt-6.1-terra`, `gpt-6-luna` | A weekly allowance shared by Work and Codex; lower plans also have a five-hour window. Astra drains it several times faster than Sol; Luna barely touches it. | `/status` in Codex |
+| **ChatGPT** subscription | `gpt-6.2-sol` (`xhigh` main loop, `high`/`xhigh` overflow), `gpt-6.3-astra`, `gpt-6.1-terra`, `gpt-6-luna` | A weekly allowance shared by Work and Codex; lower plans also have a five-hour window. Astra drains it several times faster than Sol; Luna barely touches it. | `/status` in Codex |
 | **Claude** subscription | Opus (`medium`/`high` delegates), Sonnet (`high`), Haiku (`high`), Mythos/Fable (advisor) | A five-hour window and a weekly limit, shared by all models and by chat, Claude Code and `claude -p`. A Mythos/Fable model may have a separate allowance; check the selected model and plan. | `.orchestration/provider-state.json`, operator `/usage` report, `claude auth status` |
 | **Gemini** subscription | `gemini-4-hydrogen`, `gemini-4-neon` | Antigravity Neon has a rolling five-hour window and weekly cap shared with Hydrogen and agy workers. Hydrogen also has plan-based CLI request limits where installed. | Gemini runner usage logs, Antigravity usage, `/stats` if Gemini CLI is installed |
 | **DeepSeek** API (metered) | `deepseek-flash` | Prepaid balance or the configured gateway's request and token limits. | Provider balance or gateway quota reporting |
@@ -289,7 +289,7 @@ itself ranks below V4.1 Flash. Do not route to it.
 1. **Always pass an explicit model and effort** on every `codex exec`
    (`-m` + `-c model_reasoning_effort=`), `claude -p` (`--model` + `--effort`),
    and every Gemini runner call. Never rely on client defaults.
-2. **Do not burn Codex quota on `gpt-6.2-astra` sub-agents or redundant Sol
+2. **Do not burn Codex quota on `gpt-6.3-astra` sub-agents or redundant Sol
    fan-outs when Claude is open.** Offload routine execution to Claude
    (`Opus` `medium`/`high`, `Sonnet` `high`) first; use `gpt-6.2-sol`
    (`high`/`xhigh`) delegates for parallel overflow or Claude outages, and

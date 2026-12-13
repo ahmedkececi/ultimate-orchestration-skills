@@ -21,7 +21,7 @@ sensitivity, difficulty and remaining quota. gpt-6.2-sol at high is the primary 
 lane (xhigh for higher requirements and escalation) for simple to medium work. Sonnet high
 covers restricted data, network or package installs and Codex outages. Opus delegates at
 medium cover real PG/HTTP, restricted data, localized UI or prompts and open-ended
-architectural debugging. gpt-6.2-astra gives second opinions; gemini-4-hydrogen takes
+architectural debugging. gpt-6.3-astra gives second opinions; gemini-4-hydrogen takes
 video, audio and large-document intake, search-grounded lookups and wide reading;
 deepseek-flash takes large bulk jobs and low-stakes checks; gpt-6.1-terra medium (after sample qualification),
 Haiku high or gpt-6-luna take bulk cleanup. Load at the start of every management session
@@ -117,7 +117,7 @@ thinking, directing, reviewing or record-keeping? If not, it is a brief.
    migration, a contested product call). Never fan out to Mythos/Fable, never give it
    execution work, and never wait on it for routine progress. If Mythos/Fable is
    unavailable, send the same question to `gemini-4-neon` `high` first, then
-   to `gpt-6.2-astra` `medium` as specified in the Failover ladders.
+   to `gpt-6.3-astra` `medium` as specified in the Failover ladders.
 5. **The second-opinion rule tightens.** Opus judges alone more often than
    Mythos/Fable did, so a high-stakes call gets a peer question to astra (or Mythos/Fable,
    per point 4) as a matter of course, not only when the main loop feels
@@ -128,7 +128,7 @@ thinking, directing, reviewing or record-keeping? If not, it is a brief.
 | Pool | Models in it | How it limits | Check with |
 |---|---|---|---|
 | **Claude** subscription | Opus (main loop and delegates), Sonnet, Haiku; Mythos/Fable when used as advisor | A five-hour window and a weekly limit, shared by all models and by chat and Claude Code. A Mythos/Fable model may have a separate allowance; check the selected model and plan. | `/usage` |
-| **ChatGPT** subscription | gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-terra, gpt-6-luna | A weekly allowance shared by Work and Codex; lower plans also have a five-hour window. Astra drains it several times faster than Sol; Luna barely touches it. | `/status` in Codex |
+| **ChatGPT** subscription | gpt-6.3-astra, gpt-6.2-sol, gpt-6.1-terra, gpt-6-luna | A weekly allowance shared by Work and Codex; lower plans also have a five-hour window. Astra drains it several times faster than Sol; Luna barely touches it. | `/status` in Codex |
 | **Gemini** subscription | gemini-4-hydrogen, gemini-4-neon | Hydrogen uses plan-based request limits. Antigravity Neon on Google AI Pro/Ultra has a rolling five-hour window and a weekly cap. | `/stats` in Gemini CLI, Antigravity usage |
 | **DeepSeek** API (metered) | deepseek-flash | Prepaid balance or the configured gateway's limits. | Provider balance or gateway quota reporting |
 
@@ -179,7 +179,7 @@ and apply the final high-stakes check separately.
    qualify `gpt-6.2-sol` on standard code-debugging jobs (see Routing ledger).
    Use Sol `high` for other simple-to-medium work and Sonnet `high` only
    under the exceptions in step 2.
-9. **Is it a high-stakes call?** Add a peer question to `gpt-6.2-astra` in
+9. **Is it a high-stakes call?** Add a peer question to `gpt-6.3-astra` in
    parallel, or to Mythos/Fable if the operator has it connected. This is an
    addition to the lane above, not a replacement.
 
@@ -192,11 +192,11 @@ and apply the final high-stakes check separately.
 | Execution with a clear spec: implementation from a written design, migrations, test suites, refactors with fixed scope | **gpt-6.2-sol** (`high` by default, `xhigh` for higher-requirement, reasoning- or science-heavy sensitive work and escalation) | `codex exec -m gpt-6.2-sol`, effort `high` or `xhigh` as specified | Detailed and step by step, nothing left implicit |
 | Real PG/HTTP requiring local ports or network access, restricted data that needs Opus, localized UI or prompt quality, open-ended architectural debugging | **Opus** sub-agent, `medium`. Optionally qualify **gpt-6.2-sol** on standard code-debugging jobs | `model: 'opus'` (`claude-opus-5-5`), effort `medium`. Use the Sol command above when qualifying Sol | Goal, context, constraints and acceptance criteria. Use a step-by-step brief for Sol |
 | Simple-medium: scoped edits, pattern clones, lookups, templated work, straightforward reading and summarizing | **gpt-6.2-sol** `high`. **Sonnet** `high` only for restricted data, required network access or package installs, or when Codex is full or down | `codex exec -m gpt-6.2-sol`, effort `high`, or `model: 'sonnet'` (`claude-sonnet-5-5`), effort `high` | Named files, steps, output shape and boundaries |
-| Second opinion, out-of-the-box thinking, an angle the main loop may be missing                                              | **gpt-6.2-astra**                                                                                                 | `codex exec -m gpt-6.2-astra`, effort `medium`                                        | The open question plus the evidence, as to a peer                        |
+| Second opinion, out-of-the-box thinking, an angle the main loop may be missing                                              | **gpt-6.3-astra**                                                                                                 | `codex exec -m gpt-6.3-astra`, effort `medium`                                        | The open question plus the evidence, as to a peer                        |
 | Video, audio, long PDFs, screenshot sets turned into structured text                                                        | **gemini-4-hydrogen**                                                                                           | configured Gemini runner (e.g. `gemini -m gemini-4-hydrogen -p` or headless Antigravity) at `high` effort | Bounded: what to extract, output schema, timestamp or page on every item |
 | Wide reading and search-grounded lookups that return a conclusion with sources                                              | **gemini-4-hydrogen**                                                                                           | same (the configured Gemini runner)                                                 | The question, the scope, a stop condition, sources required              |
 | Very large bulk jobs, long-prompt bulk, bulk overflow from Haiku or luna                                                    | **deepseek-flash**                                                                                              | OpenAI- or Anthropic-compatible client                                              | Exact rules, output schema, shared material first, per-item part last    |
-| Independent check from a different model family | Claude or GPT wrote it → **gemini-4-neon** `high`. Google wrote it → **gpt-6.2-astra** `medium`, or **Opus** `high` if Codex is down | Neon via the configured Gemini runner (`high`), Astra via `codex exec -m gpt-6.2-astra` at `medium`, Opus via `model: 'opus'` at `high`. See the Verification ladder | The artifact, file list and acceptance criteria. Omit the author's reasoning |
+| Independent check from a different model family | Claude or GPT wrote it → **gemini-4-neon** `high`. Google wrote it → **gpt-6.3-astra** `medium`, or **Opus** `high` if Codex is down | Neon via the configured Gemini runner (`high`), Astra via `codex exec -m gpt-6.3-astra` at `medium`, Opus via `model: 'opus'` at `high`. See the Verification ladder | The artifact, file list and acceptance criteria. Omit the author's reasoning |
 | Second eye on a scoped question | **gemini-4-neon** `medium` | configured Gemini runner with Neon at `medium` (e.g. `--model gemini-4-neon-medium`) | Name the files, the question and the evidence to check. |
 | Bulk cleanup: normalizing, deduplicating, classifying, extracting | **terra (qualified sample) / Haiku** (small and medium). Sample the first Terra job on a new runner; if clean, use Terra first for unrestricted small and medium jobs. Use **Haiku** `high` (`claude-haiku-5-5`) before qualification, for restricted data, or when Codex is down. Use **gpt-6-luna** `high` for large jobs | `codex exec -m gpt-6.1-terra` at `medium`, `model: 'haiku'` at `high`, or `codex exec -m gpt-6-luna` at `high` | Exact rules with examples, small batches and spot checks |
 
@@ -209,7 +209,7 @@ states those decisions.
 main loop Opus `high` (`xhigh` for long-lived calls), Opus delegates
 `medium`, Sonnet `high`, Haiku `high`, gpt-6.2-sol `high` (default), Sol `xhigh` for higher-requirement, reasoning- or
 science-heavy sensitive work and escalation, gpt-6.1-terra `medium`
-(cleanup sample), gpt-6.2-astra `medium`, gpt-6-luna `high`, gemini-4-hydrogen
+(cleanup sample), gpt-6.3-astra `medium`, gpt-6-luna `high`, gemini-4-hydrogen
 `high`, gemini-4-neon `high` (independent review) or `medium` (second eye),
 deepseek-flash at its highest reasoning
 setting. Measured profile of each in "Model notes".

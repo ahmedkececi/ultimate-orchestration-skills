@@ -126,7 +126,7 @@ class NormalizationAndParsingTests(unittest.TestCase):
         self.assertEqual(neon_xhigh["profiles"]["coding"], 96.0)
         self.assertEqual(neon_xhigh["latency_s"], 1290.0)
 
-        astra_high = by_key[("gpt-6.2-astra", "high")]
+        astra_high = by_key[("gpt-6.3-astra", "high")]
         self.assertEqual(astra_high["pool"], "codex")
         self.assertEqual(astra_high["family"], "openai")
         self.assertEqual(astra_high["profiles"]["coding"], 95.0)
@@ -164,13 +164,13 @@ class NormalizationAndParsingTests(unittest.TestCase):
         obs = {
             "models": [
                 {"model": "claude-opus-6", "provider": "Anthropic", "released": "2026-11-21", "url": "https://anthropic.com/"},
-                {"model": "gpt-6.2-astra", "provider": "OpenAI", "released": "2026-11-19", "url": "https://openai.com/"},
+                {"model": "gpt-6.3-astra", "provider": "OpenAI", "released": "2026-11-19", "url": "https://openai.com/"},
             ],
             "benchmark_checks": [],
             "measurements": [
                 {"model": "claude-opus-6", "effort": "high", "metric": "coding", "cohort": "v1", "unit": "points", "source": "aa", "date": "2026-11-21", "value": 98, "url": "https://example.com/"},
                 {"model": "claude-opus-6", "effort": "high", "metric": "seconds-per-task", "cohort": "v1", "unit": "seconds", "source": "aa", "date": "2026-11-21", "value": 310, "url": "https://example.com/"},
-                {"model": "gpt-6.2-astra", "effort": "high", "metric": "coding", "cohort": "v1", "unit": "points", "source": "aa", "date": "2026-11-21", "value": 99, "url": "https://example.com/"},
+                {"model": "gpt-6.3-astra", "effort": "high", "metric": "coding", "cohort": "v1", "unit": "points", "source": "aa", "date": "2026-11-21", "value": 99, "url": "https://example.com/"},
             ],
         }
         md = (
@@ -187,13 +187,13 @@ class NormalizationAndParsingTests(unittest.TestCase):
         by_key = {(c["model"], c["effort"]): c for c in merged}
         self.assertIn(("claude-opus-6", "high"), by_key)
         self.assertEqual(by_key[("claude-opus-6", "high")]["pool"], "claude")
-        self.assertEqual(by_key[("gpt-6.2-astra", "high")]["profiles"]["coding"], 95.0)
+        self.assertEqual(by_key[("gpt-6.3-astra", "high")]["profiles"]["coding"], 95.0)
         report = resolve_lanes.resolve_lanes(merged, {}, cohort="v1")
         by_key = {(c["model"], c["effort"]): c for c in report["ranked"]}
         self.assertEqual(by_key[("claude-opus-6", "high")]["score"], 98.0)
         self.assertEqual(by_key[("claude-opus-6", "high")]["latency_s"], 310.0)
-        self.assertEqual(by_key[("gpt-6.2-astra", "high")]["score"], 99.0)
-        self.assertEqual(by_key[("gpt-6.2-astra", "high")]["source"], "workspace")
+        self.assertEqual(by_key[("gpt-6.3-astra", "high")]["score"], 99.0)
+        self.assertEqual(by_key[("gpt-6.3-astra", "high")]["source"], "workspace")
 
 
 class ProviderStateEvaluationTests(unittest.TestCase):
@@ -358,7 +358,7 @@ class EquivalenceAndRankingTests(unittest.TestCase):
         candidates = [
             make_candidate("Fable 5.2", effort="medium", pool="claude", family="claude", coding=85),
             make_candidate("Opus 5.5", effort="high", pool="claude", family="claude", coding=81),
-            make_candidate("gpt-6.2-astra", effort="high", pool="codex", family="openai", coding=95),
+            make_candidate("gpt-6.3-astra", effort="high", pool="codex", family="openai", coding=95),
         ]
         raw_state = {
             "claude": fresh_state(weekly_pct=30, five_hour_pct=20),
@@ -369,14 +369,14 @@ class EquivalenceAndRankingTests(unittest.TestCase):
         lanes = resolve_lanes.parse_authorized_lanes(profile_text(
             authorized_lane("claude-fable-5-2", "medium", "claude", restricted_data=True),
             authorized_lane("claude-opus-5-5", "high", "claude", restricted_data=True),
-            authorized_lane("gpt-6.2-astra", "high", "codex"),
+            authorized_lane("gpt-6.3-astra", "high", "codex"),
         ))
         res = resolve_lanes.resolve_lanes(
             candidates, states, role="coding", authorized_lanes=lanes, restricted_data=True, state_loaded=True
         )
         self.assertEqual([r["model"] for r in res["ranked"]], ["claude-opus-5-5"])
         excluded_models = {r["model"] for r in res["excluded"]}
-        self.assertEqual(excluded_models, {"claude-fable-5-2", "gpt-6.2-astra"})
+        self.assertEqual(excluded_models, {"claude-fable-5-2", "gpt-6.3-astra"})
 
         # Empty intersection (--restricted-data + --providers openai) returns empty ranked cleanly.
         empty = resolve_lanes.resolve_lanes(
@@ -509,7 +509,7 @@ class CliIntegrationTests(unittest.TestCase):
         self.profile.write_text(profile_text(
             authorized_lane("gemini-4-neon", "xhigh", "gemini", roles=("coding", "review")),
             authorized_lane("gemini-4-neon", "medium", "gemini", roles=("review",)),
-            authorized_lane("gpt-6.2-astra", "high", "codex", roles=("coding", "review")),
+            authorized_lane("gpt-6.3-astra", "high", "codex", roles=("coding", "review")),
         ), encoding="utf-8")
 
     def test_cli_example_provider_state_coding_and_review_json_and_markdown(self):
@@ -532,7 +532,7 @@ class CliIntegrationTests(unittest.TestCase):
         data = json.loads(coding.stdout)
         self.assertEqual(data["recommended"]["model"], "gemini-4-neon")
         self.assertEqual(data["recommended"]["effort"], "xhigh")
-        self.assertEqual(data["ranked"][1]["model"], "gpt-6.2-astra")
+        self.assertEqual(data["ranked"][1]["model"], "gpt-6.3-astra")
         self.assertIn("deprioritized", data["ranked"][1]["flags"])
         self.assertEqual(data["warnings"], [])
 
@@ -805,9 +805,9 @@ class CliIntegrationTests(unittest.TestCase):
     def test_parsing_hardening_model_effort_numbers_provider_and_profile_lanes(self):
         # L13: parse_model_and_effort backticks and namespaced IDs
         self.assertEqual(resolve_lanes.parse_model_and_effort("`claude-opus-5-5`"), ("claude-opus-5-5", "default"))
-        self.assertEqual(resolve_lanes.parse_model_and_effort("`gpt-6.2-astra` `high`"), ("gpt-6.2-astra", "high"))
-        self.assertEqual(resolve_lanes.parse_model_and_effort("openai/gpt-6.2-astra"), ("openai/gpt-6.2-astra", "unspecified"))
-        self.assertEqual(resolve_lanes.parse_model_and_effort("openai/gpt-6.2-astra/high"), ("openai/gpt-6.2-astra", "high"))
+        self.assertEqual(resolve_lanes.parse_model_and_effort("`gpt-6.3-astra` `high`"), ("gpt-6.3-astra", "high"))
+        self.assertEqual(resolve_lanes.parse_model_and_effort("openai/gpt-6.3-astra"), ("openai/gpt-6.3-astra", "unspecified"))
+        self.assertEqual(resolve_lanes.parse_model_and_effort("openai/gpt-6.3-astra/high"), ("openai/gpt-6.3-astra", "high"))
         self.assertEqual(resolve_lanes.parse_model_and_effort("opus-5.5/high"), ("opus-5.5", "high"))
 
         # L13: parse_number commas, scientific notation, ranges, and annotations

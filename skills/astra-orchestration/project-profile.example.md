@@ -12,7 +12,7 @@ Read `.orchestration/project-profile.md` before delegating or switching pools.
 | Setting | Example configuration (edit for your project) |
 | --- | --- |
 | Project instruction files | `AGENTS.md`, `CONTRIBUTING.md` |
-| Manager | `gpt-6.2-astra` at `medium` effort via Codex (`codex -m gpt-6.2-astra -c model_reasoning_effort=medium`) |
+| Manager | `gpt-6.3-astra` at `medium` effort via Codex (`codex -m gpt-6.3-astra -c model_reasoning_effort=medium`) |
 | Authorized workers | 1) **Claude pool (`claude-sub`)**: `Claude Opus 5.5` (`medium`/`high`) and `Claude Sonnet 5.5` (`high`, confirm exact IDs in client) via `claude -p`, read/write code, restricted data allowed.<br>2) **Codex pool (`codex-sub`)**: `gpt-6.2-sol` (`high`/`xhigh`) via `codex exec`, read/write code, internal data allowed.<br>3) **Antigravity/Gemini pool (`agy-sub`)**: `gemini-4-neon` (`high`) and `gemini-4-hydrogen` (`high`) via `agy` for PDFs, media, screenshots, wide reading, factual checks and cross-family review. *(Add metered DeepSeek API lanes here only if authorized.)* |
 | Default execution | Claude Opus (`medium` via `claude -p`) first to preserve Codex headroom, then Codex `gpt-6.2-sol` (`high` via `codex exec`) as overflow/fallback, and Gemini (`agy`) for PDF/media and factual/cross-family checks |
 | Measurement data | `.orchestration/model-measurements.md` (refresh via `$update-orchestration-skills`). Override: require verified coding scores on the same cohort before swapping primary implementation lane. |

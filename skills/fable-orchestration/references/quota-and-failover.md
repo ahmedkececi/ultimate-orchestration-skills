@@ -186,19 +186,19 @@ budget. Never treat an unmeasured comparison as equivalent.
 
 | Lane that failed (profile it needs) | 1st fallback | 2nd fallback | 3rd fallback | If all fail |
 |---|---|---|---|---|
-| **Main loop** Mythos/Fable `medium` | Whole Claude pool down: gpt-6.2-astra `medium` (`astra-orchestration`) or lower-burn gpt-6.2-sol `xhigh` (`sol-orchestration`) in Codex. Check the selected manager’s accuracy profile separately; for a high-stakes document/PDF judgment, add a gemini-4-neon `high` review. Mythos/Fable model-specific limit: Opus `xhigh` as main loop in the Claude app, under `opus-orchestration`. | Codex also down: Antigravity **Orchestrator (Neon)** or **gemini-4-neon** `high`. See the handover below. | | Wait for reset |
+| **Main loop** Mythos/Fable `medium` | Whole Claude pool down: gpt-6.3-astra `medium` (`astra-orchestration`) or lower-burn gpt-6.2-sol `xhigh` (`sol-orchestration`) in Codex. Check the selected manager’s accuracy profile separately; for a high-stakes document/PDF judgment, add a gemini-4-neon `high` review. Mythos/Fable model-specific limit: Opus `xhigh` as main loop in the Claude app, under `opus-orchestration`. | Codex also down: Antigravity **Orchestrator (Neon)** or **gemini-4-neon** `high`. See the handover below. | | Wait for reset |
 | **Opus delegate** `medium` | gpt-6.2-sol `high`, with a step-by-step brief | gemini-4-neon `medium` | gemini-4-hydrogen `high` | Wait for reset |
-| **Opus** `high`, escalation | gpt-6.2-astra `medium` | gemini-4-neon `high` | | Wait for reset |
+| **Opus** `high`, escalation | gpt-6.3-astra `medium` | gemini-4-neon `high` | | Wait for reset |
 | **Sonnet** `high` | gpt-6.2-sol `high` | gemini-4-hydrogen `high` | | Wait for reset |
 | **Haiku** `high` | gpt-6.1-terra `medium` (sample the first job on a new runner; if it fails, gpt-6.2-sol `high`) | gemini-4-hydrogen `medium` | | Queue |
 | **gpt-6.2-sol** `xhigh` | gemini-4-neon `high` (equal or better, slower) | gemini-4-neon `medium` (**below** on code and reasoning) | Opus `high` (**below** on code and reasoning) | Wait for reset |
 | **gpt-6.2-sol** `high`, default | gemini-4-neon `medium` | Opus `high` (**below** on reasoning) | gemini-4-hydrogen `high` (**below** on code and reasoning) | Wait for reset |
-| **gpt-6.2-astra** `medium` | Mythos/Fable advisor if available and distinct from the main-loop model | gemini-4-neon `high` (equal or better, slower) | Opus `high` (**below** on code/reasoning/accuracy; **same-family** with Claude main loop — label explicitly) | Skip the second opinion and say so |
+| **gpt-6.3-astra** `medium` | Mythos/Fable advisor if available and distinct from the main-loop model | gemini-4-neon `high` (equal or better, slower) | Opus `high` (**below** on code/reasoning/accuracy; **same-family** with Claude main loop — label explicitly) | Skip the second opinion and say so |
 | **gpt-6-luna** `high` (knowledge work) | gemini-4-hydrogen `low` | deepseek-flash (slower, first choice for very large publishable batches when budget permits) | Haiku `medium` (faster for small or restricted batches) | Queue |
-| **gemini-4-hydrogen** `high`, PDFs, images, reading, search | gpt-6.2-astra `medium`, **below** on accuracy. Require sources and raise verification one step. | Sonnet `high` (Claude), **below** on accuracy (and borderline on knowledge), for bulk reading only | | Queue |
+| **gemini-4-hydrogen** `high`, PDFs, images, reading, search | gpt-6.3-astra `medium`, **below** on accuracy. Require sources and raise verification one step. | Sonnet `high` (Claude), **below** on accuracy (and borderline on knowledge), for bulk reading only | | Queue |
 | **gemini-4-hydrogen**, video or audio | gemini-4-neon `high` (media only). Keep Hydrogen first for media when it has headroom. | | | Queue if a shared Gemini limit takes down both |
-| **gemini-4-neon** `high`, reviewer | gpt-6.2-astra `medium` (**below** on accuracy, knowledge and reasoning). Raise verification one step. For GPT-authored work use Opus `high` (**below** on all profiles). Raise verification one step. | | | Queue independent review |
-| **gemini-4-neon** `medium`, second eye | gpt-6.2-astra `medium` (accuracy comparison is unmeasured for Neon `medium`). Raise verification one step. | For GPT-authored work or Codex down: Opus `medium` (**below** on code/reasoning/knowledge) | | Skip the second eye and say so |
+| **gemini-4-neon** `high`, reviewer | gpt-6.3-astra `medium` (**below** on accuracy, knowledge and reasoning). Raise verification one step. For GPT-authored work use Opus `high` (**below** on all profiles). Raise verification one step. | | | Queue independent review |
+| **gemini-4-neon** `medium`, second eye | gpt-6.3-astra `medium` (accuracy comparison is unmeasured for Neon `medium`). Raise verification one step. | For GPT-authored work or Codex down: Opus `medium` (**below** on code/reasoning/knowledge) | | Skip the second eye and say so |
 | **deepseek-flash** | gpt-6.2-sol `high` (light on Codex) | gemini-4-hydrogen `medium` | Sonnet `high` (Claude) | Queue |
 
 **Work out what actually went down.** Limits attach to pools, not to model
@@ -225,7 +225,7 @@ over at that moment. The handover is prepared **before** it is needed:
 2. If the pool goes down and the reset is within about 30 minutes, the
    operator waits. Rebuilding the stack on another family costs more.
 3. Otherwise the operator opens Codex in the project folder with
-   `codex -m gpt-6.2-astra -c model_reasoning_effort=medium` and invokes `astra-orchestration` (or, for lower Codex quota burn, `codex -m gpt-6.2-sol -c model_reasoning_effort=xhigh` with `sol-orchestration`) with the current checkpoint.
+   `codex -m gpt-6.3-astra -c model_reasoning_effort=medium` and invokes `astra-orchestration` (or, for lower Codex quota burn, `codex -m gpt-6.2-sol -c model_reasoning_effort=xhigh` with `sol-orchestration`) with the current checkpoint.
    Follow the project handover rules for checkpointing, decisions that must wait, and
    delegation to Sol, Neon and Hydrogen. Send document/PDF-heavy judgments
    to gemini-4-neon `high` for review. If Codex is down too, the operator

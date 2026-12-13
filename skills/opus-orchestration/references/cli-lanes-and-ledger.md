@@ -51,7 +51,7 @@ effort accepted by the worker’s configured Claude client.
 ### Codex and other runners
 
 **Codex (GPT).** GPT lanes run through `codex exec` with explicit model, effort, and sandbox settings. Execution lanes run on
-`-m gpt-6.2-sol` (this policy's default); pass `-m gpt-6.2-astra` for second
+`-m gpt-6.2-sol` (this policy's default); pass `-m gpt-6.3-astra` for second
 opinions, `-m gpt-6.1-terra` for cleanup qualification/batches and `-m gpt-6-luna`
 for large cleanup jobs. Sol defaults to `high`. Use `xhigh` for higher-requirement, reasoning-
 or science-heavy sensitive work and escalation. Check the selected model and client's requirements in the [Codex model guide](https://learn.chatgpt.com/docs/models).

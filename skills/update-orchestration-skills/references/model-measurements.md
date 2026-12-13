@@ -144,8 +144,8 @@ The Fable entries describe Fable only. This snapshot has no independently measur
 | opus-5.5/medium | 76.00 (n=1, 76.00–76.00, 0.00, AA only) | 65.00 (n=1, 65.00–65.00, 0.00, AA only) | 53.00 (n=1, 53.00–53.00, 0.00, AA only) | 78.00 (n=1, 78.00–78.00, 0.00, AA only) |
 | sonnet-5.5/high | 72.89 (n=3, 64.00–82.88, +8.89) | 61.77 (n=2, 52.00–71.53, +9.77) | 46.17 (n=3, 35.42–55.09, −1.83) | 77.79 (n=4, 62.98–85.86, −0.21) |
 | haiku-5.5/high | 57.37 (n=2, 41.00–73.75, +16.37) | 49.67 (n=2, 35.00–64.35, +14.67) | 52.12 (n=2, 50.24–54.00, −1.88) | 53.00 (n=1, 53.00–53.00, 0.00, AA only) |
-| gpt-6.2-astra/high | 95.00 (n=1, 95.00–95.00, 0.00, AA only) | 92.00 (n=1, 92.00–92.00, 0.00, AA only) | 60.00 (n=1, 60.00–60.00, 0.00, AA only) | 83.00 (n=1, 83.00–83.00, 0.00, AA only) |
-| gpt-6.2-astra/medium | 89.23 (n=2, 85.46–93.00, −3.77) | 78.77 (n=2, 71.53–86.00, −7.23) | 61.00 (n=1, 61.00–61.00, 0.00, AA only) | 82.61 (n=3, 73.00–89.02, +9.61) |
+| gpt-6.3-astra/high | 95.00 (n=1, 95.00–95.00, 0.00, AA only) | 92.00 (n=1, 92.00–92.00, 0.00, AA only) | 60.00 (n=1, 60.00–60.00, 0.00, AA only) | 83.00 (n=1, 83.00–83.00, 0.00, AA only) |
+| gpt-6.3-astra/medium | 89.23 (n=2, 85.46–93.00, −3.77) | 78.77 (n=2, 71.53–86.00, −7.23) | 61.00 (n=1, 61.00–61.00, 0.00, AA only) | 82.61 (n=3, 73.00–89.02, +9.61) |
 | gpt-6.2-sol/high | 82.42 (n=2, 77.84–87.00, −4.58) | 75.88 (n=2, 70.75–81.00, −5.12) | 56.00 (n=1, 56.00–56.00, 0.00, AA only) | 81.65 (n=3, 79.00–85.85, +2.65) |
 | gpt-6.2-sol/medium | 87.00 (n=1, 87.00–87.00, 0.00, AA only) | 76.00 (n=1, 76.00–76.00, 0.00, AA only) | 54.00 (n=1, 54.00–54.00, 0.00, AA only) | 77.00 (n=1, 77.00–77.00, 0.00, AA only) |
 | neon/high | 88.53 (n=3, 84.06–94.00, −5.47) | 84.00 (n=1, 84.00–84.00, 0.00, AA only) | 84.00 (n=1, 84.00–84.00, 0.00, AA only) | 91.95 (n=4, 85.88–97.39, +0.95) |
@@ -157,6 +157,8 @@ The Fable entries describe Fable only. This snapshot has no independently measur
 | gpt-6.1-terra/medium | 72.98 (n=2, 63.00–82.95, +9.98) | 59.63 (n=2, 50.00–69.27, +9.63) | 61.55 (n=4, 43.65–74.21, −0.45) | 56.00 (n=1, 56.00–56.00, 0.00, AA only) |
 | gpt-6-luna/high | 30.00 (n=1, 30.00–30.00, 0.00, AA only) | 22.00 (n=1, 22.00–22.00, 0.00, AA only) | 41.20 (n=2, 29.00–53.41, +12.20) | 45.00 (n=1, 45.00–45.00, 0.00, AA only) |
 | deepseek-flash/max | 58.21 (n=2, 54.41–62.00, −3.79) | 28.00 (n=1, 28.00–28.00, 0.00, AA only) | 37.69 (n=2, 32.38–43.00, −5.31) | 71.00 (n=1, 71.00–71.00, 0.00, AA only) |
+
+> Note: The `gpt-6.3-astra/high` and `gpt-6.3-astra/medium` rows above carry over `gpt-6.2-astra` measurements as a proxy so the router can match the updated model ID; no verified `gpt-6.3-astra` sub-component breakdown exists yet. On a different cohort, [Artificial Analysis](https://artificialanalysis.ai) Intelligence Index v5.0.2 reports High 61 / Medium 57 / Max 64.
 
 ## Historical routing reference
 
@@ -173,8 +175,8 @@ use matching model variants, effort, task profiles and benchmark cohorts.
 | Opus 5.5 `high` | Anthropic / Claude | 51.8 | 81 | 72 | 55 | 85 | 566 |
 | Sonnet 5.5 `high` | Anthropic / Claude | 41.5 | 73 | 62 | 46 | 78 | 405 |
 | Haiku 5.5 `high` | Anthropic / Claude | 29.9 | 57 | 50 | 52 | 53 | 392 |
-| gpt-6.2-astra `high` | OpenAI / Codex | 60.1 | 95 | 92 | 60 | 83 | ~357 |
-| gpt-6.2-astra `medium` | OpenAI / Codex | 57.0 | 89 | 79 | 61 | 83 | 264 |
+| gpt-6.3-astra `high` | OpenAI / Codex | 60.1 | 95 | 92 | 60 | 83 | ~357 |
+| gpt-6.3-astra `medium` | OpenAI / Codex | 57.0 | 89 | 79 | 61 | 83 | 264 |
 | gpt-6.2-sol `xhigh` | OpenAI / Codex | 55.7 | 88 | 83 | 58 | 81 | 306* |
 | gpt-6.2-sol `high` | OpenAI / Codex | 54.9 | 82 | 76 | 56 | 82 | 258* |
 | gpt-6.2-sol `medium` | OpenAI / Codex | 52.7 | 87 | 76 | 54 | 77 | 186 |
@@ -188,3 +190,5 @@ use matching model variants, effort, task profiles and benchmark cohorts.
 | gemini-4-argon `medium` | Google / agy | 47.6 | 79 | 69 | 72 | 83 | 1802 |
 | gemini-3.8-flash `high` | Google / agy | 30.8 | 43 | 40 | 54 | 52 | 876 |
 | deepseek-flash (V4.1 Flash, highest effort; scored as "1017") | DeepSeek | 32.6 | 58 | 28 | 38 | 71 | 832 |
+
+> Note: The `gpt-6.3-astra` rows above reuse `gpt-6.2-astra` measurements as a proxy so the router can resolve the updated model ID; no verified `gpt-6.3-astra` sub-component breakdown exists yet. On a different cohort, [Artificial Analysis](https://artificialanalysis.ai) Intelligence Index v5.0.2 reports High 61 / Medium 57 / Max 64.

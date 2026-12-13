@@ -1,7 +1,7 @@
 ---
 name: astra-orchestration
 description: >-
-  Delegation and quota-failover policy for a Codex gpt-6.2-astra (medium) manager across ChatGPT/Codex, Claude, Gemini, and DeepSeek. Use at session start, before delegating or reviewing work, or when a pool hits quota or rate limits.
+  Delegation and quota-failover policy for a Codex gpt-6.3-astra (medium) manager across ChatGPT/Codex, Claude, Gemini, and DeepSeek. Use at session start, before delegating or reviewing work, or when a pool hits quota or rate limits.
 ---
 
 # Orchestration & delegation policy, Astra main loop (ChatGPT / Codex subscription stack)
@@ -29,7 +29,7 @@ runner) handles high-stakes document/PDF checks and cross-family review of GPT/C
 work; gemini-4-hydrogen high takes media, PDFs, screenshots, wide reading and search; and
 Haiku high, deepseek-flash (publishable material only), gpt-6.1-terra medium (after sample qualification) or
 gpt-6-luna high handle bulk cleanup. Load at the start of every Codex/ChatGPT management
-session (codex -m gpt-6.2-astra -c model_reasoning_effort=medium), before delegating via
+session (codex -m gpt-6.3-astra -c model_reasoning_effort=medium), before delegating via
 codex exec, claude -p, the configured Gemini runner or DeepSeek, and whenever any pool
 approaches thresholds or returns a rate-limit or quota error.
 
@@ -118,7 +118,7 @@ thinking, directing, reviewing or record-keeping? If not, it is a brief.
    the Claude pool approaches its threshold. Check Codex live allowance with
    `/status`.
 2. **Pin model and effort at launch.** Always open the management session explicitly with
-   `codex -m gpt-6.2-astra -c model_reasoning_effort=medium`. Raise the main loop to `high` only when the operator asks.
+   `codex -m gpt-6.3-astra -c model_reasoning_effort=medium`. Raise the main loop to `high` only when the operator asks.
 3. **High-stakes document, PDF and factual accuracy check.** Send high-stakes document/PDF or
    citation-sensitive judgments to **`gemini-4-neon` `high`** (the configured Gemini runner) for
    independent review, and have `gemini-4-hydrogen` `high` handle wide PDF /
@@ -168,7 +168,7 @@ thinking, directing, reviewing or record-keeping? If not, it is a brief.
 
 | Pool | Models in it | How it limits | Check with |
 |---|---|---|---|
-| **ChatGPT** subscription | `gpt-6.2-astra` (main loop), `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-luna` | A weekly allowance shared by Work and Codex; lower plans also have a five-hour window. Astra drains it several times faster than Sol; Luna barely touches it. | `/status` in Codex |
+| **ChatGPT** subscription | `gpt-6.3-astra` (main loop), `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-luna` | A weekly allowance shared by Work and Codex; lower plans also have a five-hour window. Astra drains it several times faster than Sol; Luna barely touches it. | `/status` in Codex |
 | **Claude** subscription | Opus (`medium`/`high` delegates), Sonnet (`high`), Haiku (`high`), Mythos/Fable (advisor) | A five-hour window and a weekly limit, shared by all models and by chat, Claude Code and `claude -p`. A Mythos/Fable model may have a separate allowance; check the selected model and plan. | `.orchestration/provider-state.json`, operator `/usage` report, `claude auth status` |
 | **Gemini** subscription | `gemini-4-hydrogen`, `gemini-4-neon` | Antigravity Neon has a rolling five-hour window and weekly cap shared with Hydrogen and agy workers. Hydrogen also has plan-based CLI request limits where installed. | Gemini runner usage logs, Antigravity usage, `/stats` if Gemini CLI is installed |
 | **DeepSeek** API (metered) | `deepseek-flash` | Prepaid balance or the configured gateway's request and token limits. | Provider balance or gateway quota reporting |
@@ -191,7 +191,7 @@ Choose the first matching execution lane. Apply hard rule 7 before routing
 and apply the final high-stakes check separately.
 
 1. **Is it thinking, a decision, a brief, a review judgment or the final
-   synthesis?** Main loop (`gpt-6.2-astra` `medium`). Nothing else stays there
+   synthesis?** Main loop (`gpt-6.3-astra` `medium`). Nothing else stays there
    ("The manager rule"). For high-stakes document/PDF judgments, add a
    `gemini-4-neon` `high` check; for hard architecture/security/localized
    product calls, add `Opus` `high` or `Mythos/Fable` `medium`.
@@ -245,7 +245,7 @@ and apply the final high-stakes check separately.
 
 | Work | Goes to | How to call it | Brief style |
 |---|---|---|---|
-| Architecture, specs, hard judgment, briefs, direction, review, final synthesis (no execution) | **Main loop** (`gpt-6.2-astra` `medium`) | itself (`codex -m gpt-6.2-astra -c model_reasoning_effort=medium`) | n/a |
+| Architecture, specs, hard judgment, briefs, direction, review, final synthesis (no execution) | **Main loop** (`gpt-6.3-astra` `medium`) | itself (`codex -m gpt-6.3-astra -c model_reasoning_effort=medium`) | n/a |
 | Second opinion, high-stakes document/PDF judgment, cross-family peer review on Astra's call | **gemini-4-neon** `high` (accuracy/PDF/knowledge peer) or **Opus** `high` / **Mythos/Fable** `medium` (architecture, security, localized product peer) | Neon via the configured runner with Neon at `high`; Opus via `claude -p --model opus --effort high` | One peer question: problem, evidence, options, where unsure |
 | Execution with a clear spec: implementation from a written design, migrations, test suites, refactors with fixed scope | **Opus** `medium` by default (`high` for higher requirements/escalation) to preserve Codex quota; **gpt-6.2-sol** (`high`/`xhigh`) as parallel overflow or Claude-outage fallback | `CI=true claude -p --model opus --effort <medium\|high>` (or `codex exec -m gpt-6.2-sol` when offloading from Claude) | Goal, spec, constraints and acceptance criteria (step-by-step when routed to Sol) |
 | Real PG/HTTP requiring local ports or network access, restricted data that needs Opus, localized UI or prompt quality, open-ended architectural debugging | **Opus** `medium` (`claude -p`); escalate to **Opus** `high` on two failures | `CI=true claude -p --model opus --effort medium` (`high` on escalation) | Goal, context, constraints and acceptance criteria (fairly loose) |
@@ -263,7 +263,7 @@ decides how the pieces fit and a lane does the merging from a brief that
 states those decisions.
 
 **Default efforts per lane** (pin them on every call; effort can change relative performance):
-main loop `gpt-6.2-astra` `medium`, Mythos/Fable
+main loop `gpt-6.3-astra` `medium`, Mythos/Fable
 advisor `medium`, **Opus delegates `medium`** (**`high`** for escalation,
 cross-family review of Google/GPT work, and peer questions), Sonnet `high`,
 Haiku `high`, `gpt-6.2-sol` `high`, Sol `xhigh` for
@@ -285,8 +285,8 @@ itself ranks below V4.1 Flash. Do not route to it.
 1. **Always pass an explicit model and effort** on every `codex exec`
    (`-m` + `-c model_reasoning_effort=`), `claude -p` (`--model` + `--effort`),
    and every Gemini runner call. Never rely on client defaults.
-2. **The main-loop model (`gpt-6.2-astra`) is not a routine execution tier.**
-   Do not spawn `gpt-6.2-astra` sub-agents for code-writing or routine work
+2. **The main-loop model (`gpt-6.3-astra`) is not a routine execution tier.**
+   Do not spawn `gpt-6.3-astra` sub-agents for code-writing or routine work
    that `gpt-6.2-sol` (`high`/`xhigh`) or `Opus` (`medium`) can carry, and
    never use another GPT model for cross-family review of GPT-authored work.
 3. **Route by difficulty, then pick the lightest lane that can carry it.**
