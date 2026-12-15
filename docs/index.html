@@ -2112,6 +2112,7 @@
           recKickerEmpty: "No Eligible Lane Available",
           recRunner: "Runner",
           recScore: "Score",
+          astraProxyNote: "Score and reference runtime ({seconds} s) use Astra 6.2 data.",
           recHeadroom: "Headroom",
           recProjHeadroom: "Proj. Headroom",
           recDelta: "Δ Top",
@@ -2186,7 +2187,7 @@
           estPoolWord: "{n} pool",
           estPoolsWord: "{n} pools",
           estCoordLabel: "Coordinator Preset",
-          estCoordNoteSol: "~2.5× lighter Codex burn than Astra",
+          estCoordNoteSol: "Quota-conscious Codex coordinator",
           estCoordNoteAstra: "Highest Codex coordinator reasoning burn",
           estCoordNoteOpus: "Balanced everyday Claude Code coordinator",
           estCoordNoteFable: "Scarce frontier allowance; offloads aggressively",
@@ -2328,6 +2329,7 @@
           recKickerEmpty: "Uygun Yetkili Hat Yok",
           recRunner: "Çalıştırıcı",
           recScore: "Skor",
+          astraProxyNote: "Skor ve referans süre ({seconds} sn), Astra 6.2 verisine dayanıyor.",
           recHeadroom: "Kalan Kota",
           recProjHeadroom: "Öngörü Kalan",
           recDelta: "Δ Zirve",
@@ -2402,7 +2404,7 @@
           estPoolWord: "{n} havuz",
           estPoolsWord: "{n} havuz",
           estCoordLabel: "Koordinatör Profili",
-          estCoordNoteSol: "Codex kotasında Astra'dan ~2,5 kat daha hafif",
+          estCoordNoteSol: "Kotayı gözeten Codex koordinatörü",
           estCoordNoteAstra: "En yüksek Codex koordinatör muhakeme tüketimi",
           estCoordNoteOpus: "Dengeli günlük Claude Code koordinatörü",
           estCoordNoteFable: "Kısıtlı öncü kota; rutin işi agresif devreder",
@@ -3421,6 +3423,13 @@
         return "proj-val-ok";
       }
 
+      function renderAstraProxyNote(lane) {
+        if (lane.model !== "gpt-6.3-astra") return "";
+        const reference = BUNDLED_CANDIDATES.find((row) => row.model === lane.model && row.effort === lane.effort);
+        if (!reference) return "";
+        return `<div class="cell-sub-note">${esc(t("astraProxyNote", { seconds: fmtNum(reference.latency_s) }))}</div>`;
+      }
+
       function renderSimulator() {
         const preset = PRESETS[state.preset];
         const authMap = getAuthorizedLanesMap(state.preset, state.scope);
@@ -3540,6 +3549,7 @@
                 <div class="rec-stat-box">
                   <span class="rec-stat-val num" style="color:var(--emerald)">${esc(fmtNum(rec.score))}</span>
                   <span class="rec-stat-lbl">${esc(t("recScore"))}</span>
+                  ${renderAstraProxyNote(rec)}
                 </div>
                 <div class="rec-stat-box">
                   <span class="rec-stat-val num">${recDisplayHr !== null ? esc(fmtNum(recDisplayHr)) + "%" : esc(t("recUnknown"))}</span>
@@ -3652,7 +3662,7 @@
                   <div class="model-cell-sub">${esc(item.family)}</div>
                 </div>
               </td>
-              <td class="num" data-label="${lblScore}" style="font-weight:700;">${esc(fmtNum(item.score))}</td>
+              <td class="num" data-label="${lblScore}" style="font-weight:700;">${esc(fmtNum(item.score))}${renderAstraProxyNote(item)}</td>
               <td class="num" data-label="${lblDelta}" style="color:${item.delta === 0 ? "var(--emerald)" : "var(--text-dim)"}">${esc(fmtDelta(item.delta))}</td>
               ${burnTd}
               ${projTd}
@@ -3717,7 +3727,7 @@
                   <div class="model-cell-sub">${esc(item.family)}</div>
                 </div>
               </td>
-              <td class="num" data-label="${lblScore}">${esc(fmtNum(item.score))}</td>
+              <td class="num" data-label="${lblScore}">${esc(fmtNum(item.score))}${renderAstraProxyNote(item)}</td>
               <td class="num" data-label="${lblDelta}" style="color:var(--text-muted)">${esc(fmtDelta(deltaVal))}</td>
               ${burnTd}
               ${projTd}
