@@ -17,7 +17,9 @@ Prompt rules guide agents; **lifecycle hooks enforce hard boundaries determinist
   - Blocks `git push` commands during automated turns (returns exit `2` in Claude Code / Codex CLI, or `decision: "force_ask"` in Antigravity). Quoted text such as `git commit -m "block git push"` is allowed. Set `ORCHESTRATION_ALLOW_PUSH=1` for an explicitly approved push.
   - Denies read/write/edit or shell access to `.env`, `.env.*`, `secrets/`, and `data/pii/` while still allowing safe templates (`.env.example`, `.env.sample`, `.env.template`).
 - **`SessionStart` context injection:**
-  - If `.orchestration/` exists, injects a compact (<1.2 KB) summary of `.orchestration/provider-state.json` and the top of `.orchestration/orchestration-checkpoint.md` so the coordinator immediately remembers active units and quota state without bloating context. If `.orchestration/` does not exist, it stays silent.
+  - If `.orchestration/` exists, injects a compact (<1.2 KB) summary of `.orchestration/provider-state.json`, the top of `.orchestration/orchestration-checkpoint.md`, any `PARKED`/`LOCKED` targets from `.orchestration/target-rejects.json`, and an `8 KB` checkpoint budget warning if exceeded. If `.orchestration/` does not exist, it stays silent.
+- **`UserPromptSubmit` context-threshold monitor:**
+  - Reads the latest assistant token count from the session transcript tail (`transcript_path`) and stays silent until context crosses `250k` (plan next breakpoint) or `330k` (handover now; override via `ORCHESTRATION_CTX_WARN_TOKENS` / `ORCHESTRATION_CTX_HANDOVER_TOKENS`).
 
 #### Enable per client
 
@@ -53,12 +55,12 @@ $autonomous-orchestration          # Codex
 $autonomous-orchestration 07:00 Finish remaining unit tests and fix review blockers
 ```
 
-#### Persistent project backlog (`.orchestration/backlog.md`)
+#### Single-source task backlog, `session_audit.py` & `reject_tracker.py`
 
-Maintain your upcoming tasks in `.orchestration/backlog.md` (created automatically on first-run bootstrap and committed with your repo). When `/autonomous-orchestration` is called without a `[focus]` argument, it reads `.orchestration/backlog.md` and runs only rows marked `Autonomous? = yes` with `Status = in_progress` or `ready` in priority order (`P0` -> `P1` -> `P2`), updating each row to `in_progress` -> `done` (or `parked`/`blocked`) as commits land:
+If your repository already maintains a task tracker (e.g., `docs/TODO.md` or `ROADMAP.md`) or a deferred verification file, point `Task backlog` and `Deferred verification queue` in `.orchestration/project-profile.md` to those files so no duplicate list is created. Otherwise, first-run bootstrap creates `.orchestration/backlog.md` (`§0` Current Focus/WIP/Locks, `§1` Prioritized Queue, `§2` Deferred Verification Queue). When `/autonomous-orchestration` is called without a `[focus]` argument, it reads your configured backlog, honors `§0` WIP limits and `LOCKED`/`PARKED` items, and works through `Autonomous? = yes` items in priority order (`P0` -> `P1` -> `P2`):
 
 ```markdown
-| ID | Priority | Task | Acceptance criteria (definition of done) | Autonomous? | Status | Notes |
+| ID | Priority | Task | Acceptance criteria (finite definition of done) | Autonomous? | Status | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | T-01 | P0 | Add unit tests for billing parser | `pytest tests/test_billing.py` passes, 0 cross-family BLOCKERs | yes | ready | Writable: `tests/` |
 | T-02 | P1 | Prepare v2 schema migration | Migration SQL + local DB test committed; live apply deferred | morning | ready | Morning Queue |
@@ -68,6 +70,19 @@ Maintain your upcoming tasks in `.orchestration/backlog.md` (created automatical
 - `yes`: approved for unattended execution, cross-family review, and local commit.
 - `morning`: prepare diff/script and test locally, then defer live execution to the **Morning Queue**.
 - `no`: interactive only — `/autonomous-orchestration` never touches it.
+
+Companion zero-dependency Python 3.9+ scripts in `skills/update-orchestration-skills/scripts/`:
+
+```sh
+# One-command startup & handoff health audit (lock, quotas, budget <= 45 KB, HEALTH-7D)
+python3 -I -B skills/update-orchestration-skills/scripts/session_audit.py --workspace . --strict
+python3 -I -B skills/update-orchestration-skills/scripts/session_audit.py --workspace . --prune-pending --dry-run
+
+# Target-scoped rejection classifier (env does not count; 2nd impl allows 1 escalation; 2nd scope -> PARKED)
+python3 -I -B skills/update-orchestration-skills/scripts/reject_tracker.py --workspace . record \
+  --target billing-parser --unit U-03 --type impl --reason "Parser edge case failed" --evidence "pytest exit 1"
+python3 -I -B skills/update-orchestration-skills/scripts/reject_tracker.py --workspace . status
+```
 
 What the autonomous overlay adds on top of your active coordinator:
 - **Automatic system timezone:** Detects your computer's local timezone automatically (defaults to `07:00` local time, reserves the last 20 minutes for closing checks).
@@ -113,7 +128,9 @@ Prompt kuralları ajana yol gösterir; **yaşam döngüsü kancaları (hooks) is
   - Otomatik turlarda `git push` komutlarını engeller (Claude Code ve Codex CLI’da çıkış kodu `2`, Antigravity’de `decision: "force_ask"`). `git commit -m "block git push"` gibi tırnak içi metinlere izin verir; onaylı push için `ORCHESTRATION_ALLOW_PUSH=1` ayarlanabilir.
   - `.env`, `.env.*`, `secrets/` ve `data/pii/` yollarına dosya aracı veya kabuk erişimini engeller; `.env.example`, `.env.sample`, `.env.template` gibi güvenli şablonlara izin verir.
 - **`SessionStart` bağlam enjeksiyonu:**
-  - Çalışma alanında `.orchestration/` varsa `.orchestration/provider-state.json` ve `.orchestration/orchestration-checkpoint.md` dosyalarından kısa (<1,2 KB) bir özet enjekte eder; bağlamı şişirmeden aktif birimleri ve kota durumunu hatırlatır. `.orchestration/` yoksa sessiz kalır.
+  - Çalışma alanında `.orchestration/` varsa `.orchestration/provider-state.json`, `.orchestration/orchestration-checkpoint.md`, `.orchestration/target-rejects.json` içindeki `PARKED`/`LOCKED` hedefler ve checkpoint `8 KB` bütçe aşım uyarısından kısa (<1,2 KB) bir özet enjekte eder. `.orchestration/` yoksa sessiz kalır.
+- **`UserPromptSubmit` bağlam eşiği izleyicisi:**
+  - Oturum transkriptinin sonundan (`transcript_path`) en güncel asistan token toplamını okur; eşik altında tamamen sessiz kalır, `250k` (doğal kırılma) veya `330k` (hemen devir; `ORCHESTRATION_CTX_WARN_TOKENS` / `ORCHESTRATION_CTX_HANDOVER_TOKENS` ile ayarlanabilir) eşiğinde tek satırlık uyarı verir.
 
 #### İstemciye göre etkinleştirme
 
@@ -149,12 +166,12 @@ $autonomous-orchestration          # Codex
 $autonomous-orchestration 07:00 Kalan birim testlerini bitir ve inceleme bulgularını kapat
 ```
 
-#### Kalıcı görev kuyruğu (`.orchestration/backlog.md`)
+#### Tek kaynaklı görev kuyruğu, `session_audit.py` ve `reject_tracker.py`
 
-Yapılacak işlerini `.orchestration/backlog.md` dosyasında tut (ilk kurulumda otomatik oluşturulur ve repoyla commit edilir). `/autonomous-orchestration` komutunu `[odak]` yazmadan çağırdığında `.orchestration/backlog.md` dosyasını okur ve yalnızca `Autonomous? = yes` ve `Status = in_progress` veya `ready` olan satırlardan öncelik sırasıyla (`P0` -> `P1` -> `P2`) ilerler; her kabul edilen birimle satırı `in_progress` -> `done` (veya `parked`/`blocked`) olarak günceller:
+Deponda zaten bir yapılacaklar dosyası (örn. `docs/yapilacaklar.md` veya `TODO.md`) ya da ertelenen doğrulama birikimi varsa `.orchestration/project-profile.md` içindeki `Task backlog` ve `Deferred verification queue` satırlarını o dosyalara yönlendir; böylece ikinci bir rakip liste oluşmaz. Yoksa ilk kurulumda `.orchestration/backlog.md` (`§0` Odak/WIP/Kilitler, `§1` Öncelikli Kuyruk, `§2` Ertelenen Doğrulama Kuyruğu) oluşturulur. `/autonomous-orchestration` `[odak]` yazmadan çağrıldığında tanımlı görev dosyasını okur, `§0` WIP sınırlarına ve `LOCKED`/`PARKED` hedeflere uyar ve `Autonomous? = yes` satırlarından öncelik sırasıyla (`P0` -> `P1` -> `P2`) ilerler:
 
 ```markdown
-| ID | Priority | Task | Acceptance criteria (definition of done) | Autonomous? | Status | Notes |
+| ID | Priority | Task | Acceptance criteria (finite definition of done) | Autonomous? | Status | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | T-01 | P0 | Add unit tests for billing parser | `pytest tests/test_billing.py` passes, 0 cross-family BLOCKERs | yes | ready | Writable: `tests/` |
 | T-02 | P1 | Prepare v2 schema migration | Migration SQL + local DB test committed; live apply deferred | morning | ready | Morning Queue |
@@ -164,6 +181,19 @@ Yapılacak işlerini `.orchestration/backlog.md` dosyasında tut (ilk kurulumda 
 - `yes`: gözetimsiz yürütme, çapraz aile incelemesi ve yerel commit için onaylı.
 - `morning`: diff/betik hazırla ve yerelde test et; canlı uygulamayı **Sabah Kuyruğu**’na bırak.
 - `no`: yalnızca etkileşimli — `/autonomous-orchestration` asla dokunmaz.
+
+`skills/update-orchestration-skills/scripts/` altındaki sıfır bağımlılıklı Python 3.9+ yardımcı betikler:
+
+```sh
+# Tek komutluk açılış ve devir sağlığı denetimi (kilit, kota, bütçe <= 45 KB, HEALTH-7D)
+python3 -I -B skills/update-orchestration-skills/scripts/session_audit.py --workspace . --strict
+python3 -I -B skills/update-orchestration-skills/scripts/session_audit.py --workspace . --prune-pending --dry-run
+
+# Hedef bazlı RET sınıflandırıcı (env sayılmaz; 2. impl 1 tırmanma verir; 2. scope -> PARKED)
+python3 -I -B skills/update-orchestration-skills/scripts/reject_tracker.py --workspace . record \
+  --target billing-parser --unit U-03 --type impl --reason "Parser edge case failed" --evidence "pytest exit 1"
+python3 -I -B skills/update-orchestration-skills/scripts/reject_tracker.py --workspace . status
+```
 
 Otonom katman aktif koordinatörün üzerine neleri ekler?
 - **Otomatik yerel saat dilimi:** Bilgisayarının sistem saat dilimini otomatik çeker (varsayılan bitiş `07:00`, son 20 dakika kapanış doğrulamasına ayrılır).

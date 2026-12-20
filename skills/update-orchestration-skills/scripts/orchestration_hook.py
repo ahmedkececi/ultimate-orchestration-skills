@@ -1,10 +1,13 @@
 """Cross-client lifecycle hook for Claude Code, Codex CLI, and Antigravity (agy).
 
-Zero-dependency helper supporting two lifecycle events:
+Zero-dependency helper supporting three lifecycle events:
 - PreToolUse: deterministically guards against worker `git push` commands and
   access to restricted secret/PII files (`.env`, `.env.*`, `secrets/`, `data/pii/`).
-- SessionStart: injects a concise `.orchestration/` checkpoint & quota summary
-  when the workspace has orchestration state, keeping startup context lean.
+- SessionStart: injects a concise `.orchestration/` checkpoint, quota, locked-target,
+  and budget summary when the workspace has orchestration state.
+- UserPromptSubmit: reads the latest assistant token count from the session transcript
+  tail and emits a 1-line handover reminder only when context crosses configured
+  thresholds (default 250k warn / 330k handover).
 """
 
 import argparse
@@ -22,8 +25,14 @@ from resolve_lanes import WORKSPACE_STATE  # noqa: E402
 
 
 CLIENTS = ("claude", "codex", "antigravity")
-EVENTS = ("pre-tool-use", "session-start")
+EVENTS = ("pre-tool-use", "session-start", "user-prompt-submit")
 CHECKPOINT_REL = Path(".orchestration") / "orchestration-checkpoint.md"
+REJECTS_REL = Path(".orchestration") / "target-rejects.json"
+CHECKPOINT_BUDGET_BYTES = 8 * 1024
+TRANSCRIPT_TAIL_BYTES = 256 * 1024
+DEFAULT_CTX_WARN_TOKENS = 250_000
+DEFAULT_CTX_HANDOVER_TOKENS = 330_000
+USAGE_TOKEN_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 ALLOWED_ENV_SUFFIXES = (".example", ".sample", ".template", ".dist", ".schema")
 SHELL_TOOLS = {"bash", "run_command", "shell", "exec_command", "terminal"}
 FILE_TOOLS = {
@@ -270,7 +279,7 @@ def build_session_summary(workspace):
         if isinstance(raw, dict):
             pools = []
             for key, val in raw.items():
-                if key == "_calibration" or not isinstance(val, dict):
+                if key.startswith("_") or not isinstance(val, dict):
                     continue
                 status = val.get("status", "unknown")
                 fh = val.get("five_hour_pct")
@@ -282,16 +291,35 @@ def build_session_summary(workspace):
             if pools:
                 parts.append("Quota snapshot (.orchestration/provider-state.json): " + "; ".join(pools))
 
+    rejects_path = Path(workspace) / REJECTS_REL
+    if rejects_path.is_file() and not rejects_path.is_symlink():
+        try:
+            rej_raw = json.loads(rejects_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, RecursionError):
+            rej_raw = None
+        if isinstance(rej_raw, dict):
+            locked = sorted(
+                f"{name}({entry.get('status')})"
+                for name, entry in rej_raw.items()
+                if isinstance(entry, dict) and entry.get("status") in ("PARKED", "LOCKED")
+            )
+            if locked:
+                parts.append("Locked/parked targets (require operator approval): " + ", ".join(locked))
+
     cp_path = Path(workspace) / CHECKPOINT_REL
     if cp_path.is_file() and not cp_path.is_symlink():
         try:
-            cp_lines = [
-                ln.rstrip()
-                for ln in cp_path.read_text(encoding="utf-8", errors="replace").splitlines()
-                if ln.strip()
-            ][:MAX_CHECKPOINT_LINES]
+            cp_raw = cp_path.read_bytes()
+            cp_text = cp_raw.decode("utf-8", errors="replace")
+            cp_lines = [ln.rstrip() for ln in cp_text.splitlines() if ln.strip()][:MAX_CHECKPOINT_LINES]
         except OSError:
+            cp_raw = b""
             cp_lines = []
+        if len(cp_raw) > CHECKPOINT_BUDGET_BYTES:
+            parts.append(
+                f"Budget warning: orchestration-checkpoint.md is {len(cp_raw)}B (> {CHECKPOINT_BUDGET_BYTES}B); "
+                "run session_audit.py --strict and archive closed sessions."
+            )
         if cp_lines:
             parts.append("Active checkpoint (.orchestration/orchestration-checkpoint.md):\n" + "\n".join(cp_lines))
 
@@ -320,6 +348,86 @@ def emit_pre_tool_use(client, action, reason):
         return 0
     print(reason, file=sys.stderr)
     return 2
+
+
+def _env_positive_int(name, default_value):
+    raw = os.environ.get(name)
+    if not raw:
+        return default_value
+    try:
+        val = int(raw.strip())
+    except ValueError:
+        return default_value
+    return val if val > 0 else default_value
+
+
+def read_transcript_context_tokens(transcript_path):
+    """Read the latest assistant total input context tokens from a JSONL transcript tail."""
+    if not isinstance(transcript_path, str) or not transcript_path.strip():
+        return None
+    path = Path(transcript_path)
+    if not path.is_file() or path.is_symlink():
+        return None
+    try:
+        size = path.stat().st_size
+        offset = max(0, size - TRANSCRIPT_TAIL_BYTES - 1)
+        with path.open("rb") as handle:
+            handle.seek(offset)
+            chunk = handle.read()
+    except OSError:
+        return None
+
+    lines = chunk.decode("utf-8", errors="replace").splitlines()
+    if size > TRANSCRIPT_TAIL_BYTES and lines:
+        lines = lines[1:]
+
+    for line in reversed(lines):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except (json.JSONDecodeError, RecursionError):
+            continue
+        if not isinstance(row, dict) or row.get("type") != "assistant":
+            continue
+        msg = row.get("message")
+        usage = msg.get("usage") if isinstance(msg, dict) else None
+        if not isinstance(usage, dict):
+            return None
+        counts = []
+        for key in USAGE_TOKEN_KEYS:
+            val = usage.get(key)
+            if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+                return None
+            counts.append(val)
+        return sum(counts)
+    return None
+
+
+def build_context_warning(payload):
+    """Return a 1-line context threshold warning when transcript tokens cross limits, else None."""
+    transcript_path = payload.get("transcript_path") or payload.get("transcriptPath")
+    tokens = read_transcript_context_tokens(transcript_path)
+    if tokens is None:
+        return None
+
+    warn_at = _env_positive_int("ORCHESTRATION_CTX_WARN_TOKENS", DEFAULT_CTX_WARN_TOKENS)
+    handover_at = _env_positive_int("ORCHESTRATION_CTX_HANDOVER_TOKENS", DEFAULT_CTX_HANDOVER_TOKENS)
+    if handover_at < warn_at:
+        handover_at = warn_at
+
+    size_k = round(tokens / 1000)
+    if tokens >= handover_at:
+        return (
+            f"[Orchestration Context] ~{size_k}k tokens (>= {handover_at // 1000}k handover threshold): "
+            "write .orchestration/orchestration-checkpoint.md, run session_audit.py --strict, and start a fresh session."
+        )
+    if tokens >= warn_at:
+        return (
+            f"[Orchestration Context] ~{size_k}k tokens (>= {warn_at // 1000}k breakpoint threshold): "
+            "plan a clean checkpoint + fresh session at the next unit boundary."
+        )
+    return None
 
 
 def emit_session_start(client, summary):
@@ -357,6 +465,9 @@ def main(argv=None):
     if args.event == "pre-tool-use":
         action, reason = evaluate_pre_tool_use(payload)
         return emit_pre_tool_use(args.client, action, reason)
+    if args.event == "user-prompt-submit":
+        warning = build_context_warning(payload)
+        return emit_session_start(args.client, warning)
     workspace = _extract_workspace(payload, args.workspace)
     summary = build_session_summary(workspace)
     return emit_session_start(args.client, summary)

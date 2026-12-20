@@ -22,6 +22,17 @@
           }
         ]
       }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/update-orchestration-skills/scripts/orchestration_hook.py\" --client claude --event user-prompt-submit",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }

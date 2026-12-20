@@ -53,22 +53,41 @@ Accepted decisions and unresolved decisions:
 Manager verification already run:
 Independent review status:
 Exact next action and completion condition:
+Next-session opening prompt (1 line to paste into the next coordinator):
 ```
 
 Append a sanitized routing note to `.orchestration/orchestration-ledger.md` with the date, task type, model, effort, attempts, verification result, escalation/fallback reason, Scope drift (`scope_drift`: `yes|no`), and First-pass OK (`first_pass_ok`: `yes|no`). Keep personal data, secrets and unnecessary provider logs out of shared records.
 
 ## Backlog template (`.orchestration/backlog.md`)
 
-Keep approved upcoming tasks in `.orchestration/backlog.md` (commit with the repository). Coordinators add/update items during normal work, and `/autonomous-orchestration` picks `Autonomous? = yes` items in priority order (`P0` -> `P1` -> `P2`) automatically when no `[focus]` argument is passed.
+Maintain a **single source of truth** for project tasks. If the repository already has its own task tracker (for example `docs/TODO.md`, `ROADMAP.md`, or `docs/backlog.md`), point `Task backlog` in `.orchestration/project-profile.md` to that file instead of creating `.orchestration/backlog.md`. Otherwise initialize `.orchestration/backlog.md` from this template and commit it with the repository.
+
+Context budget & lossless archiving: keep `.orchestration/orchestration-checkpoint.md <= 8 KB` (`<= 80` lines), the task backlog `<= 26 KB` (`<= 160` lines), any separate verification queue `<= 10 KB` (`<= 60` lines), and total startup reads `<= 45 KB` (verify with `python3 -I -B <skills>/update-orchestration-skills/scripts/session_audit.py --workspace . --strict`). When closed `[x]` items accumulate, move them **verbatim** (never summarize away commit SHAs or evidence) into `.orchestration/archive/<YYYY-MM-DD>-closed.md`.
 
 ```markdown
 # Project Orchestration Backlog
 
-Status values: `ready` · `in_progress` · `done` · `parked` · `blocked`
-Autonomous? values: `yes` (approved for unattended `/autonomous-orchestration`) · `morning` (prepare only, apply with operator) · `no` (interactive only)
+## §0. Current Focus, WIP Limit & Locks
 
-| ID | Priority | Task | Acceptance criteria (definition of done) | Autonomous? | Status | Notes |
+- **WIP limit:** At most 1 primary technical track + 1 independent prep/read-only track unless operator approves parallel expansion.
+- **Active focus:** <current milestone or focus>
+- **Locked / Parked (never touch without explicit operator approval):** <none, or target IDs + lock reason>
+- **Deferred / Frozen:** <items explicitly parked out of scope>
+
+## §1. Prioritized Queue
+
+Status values: `ready` (`[ ]`) · `in_progress` (`[~]`) · `done` (`[x]` with date + commit/evidence) · `parked` (`[-]`) · `blocked`
+Autonomous? values: `yes` (approved for unattended `/autonomous-orchestration`) · `morning` (prepare & test locally, defer live apply to Morning Queue) · `no` (interactive only)
+
+| ID | Priority | Task | Acceptance criteria (finite definition of done) | Autonomous? | Status | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | T-01 | P0 | Example: Add unit tests for billing parser | `pytest tests/test_billing.py` passes, 0 cross-family BLOCKERs | yes | ready | Writable: `tests/` |
 | T-02 | P1 | Example: Prepare v2 schema migration | Migration SQL + local DB test committed; live apply deferred | morning | ready | Morning Queue |
+
+## §2. Deferred Verification Queue
+
+*(Or link to a dedicated file configured in `.orchestration/project-profile.md` under `Deferred verification queue`.)*
+Batch live-environment tests, browser visual audits, and milestone-level independent reviews here; per-unit work runs only minimal-necessary targeted checks + lint/build.
+
+- `[ ]` Example: Desktop + mobile visual check after UI milestone lands
 ```

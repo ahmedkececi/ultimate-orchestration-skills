@@ -23,6 +23,17 @@
           }
         ]
       }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -B \"$(git rev-parse --show-toplevel)/.agents/skills/update-orchestration-skills/scripts/orchestration_hook.py\" --client codex --event user-prompt-submit",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }

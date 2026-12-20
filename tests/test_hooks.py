@@ -131,16 +131,105 @@ class SessionStartHookTests(unittest.TestCase):
             self.assertIn("codex(up, 5h:24%, wk:61%", msg)
             self.assertIn("Goal: Ship hooks cleanly", msg)
 
+    def test_session_start_surfaces_budget_warning_and_locked_targets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            orch = Path(tmp) / ".orchestration"
+            orch.mkdir()
+            (orch / "orchestration-checkpoint.md").write_text("x" * 9000, encoding="utf-8")
+            (orch / "target-rejects.json").write_text(
+                json.dumps(
+                    {
+                        "billing-parser": {"status": "PARKED", "rejects": [], "events": []},
+                        "open-task": {"status": "open", "rejects": [], "events": []},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            res = run_hook("claude", "session-start", {"cwd": tmp})
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("Budget warning", res.stdout)
+            self.assertIn("billing-parser(PARKED)", res.stdout)
+            self.assertNotIn("open-task", res.stdout)
+
+
+class UserPromptSubmitHookTests(unittest.TestCase):
+    def _write_transcript(self, path, input_tokens, cache_read=0, cache_create=0):
+        rows = [
+            {"type": "user", "message": {"content": "hello"}},
+            {
+                "type": "assistant",
+                "message": {
+                    "usage": {
+                        "input_tokens": input_tokens,
+                        "cache_read_input_tokens": cache_read,
+                        "cache_creation_input_tokens": cache_create,
+                    }
+                },
+            },
+        ]
+        path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    def test_silent_below_threshold_and_warns_at_breakpoint_and_handover(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tr = Path(tmp) / "session.jsonl"
+
+            # Below 250k -> silent
+            self._write_transcript(tr, 20_000, 100_000, 10_000)
+            low = run_hook("claude", "user-prompt-submit", {"transcript_path": str(tr)})
+            self.assertEqual(low.returncode, 0)
+            self.assertEqual(low.stdout.strip(), "")
+
+            # At 260k -> breakpoint warning
+            self._write_transcript(tr, 10_000, 240_000, 10_000)
+            mid = run_hook("claude", "user-prompt-submit", {"transcript_path": str(tr)})
+            self.assertEqual(mid.returncode, 0)
+            self.assertIn("260k tokens", mid.stdout)
+            self.assertIn("breakpoint", mid.stdout)
+
+            # At 340k -> handover warning (also verify Antigravity protojson wrapping)
+            self._write_transcript(tr, 20_000, 300_000, 20_000)
+            high_cc = run_hook("codex", "user-prompt-submit", {"transcript_path": str(tr)})
+            self.assertEqual(high_cc.returncode, 0)
+            self.assertIn("340k tokens", high_cc.stdout)
+            self.assertIn("handover threshold", high_cc.stdout)
+
+            high_agy = run_hook("antigravity", "user-prompt-submit", {"transcript_path": str(tr)})
+            self.assertEqual(high_agy.returncode, 0)
+            msg = json.loads(high_agy.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("340k tokens", msg)
+
+    def test_custom_threshold_env_vars_and_missing_transcript_are_safe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tr = Path(tmp) / "session.jsonl"
+            self._write_transcript(tr, 50_000, 60_000, 0)
+            res = run_hook(
+                "claude",
+                "user-prompt-submit",
+                {"transcript_path": str(tr)},
+                env_extra={
+                    "ORCHESTRATION_CTX_WARN_TOKENS": "100000",
+                    "ORCHESTRATION_CTX_HANDOVER_TOKENS": "150000",
+                },
+            )
+            self.assertEqual(res.returncode, 0)
+            self.assertIn("110k tokens", res.stdout)
+
+            missing = run_hook("claude", "user-prompt-submit", {"transcript_path": str(Path(tmp) / "missing.jsonl")})
+            self.assertEqual(missing.returncode, 0)
+            self.assertEqual(missing.stdout.strip(), "")
+
 
 class HookConfigFilesTests(unittest.TestCase):
     def test_shipped_hook_templates_are_valid_json(self):
         claude_cfg = json.loads((REPO_ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))
         self.assertIn("SessionStart", claude_cfg["hooks"])
         self.assertIn("PreToolUse", claude_cfg["hooks"])
+        self.assertIn("UserPromptSubmit", claude_cfg["hooks"])
 
         codex_cfg = json.loads((REPO_ROOT / "examples" / "hooks" / "codex-hooks.json").read_text(encoding="utf-8"))
         self.assertIn("SessionStart", codex_cfg["hooks"])
         self.assertIn("PreToolUse", codex_cfg["hooks"])
+        self.assertIn("UserPromptSubmit", codex_cfg["hooks"])
 
         agy_cfg = json.loads((REPO_ROOT / "examples" / "hooks" / "antigravity-hooks.json").read_text(encoding="utf-8"))
         self.assertIn("SessionStart", agy_cfg["orchestration-session-start"])
