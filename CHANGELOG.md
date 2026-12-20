@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-20
+
+### Added
+- **Cross-client lifecycle hooks (`skills/update-orchestration-skills/scripts/orchestration_hook.py`):** Zero-dependency, isolated-mode (`python3 -I -B`) script supporting **Claude Code**, **Codex CLI**, and **Antigravity (`agy`)**:
+  - `PreToolUse` safety gate: deterministically blocks automated `git push` commands (exit `2` on Claude Code / Codex CLI, protojson `decision: "force_ask"` on Antigravity; quoted commit/grep text allowed; explicit override via `ORCHESTRATION_ALLOW_PUSH=1`) and blocks file/shell access to `.env`, `.env.*`, `secrets/`, and `data/pii/` while permitting safe templates (`.env.example`, `.env.sample`, `.env.template`).
+  - `SessionStart` context injection: injects a lean (<1.2 KB) summary of `.orchestration/provider-state.json` and `.orchestration/orchestration-checkpoint.md` when `.orchestration/` exists (silent otherwise), using native stdout for Claude/Codex and strict camelCase `injectSteps` protojson for Antigravity.
+- **Ready-to-use hook configurations for all three clients:** Bundled Claude Code plugin [`hooks/hooks.json`](hooks/hooks.json) (passing `claude plugin validate` with zero warnings), plus copy-paste templates [`examples/hooks/codex-hooks.json`](examples/hooks/codex-hooks.json) (`.codex/hooks.json`) and [`examples/hooks/antigravity-hooks.json`](examples/hooks/antigravity-hooks.json) (`.agents/hooks.json`).
+- **Lifecycle Hooks & Autonomous `/goal` Guide (`examples/autonomous-and-hooks.md`, EN/TR):** Covers hook setup per client, pre-`/goal` 1-turn interview + measurable acceptance criteria, recurring checks (`/loop` on Claude Code, `/schedule` on Antigravity, `/goal` or `cron` on Codex), macOS `caffeinate -dimsu`, Claude Desktop (`/desktop`, Remote Control), and keeping `CLAUDE.md`/`AGENTS.md` lean. Linked from `README.md` (EN/TR).
+- **Hook unit & config tests (`tests/test_hooks.py`)** and CI validation for `orchestration_hook.py`, `hooks/hooks.json`, `examples/hooks/*.json`, and `examples/autonomous-and-hooks.md` (138 total unit tests).
+
+### Changed
+- **Documentation & simulator accuracy (`README.md`, `docs/index.html`):** Removed unverified Sol-vs-Astra quota ratio wording and explicitly labeled Astra 6.3 simulator scores and timings as proxies where 6.2 measurements are reused.
+
 ## [1.3.3] - 2026-12-13
 
 ### Changed
