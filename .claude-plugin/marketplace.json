@@ -35,6 +35,7 @@
         "./skills/opus-orchestration",
         "./skills/fable-orchestration",
         "./skills/update-orchestration-skills",
+        "./skills/update-ultimate-orchestration-skills",
         "./skills/add-provider-orchestration-skills"
       ]
     }

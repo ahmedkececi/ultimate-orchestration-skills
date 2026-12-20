@@ -27,6 +27,7 @@ EXPECTED_SKILLS = (
     "opus-orchestration",
     "sol-orchestration",
     "update-orchestration-skills",
+    "update-ultimate-orchestration-skills",
 )
 
 COORDINATOR_PRESETS = (
@@ -615,11 +616,44 @@ class SkillIntegrityTests(unittest.TestCase):
                 (
                     "neon-orchestration",
                     "update-orchestration-skills",
+                    "update-ultimate-orchestration-skills",
                     "add-provider-orchestration-skills",
                 )
             )
             actual_installed = sorted(p.name for p in target_dir.iterdir() if p.is_dir())
             self.assertEqual(actual_installed, expected_installed)
+
+            # Verify explicit --skills flag and rejection of unsafe skill names.
+            bad_skill = subprocess.run(
+                ["sh", str(install_sh), "--skills", "../evil", "--dry-run"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(bad_skill.returncode, 0)
+            self.assertIn("invalid skill name", bad_skill.stderr)
+
+            custom_dir = Path(tmp_dir) / "custom-skills"
+            custom = subprocess.run(
+                [
+                    "sh",
+                    str(install_sh),
+                    "--source",
+                    str(REPO_ROOT),
+                    "--skills",
+                    "sol-orchestration,update-ultimate-orchestration-skills",
+                    "--dir",
+                    str(custom_dir),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(custom.returncode, 0, custom.stderr)
+            self.assertEqual(
+                sorted(p.name for p in custom_dir.iterdir() if p.is_dir()),
+                ["sol-orchestration", "update-ultimate-orchestration-skills"],
+            )
 
             for skill in expected_installed:
                 self.assertTrue(

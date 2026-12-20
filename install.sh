@@ -11,6 +11,7 @@ REPO_URL="https://github.com/ahmedkececi/ultimate-orchestration-skills.git"
 REF="main"
 CLIENT=""
 PRESET=""
+CUSTOM_SKILLS=""
 TARGET_DIR=""
 SOURCE_DIR=""
 WITH_PROVIDER=0
@@ -27,6 +28,8 @@ Options:
   --client <name>     Target client: codex (default), claude, or antigravity
   --preset <name>     Install a single coordinator preset:
                         sol | astra | opus | fable | neon
+  --skills <list>     Install or update an explicit space- or comma-separated
+                        list of skill folder names (overrides --client/--preset)
   --with-provider     Also install add-provider-orchestration-skills
   --dir <path>        Override destination skills directory
   --ref <branch|tag>  Git branch or tag to install (default: main)
@@ -63,6 +66,11 @@ while [ "$#" -gt 0 ]; do
     --preset)
       [ "$#" -ge 2 ] || fail "--preset requires a value"
       PRESET="$2"
+      shift 2
+      ;;
+    --skills)
+      [ "$#" -ge 2 ] || fail "--skills requires a value"
+      CUSTOM_SKILLS="$2"
       shift 2
       ;;
     --with-provider)
@@ -107,30 +115,58 @@ esac
 SKILLS=""
 STARTER_CMD=""
 
-if [ -n "$PRESET" ]; then
+if [ -n "$CUSTOM_SKILLS" ]; then
+  NORMALIZED_CUSTOM=$(printf '%s' "$CUSTOM_SKILLS" | tr ',' ' ')
+  for skill in $NORMALIZED_CUSTOM; do
+    case "$skill" in
+      ""|*[!a-z0-9-]*)
+        fail "invalid skill name in --skills: $skill"
+        ;;
+    esac
+    case " $SKILLS " in
+      *" $skill "*) ;;
+      *) SKILLS="${SKILLS:+$SKILLS }$skill" ;;
+    esac
+  done
+  [ -n "$SKILLS" ] || fail "--skills must include at least one valid skill name"
+  case " $SKILLS " in
+    *" opus-orchestration "*|*" fable-orchestration "*)
+      [ -n "$TARGET_DIR" ] || TARGET_DIR=".claude/skills"
+      STARTER_CMD="/opus-orchestration"
+      ;;
+    *" neon-orchestration "*)
+      [ -n "$TARGET_DIR" ] || TARGET_DIR=".agents/skills"
+      STARTER_CMD="/neon-orchestration"
+      ;;
+    *)
+      [ -n "$TARGET_DIR" ] || TARGET_DIR=".agents/skills"
+      STARTER_CMD="\$sol-orchestration"
+      ;;
+  esac
+elif [ -n "$PRESET" ]; then
   case "$PRESET" in
     sol|sol-orchestration)
-      SKILLS="sol-orchestration update-orchestration-skills"
+      SKILLS="sol-orchestration update-orchestration-skills update-ultimate-orchestration-skills"
       [ -n "$TARGET_DIR" ] || TARGET_DIR=".agents/skills"
       STARTER_CMD="\$sol-orchestration"
       ;;
     astra|astra-orchestration)
-      SKILLS="astra-orchestration update-orchestration-skills"
+      SKILLS="astra-orchestration update-orchestration-skills update-ultimate-orchestration-skills"
       [ -n "$TARGET_DIR" ] || TARGET_DIR=".agents/skills"
       STARTER_CMD="\$astra-orchestration"
       ;;
     neon|neon-orchestration)
-      SKILLS="neon-orchestration update-orchestration-skills"
+      SKILLS="neon-orchestration update-orchestration-skills update-ultimate-orchestration-skills"
       [ -n "$TARGET_DIR" ] || TARGET_DIR=".agents/skills"
       STARTER_CMD="/neon-orchestration"
       ;;
     opus|opus-orchestration)
-      SKILLS="opus-orchestration update-orchestration-skills"
+      SKILLS="opus-orchestration update-orchestration-skills update-ultimate-orchestration-skills"
       [ -n "$TARGET_DIR" ] || TARGET_DIR=".claude/skills"
       STARTER_CMD="/opus-orchestration"
       ;;
     fable|fable-orchestration)
-      SKILLS="fable-orchestration update-orchestration-skills"
+      SKILLS="fable-orchestration update-orchestration-skills update-ultimate-orchestration-skills"
       [ -n "$TARGET_DIR" ] || TARGET_DIR=".claude/skills"
       STARTER_CMD="/fable-orchestration"
       ;;
@@ -142,17 +178,17 @@ else
   [ -n "$CLIENT" ] || CLIENT="codex"
   case "$CLIENT" in
     codex)
-      SKILLS="sol-orchestration astra-orchestration update-orchestration-skills"
+      SKILLS="sol-orchestration astra-orchestration update-orchestration-skills update-ultimate-orchestration-skills"
       [ -n "$TARGET_DIR" ] || TARGET_DIR=".agents/skills"
       STARTER_CMD="\$sol-orchestration"
       ;;
     claude|claude-code)
-      SKILLS="opus-orchestration fable-orchestration update-orchestration-skills"
+      SKILLS="opus-orchestration fable-orchestration update-orchestration-skills update-ultimate-orchestration-skills"
       [ -n "$TARGET_DIR" ] || TARGET_DIR=".claude/skills"
       STARTER_CMD="/opus-orchestration"
       ;;
     antigravity|agy)
-      SKILLS="neon-orchestration update-orchestration-skills"
+      SKILLS="neon-orchestration update-orchestration-skills update-ultimate-orchestration-skills"
       [ -n "$TARGET_DIR" ] || TARGET_DIR=".agents/skills"
       STARTER_CMD="/neon-orchestration"
       ;;
@@ -163,7 +199,10 @@ else
 fi
 
 if [ "$WITH_PROVIDER" -eq 1 ]; then
-  SKILLS="$SKILLS add-provider-orchestration-skills"
+  case " $SKILLS " in
+    *" add-provider-orchestration-skills "*) ;;
+    *) SKILLS="$SKILLS add-provider-orchestration-skills" ;;
+  esac
 fi
 
 # Trim trailing slashes so dirname behaves the same for "dir" and "dir/".

@@ -46,14 +46,22 @@ Re-running the installer never deletes anything: an existing skill folder is mov
 ```sh
 # Codex
 npx skills add ahmedkececi/ultimate-orchestration-skills --agent codex --copy \
-  --skill sol-orchestration --skill astra-orchestration --skill update-orchestration-skills
+  --skill sol-orchestration --skill astra-orchestration \
+  --skill update-orchestration-skills --skill update-ultimate-orchestration-skills
 
 # Claude Code
 npx skills add ahmedkececi/ultimate-orchestration-skills --agent claude-code --copy \
-  --skill opus-orchestration --skill fable-orchestration --skill update-orchestration-skills
+  --skill opus-orchestration --skill fable-orchestration \
+  --skill update-orchestration-skills --skill update-ultimate-orchestration-skills
 ```
 
 To install a single coordinator with `npx skills add`, omit the other coordinator's `--skill` flag; add the optional provider onboarding skill with `--skill add-provider-orchestration-skills` (or `--with-provider` in `install.sh`). Each coordinator preset uses progressive disclosure (`SKILL.md` plus on-demand `references/` files to save context tokens), so keep the full folder including `references/` if copying manually.
+
+#### Updating installed skills
+
+- **In chat (recommended):** Run `/update-ultimate-orchestration-skills` in Claude Code or Antigravity, or `$update-ultimate-orchestration-skills` in Codex. It detects your installed skill folders (or Claude Code plugin), previews what changed and which folders will be backed up to `skill-backups/` (`--dry-run`), asks for your approval, updates without touching `.orchestration/`, and verifies the helper scripts. *(Distinct from `update-orchestration-skills`, which refreshes model benchmarks.)*
+- **Claude Code native plugin:** Run `/plugin marketplace update ahmedkececi/ultimate-orchestration-skills` then `/plugin update ultimate-orchestration-skills`.
+- **Shell / CLI:** Re-run your `install.sh` or `npx skills add` command (existing skill folders are backed up automatically and `.orchestration/` stays untouched).
 
 [Skills CLI options](https://github.com/vercel-labs/skills#usage) · [Inspect `install.sh`](install.sh)
 
@@ -249,14 +257,22 @@ Kurulum betiğini yeniden çalıştırmak hiçbir şeyi silmez: mevcut bir skill
 ```sh
 # Codex
 npx skills add ahmedkececi/ultimate-orchestration-skills --agent codex --copy \
-  --skill sol-orchestration --skill astra-orchestration --skill update-orchestration-skills
+  --skill sol-orchestration --skill astra-orchestration \
+  --skill update-orchestration-skills --skill update-ultimate-orchestration-skills
 
 # Claude Code
 npx skills add ahmedkececi/ultimate-orchestration-skills --agent claude-code --copy \
-  --skill opus-orchestration --skill fable-orchestration --skill update-orchestration-skills
+  --skill opus-orchestration --skill fable-orchestration \
+  --skill update-orchestration-skills --skill update-ultimate-orchestration-skills
 ```
 
 `npx skills add` ile tek bir koordinatör kurmak için diğer koordinatörün `--skill` seçeneğini kaldır; isteğe bağlı sağlayıcı ekleme skill’ini kurmak için `--skill add-provider-orchestration-skills` (veya `install.sh` içinde `--with-provider`) ekle. Her koordinatör profili aşamalı yükleme (`SKILL.md` ve bağlam token’larından tasarruf etmek için gerektiğinde yüklenen `references/` dosyaları) kullanır; bu nedenle elle kopyalarken `references/` dahil klasörün tamamını koru.
+
+#### Kurulu skill’leri güncelleme
+
+- **Sohbet içinden (önerilen):** Claude Code veya Antigravity’de `/update-ultimate-orchestration-skills`, Codex’te `$update-ultimate-orchestration-skills` yaz. Kurulu skill klasörlerini (veya Claude Code eklentisini) algılar, nelerin değiştiğini ve hangi klasörlerin `skill-backups/` altına yedekleneceğini önizler (`--dry-run`), onayını alıp `.orchestration/` dizinine dokunmadan günceller ve yardımcı betikleri doğrular. *(Model benchmark’larını yenileyen `update-orchestration-skills` komutundan ayrıdır.)*
+- **Claude Code yerel eklentisi:** `/plugin marketplace update ahmedkececi/ultimate-orchestration-skills` ve ardından `/plugin update ultimate-orchestration-skills` çalıştır.
+- **Kabuk / CLI:** `install.sh` veya `npx skills add` komutunu yeniden çalıştır (mevcut skill klasörleri otomatik yedeklenir, `.orchestration/` dosyalarına dokunulmaz).
 
 [Skills CLI seçenekleri](https://github.com/vercel-labs/skills#usage) · [`install.sh` betiğini incele](install.sh)
 
