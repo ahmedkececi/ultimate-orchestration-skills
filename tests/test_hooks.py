@@ -19,6 +19,7 @@ def run_hook(client, event, payload=None, *, workspace=None, env_extra=None):
         cmd.extend(["--workspace", str(workspace)])
     env = os.environ.copy()
     env.pop("ORCHESTRATION_ALLOW_PUSH", None)
+    env.setdefault("ORCHESTRATION_NO_UPDATE_CHECK", "1")
     if env_extra:
         env.update(env_extra)
     stdin_text = "" if payload is None else json.dumps(payload)
@@ -150,6 +151,47 @@ class SessionStartHookTests(unittest.TestCase):
             self.assertIn("Budget warning", res.stdout)
             self.assertIn("billing-parser(PARKED)", res.stdout)
             self.assertNotIn("open-task", res.stdout)
+
+    def test_session_start_surfaces_cached_update_in_normal_and_autonomous_modes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            orch = Path(tmp) / ".orchestration"
+            orch.mkdir()
+            (orch / "update-check.json").write_text(
+                json.dumps(
+                    {
+                        "latest_version": "9.9.9",
+                        "checked_at": "2099-01-01T00:00:00Z",
+                        "last_attempt_at": "2099-01-01T00:00:00Z",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (orch / "orchestration-checkpoint.md").write_text("Goal: Regular run\n", encoding="utf-8")
+
+            normal = run_hook(
+                "claude",
+                "session-start",
+                {"cwd": tmp},
+                env_extra={"ORCHESTRATION_NO_UPDATE_CHECK": "0"},
+            )
+            self.assertEqual(normal.returncode, 0, normal.stderr)
+            self.assertIn("[Update available]", normal.stdout)
+            self.assertIn("v9.9.9", normal.stdout)
+            self.assertNotIn("Morning Queue", normal.stdout)
+
+            (orch / "orchestration-checkpoint.md").write_text(
+                "- **AUTONOMOUS ACTIVE** · end `2026-12-21 07:00`\nGoal: Overnight run\n",
+                encoding="utf-8",
+            )
+            auto = run_hook(
+                "claude",
+                "session-start",
+                {"cwd": tmp},
+                env_extra={"ORCHESTRATION_NO_UPDATE_CHECK": "0"},
+            )
+            self.assertEqual(auto.returncode, 0, auto.stderr)
+            self.assertIn("Morning Queue", auto.stdout)
+            self.assertIn("Do NOT auto-update", auto.stdout)
 
 
 class UserPromptSubmitHookTests(unittest.TestCase):

@@ -12,9 +12,15 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "skills" / "update-orchestration-skills" / "scripts" / "session_audit.py"
 
 
-def run_cli(workspace, *args):
+def run_cli(workspace, *args, env_extra=None):
+    import os
+
     cmd = [sys.executable, "-I", "-B", str(SCRIPT), "--workspace", str(workspace), *args]
-    return subprocess.run(cmd, capture_output=True, text=True)
+    env = os.environ.copy()
+    env.setdefault("ORCHESTRATION_NO_UPDATE_CHECK", "1")
+    if env_extra:
+        env.update(env_extra)
+    return subprocess.run(cmd, capture_output=True, text=True, env=env)
 
 
 class SessionAuditTests(unittest.TestCase):

@@ -21,6 +21,7 @@ import sys
 # Isolated mode (python3 -I) leaves the script directory off sys.path; add it for sibling imports.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import check_updates  # noqa: E402
 from resolve_lanes import WORKSPACE_STATE  # noqa: E402
 
 
@@ -307,6 +308,9 @@ def build_session_summary(workspace):
                 parts.append("Locked/parked targets (require operator approval): " + ", ".join(locked))
 
     cp_path = Path(workspace) / CHECKPOINT_REL
+    cp_raw = b""
+    cp_text = ""
+    cp_lines = []
     if cp_path.is_file() and not cp_path.is_symlink():
         try:
             cp_raw = cp_path.read_bytes()
@@ -314,14 +318,24 @@ def build_session_summary(workspace):
             cp_lines = [ln.rstrip() for ln in cp_text.splitlines() if ln.strip()][:MAX_CHECKPOINT_LINES]
         except OSError:
             cp_raw = b""
+            cp_text = ""
             cp_lines = []
-        if len(cp_raw) > CHECKPOINT_BUDGET_BYTES:
-            parts.append(
-                f"Budget warning: orchestration-checkpoint.md is {len(cp_raw)}B (> {CHECKPOINT_BUDGET_BYTES}B); "
-                "run session_audit.py --strict and archive closed sessions."
-            )
-        if cp_lines:
-            parts.append("Active checkpoint (.orchestration/orchestration-checkpoint.md):\n" + "\n".join(cp_lines))
+
+    autonomous_active = "AUTONOMOUS ACTIVE" in cp_text
+    try:
+        upd = check_updates.check_for_updates(workspace, autonomous=autonomous_active)
+        if upd.get("notice"):
+            parts.append(upd["notice"])
+    except Exception:
+        pass
+
+    if len(cp_raw) > CHECKPOINT_BUDGET_BYTES:
+        parts.append(
+            f"Budget warning: orchestration-checkpoint.md is {len(cp_raw)}B (> {CHECKPOINT_BUDGET_BYTES}B); "
+            "run session_audit.py --strict and archive closed sessions."
+        )
+    if cp_lines:
+        parts.append("Active checkpoint (.orchestration/orchestration-checkpoint.md):\n" + "\n".join(cp_lines))
 
     if not parts:
         return None

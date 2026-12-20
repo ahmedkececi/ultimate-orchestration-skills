@@ -17,7 +17,7 @@ Safely upgrade an existing installation of [`ahmedkececi/ultimate-orchestration-
 ## Hard safety invariants
 
 1. **Never delete existing skill folders with `rm -rf`.** Always let `install.sh` move each replaced folder to `<skills parent>/skill-backups/<skill>-<UTC timestamp>/` (outside `skills/`, so clients never load duplicates).
-2. **Never modify `.orchestration/`.** Preserve `.orchestration/project-profile.md`, `backlog.md`, `target-rejects.json`, `provider-state.json` (including `_calibration` and `_pending`), `orchestration-checkpoint.md`, `orchestration-ledger.md`, `model-measurements.md`, `provider-catalogs.json`, and `manager-lock.json` untouched.
+2. **Never modify `.orchestration/`.** Preserve `.orchestration/project-profile.md`, `backlog.md`, `target-rejects.json`, `provider-state.json` (including `_calibration` and `_pending`), `orchestration-checkpoint.md`, `orchestration-ledger.md`, `model-measurements.md`, `provider-catalogs.json`, `manager-lock.json`, and `update-check.json` untouched.
 3. **Never overwrite user hook files automatically.** Do not overwrite `.codex/hooks.json` or `.agents/hooks.json` unless the operator explicitly asks to install or replace them.
 4. **Always preview (`--dry-run`) and get explicit operator approval** before writing or moving files.
 
@@ -79,6 +79,7 @@ python3 -I -B "<detected_skills_dir>/update-orchestration-skills/scripts/read_qu
 python3 -I -B "<detected_skills_dir>/update-orchestration-skills/scripts/orchestration_hook.py" --help >/dev/null
 python3 -I -B "<detected_skills_dir>/update-orchestration-skills/scripts/session_audit.py" --help >/dev/null
 python3 -I -B "<detected_skills_dir>/update-orchestration-skills/scripts/reject_tracker.py" --help >/dev/null
+python3 -I -B "<detected_skills_dir>/update-orchestration-skills/scripts/check_updates.py" --help >/dev/null
 ```
 
 Report:

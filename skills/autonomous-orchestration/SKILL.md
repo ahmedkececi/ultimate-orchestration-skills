@@ -42,7 +42,7 @@ Arguments: `$ARGUMENTS`
    - Save recovery ref (never rewrites history): `git update-ref refs/backups/autonomous-<YYYYMMDD-HHMM> HEAD`
    - Capture `git status --short` before making any changes. Any pre-existing dirty files belong to the operator: **never modify, stage, or commit them**.
 6. **Run one-command startup audit, live quota & lane readiness:**
-   - Run `python3 -I -B <skills>/update-orchestration-skills/scripts/session_audit.py --workspace .` to inspect lock state, quota pools, locked/parked targets, context budget, and `HEALTH-7D` in a single turn.
+   - Run `python3 -I -B <skills>/update-orchestration-skills/scripts/session_audit.py --workspace . --autonomous` to inspect lock state, quota pools, locked/parked targets, context budget, `HEALTH-7D`, and throttled skill update status in a single turn. If a newer `ultimate-orchestration-skills` release is detected, **do not update during autonomous mode** — record it in the **Morning Queue** for operator decision in the morning briefing.
    - Refresh Codex (`python3 -I -B <skills>/update-orchestration-skills/scripts/read_quota.py --write`) and any other authorized pool (`--source manual ... --write`), then run read-only auth checks (`codex login status`, `CI=true claude auth status --text`, `agy --help`).
    - Treat any signed-out or unreachable lane as unavailable for the session and mention it in the opening message.
 7. **Write persistent compaction marker & autonomous log:**
@@ -71,6 +71,7 @@ Autonomous authority **never** covers the actions below. Prepare the diff, scrip
 - Permanent deletion of data/recordings/history, `git push --force`, or rewriting shared git history.
 - Production/live database writes or destructive schema/access changes (`DROP`, `TRUNCATE`, destructive `DELETE`/`UPDATE`, `GRANT`/`REVOKE`, auth/RLS weakening, live migrations — prepare & test against local/test DB only).
 - External messages, emails, social posts, package publishes, or third-party mutations.
+- Upgrading or replacing installed orchestration skills (`/update-ultimate-orchestration-skills`): never mutate your own active policy/scripts during an unattended run; if `session_audit.py --autonomous` or `check_updates.py --autonomous` reports a newer release, add it to the **Morning Queue** and ask the operator in the morning briefing.
 - Entering credentials, secrets, or touching restricted paths (`.env*`, `secrets/`, `data/pii/`).
 
 ## 4. Push Policy & Safety Hook Compatibility
@@ -102,7 +103,7 @@ Read the push policy from `.orchestration/project-profile.md` or the startup con
    - Remove the `AUTONOMOUS ACTIVE` line from `.orchestration/orchestration-checkpoint.md`.
    - Record: `git log --oneline <start_sha>..HEAD`, completed/parked task backlog IDs, any items added to the `Deferred verification queue`, key decisions + rationale, **Morning Queue** (exact commands/diffs ready for operator approval), open risks, and a 1-line ready-to-paste **Next-session opening prompt**.
    - Run `python3 -I -B <skills>/update-orchestration-skills/scripts/session_audit.py --workspace . --strict` (archiving closed records verbatim into `.orchestration/archive/` if over budget), commit the updated checkpoint/backlog/rejects/ledger (and push only if permitted by the active push policy), then release the manager lock (`manager_lock.py release --token <token>`).
-4. **Morning summary:** Post a concise summary (and trigger a host notification tool such as `PushNotification` if available) showing completed units/backlog IDs, remaining `ready` count, commit count, recovery ref (`refs/backups/autonomous-...`), and Morning Queue item count.
+4. **Morning summary:** Post a concise summary (and trigger a host notification tool such as `PushNotification` if available) showing completed units/backlog IDs, remaining `ready` count, commit count, recovery ref (`refs/backups/autonomous-...`), any available `ultimate-orchestration-skills` update deferred for decision, and Morning Queue item count.
 
 ## 7. Operator Return (`"I'm awake"` / `"Uyandım"`)
 

@@ -485,6 +485,13 @@ class SkillIntegrityTests(unittest.TestCase):
             plugin_version,
             "marketplace.json metadata.version must match plugin.json version",
         )
+        version_file = SKILLS_DIR / "update-orchestration-skills" / "VERSION"
+        self.assertTrue(version_file.is_file(), f"Missing {version_file}")
+        self.assertEqual(
+            version_file.read_text(encoding="utf-8").strip(),
+            plugin_version,
+            "skills/update-orchestration-skills/VERSION must match plugin.json version",
+        )
 
         plugins = marketplace.get("plugins")
         self.assertIsInstance(plugins, list)

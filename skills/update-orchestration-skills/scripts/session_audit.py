@@ -22,6 +22,7 @@ import tempfile
 # Isolated mode (python3 -I) leaves the script directory off sys.path; add it for sibling imports.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import check_updates  # noqa: E402
 import manager_lock  # noqa: E402
 import reject_tracker  # noqa: E402
 from resolve_lanes import WORKSPACE_STATE, parse_iso_utc  # noqa: E402
@@ -414,15 +415,38 @@ def compute_health_window(workspace, backlog_rel, verify_rel, rejects_reg, *, da
     }
 
 
-def run_audit(workspace, *, max_age_hours=48.0, prune_pending=False, dry_run=False, health_days=7, now=None):
+def run_audit(
+    workspace,
+    *,
+    max_age_hours=48.0,
+    prune_pending=False,
+    dry_run=False,
+    health_days=7,
+    check_update=True,
+    autonomous=False,
+    now=None,
+):
     ws = Path(workspace).resolve()
     now = now or datetime.now(timezone.utc)
     backlog_rel, verify_rel = discover_configured_docs(ws)
 
+    lock_report = None
     try:
         lock_report = manager_lock.get_status(ws, now=now)
     except manager_lock.LockError as exc:
         lock_report = {"state": "error", "error": str(exc), "lock": None}
+
+    if not autonomous:
+        cp_raw = _read_regular_file(ws / CHECKPOINT_REL)
+        if cp_raw and b"AUTONOMOUS ACTIVE" in cp_raw:
+            autonomous = True
+
+    if check_update:
+        update_report = check_updates.check_for_updates(ws, autonomous=autonomous, now=now)
+    else:
+        update_report = check_updates.check_for_updates(
+            ws, cached_only=True, autonomous=autonomous, now=now
+        )
     budget = check_context_budget(ws, backlog_rel, verify_rel)
     pending = inspect_or_prune_pending(
         ws, max_age_hours=max_age_hours, prune=prune_pending, dry_run=dry_run, now=now
@@ -465,6 +489,7 @@ def run_audit(workspace, *, max_age_hours=48.0, prune_pending=False, dry_run=Fal
         "git": git_info,
         "context_budget": budget,
         "health": health,
+        "update": update_report,
     }
 
 
@@ -519,6 +544,13 @@ def format_text(report):
     )
 
     lines = [lock_line, quota_line, docs_line, git_line, budget_line, targets_line, health_line]
+    upd = report.get("update") or {}
+    if upd.get("notice"):
+        lines.append(upd["notice"])
+    elif upd.get("installed_version"):
+        lines.append(
+            f"Skills update: v{upd['installed_version']} ({upd.get('status', 'unknown')})"
+        )
     for item in cb["over"]:
         lines.append(f"  [OVER] {item}")
     for item in cb["warnings"]:
@@ -538,6 +570,8 @@ def build_parser():
     parser.add_argument("--dry-run", action="store_true", help="Preview --prune-pending without modifying files.")
     parser.add_argument("--max-age-hours", type=float, default=48.0, help="Age threshold for stale _pending entries (default: 48).")
     parser.add_argument("--health-days", type=int, default=7, help="Lookback window in days for HEALTH signal (default: 7).")
+    parser.add_argument("--no-update-check", action="store_true", help="Read cached update status only; do not query GitHub.")
+    parser.add_argument("--autonomous", action="store_true", help="Format any update notice for autonomous Morning Queue deferral.")
     parser.add_argument("--format", choices=("text", "json"), default="text", help="Output format.")
     return parser
 
@@ -555,6 +589,8 @@ def main(argv=None):
         prune_pending=args.prune_pending,
         dry_run=args.dry_run,
         health_days=args.health_days,
+        check_update=not args.no_update_check,
+        autonomous=args.autonomous,
     )
     if args.format == "json":
         print(json.dumps(report, indent=2, ensure_ascii=False))

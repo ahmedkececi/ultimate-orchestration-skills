@@ -60,6 +60,7 @@ To install a single coordinator with `npx skills add`, omit the other coordinato
 #### Updating installed skills
 
 - **In chat (recommended):** Run `/update-ultimate-orchestration-skills` in Claude Code or Antigravity, or `$update-ultimate-orchestration-skills` in Codex. It detects your installed skill folders (or Claude Code plugin), previews what changed and which folders will be backed up to `skill-backups/` (`--dry-run`), asks for your approval, updates without touching `.orchestration/`, and verifies the helper scripts. *(Distinct from `update-orchestration-skills`, which refreshes model benchmarks.)*
+- **Automatic throttled update check:** `SessionStart` and `session_audit.py` run `check_updates.py` at most once every 24 hours (cached in `.orchestration/update-check.json`, fail-silent offline; override with `ORCHESTRATION_UPDATE_INTERVAL_HOURS` or disable with `ORCHESTRATION_NO_UPDATE_CHECK=1`). In normal sessions it notifies you and asks whether to update; in autonomous mode it **never** auto-updates and instead defers the decision to your **Morning Queue** / morning briefing.
 - **Claude Code native plugin:** Run `/plugin marketplace update ahmedkececi/ultimate-orchestration-skills` then `/plugin update ultimate-orchestration-skills`.
 - **Shell / CLI:** Re-run your `install.sh` or `npx skills add` command (existing skill folders are backed up automatically and `.orchestration/` stays untouched).
 
@@ -202,15 +203,17 @@ All runtime artifacts live under `.orchestration/`:
 | `.orchestration/provider-catalogs.json` | **Commit** | Registered provider catalog sources added via `add-provider-orchestration-skills` |
 | `.orchestration/provider-state.json` | **Ignore** | Local account quota readings, reset windows, pending unit snapshots (`_pending`), and self-calibrating EWMA burn history (`_calibration`) |
 | `.orchestration/manager-lock.json` | **Ignore** | Local single-manager claim/lock (`manager_lock.py`) preventing concurrent coordinators on the same workspace |
+| `.orchestration/update-check.json` | **Ignore** | Local throttled upstream release check cache (`check_updates.py`, default 24h cooldown) |
 | `.orchestration/orchestration-checkpoint.md` | **Commit** (recommended: the handover history survives across clients; ignore only if you keep handovers local) | Active session handoff state; the coordinator commits it before a handover |
 | `.orchestration/orchestration-ledger.md` | **Commit** (recommended: the handover history survives across clients; ignore only if you keep handovers local) | Sanitized routing history |
 
-Add only the machine-local quota and manager-lock files to your repository's `.gitignore`:
+Add only the machine-local quota, manager-lock, and update-check cache files to your repository's `.gitignore`:
 
 ```gitignore
-# Local account quota readings and single-manager lock
+# Local account quota readings, single-manager lock, and update-check cache
 .orchestration/provider-state.json
 .orchestration/manager-lock.json
+.orchestration/update-check.json
 ```
 
 **FAQ**
@@ -273,6 +276,7 @@ npx skills add ahmedkececi/ultimate-orchestration-skills --agent claude-code --c
 #### Kurulu skill’leri güncelleme
 
 - **Sohbet içinden (önerilen):** Claude Code veya Antigravity’de `/update-ultimate-orchestration-skills`, Codex’te `$update-ultimate-orchestration-skills` yaz. Kurulu skill klasörlerini (veya Claude Code eklentisini) algılar, nelerin değiştiğini ve hangi klasörlerin `skill-backups/` altına yedekleneceğini önizler (`--dry-run`), onayını alıp `.orchestration/` dizinine dokunmadan günceller ve yardımcı betikleri doğrular. *(Model benchmark’larını yenileyen `update-orchestration-skills` komutundan ayrıdır.)*
+- **Aralıklı otomatik sürüm kontrolü:** `SessionStart` kancası ve `session_audit.py`, en fazla 24 saatte bir `check_updates.py` çalıştırır (`.orchestration/update-check.json` içine önbelleklenir, çevrimdışıyken sessizce geçer; `ORCHESTRATION_UPDATE_INTERVAL_HOURS` ile süre değiştirilebilir veya `ORCHESTRATION_NO_UPDATE_CHECK=1` ile kapatılabilir). Normal oturumda yeni sürüm varsa bildirip güncellemek isteyip istemediğini sorar; otonom modda ise **asla** kendi kendine güncellemez, kararı **Sabah Kuyruğu** ve sabah raporuna bırakır.
 - **Claude Code yerel eklentisi:** `/plugin marketplace update ahmedkececi/ultimate-orchestration-skills` ve ardından `/plugin update ultimate-orchestration-skills` çalıştır.
 - **Kabuk / CLI:** `install.sh` veya `npx skills add` komutunu yeniden çalıştır (mevcut skill klasörleri otomatik yedeklenir, `.orchestration/` dosyalarına dokunulmaz).
 
@@ -415,15 +419,17 @@ Tüm çalışma zamanı dosyaları `.orchestration/` altında tutulur:
 | `.orchestration/provider-catalogs.json` | **Commit et** | `add-provider-orchestration-skills` ile kaydedilmiş sağlayıcı katalog kaynakları |
 | `.orchestration/provider-state.json` | **Yoksay** | Yerel hesap kota okumaları, sıfırlanma pencereleri, bekleyen birim anlık görüntüleri (`_pending`) ve kendini kalibre eden EWMA tüketim geçmişi (`_calibration`) |
 | `.orchestration/manager-lock.json` | **Yoksay** | Aynı çalışma alanında eşzamanlı iki koordinatörün çakışmasını önleyen yerel tek yönetici kilidi (`manager_lock.py`) |
+| `.orchestration/update-check.json` | **Yoksay** | Yerel aralıklı sürüm kontrolü önbelleği (`check_updates.py`, varsayılan 24 saat bekleme) |
 | `.orchestration/orchestration-checkpoint.md` | **Commit et** (önerilir: devir geçmişi istemciler arasında korunur; yalnızca devirleri yerelde tutuyorsan yoksay) | Aktif oturum devir kaydı; koordinatör devirden önce commit eder |
 | `.orchestration/orchestration-ledger.md` | **Commit et** (önerilir: devir geçmişi istemciler arasında korunur; yalnızca devirleri yerelde tutuyorsan yoksay) | Temizlenmiş yönlendirme geçmişi |
 
-Yalnızca makineye özel kota ve yönetici kilidi dosyalarını deponun `.gitignore` dosyasına ekle:
+Yalnızca makineye özel kota, yönetici kilidi ve sürüm kontrolü önbellek dosyalarını deponun `.gitignore` dosyasına ekle:
 
 ```gitignore
-# Yerel hesap kota okumaları ve tek yönetici kilidi
+# Yerel hesap kota okumaları, tek yönetici kilidi ve sürüm kontrolü önbelleği
 .orchestration/provider-state.json
 .orchestration/manager-lock.json
+.orchestration/update-check.json
 ```
 
 **SSS**

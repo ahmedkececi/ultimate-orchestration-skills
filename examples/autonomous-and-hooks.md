@@ -17,7 +17,7 @@ Prompt rules guide agents; **lifecycle hooks enforce hard boundaries determinist
   - Blocks `git push` commands during automated turns (returns exit `2` in Claude Code / Codex CLI, or `decision: "force_ask"` in Antigravity). Quoted text such as `git commit -m "block git push"` is allowed. Set `ORCHESTRATION_ALLOW_PUSH=1` for an explicitly approved push.
   - Denies read/write/edit or shell access to `.env`, `.env.*`, `secrets/`, and `data/pii/` while still allowing safe templates (`.env.example`, `.env.sample`, `.env.template`).
 - **`SessionStart` context injection:**
-  - If `.orchestration/` exists, injects a compact (<1.2 KB) summary of `.orchestration/provider-state.json`, the top of `.orchestration/orchestration-checkpoint.md`, any `PARKED`/`LOCKED` targets from `.orchestration/target-rejects.json`, and an `8 KB` checkpoint budget warning if exceeded. If `.orchestration/` does not exist, it stays silent.
+  - If `.orchestration/` exists, injects a compact (<1.2 KB) summary of `.orchestration/provider-state.json`, the top of `.orchestration/orchestration-checkpoint.md`, any `PARKED`/`LOCKED` targets from `.orchestration/target-rejects.json`, an `8 KB` checkpoint budget warning if exceeded, and a throttled (default 24h, fail-silent offline) upstream update notice via `check_updates.py` (which prompts in daytime sessions and defers to Morning Queue whenever `AUTONOMOUS ACTIVE` is set). If `.orchestration/` does not exist, it stays silent.
 - **`UserPromptSubmit` context-threshold monitor:**
   - Reads the latest assistant token count from the session transcript tail (`transcript_path`) and stays silent until context crosses `250k` (plan next breakpoint) or `330k` (handover now; override via `ORCHESTRATION_CTX_WARN_TOKENS` / `ORCHESTRATION_CTX_HANDOVER_TOKENS`).
 
@@ -82,6 +82,10 @@ python3 -I -B skills/update-orchestration-skills/scripts/session_audit.py --work
 python3 -I -B skills/update-orchestration-skills/scripts/reject_tracker.py --workspace . record \
   --target billing-parser --unit U-03 --type impl --reason "Parser edge case failed" --evidence "pytest exit 1"
 python3 -I -B skills/update-orchestration-skills/scripts/reject_tracker.py --workspace . status
+
+# Throttled upstream skill update check (24h cache in .orchestration/update-check.json; fail-silent offline)
+python3 -I -B skills/update-orchestration-skills/scripts/check_updates.py --workspace .
+python3 -I -B skills/update-orchestration-skills/scripts/check_updates.py --workspace . --autonomous
 ```
 
 What the autonomous overlay adds on top of your active coordinator:
@@ -128,7 +132,7 @@ Prompt kuralları ajana yol gösterir; **yaşam döngüsü kancaları (hooks) is
   - Otomatik turlarda `git push` komutlarını engeller (Claude Code ve Codex CLI’da çıkış kodu `2`, Antigravity’de `decision: "force_ask"`). `git commit -m "block git push"` gibi tırnak içi metinlere izin verir; onaylı push için `ORCHESTRATION_ALLOW_PUSH=1` ayarlanabilir.
   - `.env`, `.env.*`, `secrets/` ve `data/pii/` yollarına dosya aracı veya kabuk erişimini engeller; `.env.example`, `.env.sample`, `.env.template` gibi güvenli şablonlara izin verir.
 - **`SessionStart` bağlam enjeksiyonu:**
-  - Çalışma alanında `.orchestration/` varsa `.orchestration/provider-state.json`, `.orchestration/orchestration-checkpoint.md`, `.orchestration/target-rejects.json` içindeki `PARKED`/`LOCKED` hedefler ve checkpoint `8 KB` bütçe aşım uyarısından kısa (<1,2 KB) bir özet enjekte eder. `.orchestration/` yoksa sessiz kalır.
+  - Çalışma alanında `.orchestration/` varsa `.orchestration/provider-state.json`, `.orchestration/orchestration-checkpoint.md`, `.orchestration/target-rejects.json` içindeki `PARKED`/`LOCKED` hedefler, checkpoint `8 KB` bütçe aşım uyarısı ve `check_updates.py` üzerinden aralıklı (varsayılan 24 saat, çevrimdışıyken sessiz) sürüm bildiriminden kısa (<1,2 KB) bir özet enjekte eder (normal oturumda onay sorar; `AUTONOMOUS ACTIVE` varsa Sabah Kuyruğu’na bırakır). `.orchestration/` yoksa sessiz kalır.
 - **`UserPromptSubmit` bağlam eşiği izleyicisi:**
   - Oturum transkriptinin sonundan (`transcript_path`) en güncel asistan token toplamını okur; eşik altında tamamen sessiz kalır, `250k` (doğal kırılma) veya `330k` (hemen devir; `ORCHESTRATION_CTX_WARN_TOKENS` / `ORCHESTRATION_CTX_HANDOVER_TOKENS` ile ayarlanabilir) eşiğinde tek satırlık uyarı verir.
 
@@ -193,6 +197,10 @@ python3 -I -B skills/update-orchestration-skills/scripts/session_audit.py --work
 python3 -I -B skills/update-orchestration-skills/scripts/reject_tracker.py --workspace . record \
   --target billing-parser --unit U-03 --type impl --reason "Parser edge case failed" --evidence "pytest exit 1"
 python3 -I -B skills/update-orchestration-skills/scripts/reject_tracker.py --workspace . status
+
+# Aralıklı upstream sürüm kontrolü (24 saat önbellek .orchestration/update-check.json; çevrimdışıyken sessiz)
+python3 -I -B skills/update-orchestration-skills/scripts/check_updates.py --workspace .
+python3 -I -B skills/update-orchestration-skills/scripts/check_updates.py --workspace . --autonomous
 ```
 
 Otonom katman aktif koordinatörün üzerine neleri ekler?
