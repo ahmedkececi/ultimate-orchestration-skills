@@ -31,18 +31,24 @@ jobs:
           python3 -B -m py_compile \
             skills/update-orchestration-skills/scripts/benchmarks.py \
             skills/update-orchestration-skills/scripts/catalogs.py \
+            skills/update-orchestration-skills/scripts/check_updates.py \
             skills/update-orchestration-skills/scripts/manager_lock.py \
             skills/update-orchestration-skills/scripts/orchestration_hook.py \
             skills/update-orchestration-skills/scripts/read_quota.py \
             skills/update-orchestration-skills/scripts/refresh.py \
+            skills/update-orchestration-skills/scripts/reject_tracker.py \
             skills/update-orchestration-skills/scripts/resolve_lanes.py \
+            skills/update-orchestration-skills/scripts/session_audit.py \
+            tests/test_check_updates.py \
             tests/test_hooks.py \
             tests/test_manager_lock.py \
+            tests/test_reject_tracker.py \
             tests/test_resolve_lanes.py \
             tests/test_resolve_lanes_benchmarks.py \
             tests/test_resolve_lanes_quota.py \
             tests/test_read_quota.py \
             tests/test_script_isolation.py \
+            tests/test_session_audit.py \
             tests/test_skills.py \
             tests/test_updater.py
 
