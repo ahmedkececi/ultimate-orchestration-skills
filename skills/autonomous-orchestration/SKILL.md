@@ -2,13 +2,13 @@
 name: autonomous-orchestration
 description: >-
   Autonomous overnight/unattended overlay for an active orchestration coordinator
-  session (Claude Code, Codex CLI, or Antigravity). Runs delegated units until a
-  local end time (default 07:00 system local timezone) with backup refs, morning
-  queue safety gates, segmented lock heartbeats, quota handoffs, and full closing
-  verification. Use only when the operator explicitly invokes /autonomous-orchestration
-  or $autonomous-orchestration.
+  session (Claude Code, Codex CLI, or Antigravity). Runs explicit goals or queued
+  items from .orchestration/backlog.md until a local end time (default 07:00 system
+  local timezone) with backup refs, morning queue safety gates, segmented lock
+  heartbeats, quota handoffs, and full closing verification. Use only when the
+  operator explicitly invokes /autonomous-orchestration or $autonomous-orchestration.
 disable-model-invocation: true
-argument-hint: "[end time HH:MM] [optional focus or approved goal]"
+argument-hint: "[end time HH:MM] [optional focus; defaults to .orchestration/backlog.md]"
 ---
 
 # Autonomous Orchestration Mode (Coordinator Overlay)
@@ -29,9 +29,11 @@ Arguments: `$ARGUMENTS`
    - If a coordinator preset is already active in this session, keep using it (the manager rule — direct, delegate, review, never edit deliverables directly — remains strictly enforced in autonomous mode).
    - Otherwise, read `.orchestration/project-profile.md` (`Manager` row) and load the configured coordinator skill first.
    - Acquire or renew the single-manager lock (`python3 -I <skills>/update-orchestration-skills/scripts/manager_lock.py claim --who "<coordinator-label>"`, recording the printed `token: <hex>`). Never reuse another session's token.
-3. **Dual-mode goal & push-policy check (zero guesswork):**
-   - **Fast start (no waiting):** If `.orchestration/orchestration-checkpoint.md`, `.orchestration/project-profile.md`, or `$ARGUMENTS` already names a clear, measurable approved goal and explicit push policy, begin immediately in one turn.
-   - **1-turn pre-flight interview (only if vague or missing):** If no measurable goal exists yet, ask **one** compact message confirming: (a) the exact approved goal(s) and measurable definition of done, (b) end time, and (c) push policy (`no-push` default, `branch-only` to `autonomous/<YYYYMMDD-HHMM>`, or explicitly approved `main`). Once confirmed, start and do not ask further questions. *(If pairing with native `/goal`, you can also generate the exact `/goal` text from these answers.)*
+3. **Goal resolution order (backlog-first when no focus is given) & dual-mode startup:**
+   Resolve approved work in strict priority order:
+   1. **Explicit `$ARGUMENTS` focus/goal:** If the operator passed a focus/goal, run it first. When it finishes and time remains, continue sequentially through `.orchestration/backlog.md` if approved items exist.
+   2. **In-flight checkpoint & `.orchestration/backlog.md` (zero-argument fast start):** If no focus was passed in `$ARGUMENTS`, read `.orchestration/orchestration-checkpoint.md` (any unfinished approved units) and `.orchestration/backlog.md`. Select items with `Autonomous? = yes` and `Status = in_progress` (resume first) or `ready`, ordered by priority (`P0` -> `P1` -> `P2`, then table order). Items with `Autonomous? = morning` may be prepared (diff/script/local test) and deferred to the **Morning Queue**; never touch `Autonomous? = no`, `done`, `parked`, or `blocked` rows. If at least one actionable approved item exists and the push policy is known (`project-profile.md` or default `no-push`), start immediately in one turn without asking.
+   3. **1-turn pre-flight interview (only if no source has an approved actionable item):** If neither `$ARGUMENTS`, `.orchestration/orchestration-checkpoint.md`, nor `.orchestration/backlog.md` contains a clear, measurable approved item, ask **one** compact message confirming: (a) the exact approved goal(s) and measurable definition of done (and record them into `.orchestration/backlog.md`), (b) end time, and (c) push policy (`no-push` default, `branch-only` to `autonomous/<YYYYMMDD-HHMM>`, or explicitly approved `main`). Once confirmed, start and do not ask further questions. *(If pairing with native `/goal`, you can also generate the exact `/goal` text from these answers.)*
 4. **Keep-awake (best-effort across clients & OS):**
    - If the host exposes a keep-awake tool (e.g., `mcp__ccd_host__request_keep_awake`), enable it.
    - Otherwise, if running locally on macOS/Linux, note in the opening message that the operator can keep the machine awake in another terminal tab (`caffeinate -dimsu` on macOS; `systemd-inhibit` on Linux — closing a laptop lid still sleeps).
@@ -54,8 +56,9 @@ Arguments: `$ARGUMENTS`
 ## 2. Delegated Authority & Scope Discipline
 
 - **Autonomous decisions within approved scope:** Once started, choose lanes/efforts via `resolve_lanes.py --unit-size <size> --unit <id>`, order units, accept/reject deliverables, run cross-family reviews, commit accepted work, and update checkpoints without calling `AskUserQuestion` or pausing on routine decisions. Record every non-trivial decision and its rationale in the run log and checkpoint.
-- **No invented work:** Execute only (1) the operator-approved goal(s)/focus and (2) read-only verification/measurements. Never invent speculative refactors or open parked/deferred items just to fill remaining time or quota. If all approved work finishes early, proceed straight to Closing (`§5`).
-- **2nd REJECT -> PARK:** Keep the standard 2-round `BLOCKER`/`NIT` review circuit breaker. On a second rejection of the same unit, do not escalate endlessly: park the unit, save the diagnostic diff/note, add it to the **Morning Queue**, and move to the next independent unit (or close).
+- **No invented work:** Execute only (1) the operator-approved goal(s)/focus from `$ARGUMENTS`, `.orchestration/orchestration-checkpoint.md`, or `.orchestration/backlog.md` (`Autonomous? = yes`, or prepare-only for `morning`) and (2) read-only verification/measurements. Never invent speculative refactors or open `Autonomous? = no` / `parked` / `blocked` items just to fill remaining time or quota. If all approved work finishes early, proceed straight to Closing (`§6`).
+- **Backlog state tracking:** When working from `.orchestration/backlog.md`, mark each started row `in_progress`, mark accepted rows `done` (with commit SHA / evidence in `Notes`), mark 2nd-REJECT rows `parked`, and mark blocked rows `blocked` (with reason in `Notes`). Commit the `.orchestration/backlog.md` update together with the accepted unit or checkpoint.
+- **2nd REJECT -> PARK:** Keep the standard 2-round `BLOCKER`/`NIT` review circuit breaker. On a second rejection of the same unit, do not escalate endlessly: park the unit (setting `Status = parked` in `.orchestration/backlog.md` if tracked there), save the diagnostic diff/note, add it to the **Morning Queue**, and move to the next independent unit (or close).
 - **Operator override:** If the operator messages during autonomous mode, their message immediately overrides this skill. If they ask `"status"` / `"durum"`, reply with a one-line status (`done N · running N (lane) · remaining N · end HH:MM TZ`) and continue.
 
 ## 3. Hard Boundaries: Prepare Only, Defer to Morning Queue
@@ -94,9 +97,9 @@ Read the push policy from `.orchestration/project-profile.md` or the startup con
    - If time does not allow fixing, cleanly `git revert --no-edit <bad_sha>` (never rewrite history) so the branch stays green, and record the reverted unit in the Morning Queue.
 3. **Clear marker, finalize records & release lock:**
    - Remove the `AUTONOMOUS ACTIVE` line from `.orchestration/orchestration-checkpoint.md`.
-   - Record: `git log --oneline <start_sha>..HEAD`, key decisions + rationale, **Morning Queue** (exact commands/diffs ready for operator approval), open risks, and next-session pickup command.
-   - Commit the updated checkpoint/ledger (and push only if permitted by the active push policy), then release the manager lock (`manager_lock.py release --token <token>`).
-4. **Morning summary:** Post a concise summary (and trigger a host notification tool such as `PushNotification` if available) showing completed units, commit count, recovery ref (`refs/backups/autonomous-...`), and Morning Queue item count.
+   - Record: `git log --oneline <start_sha>..HEAD`, completed/parked `.orchestration/backlog.md` IDs, key decisions + rationale, **Morning Queue** (exact commands/diffs ready for operator approval), open risks, and next-session pickup command.
+   - Commit the updated checkpoint/backlog/ledger (and push only if permitted by the active push policy), then release the manager lock (`manager_lock.py release --token <token>`).
+4. **Morning summary:** Post a concise summary (and trigger a host notification tool such as `PushNotification` if available) showing completed units/backlog IDs, remaining `ready` count, commit count, recovery ref (`refs/backups/autonomous-...`), and Morning Queue item count.
 
 ## 7. Operator Return (`"I'm awake"` / `"Uyandım"`)
 

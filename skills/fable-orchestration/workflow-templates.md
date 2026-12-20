@@ -56,3 +56,19 @@ Exact next action and completion condition:
 ```
 
 Append a sanitized routing note to `.orchestration/orchestration-ledger.md` with the date, task type, model, effort, attempts, verification result, escalation/fallback reason, Scope drift (`scope_drift`: `yes|no`), and First-pass OK (`first_pass_ok`: `yes|no`). Keep personal data, secrets and unnecessary provider logs out of shared records.
+
+## Backlog template (`.orchestration/backlog.md`)
+
+Keep approved upcoming tasks in `.orchestration/backlog.md` (commit with the repository). Coordinators add/update items during normal work, and `/autonomous-orchestration` picks `Autonomous? = yes` items in priority order (`P0` -> `P1` -> `P2`) automatically when no `[focus]` argument is passed.
+
+```markdown
+# Project Orchestration Backlog
+
+Status values: `ready` · `in_progress` · `done` · `parked` · `blocked`
+Autonomous? values: `yes` (approved for unattended `/autonomous-orchestration`) · `morning` (prepare only, apply with operator) · `no` (interactive only)
+
+| ID | Priority | Task | Acceptance criteria (definition of done) | Autonomous? | Status | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| T-01 | P0 | Example: Add unit tests for billing parser | `pytest tests/test_billing.py` passes, 0 cross-family BLOCKERs | yes | ready | Writable: `tests/` |
+| T-02 | P1 | Example: Prepare v2 schema migration | Migration SQL + local DB test committed; live apply deferred | morning | ready | Morning Queue |
+```

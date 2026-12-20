@@ -44,12 +44,30 @@ printf '{"toolCall":{"name":"read_file","args":{"Path":".env"}}}' \
 When an orchestration coordinator (`opus`, `fable`, `sol`, `astra`, or `neon`) is already running and you want to step away overnight, invoke **[`autonomous-orchestration`](../skills/autonomous-orchestration/SKILL.md)** (`disable-model-invocation: true` — runs only when you explicitly invoke it):
 
 ```text
-# Claude Code / Antigravity (inside an active orchestration session)
-/autonomous-orchestration 07:00 Finish remaining unit tests and fix review blockers
+# Zero-argument start — automatically works through .orchestration/backlog.md (P0 -> P1 -> P2) until 07:00 local time
+/autonomous-orchestration          # Claude Code / Antigravity
+$autonomous-orchestration          # Codex
 
-# Codex (inside an active orchestration session)
+# Or pass an explicit end time and focus (continues into backlog.md if time remains)
+/autonomous-orchestration 07:00 Finish remaining unit tests and fix review blockers
 $autonomous-orchestration 07:00 Finish remaining unit tests and fix review blockers
 ```
+
+#### Persistent project backlog (`.orchestration/backlog.md`)
+
+Maintain your upcoming tasks in `.orchestration/backlog.md` (created automatically on first-run bootstrap and committed with your repo). When `/autonomous-orchestration` is called without a `[focus]` argument, it reads `.orchestration/backlog.md` and runs only rows marked `Autonomous? = yes` with `Status = in_progress` or `ready` in priority order (`P0` -> `P1` -> `P2`), updating each row to `in_progress` -> `done` (or `parked`/`blocked`) as commits land:
+
+```markdown
+| ID | Priority | Task | Acceptance criteria (definition of done) | Autonomous? | Status | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| T-01 | P0 | Add unit tests for billing parser | `pytest tests/test_billing.py` passes, 0 cross-family BLOCKERs | yes | ready | Writable: `tests/` |
+| T-02 | P1 | Prepare v2 schema migration | Migration SQL + local DB test committed; live apply deferred | morning | ready | Morning Queue |
+| T-03 | P2 | Redesign checkout pricing copy | Interactive review with operator | no | ready | Never run unattended |
+```
+
+- `yes`: approved for unattended execution, cross-family review, and local commit.
+- `morning`: prepare diff/script and test locally, then defer live execution to the **Morning Queue**.
+- `no`: interactive only — `/autonomous-orchestration` never touches it.
 
 What the autonomous overlay adds on top of your active coordinator:
 - **Automatic system timezone:** Detects your computer's local timezone automatically (defaults to `07:00` local time, reserves the last 20 minutes for closing checks).
@@ -122,12 +140,30 @@ printf '{"toolCall":{"name":"read_file","args":{"Path":".env"}}}' \
 Bir orkestrasyon koordinatörü (`opus`, `fable`, `sol`, `astra` veya `neon`) zaten açıkken bilgisayardan kalkıp gece boyu otonom devam etmesini istediğinde **[`autonomous-orchestration`](../skills/autonomous-orchestration/SKILL.md)** skill’ini çağır (`disable-model-invocation: true` — yalnızca sen açıkça çağırdığında çalışır):
 
 ```text
-# Claude Code / Antigravity (açık orkestrasyon oturumu içinde)
-/autonomous-orchestration 07:00 Kalan birim testlerini bitir ve inceleme bulgularını kapat
+# Argümansız başlatma — .orchestration/backlog.md kuyruğundan (P0 -> P1 -> P2) yerel 07:00'ye kadar otomatik ilerler
+/autonomous-orchestration          # Claude Code / Antigravity
+$autonomous-orchestration          # Codex
 
-# Codex (açık orkestrasyon oturumu içinde)
+# Veya açık bitiş saati ve odak ver (vakit kalırsa backlog.md'den devam eder)
+/autonomous-orchestration 07:00 Kalan birim testlerini bitir ve inceleme bulgularını kapat
 $autonomous-orchestration 07:00 Kalan birim testlerini bitir ve inceleme bulgularını kapat
 ```
+
+#### Kalıcı görev kuyruğu (`.orchestration/backlog.md`)
+
+Yapılacak işlerini `.orchestration/backlog.md` dosyasında tut (ilk kurulumda otomatik oluşturulur ve repoyla commit edilir). `/autonomous-orchestration` komutunu `[odak]` yazmadan çağırdığında `.orchestration/backlog.md` dosyasını okur ve yalnızca `Autonomous? = yes` ve `Status = in_progress` veya `ready` olan satırlardan öncelik sırasıyla (`P0` -> `P1` -> `P2`) ilerler; her kabul edilen birimle satırı `in_progress` -> `done` (veya `parked`/`blocked`) olarak günceller:
+
+```markdown
+| ID | Priority | Task | Acceptance criteria (definition of done) | Autonomous? | Status | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| T-01 | P0 | Add unit tests for billing parser | `pytest tests/test_billing.py` passes, 0 cross-family BLOCKERs | yes | ready | Writable: `tests/` |
+| T-02 | P1 | Prepare v2 schema migration | Migration SQL + local DB test committed; live apply deferred | morning | ready | Morning Queue |
+| T-03 | P2 | Redesign checkout pricing copy | Interactive review with operator | no | ready | Never run unattended |
+```
+
+- `yes`: gözetimsiz yürütme, çapraz aile incelemesi ve yerel commit için onaylı.
+- `morning`: diff/betik hazırla ve yerelde test et; canlı uygulamayı **Sabah Kuyruğu**’na bırak.
+- `no`: yalnızca etkileşimli — `/autonomous-orchestration` asla dokunmaz.
 
 Otonom katman aktif koordinatörün üzerine neleri ekler?
 - **Otomatik yerel saat dilimi:** Bilgisayarının sistem saat dilimini otomatik çeker (varsayılan bitiş `07:00`, son 20 dakika kapanış doğrulamasına ayrılır).
