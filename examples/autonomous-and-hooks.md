@@ -39,10 +39,28 @@ printf '{"toolCall":{"name":"read_file","args":{"Path":".env"}}}' \
   | python3 -I -B skills/update-orchestration-skills/scripts/orchestration_hook.py --client antigravity --event pre-tool-use
 ```
 
-### 2. Autonomous `/goal` & periodic checks across clients
+### 2. Autonomous overlay (`/autonomous-orchestration`), `/goal` & periodic checks across clients
+
+When an orchestration coordinator (`opus`, `fable`, `sol`, `astra`, or `neon`) is already running and you want to step away overnight, invoke **[`autonomous-orchestration`](../skills/autonomous-orchestration/SKILL.md)** (`disable-model-invocation: true` — runs only when you explicitly invoke it):
+
+```text
+# Claude Code / Antigravity (inside an active orchestration session)
+/autonomous-orchestration 07:00 Finish remaining unit tests and fix review blockers
+
+# Codex (inside an active orchestration session)
+$autonomous-orchestration 07:00 Finish remaining unit tests and fix review blockers
+```
+
+What the autonomous overlay adds on top of your active coordinator:
+- **Automatic system timezone:** Detects your computer's local timezone automatically (defaults to `07:00` local time, reserves the last 20 minutes for closing checks).
+- **Non-destructive recovery & dirty-file protection:** Creates `refs/backups/autonomous-<YYYYMMDD-HHMM>`, never touches pre-existing dirty files, and never invents speculative work.
+- **Segmented waits + lock heartbeats:** Breaks quota waits into ≤20-minute slices so `manager_lock.py heartbeat` renews before the 30-minute TTL expires.
+- **Morning Queue & safe push policy:** Defers irreversible actions (live DB writes, paid API spend, force-pushes, external publishes) to the Morning Queue; defaults to `no-push` (compatible with `orchestration_hook.py`), with optional `branch-only` (`autonomous/<YYYYMMDD-HHMM>`) or explicitly approved `main`.
+- **Compaction recovery & closing verification:** Writes an `AUTONOMOUS ACTIVE` marker with the exact `SKILL.md` path in `.orchestration/orchestration-checkpoint.md`, runs full verification (`git bisect` / `git revert` if red) at closing, and briefs you on `"I'm awake"` / `"Uyandım"`.
 
 | Capability | Claude Code | Codex CLI | Antigravity (`agy`) |
 | --- | --- | --- | --- |
+| **Autonomous coordinator overlay** | `/autonomous-orchestration [HH:MM] [focus]` | `$autonomous-orchestration [HH:MM] [focus]` | `/autonomous-orchestration [HH:MM] [focus]` |
 | **Autonomous long-running goal** | `/goal <criteria>` · `/goal clear` | `/goal <criteria>` · `/goal pause\|resume\|clear` *(enable `[features] goals = true` in `~/.codex/config.toml`)* | `/goal <criteria>` |
 | **Recurring interval checks** | `/loop` (e.g., check PRs every 10 min) | Use `/goal` or OS `cron` | `/schedule` |
 | **Keep macOS awake overnight** | `caffeinate -dimsu` | `caffeinate -dimsu` | `caffeinate -dimsu` |
@@ -99,10 +117,28 @@ printf '{"toolCall":{"name":"read_file","args":{"Path":".env"}}}' \
   | python3 -I -B skills/update-orchestration-skills/scripts/orchestration_hook.py --client antigravity --event pre-tool-use
 ```
 
-### 2. Üç istemcide otonom `/goal` ve periyodik kontroller
+### 2. Otonom mod katmanı (`/autonomous-orchestration`), `/goal` ve periyodik kontroller
+
+Bir orkestrasyon koordinatörü (`opus`, `fable`, `sol`, `astra` veya `neon`) zaten açıkken bilgisayardan kalkıp gece boyu otonom devam etmesini istediğinde **[`autonomous-orchestration`](../skills/autonomous-orchestration/SKILL.md)** skill’ini çağır (`disable-model-invocation: true` — yalnızca sen açıkça çağırdığında çalışır):
+
+```text
+# Claude Code / Antigravity (açık orkestrasyon oturumu içinde)
+/autonomous-orchestration 07:00 Kalan birim testlerini bitir ve inceleme bulgularını kapat
+
+# Codex (açık orkestrasyon oturumu içinde)
+$autonomous-orchestration 07:00 Kalan birim testlerini bitir ve inceleme bulgularını kapat
+```
+
+Otonom katman aktif koordinatörün üzerine neleri ekler?
+- **Otomatik yerel saat dilimi:** Bilgisayarının sistem saat dilimini otomatik çeker (varsayılan bitiş `07:00`, son 20 dakika kapanış doğrulamasına ayrılır).
+- **Geri dönüş noktası ve kirli dosya koruması:** `refs/backups/autonomous-<YYYYMMDD-HHMM>` yedeğini alır, senden önce değişmiş dosyalara asla dokunmaz ve gereksiz iş uydurmaz.
+- **Parçalı bekleme + kilit yenileme (`heartbeat`):** Kota beklemelerini en fazla 20 dakikalık dilimlere böler; 30 dk TTL dolmadan `manager_lock.py heartbeat` ile kilidi canlı tutar.
+- **Sabah Kuyruğu ve güvenli push politikası:** Geri dönülmez adımları (canlı DB yazma, ücretli API, `push --force`, harici yayın) hazırlayıp **Sabah Kuyruğu**’na bırakır; varsayılan `no-push` (`orchestration_hook.py` ile tam uyumlu), isteğe bağlı `branch-only` (`autonomous/<YYYYMMDD-HHMM>`) veya açık onaylı `main`.
+- **Sıkıştırma kurtarması ve kapanış denetimi:** `.orchestration/orchestration-checkpoint.md` başına tam `SKILL.md` yoluyla `AUTONOMOUS ACTIVE` işareti yazar, kapanışta tam test (`git bisect` / `git revert`) koşar ve `"Uyandım"` deyince sabah özetini + Sabah Kuyruğu onaylarını sunar.
 
 | Özellik | Claude Code | Codex CLI | Antigravity (`agy`) |
 | --- | --- | --- | --- |
+| **Otonom koordinatör katmanı** | `/autonomous-orchestration [HH:MM] [odak]` | `$autonomous-orchestration [HH:MM] [odak]` | `/autonomous-orchestration [HH:MM] [odak]` |
 | **Uzun süreli otonom hedef** | `/goal <ölçütler>` · `/goal clear` | `/goal <ölçütler>` · `/goal pause\|resume\|clear` *(`~/.codex/config.toml` içinde `[features] goals = true` aç)* | `/goal <ölçütler>` |
 | **Aralıklı tekrarlı kontrol** | `/loop` (örn. her 10 dk PR kontrolü) | `/goal` veya sistem `cron` | `/schedule` |
 | **Gece boyu macOS uyku engeli** | `caffeinate -dimsu` | `caffeinate -dimsu` | `caffeinate -dimsu` |

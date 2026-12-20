@@ -146,27 +146,27 @@ if [ -n "$CUSTOM_SKILLS" ]; then
 elif [ -n "$PRESET" ]; then
   case "$PRESET" in
     sol|sol-orchestration)
-      SKILLS="sol-orchestration update-orchestration-skills update-ultimate-orchestration-skills"
+      SKILLS="sol-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration"
       [ -n "$TARGET_DIR" ] || TARGET_DIR=".agents/skills"
       STARTER_CMD="\$sol-orchestration"
       ;;
     astra|astra-orchestration)
-      SKILLS="astra-orchestration update-orchestration-skills update-ultimate-orchestration-skills"
+      SKILLS="astra-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration"
       [ -n "$TARGET_DIR" ] || TARGET_DIR=".agents/skills"
       STARTER_CMD="\$astra-orchestration"
       ;;
     neon|neon-orchestration)
-      SKILLS="neon-orchestration update-orchestration-skills update-ultimate-orchestration-skills"
+      SKILLS="neon-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration"
       [ -n "$TARGET_DIR" ] || TARGET_DIR=".agents/skills"
       STARTER_CMD="/neon-orchestration"
       ;;
     opus|opus-orchestration)
-      SKILLS="opus-orchestration update-orchestration-skills update-ultimate-orchestration-skills"
+      SKILLS="opus-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration"
       [ -n "$TARGET_DIR" ] || TARGET_DIR=".claude/skills"
       STARTER_CMD="/opus-orchestration"
       ;;
     fable|fable-orchestration)
-      SKILLS="fable-orchestration update-orchestration-skills update-ultimate-orchestration-skills"
+      SKILLS="fable-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration"
       [ -n "$TARGET_DIR" ] || TARGET_DIR=".claude/skills"
       STARTER_CMD="/fable-orchestration"
       ;;
@@ -178,17 +178,17 @@ else
   [ -n "$CLIENT" ] || CLIENT="codex"
   case "$CLIENT" in
     codex)
-      SKILLS="sol-orchestration astra-orchestration update-orchestration-skills update-ultimate-orchestration-skills"
+      SKILLS="sol-orchestration astra-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration"
       [ -n "$TARGET_DIR" ] || TARGET_DIR=".agents/skills"
       STARTER_CMD="\$sol-orchestration"
       ;;
     claude|claude-code)
-      SKILLS="opus-orchestration fable-orchestration update-orchestration-skills update-ultimate-orchestration-skills"
+      SKILLS="opus-orchestration fable-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration"
       [ -n "$TARGET_DIR" ] || TARGET_DIR=".claude/skills"
       STARTER_CMD="/opus-orchestration"
       ;;
     antigravity|agy)
-      SKILLS="neon-orchestration update-orchestration-skills update-ultimate-orchestration-skills"
+      SKILLS="neon-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration"
       [ -n "$TARGET_DIR" ] || TARGET_DIR=".agents/skills"
       STARTER_CMD="/neon-orchestration"
       ;;

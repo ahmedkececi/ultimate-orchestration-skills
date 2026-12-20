@@ -25,7 +25,7 @@ Safely upgrade an existing installation of [`ahmedkececi/ultimate-orchestration-
 
 ### 1. Detect current installation
 Inspect how `ultimate-orchestration-skills` is installed in this repository:
-- Check `.claude/skills/` and `.agents/skills/` for existing folders matching known upstream skill names (`astra-orchestration`, `sol-orchestration`, `neon-orchestration`, `fable-orchestration`, `opus-orchestration`, `update-orchestration-skills`, `add-provider-orchestration-skills`, `update-ultimate-orchestration-skills`).
+- Check `.claude/skills/` and `.agents/skills/` for existing folders matching known upstream skill names (`astra-orchestration`, `sol-orchestration`, `neon-orchestration`, `fable-orchestration`, `opus-orchestration`, `autonomous-orchestration`, `update-orchestration-skills`, `add-provider-orchestration-skills`, `update-ultimate-orchestration-skills`).
 - If the operator installed via the **Claude Code native plugin** (`/plugin install ultimate-orchestration-skills --marketplace ahmedkececi/ultimate-orchestration-skills`) rather than copying into `.claude/skills/`, stop before touching local folders and show the native plugin update commands:
   ```text
   /plugin marketplace update ahmedkececi/ultimate-orchestration-skills

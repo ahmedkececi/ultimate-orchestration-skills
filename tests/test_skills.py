@@ -22,6 +22,7 @@ import resolve_lanes  # noqa: E402
 EXPECTED_SKILLS = (
     "add-provider-orchestration-skills",
     "astra-orchestration",
+    "autonomous-orchestration",
     "fable-orchestration",
     "neon-orchestration",
     "opus-orchestration",
@@ -615,6 +616,7 @@ class SkillIntegrityTests(unittest.TestCase):
             expected_installed = sorted(
                 (
                     "neon-orchestration",
+                    "autonomous-orchestration",
                     "update-orchestration-skills",
                     "update-ultimate-orchestration-skills",
                     "add-provider-orchestration-skills",
