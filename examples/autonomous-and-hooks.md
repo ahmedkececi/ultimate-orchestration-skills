@@ -1,0 +1,121 @@
+# Lifecycle Hooks & Autonomous `/goal` Guide
+
+[English](#english) · [Türkçe](#türkçe) · [Back to README](../README.md) · [First-run walkthrough](first-run.md)
+
+## English
+
+This guide shows how to pair **Ultimate Orchestration Skills** with:
+1. **Cross-client lifecycle hooks** (`PreToolUse` & `SessionStart`) across **Claude Code**, **Codex CLI**, and **Antigravity (`agy`)** using one shared zero-dependency script ([`orchestration_hook.py`](../skills/update-orchestration-skills/scripts/orchestration_hook.py)).
+2. **Autonomous & overnight runs** using `/goal`, periodic checks (`/loop` / `/schedule`), and `.orchestration/orchestration-checkpoint.md` handoffs.
+
+### 1. Cross-client lifecycle hooks
+
+Prompt rules guide agents; **lifecycle hooks enforce hard boundaries deterministically** before a tool runs and inject a lean startup summary when a session opens or compacts.
+
+**What [`orchestration_hook.py`](../skills/update-orchestration-skills/scripts/orchestration_hook.py) does:**
+- **`PreToolUse` safety gate:**
+  - Blocks `git push` commands during automated turns (returns exit `2` in Claude Code / Codex CLI, or `decision: "force_ask"` in Antigravity). Quoted text such as `git commit -m "block git push"` is allowed. Set `ORCHESTRATION_ALLOW_PUSH=1` for an explicitly approved push.
+  - Denies read/write/edit or shell access to `.env`, `.env.*`, `secrets/`, and `data/pii/` while still allowing safe templates (`.env.example`, `.env.sample`, `.env.template`).
+- **`SessionStart` context injection:**
+  - If `.orchestration/` exists, injects a compact (<1.2 KB) summary of `.orchestration/provider-state.json` and the top of `.orchestration/orchestration-checkpoint.md` so the coordinator immediately remembers active units and quota state without bloating context. If `.orchestration/` does not exist, it stays silent.
+
+#### Enable per client
+
+| Client | How to enable | Template / location |
+| --- | --- | --- |
+| **Claude Code** | Bundled automatically when installed via `/plugin install ultimate-orchestration-skills --marketplace ahmedkececi/ultimate-orchestration-skills` | [`hooks/hooks.json`](../hooks/hooks.json) |
+| **Codex CLI** | Copy the template to `.codex/hooks.json` in your repo root, then review & trust it with `/hooks` inside Codex | [`examples/hooks/codex-hooks.json`](hooks/codex-hooks.json) |
+| **Antigravity (`agy`)** | Copy the template to `.agents/hooks.json` in your repo root (Antigravity resolves `./skills/...` relative to `.agents/`) | [`examples/hooks/antigravity-hooks.json`](hooks/antigravity-hooks.json) |
+
+Quick smoke test locally (zero side effects):
+
+```sh
+# Should block git push (exit 2 for claude/codex)
+printf '{"tool_name":"Bash","tool_input":{"command":"git push origin main"}}' \
+  | python3 -I -B skills/update-orchestration-skills/scripts/orchestration_hook.py --client claude --event pre-tool-use
+
+# Should return Antigravity protojson decision: "deny"
+printf '{"toolCall":{"name":"read_file","args":{"Path":".env"}}}' \
+  | python3 -I -B skills/update-orchestration-skills/scripts/orchestration_hook.py --client antigravity --event pre-tool-use
+```
+
+### 2. Autonomous `/goal` & periodic checks across clients
+
+| Capability | Claude Code | Codex CLI | Antigravity (`agy`) |
+| --- | --- | --- | --- |
+| **Autonomous long-running goal** | `/goal <criteria>` · `/goal clear` | `/goal <criteria>` · `/goal pause\|resume\|clear` *(enable `[features] goals = true` in `~/.codex/config.toml`)* | `/goal <criteria>` |
+| **Recurring interval checks** | `/loop` (e.g., check PRs every 10 min) | Use `/goal` or OS `cron` | `/schedule` |
+| **Keep macOS awake overnight** | `caffeinate -dimsu` | `caffeinate -dimsu` | `caffeinate -dimsu` |
+
+#### Recommended pre-`/goal` workflow (measurable criteria + safe quota handoff)
+1. **Run a 1-turn interview first:** Before launching an overnight `/goal`, describe your target and ask the coordinator:
+   ```text
+   Before I launch this as a /goal, ask me every question you need answered about acceptance criteria, allowed/disallowed actions, verification commands, and when to stop and write .orchestration/orchestration-checkpoint.md.
+   ```
+2. **Require measurable proof:** Never use vague goals like *"improve the app"*. Specify concrete checks (e.g., *"all unit tests pass, zero console errors on desktop + mobile screenshots, cross-family review returns zero BLOCKERs, commit accepted work but never git push"*).
+3. **Pair with quota handoff:** If all active pools reach `90%` (`dispatch_ok: false`) or `95%` stop overnight, the coordinator writes `.orchestration/orchestration-checkpoint.md` and stops cleanly so another client can resume in the morning.
+4. **Prevent sleep on macOS:** Run `caffeinate -dimsu` in a separate terminal tab while an overnight `/goal` runs.
+
+### 3. Client-specific workflow notes
+- **Claude Code Desktop:** You can open the same project folder in the Desktop app's **Code** tab for built-in diff review, file explorer, and live browser element selection; use `/desktop` in Terminal to hand an active CLI session over to Desktop, or **Remote Control** to monitor progress from your phone.
+- **Keep `CLAUDE.md` / `AGENTS.md` lean:** Reference `.orchestration/project-profile.md` in 1–2 lines instead of pasting long policy rules into `CLAUDE.md` or `AGENTS.md` (aim for under ~150 lines total so strict-rule overload never degrades model judgment).
+
+---
+
+## Türkçe
+
+Bu rehber, **Ultimate Orchestration Skills** paketini şu iki akışla nasıl birleştireceğini gösterir:
+1. **Üç istemciye uyumlu yaşam döngüsü kancaları (Hooks)** — **Claude Code**, **Codex CLI** ve **Antigravity (`agy`)** için tek bir sıfır bağımlılıklı ortak betik ([`orchestration_hook.py`](../skills/update-orchestration-skills/scripts/orchestration_hook.py)).
+2. **Otonom ve gece boyu çalışma** — `/goal`, periyodik kontroller (`/loop` / `/schedule`) ve `.orchestration/orchestration-checkpoint.md` devir kaydıyla güvenli yürütme.
+
+### 1. Üç istemciye uyumlu yaşam döngüsü kancaları (Hooks)
+
+Prompt kuralları ajana yol gösterir; **yaşam döngüsü kancaları (hooks) ise araç çalışmadan önce deterministik sınır koyar** ve oturum başında/sıkıştırma sonrası hafif bir durum özeti enjekte eder.
+
+**[`orchestration_hook.py`](../skills/update-orchestration-skills/scripts/orchestration_hook.py) ne yapar?**
+- **`PreToolUse` güvenlik kapısı:**
+  - Otomatik turlarda `git push` komutlarını engeller (Claude Code ve Codex CLI’da çıkış kodu `2`, Antigravity’de `decision: "force_ask"`). `git commit -m "block git push"` gibi tırnak içi metinlere izin verir; onaylı push için `ORCHESTRATION_ALLOW_PUSH=1` ayarlanabilir.
+  - `.env`, `.env.*`, `secrets/` ve `data/pii/` yollarına dosya aracı veya kabuk erişimini engeller; `.env.example`, `.env.sample`, `.env.template` gibi güvenli şablonlara izin verir.
+- **`SessionStart` bağlam enjeksiyonu:**
+  - Çalışma alanında `.orchestration/` varsa `.orchestration/provider-state.json` ve `.orchestration/orchestration-checkpoint.md` dosyalarından kısa (<1,2 KB) bir özet enjekte eder; bağlamı şişirmeden aktif birimleri ve kota durumunu hatırlatır. `.orchestration/` yoksa sessiz kalır.
+
+#### İstemciye göre etkinleştirme
+
+| İstemci | Nasıl etkinleştirilir? | Şablon / konum |
+| --- | --- | --- |
+| **Claude Code** | `/plugin install ultimate-orchestration-skills --marketplace ahmedkececi/ultimate-orchestration-skills` ile kurulduğunda otomatik gelir | [`hooks/hooks.json`](../hooks/hooks.json) |
+| **Codex CLI** | Şablonu repo kökünde `.codex/hooks.json` olarak kopyala, ardından Codex içinde `/hooks` ile inceleyip onayla | [`examples/hooks/codex-hooks.json`](hooks/codex-hooks.json) |
+| **Antigravity (`agy`)** | Şablonu repo kökünde `.agents/hooks.json` olarak kopyala (Antigravity `./skills/...` yolunu `.agents/` dizinine göre çözer) | [`examples/hooks/antigravity-hooks.json`](hooks/antigravity-hooks.json) |
+
+Yerel hızlı deneme (yan etkisiz):
+
+```sh
+# git push engellenmeli (claude/codex için çıkış kodu 2)
+printf '{"tool_name":"Bash","tool_input":{"command":"git push origin main"}}' \
+  | python3 -I -B skills/update-orchestration-skills/scripts/orchestration_hook.py --client claude --event pre-tool-use
+
+# Antigravity protojson decision: "deny" dönmeli
+printf '{"toolCall":{"name":"read_file","args":{"Path":".env"}}}' \
+  | python3 -I -B skills/update-orchestration-skills/scripts/orchestration_hook.py --client antigravity --event pre-tool-use
+```
+
+### 2. Üç istemcide otonom `/goal` ve periyodik kontroller
+
+| Özellik | Claude Code | Codex CLI | Antigravity (`agy`) |
+| --- | --- | --- | --- |
+| **Uzun süreli otonom hedef** | `/goal <ölçütler>` · `/goal clear` | `/goal <ölçütler>` · `/goal pause\|resume\|clear` *(`~/.codex/config.toml` içinde `[features] goals = true` aç)* | `/goal <ölçütler>` |
+| **Aralıklı tekrarlı kontrol** | `/loop` (örn. her 10 dk PR kontrolü) | `/goal` veya sistem `cron` | `/schedule` |
+| **Gece boyu macOS uyku engeli** | `caffeinate -dimsu` | `caffeinate -dimsu` | `caffeinate -dimsu` |
+
+#### Önerilen `/goal` öncesi akış (ölçülebilir ölçüt + güvenli kota devri)
+1. **Önce 1 turluk mülakat yaptır:** Gece boyu `/goal` başlatmadan önce hedefini anlat ve koordinatöre şunu yaz:
+   ```text
+   Bunu /goal olarak başlatmadan önce kabul ölçütleri, izinli/yasaklı işlemler, doğrulama komutları ve .orchestration/orchestration-checkpoint.md yazıp durman gereken sınırlar hakkında bilmen gereken tüm soruları bana sor.
+   ```
+2. **Ölçülebilir kanıt iste:** *"Uygulamayı güzelleştir"* gibi muğlak hedefler yerine somut ölçütler yaz (örn. *"tüm birim testleri geçsin, masaüstü + mobil ekran görüntülerinde konsol hatası 0 olsun, farklı model ailesinden incelemede 0 BLOCKER kalsın, kabul edilen işi commit’le ama asla git push yapma"*).
+3. **Kota devriyle eşleştir:** Gece tüm aktif havuzlar `%90` (`dispatch_ok: false`) veya `%95` sınırına ulaşırsa koordinatör `.orchestration/orchestration-checkpoint.md` yazıp güvenle durur; sabah başka bir istemciden devam edebilirsin.
+4. **macOS’ta uykuyu engelle:** Gece boyu `/goal` çalışırken ayrı bir terminal sekmesinde `caffeinate -dimsu` çalıştır.
+
+### 3. İstemciye özel pratik notlar
+- **Claude Code Desktop:** Aynı proje klasörünü Desktop uygulamasının **Code** sekmesinde açıp dahili diff, dosya gezgini ve tarayıcıdan doğrudan öğe seçimiyle çalışabilir; terminal oturumunu `/desktop` ile masaüstüne taşıyabilir veya **Remote Control** ile telefondan takip edebilirsin.
+- **`CLAUDE.md` / `AGENTS.md` dosyalarını kısa tut:** Uzun orkestrasyon kurallarını bu dosyalara kopyalamak yerine `.orchestration/project-profile.md` dosyasına 1–2 satırlık referans ver (toplam ~150 satırın altında kalması aşırı kural kaygısını önler).

@@ -1,0 +1,28 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "^(startup|resume|compact)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -B \"$(git rev-parse --show-toplevel)/.agents/skills/update-orchestration-skills/scripts/orchestration_hook.py\" --client codex --event session-start",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^(Bash|Read|Write|Edit)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -B \"$(git rev-parse --show-toplevel)/.agents/skills/update-orchestration-skills/scripts/orchestration_hook.py\" --client codex --event pre-tool-use",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

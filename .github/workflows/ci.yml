@@ -32,9 +32,11 @@ jobs:
             skills/update-orchestration-skills/scripts/benchmarks.py \
             skills/update-orchestration-skills/scripts/catalogs.py \
             skills/update-orchestration-skills/scripts/manager_lock.py \
+            skills/update-orchestration-skills/scripts/orchestration_hook.py \
             skills/update-orchestration-skills/scripts/read_quota.py \
             skills/update-orchestration-skills/scripts/refresh.py \
             skills/update-orchestration-skills/scripts/resolve_lanes.py \
+            tests/test_hooks.py \
             tests/test_manager_lock.py \
             tests/test_resolve_lanes.py \
             tests/test_resolve_lanes_benchmarks.py \
@@ -53,6 +55,9 @@ jobs:
               'skills/update-orchestration-skills/references/provider-catalogs.json',
               'examples/measurements.json',
               'examples/provider-state.json',
+              'hooks/hooks.json',
+              'examples/hooks/codex-hooks.json',
+              'examples/hooks/antigravity-hooks.json',
           ]:
               json.loads(pathlib.Path(p).read_text(encoding='utf-8'))
               print('Valid JSON:', p)

@@ -1,0 +1,25 @@
+{
+  "orchestration-session-start": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 -I -B ./skills/update-orchestration-skills/scripts/orchestration_hook.py --client antigravity --event session-start",
+        "timeout": 10
+      }
+    ]
+  },
+  "orchestration-safety-gate": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|read_file|write_file|edit_file|view_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -B ./skills/update-orchestration-skills/scripts/orchestration_hook.py --client antigravity --event pre-tool-use",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

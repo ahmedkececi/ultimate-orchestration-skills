@@ -49,6 +49,7 @@ MAX_DESCRIPTION_CHARS = 1024
 TOP_LEVEL_DOCS = (
     REPO_ROOT / "README.md",
     REPO_ROOT / "examples" / "first-run.md",
+    REPO_ROOT / "examples" / "autonomous-and-hooks.md",
     REPO_ROOT / "CONTRIBUTING.md",
     REPO_ROOT / "CHANGELOG.md",
 )

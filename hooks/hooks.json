@@ -1,0 +1,27 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/update-orchestration-skills/scripts/orchestration_hook.py\" --client claude --event session-start",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Read|Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/update-orchestration-skills/scripts/orchestration_hook.py\" --client claude --event pre-tool-use",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
