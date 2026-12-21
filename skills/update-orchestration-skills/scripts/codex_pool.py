@@ -1,7 +1,8 @@
 """Multi-seat Codex CODEX_HOME pool manager: status, select, and PID-locked run."""
 
 import argparse
-from datetime import datetime, timezone
+from contextlib import nullcontext
+from datetime import datetime, timedelta, timezone
 import json
 import math
 import os
@@ -11,6 +12,7 @@ import shutil
 import signal
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 # Isolated mode (python3 -I) leaves the script directory off sys.path; add it for sibling imports.
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -19,7 +21,17 @@ if _SCRIPT_DIR not in sys.path:
 
 from state_lock import file_mutex as _file_mutex  # noqa: E402
 from read_quota import is_pid_alive  # noqa: E402
-from resolve_lanes import format_iso_utc  # noqa: E402
+from resolve_lanes import (  # noqa: E402
+    CODEX_SEAT_ID,
+    DEFAULT_STALE_MINUTES,
+    FIVE_HOUR_MOVE_PCT,
+    WEEKLY_MOVE_PCT,
+    WORKSPACE_STATE,
+    format_iso_utc,
+    normalize_state_key,
+    parse_iso_utc,
+    parse_provider_state,
+)
 
 
 TIERS = ("business", "personal")
@@ -28,7 +40,7 @@ BUSY_FILENAME = ".orchestration-busy.json"
 MUTEX_FILENAME = ".orchestration-busy.lock"
 STATE_MUTEX_FILENAME = ".provider-state.lock"
 EXIT_NO_SEAT = 5
-_HOME_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+PROBE_ARGS = ("exec", "--sandbox", "read-only", "--skip-git-repo-check", "--", "Reply with exactly OK.")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _NO_QUOTA_LOG_RE = re.compile(
     r"^(?:read_quota:\s*)?No (?:Codex sessions directory|\*\.jsonl session logs|Codex rate_limits record)\b",
@@ -37,6 +49,7 @@ _NO_QUOTA_LOG_RE = re.compile(
 
 USAGE = """codex_pool.py [--config PATH] [--workspace DIR] status [--json] [--bin CODEX]
 codex_pool.py [--config PATH] [--workspace DIR] select [--tier business|personal] [--json] [--bin CODEX]
+codex_pool.py [--config PATH] [--workspace DIR] probe --home NAME [--bin CODEX]
 codex_pool.py [--config PATH] [--workspace DIR] run [--home NAME] [--bin CODEX] -- <codex args...>"""
 
 
@@ -119,15 +132,15 @@ def load_config(config_path):
         tier = entry.get("tier")
         if (
             not isinstance(name, str)
-            or not _HOME_NAME_RE.fullmatch(name)
-            or name in seen_names
+            or not CODEX_SEAT_ID.fullmatch(name)
+            or name.lower() in seen_names
             or not isinstance(raw_path, str)
             or not raw_path.strip()
             or not _valid_iso_date(expires)
             or tier not in TIERS
         ):
             raise PoolError(f"Invalid home configuration ({name!r}).")
-        seen_names.add(name)
+        seen_names.add(name.lower())
         homes.append(
             {
                 "name": name,
@@ -254,8 +267,7 @@ def release_lock(home_dir, expected_record):
         return str(err)
 
 
-def _read_quota_cmd(read_quota_override=None):
-    override = read_quota_override or os.environ.get("CODEX_POOL_READ_QUOTA")
+def _read_quota_cmd(override):
     if override:
         resolved = os.path.abspath(override)
         if not resolved.endswith(".py") and os.access(resolved, os.X_OK):
@@ -267,12 +279,14 @@ def _read_quota_cmd(read_quota_override=None):
 
 def read_home_quota(home, *, read_quota_override=None):
     """Read quota for one CODEX_HOME via read_quota.py --codex-home."""
-    cmd = [*_read_quota_cmd(read_quota_override), "--codex-home", home["path"], "--format", "json"]
+    override = read_quota_override or os.environ.get("CODEX_POOL_READ_QUOTA")
+    cmd = [*_read_quota_cmd(override), "--codex-home", home["path"], "--format", "json"]
     empty = {
         "five_hour_pct": None,
         "weekly_pct": None,
         "five_hour_resets_at": None,
         "weekly_resets_at": None,
+        "quota_stale": False,
         "quota_error": None,
     }
     try:
@@ -282,7 +296,13 @@ def read_home_quota(home, *, read_quota_override=None):
 
     if proc.returncode != 0:
         err_text = (proc.stderr or "").strip() or f"read_quota exit {proc.returncode}"
-        if proc.returncode == 1 and _NO_QUOTA_LOG_RE.search(err_text):
+        try:
+            error_kind = json.loads(proc.stdout).get("error_kind")
+        except (ValueError, AttributeError):
+            error_kind = None
+        if proc.returncode == 1 and (
+            error_kind == "quota_unavailable" or (override and _NO_QUOTA_LOG_RE.search(err_text))
+        ):
             return empty
         return {**empty, "quota_error": err_text}
 
@@ -292,28 +312,80 @@ def read_home_quota(home, *, read_quota_override=None):
         weekly = data.get("weekly_pct")
         if (five is not None and not _valid_pct(five)) or (weekly is not None and not _valid_pct(weekly)):
             raise ValueError("invalid percentage")
+        stale = data.get("stale") is True or data.get("source_stale") is True
+        if data.get("source_time") is not None:
+            source_time = parse_iso_utc(data["source_time"], "source_time")
+            age = datetime.now(timezone.utc) - source_time
+            stale = stale or not timedelta(0) <= age <= timedelta(minutes=DEFAULT_STALE_MINUTES)
         return {
             "five_hour_pct": float(five) if five is not None else None,
             "weekly_pct": float(weekly) if weekly is not None else None,
             "five_hour_resets_at": data.get("five_hour_resets_at"),
             "weekly_resets_at": data.get("weekly_resets_at"),
+            "quota_stale": stale,
             "quota_error": None,
         }
     except (ValueError, TypeError, AttributeError):
         return {**empty, "quota_error": "invalid JSON output from read_quota.py"}
 
 
-def quota_reasons(thresholds, quota):
+def quota_reasons(thresholds, quota, *, allow_unknown=False):
     reasons = []
     if quota.get("quota_error"):
         reasons.append(f"quota unreadable ({quota['quota_error']})")
-    five = quota.get("five_hour_pct")
-    weekly = quota.get("weekly_pct")
-    if (five if five is not None else 0.0) >= thresholds["five_hour"]:
-        reasons.append(f"5h at/above threshold ({five:g}% >= {thresholds['five_hour']:g}%)")
-    if (weekly if weekly is not None else 0.0) >= thresholds["weekly"]:
-        reasons.append(f"weekly at/above threshold ({weekly:g}% >= {thresholds['weekly']:g}%)")
+    stale = quota.get("quota_stale", False)
+    if stale and not allow_unknown:
+        reasons.append("quota stale")
+    for window, label, move_pct in (
+        ("five_hour", "5h", FIVE_HOUR_MOVE_PCT),
+        ("weekly", "weekly", WEEKLY_MOVE_PCT),
+    ):
+        if window not in quota.get("supported_windows", ("five_hour", "weekly")):
+            continue
+        percentage = quota.get(f"{window}_pct")
+        threshold = min(thresholds[window], move_pct)
+        if percentage is None:
+            if not allow_unknown:
+                reasons.append(f"{label} quota unknown")
+        elif percentage >= threshold:
+            reasons.append(f"{label} at/above threshold ({percentage:g}% >= {threshold:g}%)")
     return reasons
+
+
+def home_quota_reasons(thresholds, quota, *, probe):
+    reasons = quota_reasons(thresholds, quota, allow_unknown=probe)
+    has_measurement = not quota["quota_stale"] and None not in (quota["five_hour_pct"], quota["weekly_pct"])
+    if probe and not reasons and has_measurement:
+        reasons.append("quota already measured")
+    return reasons
+
+
+def shared_quota_reasons(workspace, thresholds, *, probe=False):
+    """Evaluate a configured shared Codex quota separately from home quota."""
+    path = Path(workspace) / WORKSPACE_STATE
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError("expected a JSON object")
+        entries = {key: entry for key, entry in raw.items() if normalize_state_key(key) == "codex"}
+        if not entries:
+            return []
+        states, _ = parse_provider_state(entries, datetime.now(timezone.utc), DEFAULT_STALE_MINUTES)
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, RecursionError) as err:
+        return [f"shared codex quota unreadable ({err})"]
+
+    state = states["codex"]
+    if state["status"] == "down":
+        return [f"shared codex quota: {reason}" for reason in state["reasons"]]
+    reasons = quota_reasons(thresholds, {
+        "five_hour_pct": state["five_hour_usable_pct"],
+        "weekly_pct": state["weekly_usable_pct"],
+        "quota_stale": state["stale"],
+        "supported_windows": state["supported_windows"],
+    }, allow_unknown=probe)
+    return [f"shared codex quota: {reason}" for reason in reasons]
 
 
 def _resolve_codex_bin(codex_bin):
@@ -343,7 +415,11 @@ def check_login_status(home, codex_bin):
     return True, None
 
 
-def inspect_home(home, codex_bin, today, thresholds, *, read_quota_override=None, is_alive=None):
+def _account_key(home):
+    return f"codex-{home['name'].lower()}"
+
+
+def inspect_home(home, codex_bin, today, thresholds, *, read_quota_override=None, is_alive=None, probe=False):
     logged_in, login_reason = check_login_status(home, codex_bin)
     busy, lock_err = check_busy(home["path"], is_alive=is_alive)
     expired = home["expires"] is not None and home["expires"] < today
@@ -358,10 +434,11 @@ def inspect_home(home, codex_bin, today, thresholds, *, read_quota_override=None
         reasons.append("busy")
     elif lock_err:
         reasons.append(f"lock check failed ({lock_err})")
-    reasons.extend(quota_reasons(thresholds, quota))
+    reasons.extend(home_quota_reasons(thresholds, quota, probe=probe))
 
     return {
         **home,
+        "account": _account_key(home),
         "logged_in": logged_in,
         "busy": busy,
         "expired": expired,
@@ -371,20 +448,24 @@ def inspect_home(home, codex_bin, today, thresholds, *, read_quota_override=None
 
 
 def sort_candidates(seats):
-    """Prioritize business over personal, then lowest max(5h or 0, weekly or 0), then name."""
+    """Prioritize business over personal, then lowest measured max(5h, weekly), then name."""
     def key(seat):
         tier_rank = 0 if seat["tier"] == "business" else 1
-        usage = max(seat["five_hour_pct"] or 0.0, seat["weekly_pct"] or 0.0)
+        five, weekly = seat["five_hour_pct"], seat["weekly_pct"]
+        usage = max(five, weekly) if five is not None and weekly is not None else math.inf
         return (tier_rank, usage, seat["name"].lower(), seat["name"])
 
     return sorted(seats, key=key)
 
 
+def _format_quota_pct(pct):
+    return "unknown" if pct is None else f"{pct:g}%"
+
+
 def format_status_line(seat):
     def fmt_win(pct, resets):
-        p = "unknown" if pct is None else f"{pct:g}%"
         r = resets or "reset unknown"
-        return f"{p} ({r})"
+        return f"{_format_quota_pct(pct)} ({r})"
 
     parts = [
         f"{seat['name']} ({seat['tier']})",
@@ -401,20 +482,25 @@ def format_status_line(seat):
 
 def record_post_run_quota(home, workspace, *, read_quota_override=None):
     """Record post-run quota under codex-<name> in <workspace>/.orchestration/provider-state.json."""
-    quota = read_home_quota(home, read_quota_override=read_quota_override)
+    override = read_quota_override or os.environ.get("CODEX_POOL_READ_QUOTA")
+    cmd = [*_read_quota_cmd(override), "--write", "--workspace", str(workspace)]
+    orch_dir = Path(workspace) / ".orchestration"
+    if not orch_dir.is_dir():
+        raise PoolError(f"{orch_dir} does not exist")
+    if not override:
+        proc = subprocess.run(
+            [*cmd, "--source", "codex", "--codex-home", home["path"], "--codex-pool", _account_key(home)],
+            capture_output=True, text=True, timeout=15,
+        )
+        if proc.returncode != 0:
+            raise PoolError((proc.stderr or "").strip() or f"read_quota exit {proc.returncode}")
+        return
+
+    quota = read_home_quota(home, read_quota_override=override)
     if quota.get("quota_error") or (quota["five_hour_pct"] is None and quota["weekly_pct"] is None):
         raise PoolError(quota.get("quota_error") or "no readable quota percentages")
 
-    args = [
-        *_read_quota_cmd(read_quota_override),
-        "--source",
-        "manual",
-        "--provider",
-        f"codex-{home['name']}",
-        "--write",
-        "--workspace",
-        str(workspace),
-    ]
+    args = [*cmd, "--source", "manual", "--provider", _account_key(home)]
     for flag, val in (
         ("--five-hour", quota["five_hour_pct"]),
         ("--weekly", quota["weekly_pct"]),
@@ -424,11 +510,7 @@ def record_post_run_quota(home, workspace, *, read_quota_override=None):
         if val is not None:
             args.extend([flag, str(val)])
 
-    orch_dir = Path(workspace) / ".orchestration"
-    if not orch_dir.is_dir():
-        raise PoolError(f"{orch_dir} does not exist")
-    # Serialize legacy external readers separately. The bundled reader takes
-    # the shared JSON transaction lock itself, after collecting quota.
+    # Legacy external writers may lack the bundled reader’s JSON transaction lock.
     mutex_path = orch_dir / STATE_MUTEX_FILENAME
     with _file_mutex(mutex_path):
         proc = subprocess.run(args, capture_output=True, text=True, timeout=15)
@@ -459,8 +541,11 @@ def run_with_candidates(
     *,
     read_quota_override=None,
     is_alive=None,
+    probe=False,
 ):
     """Acquire per-home lock, execute codex, record post-run quota, and always release lock."""
+    if probe:
+        codex_args = PROBE_ARGS
     args_preview = " ".join(codex_args)[:80]
 
     for seat in candidates:
@@ -476,15 +561,16 @@ def run_with_candidates(
 
         try:
             fresh_quota = read_home_quota(seat, read_quota_override=read_quota_override)
-            new_reasons = quota_reasons(thresholds, fresh_quota)
+            new_reasons = home_quota_reasons(thresholds, fresh_quota, probe=probe)
+            new_reasons.extend(shared_quota_reasons(workspace, thresholds, probe=probe))
             if new_reasons:
                 seat["reasons"].extend(new_reasons)
                 continue
 
-            five_show = fresh_quota["five_hour_pct"] if fresh_quota["five_hour_pct"] is not None else 0
-            wk_show = fresh_quota["weekly_pct"] if fresh_quota["weekly_pct"] is not None else 0
+            five_show = _format_quota_pct(fresh_quota["five_hour_pct"])
+            wk_show = _format_quota_pct(fresh_quota["weekly_pct"])
             print(
-                f"codex_pool: {seat['name']} (5h {five_show:g}%, weekly {wk_show:g}%)",
+                f"codex_pool: {seat['name']} (5h {five_show}, weekly {wk_show})",
                 file=sys.stderr,
                 flush=True,
             )
@@ -513,22 +599,29 @@ def run_with_candidates(
                         pass
 
             try:
-                try:
-                    child = subprocess.Popen([_resolve_codex_bin(codex_bin), *codex_args], env=env)
-                except FileNotFoundError as err:
-                    print(f"codex_pool: {codex_bin}: {err}", file=sys.stderr)
-                    return 127
-                except OSError as err:
-                    print(f"codex_pool: {codex_bin}: {err}", file=sys.stderr)
-                    return 126
-
-                while True:
+                with TemporaryDirectory() if probe else nullcontext(None) as cwd:
+                    resolved_bin = _resolve_codex_bin(codex_bin)
+                    if probe and os.path.dirname(resolved_bin):
+                        resolved_bin = os.path.abspath(resolved_bin)
                     try:
-                        rc = child.wait()
-                        break
-                    except KeyboardInterrupt:
-                        _forward_signal(signal.SIGINT, None)
-                exit_code = (128 + abs(rc)) if rc < 0 else rc
+                        child = subprocess.Popen(
+                            [resolved_bin, *codex_args], env=env, cwd=cwd,
+                            stdin=subprocess.DEVNULL if probe else None,
+                        )
+                    except FileNotFoundError as err:
+                        print(f"codex_pool: {codex_bin}: {err}", file=sys.stderr)
+                        return 127
+                    except OSError as err:
+                        print(f"codex_pool: {codex_bin}: {err}", file=sys.stderr)
+                        return 126
+
+                    while True:
+                        try:
+                            rc = child.wait()
+                            break
+                        except KeyboardInterrupt:
+                            _forward_signal(signal.SIGINT, None)
+                    exit_code = (128 + abs(rc)) if rc < 0 else rc
             finally:
                 for sig, handler in prev_handlers.items():
                     try:
@@ -595,7 +688,10 @@ def _build_parser():
 
     p_select = sub.add_parser("select", parents=[common], help="Select the best eligible Codex home.")
     p_select.add_argument("--tier", choices=TIERS, default=None, help="Restrict selection to one tier.")
-    p_select.add_argument("--json", dest="as_json", action="store_true", help="Output JSON.")
+    p_select.add_argument("--json", dest="as_json", action="store_true", help="Output JSON with the resolver account key.")
+
+    p_probe = sub.add_parser("probe", parents=[common], help="Measure unknown quota with one fixed read-only request.")
+    p_probe.add_argument("--home", required=True, metavar="NAME", help="Configured home to measure.")
 
     p_run = sub.add_parser("run", parents=[common], help="Run codex under a PID-locked eligible home.")
     p_run.add_argument("--home", default=None, metavar="NAME", help="Pin execution to a specific home name.")
@@ -621,16 +717,17 @@ def main(argv=None):
     args = parser.parse_args(head_argv)
 
     if not args.command:
-        parser.error("A subcommand is required: status, select, or run.")
+        parser.error("A subcommand is required: status, select, probe, or run.")
 
     if args.command == "run":
         if not has_sep or not codex_args:
             parser.error("`run` requires `-- <codex args...>` with at least one argument.")
-        if args.home is not None and not args.home.strip():
-            parser.error("--home cannot be empty.")
-    else:
-        if has_sep:
-            parser.error("`--` is only valid with the `run` subcommand.")
+    elif has_sep:
+        parser.error("`--` is only valid with the `run` subcommand.")
+    home_name = getattr(args, "home", None)
+    if home_name is not None and not home_name.strip():
+        parser.error("--home cannot be empty.")
+    probe = args.command == "probe"
 
     codex_bin = getattr(args, "codex_bin", "codex")
     if not codex_bin or not codex_bin.strip():
@@ -665,14 +762,17 @@ def main(argv=None):
     homes = cfg["homes"]
     thresholds = cfg["thresholds"]
 
-    if args.command == "run" and args.home is not None:
-        homes = [h for h in homes if h["name"] == args.home]
+    if home_name is not None:
+        homes = [h for h in homes if h["name"] == home_name]
         if not homes:
-            return _no_eligible_seat([{"name": args.home, "reasons": ["not in config"]}], as_json=False)
+            return _no_eligible_seat([{"name": home_name, "reasons": ["not in config"]}])
     elif args.command == "select" and args.tier is not None:
         homes = [h for h in homes if h["tier"] == args.tier]
 
-    statuses = [inspect_home(h, codex_bin, today, thresholds) for h in homes]
+    shared_reasons = shared_quota_reasons(workspace, thresholds, probe=probe)
+    statuses = [inspect_home(h, codex_bin, today, thresholds, probe=probe) for h in homes]
+    for seat in statuses:
+        seat["reasons"].extend(shared_reasons)
 
     if args.command == "status":
         if args.as_json:
@@ -694,9 +794,9 @@ def main(argv=None):
             return 0
         return _no_eligible_seat(statuses, as_json=args.as_json)
 
-    # run
+    # run or probe
     if eligible:
-        exit_code = run_with_candidates(eligible, thresholds, codex_bin, codex_args, workspace)
+        exit_code = run_with_candidates(eligible, thresholds, codex_bin, codex_args, workspace, probe=probe)
         if exit_code is not None:
             return exit_code
     return _no_eligible_seat(statuses, as_json=False)

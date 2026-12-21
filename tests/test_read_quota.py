@@ -1158,10 +1158,11 @@ class AntigravityAndAllSourceTests(unittest.TestCase):
         s1 = json.loads(self.state.read_text(encoding="utf-8"))
         self.assertEqual(s1["gemini"]["five_hour_pct"], 41.6)
         self.assertEqual(s1["gemini"]["weekly_pct"], 37.0)
+        self.assertEqual(s1["gemini"]["supported_windows"], ["five_hour"])
         self.assertEqual(s1["gemini"]["resets_at"], "2026-11-23T19:23:27Z")
         self.assertEqual(s1["gemini"]["observed_at"], NOW)
 
-        # --write defaults weekly_pct to 50 when missing/null.
+        # The RPC has a single window, so --write leaves the missing week unknown.
         self.state.write_text(json.dumps({"gemini": {"status": "up", "weekly_pct": None}}), encoding="utf-8")
         wr2 = run(
             "--source", "antigravity",
@@ -1173,7 +1174,8 @@ class AntigravityAndAllSourceTests(unittest.TestCase):
         self.assertEqual(wr2.returncode, 0, wr2.stderr)
         s2 = json.loads(self.state.read_text(encoding="utf-8"))
         self.assertEqual(s2["gemini"]["five_hour_pct"], 41.6)
-        self.assertEqual(s2["gemini"]["weekly_pct"], 50)
+        self.assertIsNone(s2["gemini"]["weekly_pct"])
+        self.assertEqual(s2["gemini"]["supported_windows"], ["five_hour"])
 
         # Wrong CSRF token (HTTP 403) must fail cleanly without leaking port or token!
         bad_dir = self.root / "bad_csrf_daemon"

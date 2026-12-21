@@ -462,7 +462,7 @@ class BenchmarkProvenanceTests(unittest.TestCase):
         self.assertEqual(parsed[0]["model"], "GPT-7-Custom")
         self.assertEqual(parsed[0]["effort"], "high")
         self.assertEqual(parsed[0]["pool"], "myprov")
-        self.assertEqual(parsed[0]["family"], "myprov")
+        self.assertEqual(parsed[0]["family"], "openai")
 
     def test_redteam_case_insensitive_cohort_and_source_matching(self):
         models = workspace_candidates(

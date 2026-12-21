@@ -35,6 +35,7 @@ WEEKLY_STOP_PCT = 95.0
 FIVE_HOUR_MOVE_PCT = 90.0
 FIVE_HOUR_STOP_PCT = 95.0
 DEFAULT_STALE_MINUTES = 5
+QUOTA_WINDOWS = ("five_hour", "weekly")
 
 UNIT_SIZES = ("xs", "s", "m", "l", "xl")
 UNIT_SIZE_MULTIPLIERS = {
@@ -155,6 +156,7 @@ PROFILE_MARKER = "<!-- orchestration-lanes:v1 -->"
 PROFILE_LANES_RE = re.compile(r"^[ \t]*```json[ \t]*\r?\n(.*?)\r?\n[ \t]*```[ \t]*(?:\r?\n|$)", re.DOTALL)
 LANE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,127}")
 POOL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+CODEX_SEAT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 UNIT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
 REQUIRED_LANE_FIELDS = {"model", "effort", "pool", "runner", "roles"}
 MAX_LIMIT_LEN = 160
@@ -232,7 +234,7 @@ def parse_authorized_lanes(profile):
         if (
             not isinstance(row, dict)
             or not REQUIRED_LANE_FIELDS.issubset(row)
-            or row.keys() - REQUIRED_LANE_FIELDS - {"restricted_data"}
+            or row.keys() - REQUIRED_LANE_FIELDS - {"restricted_data", "family"}
         ):
             raise ValueError(f"Authorized lane {index} requires model, effort, pool, runner and roles.")
         for field in ("model", "effort", "pool"):
@@ -253,6 +255,8 @@ def parse_authorized_lanes(profile):
         restricted = row.get("restricted_data", False)
         if type(restricted) is not bool:
             raise ValueError(f"Authorized lane {index} requires a boolean restricted_data permission.")
+        if "family" in row:
+            _validate_family(row["family"])
         key = lane_key(row["model"], row["effort"], normalize_pool(row["pool"]))
         if key in lanes:
             raise ValueError(f"Duplicate authorized lane for {row['model']} at {row['effort']} in {row['pool']}.")
@@ -262,7 +266,7 @@ def parse_authorized_lanes(profile):
 
 def infer_provider_from_model(model_name):
     """Best-effort provider inference when a historical table omits the Provider column."""
-    low = model_name.strip().lower()
+    low = canonical_model_id(model_name).lower()
     if _ANTHROPIC_RE.search(low):
         return "anthropic"
     if _OPENAI_RE.search(low):
@@ -276,6 +280,17 @@ def infer_provider_from_model(model_name):
     if _ALIBABA_RE.search(low):
         return "alibaba"
     return "unknown"
+
+
+def _infer_model_family(model):
+    # A namespace can describe a host other than the model's origin.
+    return normalize_family(infer_provider_from_model(model.rsplit("/", 1)[-1]))
+
+
+def _validate_family(raw):
+    if not isinstance(raw, str) or not POOL_ID.fullmatch(raw) or normalize_family(raw) == "unknown":
+        raise ValueError(f"Invalid model family {raw!r}; expected a family ID such as claude or openai.")
+    return normalize_family(raw)
 
 
 def parse_iso_utc(raw, field_name="timestamp"):
@@ -428,6 +443,7 @@ def _table_candidates(headers, rows):
             break
 
     knowledge_idx = col.get("knowledge work", col.get("knowledge"))
+    family_idx = col.get("family")
     latency_idx = col.get("s/task", col.get("seconds/task"))
     index_idx = col.get("index", col.get("ii"))
 
@@ -439,7 +455,8 @@ def _table_candidates(headers, rows):
             continue
         raw_provider = cells[provider_idx] if provider_idx is not None else infer_provider_from_model(model)
         pool = normalize_pool(raw_provider)
-        family = normalize_family(raw_provider)
+        raw_family = cells[family_idx] if family_idx is not None else ""
+        family = _validate_family(raw_family) if raw_family else _infer_model_family(model)
 
         profiles = {
             "coding": parse_number(cells[col["coding"]]),
@@ -457,6 +474,7 @@ def _table_candidates(headers, rows):
                 "effort": effort,
                 "pool": pool,
                 "family": family,
+                "family_explicit": bool(raw_family),
                 "provider_label": raw_provider,
                 "profiles": profiles,
                 "review_override": None,
@@ -528,11 +546,11 @@ def parse_workspace_observations(markdown_text):
     except (TypeError, OverflowError) as err:
         raise ValueError(f"Invalid workspace observations: {err}") from err
     display_models = {}
-    model_providers = {}
+    model_metadata = {}
     for row in data["models"]:
         mkey = row["model"].lower()
         display_models.setdefault(mkey, row["model"])
-        model_providers[mkey] = row["provider"]
+        model_metadata[mkey] = row
     variants = set()
     for row in data["benchmark_checks"]:
         mkey = row["model"].lower()
@@ -565,17 +583,21 @@ def parse_workspace_observations(markdown_text):
             sources[source_key] = row
 
     represented_models = {mkey for mkey, _ in variants}
-    variants.update((mkey, "unspecified") for mkey in model_providers.keys() - represented_models)
+    variants.update((mkey, "unspecified") for mkey in model_metadata.keys() - represented_models)
     candidates = []
     for mkey, effort in sorted(variants, key=lambda pair: (display_models[pair[0]], pair[1])):
         model = display_models[mkey]
-        raw_provider = model_providers.get(mkey) or infer_provider_from_model(model)
+        inferred_provider = infer_provider_from_model(model)
+        metadata = model_metadata.get(mkey, {})
+        raw_provider = metadata.get("provider", inferred_provider)
+        raw_family = metadata.get("family")
         candidates.append(
             {
                 "model": model,
                 "effort": effort,
                 "pool": normalize_pool(raw_provider),
-                "family": normalize_family(raw_provider),
+                "family": _validate_family(raw_family) if raw_family else _infer_model_family(model),
+                "family_explicit": raw_family is not None,
                 "provider_label": raw_provider or "unknown",
                 "profiles": dict.fromkeys(ROLES[:-1]),
                 "review_override": None,
@@ -618,6 +640,9 @@ def merge_candidates(historical, workspace):
         if existing is None:
             merged[key] = _copy_candidate(item)
             continue
+        if item.get("family_explicit"):
+            existing["family"] = item["family"]
+            existing["family_explicit"] = True
         observations = existing.setdefault("observations", {})
         for metric, groups in item.get("observations", {}).items():
             for (cohort, unit), sources in groups.items():
@@ -825,8 +850,8 @@ def _score_candidates(eligible, role, requested_cohort, warnings, norm_author=No
         return _score_candidates_from_history(eligible, candidates, role)
 
     same_family_flags = (
-        [item["same_family"] for item in eligible]
-        if role == "review" and norm_author and any(not item["same_family"] for item in eligible)
+        [not item["cross_family"] for item in eligible]
+        if role == "review" and norm_author and any(item["cross_family"] for item in eligible)
         else None
     )
     metrics, evidence, comparable, matched, outliers = _shared_role_evidence(
@@ -841,11 +866,11 @@ def _score_candidates(eligible, role, requested_cohort, warnings, norm_author=No
     comparable_set = set(comparable)
 
     if role == "review" and norm_author and comparable_set:
-        has_cross_family = any(not item["same_family"] for item in eligible)
-        has_measured_cross = any(not eligible[idx]["same_family"] for idx in comparable_set)
+        has_cross_family = any(item["cross_family"] for item in eligible)
+        has_measured_cross = any(eligible[idx]["cross_family"] for idx in comparable_set)
         if has_cross_family and not has_measured_cross:
             if requested_cohort is None and any(
-                not item["same_family"] and role_score(cand, role) is not None
+                item["cross_family"] and role_score(cand, role) is not None
                 for item, cand in zip(eligible, candidates)
             ):
                 warnings.append(
@@ -952,6 +977,8 @@ def _score_excluded(excluded, role, score_basis, score_cohort, score_meta):
 
 
 def _effective_headroom(item):
+    if item.get("quota_unknown"):
+        return None
     if item.get("unit_size") is not None:
         return item.get("projected_headroom_pct")
     return item.get("headroom")
@@ -962,7 +989,7 @@ def _shared_latencies(eligible):
     tied = defaultdict(list)
     for item in eligible:
         key = (
-            item.get("same_family", False),
+            item.get("cross_family", False),
             item.get("deprioritized", False),
             item.get("stale", False),
             _effective_headroom(item),
@@ -1533,6 +1560,32 @@ def parse_candidate_spec(raw):
     return model_clean, effort_clean
 
 
+def _parse_pool_id(raw, field):
+    if not isinstance(raw, str) or not POOL_ID.fullmatch(raw) or normalize_pool(raw) == "unknown":
+        raise ValueError(f"Invalid {field} {raw!r}; expected a pool ID.")
+    return normalize_pool(raw)
+
+
+def _parse_account(raw):
+    account = raw.lower() if isinstance(raw, str) else ""
+    if not _is_codex_account(account):
+        raise ValueError("--account must use the codex-<name> account ID from codex_pool.py.")
+    return account
+
+
+def _is_codex_account(pool):
+    return pool.startswith("codex-") and CODEX_SEAT_ID.fullmatch(pool[len("codex-"):]) is not None
+
+
+def preserve_window_metadata(entry, window):
+    """Keep legacy observation metadata before a writer touches shared fields."""
+    entry.setdefault(f"{window}_observed_at", entry.get("observed_at"))
+    entry.setdefault(f"{window}_source_time", entry.get("source_time", entry.get("observed_at")))
+    entry.setdefault(f"{window}_source_stale", entry.get("source_stale", False))
+    entry.setdefault(f"{window}_origin", entry.get("origin"))
+    entry.setdefault(f"{window}_resets_at", entry.get("resets_at"))
+
+
 def parse_pending(raw_state):
     """Extract and validate optional '_pending' unit snapshots from raw provider-state dict."""
     if raw_state is None:
@@ -1554,7 +1607,7 @@ def parse_pending(raw_state):
         if not isinstance(raw_pool, str) or not raw_pool.strip():
             raise ValueError(f"Pending snapshot for unit '{uid}' is missing 'pool'.")
         pool = normalize_pool(raw_pool)
-        if pool == "unknown" or not POOL_ID.fullmatch(pool):
+        if pool == "unknown" or not (POOL_ID.fullmatch(pool) or _is_codex_account(pool)):
             raise ValueError(f"Pending snapshot for unit '{uid}' has invalid pool {raw_pool!r}.")
         raw_model = entry.get("model")
         if not isinstance(raw_model, str) or not raw_model.strip() or any(
@@ -1665,7 +1718,7 @@ def record_burn(
     if not isinstance(eff_provider, str) or not eff_provider.strip():
         raise ValueError("provider must be a non-empty string.")
     pool = normalize_pool(eff_provider)
-    if pool == "unknown" or not POOL_ID.fullmatch(pool):
+    if pool == "unknown" or not (POOL_ID.fullmatch(pool) or _is_codex_account(pool)):
         raise ValueError(f"Invalid provider ID: {eff_provider!r}.")
 
     if not isinstance(eff_model, str) or not eff_model.strip() or any(
@@ -1904,10 +1957,14 @@ def record_burn(
     else:
         live_entry = dict(raw_state[target_provider_key])
 
-    if a5 is not None:
-        live_entry["five_hour_pct"] = a5
-    if aw is not None:
-        live_entry["weekly_pct"] = aw
+    for window, after in (("five_hour", after_5h), ("weekly", after_weekly)):
+        preserve_window_metadata(live_entry, window)
+        if after is not None:
+            live_entry[f"{window}_pct"] = a5 if window == "five_hour" else aw
+            live_entry[f"{window}_observed_at"] = now_iso
+            live_entry[f"{window}_source_time"] = now_iso
+            live_entry[f"{window}_source_stale"] = False
+            live_entry[f"{window}_origin"] = "manual"
     live_entry["observed_at"] = now_iso
     updated_state[target_provider_key] = live_entry
 
@@ -2001,6 +2058,47 @@ def render_record_burn_markdown(summary):
     return "\n".join(lines) + "\n"
 
 
+def _evaluate_window(entry, pool, window, now, stale_delta, active_outage):
+    label = f"{pool}.{window}"
+    observed_at = entry.get(f"{window}_observed_at", entry.get("observed_at"))
+    origin = entry.get(f"{window}_origin", entry.get("origin"))
+    if origin == "session_log":
+        # Codex reads current availability from the latest local event and
+        # separately rejects counters whose quota period has already reset.
+        stamp = observed_at
+    elif f"{window}_source_time" in entry:
+        stamp = entry[f"{window}_source_time"]
+    elif f"{window}_observed_at" in entry:
+        stamp = observed_at
+    else:
+        stamp = entry.get("source_time", observed_at)
+    resets_at = entry.get(f"{window}_resets_at", entry.get("resets_at"))
+    source_stale = entry.get(f"{window}_source_stale", entry.get("source_stale", False))
+    try:
+        when = parse_iso_utc(stamp, f"{label}.observed_at")
+    except ValueError as err:
+        return None, None if active_outage else str(err)
+
+    delta = now - when
+    age = round(delta.total_seconds() / 60.0, 1)
+    if active_outage:
+        return age, None
+    if source_stale is not False:
+        return age, "source marked stale"
+    if delta < timedelta(0):
+        return age, "observed_at is in the future"
+    if delta > stale_delta:
+        return age, f"observed {age:.1f} min ago; TTL {stale_delta.total_seconds() / 60:g} min"
+    if resets_at is not None and not (isinstance(resets_at, str) and not resets_at.strip()):
+        try:
+            reset = parse_iso_utc(resets_at, f"{label}.resets_at")
+        except ValueError as err:
+            return age, f"invalid resets_at: {err}"
+        if when < reset <= now:
+            return age, "quota reset after observed_at"
+    return age, None
+
+
 def parse_provider_state(raw_state, now, stale_minutes):
     """Normalize and evaluate provider-state.json entries against now and stale TTL."""
     _validate_stale_minutes(stale_minutes)
@@ -2040,8 +2138,15 @@ def parse_provider_state(raw_state, now, stale_minutes):
         if status not in ("up", "down"):
             raise ValueError(f"Provider '{pool}' has unsupported status {status!r}; expected 'up' or 'down'.")
 
-        five_hour_pct = _optional_pct(entry, "five_hour_pct")
-        weekly_pct = _optional_pct(entry, "weekly_pct")
+        percentages = {window: _optional_pct(entry, f"{window}_pct") for window in QUOTA_WINDOWS}
+        supported = entry.get("supported_windows", list(QUOTA_WINDOWS))
+        if (
+            not isinstance(supported, list)
+            or not supported
+            or any(window not in QUOTA_WINDOWS for window in supported)
+            or len(set(supported)) != len(supported)
+        ):
+            raise ValueError(f"Pool '{pool}' requires a non-empty list of unique supported_windows.")
         limit_note = _optional_limit(entry, pool)
         resets_at_raw = entry.get("resets_at")
         if isinstance(resets_at_raw, str) and not resets_at_raw.strip():
@@ -2063,63 +2168,53 @@ def parse_provider_state(raw_state, now, stale_minutes):
             except ValueError:
                 down_until_error = True
 
-        # Quota percentages are usable only for a current, pre-reset observation.
-        stale = False
-        observed_dt = None
-        observed_at_iso = None
-        age_minutes = None
-        if observed_at_raw is None or (isinstance(observed_at_raw, str) and not observed_at_raw.strip()):
-            if not active_outage:
-                stale = True
-                warnings.append(f"Pool '{pool}' state is stale (missing observed_at).")
-        else:
-            try:
-                observed_dt = parse_iso_utc(observed_at_raw, f"{pool}.observed_at")
-                observed_at_iso = format_iso_utc(observed_dt)
-                delta = now - observed_dt
-                age_minutes = round(delta.total_seconds() / 60.0, 1)
-                if not active_outage:
-                    if delta < timedelta(0):
-                        stale = True
-                        warnings.append(f"Pool '{pool}' state is stale (observed_at is in the future).")
-                    elif delta > stale_delta:
-                        stale = True
-                        warnings.append(
-                            f"Pool '{pool}' state is stale (observed {age_minutes:.1f} min ago; TTL {stale_minutes} min)."
-                        )
-            except ValueError as err:
-                if not active_outage:
-                    stale = True
-                    warnings.append(f"Pool '{pool}' state is stale ({err}).")
+        try:
+            observed_at = format_iso_utc(parse_iso_utc(observed_at_raw, f"{pool}.observed_at"))
+        except ValueError:
+            observed_at = observed_at_raw
 
-        if not stale and not active_outage and resets_at_raw is not None:
-            try:
-                resets_at = parse_iso_utc(resets_at_raw, f"{pool}.resets_at")
-            except ValueError as err:
-                stale = True
-                warnings.append(f"Pool '{pool}' state is stale (invalid resets_at: {err}).")
-            else:
-                if observed_dt < resets_at <= now:
-                    # A single resets_at cannot identify which of two counters reset.
-                    stale = True
-                    warnings.append(f"Pool '{pool}' state is stale (quota reset after observed_at).")
+        # A stale or unsupported window cannot erase a stop from another window.
+        usable = dict.fromkeys(QUOTA_WINDOWS)
+        window_ages = []
+        stale_reasons = []
+        unknown_windows = []
+        for window in supported:
+            age, stale_reason = _evaluate_window(entry, pool, window, now, stale_delta, active_outage)
+            if age is not None:
+                window_ages.append(age)
+            if stale_reason is not None:
+                reason = f"{window} state is stale ({stale_reason})"
+                stale_reasons.append(reason)
+            elif not active_outage:
+                usable[window] = percentages[window]
+            if percentages[window] is None:
+                unknown_windows.append(window)
+        stale = bool(stale_reasons)
+        if stale:
+            warnings.append(f"Pool '{pool}' " + ", ".join(stale_reasons) + ".")
+        quota_unknown = bool(unknown_windows)
+        unknown_reason = (
+            f"Quota is unknown for {', '.join(unknown_windows)}. Collect a small quota measurement before routing."
+            if quota_unknown
+            else None
+        )
 
         windows = tuple(
             (field, pct, move, stop)
             for field, pct, move, stop in (
-                ("weekly_pct", weekly_pct, WEEKLY_MOVE_PCT, WEEKLY_STOP_PCT),
-                ("five_hour_pct", five_hour_pct, FIVE_HOUR_MOVE_PCT, FIVE_HOUR_STOP_PCT),
+                ("weekly_pct", usable["weekly"], WEEKLY_MOVE_PCT, WEEKLY_STOP_PCT),
+                ("five_hour_pct", usable["five_hour"], FIVE_HOUR_MOVE_PCT, FIVE_HOUR_STOP_PCT),
             )
-            if not stale and pct is not None
+            if pct is not None
         )
-        headroom = round(min(100.0 - pct for _, pct, _, _ in windows), 2) if windows else None
+        headroom = min((round(100.0 - pct, 2) for _, pct, _, _ in windows), default=None)
 
         # Evaluate exclusion (down / stopped) and deprioritization (move threshold).
         excluded = False
         deprioritized = False
         probe_due = False
         reasons = []
-        effective_state = "stale" if stale else "up"
+        effective_state = "stale" if stale else "quota-unknown" if quota_unknown else "up"
 
         if status == "down":
             excluded = True
@@ -2157,6 +2252,9 @@ def parse_provider_state(raw_state, now, stale_minutes):
                 deprioritized = True
                 effective_state = "deprioritized"
                 reasons.append("past move threshold (" + ", ".join(move_reasons) + ")")
+            reasons.extend(stale_reasons)
+            if unknown_reason is not None:
+                reasons.append(unknown_reason)
 
         evaluated[pool] = {
             "status": status,
@@ -2165,14 +2263,18 @@ def parse_provider_state(raw_state, now, stale_minutes):
             "deprioritized": deprioritized,
             "probe_due": probe_due,
             "stale": stale,
-            "age_minutes": age_minutes,
-            "headroom": headroom,
-            "five_hour_pct": five_hour_pct,
-            "weekly_pct": weekly_pct,
+            "quota_unknown": quota_unknown,
+            "age_minutes": max(window_ages, default=None),
+            "headroom": None if stale or quota_unknown else headroom,
+            "five_hour_pct": percentages["five_hour"],
+            "weekly_pct": percentages["weekly"],
+            "five_hour_usable_pct": usable["five_hour"],
+            "weekly_usable_pct": usable["weekly"],
+            "supported_windows": supported,
             "down_until": down_until_raw,
             "resets_at": resets_at_raw,
             "limit": limit_note,
-            "observed_at": observed_at_iso or observed_at_raw,
+            "observed_at": observed_at,
             "reasons": reasons,
         }
 
@@ -2218,13 +2320,22 @@ def _is_unconfigured_placeholder(state):
     )
 
 
-def _evaluate_candidate(candidate_spec, eligible, excluded, provider_states, *, authorized):
+def _evaluate_candidate(candidate_spec, candidate_pool, eligible, excluded, *, authorized):
     """Inspect a specific MODEL:EFFORT lane without altering the overall ranking."""
     req_model, req_effort = parse_candidate_spec(candidate_spec)
     target_model_key = canonical_model_id(req_model).lower()
 
-    for row in eligible:
-        if canonical_model_id(row["model"]).lower() == target_model_key and row["effort"].lower() == req_effort:
+    def matches(row):
+        return (
+            canonical_model_id(row["model"]).lower() == target_model_key
+            and row["effort"].lower() == req_effort
+            and (candidate_pool is None or row["pool"] == candidate_pool)
+        )
+
+    pools = sorted({row["pool"] for row in eligible + excluded if matches(row)})
+    ambiguous = len(pools) > 1
+    for row in eligible if not ambiguous else ():
+        if matches(row):
             reasons = list(row["state_reasons"])
             if not authorized:
                 reasons.append("advisory ranking only: no explicit authorized lanes")
@@ -2233,11 +2344,13 @@ def _evaluate_candidate(candidate_spec, eligible, excluded, provider_states, *, 
             return {
                 "requested": candidate_spec,
                 "found": True,
-                "eligible": True,
+                "eligible": not row["quota_unknown"],
                 "model": row["model"],
                 "effort": row["effort"],
                 "pool": row["pool"],
+                "account": row["account"],
                 "family": row["family"],
+                "cross_family": row["cross_family"],
                 "runner": row.get("runner"),
                 "rank": row["rank"],
                 "score": row["score"],
@@ -2247,6 +2360,7 @@ def _evaluate_candidate(candidate_spec, eligible, excluded, provider_states, *, 
                 "projected_deprioritized": bool(row["projected_deprioritized"]),
                 "projected_overflow": bool(row["projected_overflow"]),
                 "stale": bool(row["stale"]),
+                "quota_unknown": row["quota_unknown"],
                 "headroom": row["headroom"],
                 "projected_five_hour_pct": row["projected_five_hour_pct"],
                 "projected_weekly_pct": row["projected_weekly_pct"],
@@ -2257,17 +2371,17 @@ def _evaluate_candidate(candidate_spec, eligible, excluded, provider_states, *, 
                 "dispatch_ok": dispatch_ok(row, authorized=authorized),
             }
 
-    for row in excluded:
-        if canonical_model_id(row["model"]).lower() == target_model_key and row["effort"].lower() == req_effort:
-            pstate = provider_states.get(row["pool"])
-            pool_state = row.get("pool_state") or (pstate["effective_state"] if pstate else "unknown")
+    for row in excluded if not ambiguous else ():
+        if matches(row):
             flags = ["excluded"]
             if row.get("projected_overflow"):
                 flags.append("projected-overflow")
-            if pstate and pstate.get("deprioritized"):
+            if row["deprioritized"]:
                 flags.append("deprioritized")
-            if pstate and pstate.get("stale"):
+            if row["stale"]:
                 flags.append("stale")
+            if row["quota_unknown"]:
+                flags.append("quota-unknown")
             return {
                 "requested": candidate_spec,
                 "found": True,
@@ -2275,17 +2389,20 @@ def _evaluate_candidate(candidate_spec, eligible, excluded, provider_states, *, 
                 "model": row["model"],
                 "effort": row["effort"],
                 "pool": row["pool"],
+                "account": row["account"],
                 "family": row["family"],
+                "cross_family": row["cross_family"],
                 "runner": None,
                 "rank": None,
                 "score": row["score"],
                 "tier": None,
-                "pool_state": pool_state,
-                "deprioritized": bool(pstate["deprioritized"]) if pstate else False,
+                "pool_state": row["pool_state"],
+                "deprioritized": row["deprioritized"],
                 "projected_deprioritized": bool(row.get("projected_deprioritized", False)),
                 "projected_overflow": bool(row.get("projected_overflow", False)),
-                "stale": bool(pstate["stale"]) if pstate else False,
-                "headroom": pstate["headroom"] if pstate else None,
+                "stale": row["stale"],
+                "quota_unknown": row["quota_unknown"],
+                "headroom": row["headroom"],
                 "projected_five_hour_pct": row.get("projected_five_hour_pct"),
                 "projected_weekly_pct": row.get("projected_weekly_pct"),
                 "projected_headroom_pct": row.get("projected_headroom_pct"),
@@ -2301,8 +2418,10 @@ def _evaluate_candidate(candidate_spec, eligible, excluded, provider_states, *, 
         "eligible": False,
         "model": req_model,
         "effort": req_effort,
-        "pool": None,
+        "pool": candidate_pool,
+        "account": None,
         "family": None,
+        "cross_family": False,
         "runner": None,
         "rank": None,
         "score": None,
@@ -2312,15 +2431,32 @@ def _evaluate_candidate(candidate_spec, eligible, excluded, provider_states, *, 
         "projected_deprioritized": False,
         "projected_overflow": False,
         "stale": False,
+        "quota_unknown": False,
         "headroom": None,
         "projected_five_hour_pct": None,
         "projected_weekly_pct": None,
         "projected_headroom_pct": None,
         "estimated_burn": None,
-        "flags": ["not-found"],
-        "reasons": [f"candidate '{candidate_spec}' not found in measurements"],
+        "flags": ["ambiguous" if ambiguous else "not-found"],
+        "reasons": [
+            f"candidate '{candidate_spec}' matches pools {', '.join(pools)}; specify --candidate-pool"
+            if ambiguous
+            else f"candidate '{candidate_spec}' not found in measurements"
+        ],
         "dispatch_ok": False,
     }
+
+
+def _project_window(quota_estimates, window):
+    projected = []
+    for state, estimate in quota_estimates:
+        current = state[f"{window}_usable_pct"]
+        if current is None:
+            continue
+        burn = estimate[f"{window}_pct"]
+        margin = estimate["safety_margin"]
+        projected.append((round(current + burn * margin, 2), current, burn, margin))
+    return max(projected, default=(None, None, None, None))
 
 
 def resolve_lanes(
@@ -2339,6 +2475,8 @@ def resolve_lanes(
     safety_margin=None,
     calibration=None,
     candidate=None,
+    candidate_pool=None,
+    account=None,
 ):
     """Filter, score, classify (±3-pt equivalence), and deterministically rank lanes."""
     warnings = list(state_warnings or [])
@@ -2347,6 +2485,12 @@ def resolve_lanes(
 
     if candidate is not None:
         parse_candidate_spec(candidate)
+    if candidate_pool is not None:
+        if candidate is None:
+            raise ValueError("--candidate-pool requires --candidate.")
+        candidate_pool = _parse_pool_id(candidate_pool, "--candidate-pool")
+    if account is not None:
+        account = _parse_account(account)
 
     norm_unit_size = _validate_unit_size(unit_size) if unit_size is not None else None
     norm_safety_margin = _validate_safety_margin(safety_margin) if safety_margin is not None else None
@@ -2367,17 +2511,21 @@ def resolve_lanes(
 
     for cand in candidates:
         pool = cand["pool"]
-        family = cand["family"]
         score = role_score(cand, role)
         key = lane_key(cand["model"], cand["effort"], pool)
         lane = authorized_lanes.get(key) if authorized_lanes is not None else None
         if lane is not None:
             matched_authorized_keys.add(key)
+        family = _validate_family(lane["family"]) if lane and "family" in lane else cand["family"]
+        review_check = role == "review" and norm_author is not None
+        same_family = review_check and family == norm_author
+        cross_family = review_check and family not in (norm_author, "unknown")
+        lane_account = account if pool == "codex" else None
 
         model_name = lane["model"] if lane else cand["model"]
         est = (
             estimate_burn(
-                pool,
+                lane_account or pool,
                 model_name,
                 cand["effort"],
                 norm_unit_size,
@@ -2386,6 +2534,18 @@ def resolve_lanes(
             )
             if norm_unit_size is not None
             else None
+        )
+        shared_est = (
+            estimate_burn(
+                pool,
+                model_name,
+                cand["effort"],
+                norm_unit_size,
+                calibration=cal,
+                safety_margin=norm_safety_margin,
+            )
+            if lane_account is not None and est is not None and pool in provider_states
+            else est
         )
 
         exclusion_reasons = []
@@ -2397,13 +2557,45 @@ def resolve_lanes(
             exclusion_reasons.append("not in --providers allowlist")
 
         pstate = provider_states.get(pool)
+        primary_state = pstate if lane_account is None else provider_states.get(lane_account)
         model_state_key = normalize_state_key(cand["model"])
-        mstate = provider_states.get(model_state_key) if model_state_key != pool else None
+        mstate = provider_states.get(model_state_key) if model_state_key not in (pool, lane_account) else None
+        if primary_state and not primary_state["stale"] and mstate and _is_unconfigured_placeholder(mstate):
+            mstate = None
 
-        if pstate is not None and pstate["excluded"]:
-            exclusion_reasons.extend(pstate["reasons"])
-        if mstate is not None and mstate["excluded"]:
-            exclusion_reasons.extend(f"model {r}" for r in mstate["reasons"])
+        constraints = [(pstate, ""), (mstate, "model ")]
+        if lane_account is not None:
+            constraints.insert(0, (primary_state, f"account '{lane_account}' "))
+        constraints = [(state, prefix) for state, prefix in constraints if state is not None]
+
+        stale = (primary_state is None and state_loaded) or any(st["stale"] for st, _ in constraints)
+        quota_unknown = primary_state is None or any(st.get("quota_unknown", False) for st, _ in constraints)
+        deprioritized = any(st["deprioritized"] for st, _ in constraints)
+        state_reasons = [f"{prefix}{reason}" for st, prefix in constraints for reason in st["reasons"]]
+        if primary_state is None:
+            state_reasons.append(f"Quota for '{lane_account or pool}' is missing from provider-state.json.")
+        effective_state = primary_state["effective_state"] if primary_state is not None else "untracked"
+        blocking_state = next((st for st, _ in constraints if st["excluded"]), None)
+        if blocking_state is not None:
+            effective_state = blocking_state["effective_state"]
+            exclusion_reasons.extend(state_reasons)
+        elif deprioritized:
+            effective_state = "deprioritized"
+        elif effective_state != "untracked":
+            effective_state = "stale" if stale else "quota-unknown" if quota_unknown else "up"
+        headroom = (
+            min((st["headroom"] for st, _ in constraints if st["headroom"] is not None), default=None)
+            if not stale and not quota_unknown
+            else None
+        )
+        quota_fields = {
+            "account": lane_account,
+            "pool_state": effective_state,
+            "deprioritized": deprioritized,
+            "headroom": headroom,
+            "stale": stale,
+            "quota_unknown": quota_unknown,
+        }
 
         if exclusion_reasons:
             excluded.append(
@@ -2411,7 +2603,9 @@ def resolve_lanes(
                     "model": model_name,
                     "effort": cand["effort"],
                     "pool": pool,
+                    **quota_fields,
                     "family": family,
+                    "cross_family": cross_family,
                     "score": score,
                     "source": cand["source"],
                     "unit_size": norm_unit_size,
@@ -2427,48 +2621,6 @@ def resolve_lanes(
             )
             continue
 
-        if pstate is None:
-            effective_state = "untracked" if state_loaded else "up"
-            deprioritized = False
-            headroom = None
-            stale = state_loaded
-            state_reasons = ["not listed in provider-state.json"] if state_loaded else []
-        else:
-            effective_state = pstate["effective_state"]
-            deprioritized = pstate["deprioritized"]
-            headroom = pstate["headroom"]
-            stale = pstate["stale"]
-            state_reasons = list(pstate["reasons"])
-
-        active_mstate = (
-            mstate
-            if mstate is not None
-            and not (
-                pstate is not None
-                and not pstate["stale"]
-                and pstate["status"] == "up"
-                and _is_unconfigured_placeholder(mstate)
-            )
-            else None
-        )
-        if active_mstate is not None:
-            if active_mstate["deprioritized"]:
-                deprioritized = True
-                effective_state = "deprioritized"
-                state_reasons.extend(f"model {r}" for r in active_mstate["reasons"])
-            if active_mstate["headroom"] is not None:
-                headroom = (
-                    active_mstate["headroom"]
-                    if headroom is None
-                    else min(headroom, active_mstate["headroom"])
-                )
-            stale = stale or active_mstate["stale"]
-
-        if stale:
-            headroom = None
-            if effective_state == "up":
-                effective_state = "stale"
-
         projected_five_hour_pct = None
         projected_weekly_pct = None
         projected_overflow = False
@@ -2476,28 +2628,15 @@ def resolve_lanes(
         projected_headroom_pct = None
 
         # A stale model must not suppress a fresh pool constraint (or vice versa).
-        # Filter the two readings independently for each window.
+        # Apply every valid account, pool and model constraint independently.
         if norm_unit_size is not None:
-            cur_5h_vals = [
-                st["five_hour_pct"]
-                for st in (pstate, active_mstate)
-                if st is not None and not st["stale"] and st["five_hour_pct"] is not None
-            ]
-            cur_wk_vals = [
-                st["weekly_pct"]
-                for st in (pstate, active_mstate)
-                if st is not None and not st["stale"] and st["weekly_pct"] is not None
-            ]
-            current_5h = max(cur_5h_vals) if cur_5h_vals else None
-            current_weekly = max(cur_wk_vals) if cur_wk_vals else None
-            margin = est["safety_margin"]
-
-            if current_5h is not None:
-                proj_5h = round(current_5h + est["five_hour_pct"] * margin, 2)
-                projected_five_hour_pct = 0.0 if proj_5h == 0.0 else proj_5h
-            if current_weekly is not None:
-                proj_wk = round(current_weekly + est["weekly_pct"] * margin, 2)
-                projected_weekly_pct = 0.0 if proj_wk == 0.0 else proj_wk
+            quota_estimates = [(st, shared_est if st is pstate else est) for st, _ in constraints]
+            projected_five_hour_pct, current_5h, burn_5h, margin_5h = _project_window(
+                quota_estimates, "five_hour"
+            )
+            projected_weekly_pct, current_weekly, burn_weekly, margin_weekly = _project_window(
+                quota_estimates, "weekly"
+            )
 
             projected_vals = [v for v in (projected_five_hour_pct, projected_weekly_pct) if v is not None]
             if projected_vals:
@@ -2509,13 +2648,13 @@ def resolve_lanes(
                 overflow_reasons.append(
                     f"projected five_hour_pct {_fmt_proj_num(projected_five_hour_pct)}% >= "
                     f"{_fmt_pct(FIVE_HOUR_STOP_PCT)}% stop "
-                    f"({_fmt_proj_num(current_5h)}% + {_fmt_proj_num(est['five_hour_pct'])}% x {_fmt_proj_num(margin)})"
+                    f"({_fmt_proj_num(current_5h)}% + {_fmt_proj_num(burn_5h)}% x {_fmt_proj_num(margin_5h)})"
                 )
             if projected_weekly_pct is not None and projected_weekly_pct >= WEEKLY_STOP_PCT:
                 overflow_reasons.append(
                     f"projected weekly_pct {_fmt_proj_num(projected_weekly_pct)}% >= "
                     f"{_fmt_pct(WEEKLY_STOP_PCT)}% stop "
-                    f"({_fmt_proj_num(current_weekly)}% + {_fmt_proj_num(est['weekly_pct'])}% x {_fmt_proj_num(margin)})"
+                    f"({_fmt_proj_num(current_weekly)}% + {_fmt_proj_num(burn_weekly)}% x {_fmt_proj_num(margin_weekly)})"
                 )
 
             if overflow_reasons:
@@ -2524,7 +2663,9 @@ def resolve_lanes(
                         "model": model_name,
                         "effort": cand["effort"],
                         "pool": pool,
+                        **quota_fields,
                         "family": family,
+                        "cross_family": cross_family,
                         "score": score,
                         "source": cand["source"],
                         "status": "blocked",
@@ -2547,22 +2688,20 @@ def resolve_lanes(
                 proj_move_reasons.append(
                     f"projected five_hour_pct {_fmt_proj_num(projected_five_hour_pct)}% >= "
                     f"{_fmt_pct(FIVE_HOUR_MOVE_PCT)}% move "
-                    f"({_fmt_proj_num(current_5h)}% + {_fmt_proj_num(est['five_hour_pct'])}% x {_fmt_proj_num(margin)})"
+                    f"({_fmt_proj_num(current_5h)}% + {_fmt_proj_num(burn_5h)}% x {_fmt_proj_num(margin_5h)})"
                 )
             if projected_weekly_pct is not None and projected_weekly_pct >= WEEKLY_MOVE_PCT:
                 proj_move_reasons.append(
                     f"projected weekly_pct {_fmt_proj_num(projected_weekly_pct)}% >= "
                     f"{_fmt_pct(WEEKLY_MOVE_PCT)}% move "
-                    f"({_fmt_proj_num(current_weekly)}% + {_fmt_proj_num(est['weekly_pct'])}% x {_fmt_proj_num(margin)})"
+                    f"({_fmt_proj_num(current_weekly)}% + {_fmt_proj_num(burn_weekly)}% x {_fmt_proj_num(margin_weekly)})"
                 )
             if proj_move_reasons:
                 projected_deprioritized = True
-                deprioritized = True
+                quota_fields["deprioritized"] = True
                 if effective_state == "up":
-                    effective_state = "deprioritized"
+                    quota_fields["pool_state"] = "deprioritized"
                 state_reasons.extend(proj_move_reasons)
-
-        same_family = bool(role == "review" and norm_author and family == norm_author)
 
         eligible.append(
             {
@@ -2570,17 +2709,15 @@ def resolve_lanes(
                 "runner": lane["runner"] if lane else None,
                 "effort": cand["effort"],
                 "pool": pool,
+                **quota_fields,
                 "family": family,
                 "score": score,
                 "profiles": dict(cand["profiles"]),
                 "latency_s": cand["latency_s"],
                 "index": cand["index"],
                 "source": cand["source"],
-                "pool_state": effective_state,
-                "deprioritized": deprioritized,
-                "headroom": headroom,
-                "stale": stale,
                 "same_family": same_family,
+                "cross_family": cross_family,
                 "state_reasons": state_reasons,
                 "unit_size": norm_unit_size,
                 "estimated_burn": est,
@@ -2602,7 +2739,9 @@ def resolve_lanes(
                 )
 
     if state_loaded:
-        untracked_pools = sorted({item["pool"] for item in eligible if item["pool_state"] == "untracked"})
+        untracked_pools = sorted(
+            {item["account"] or item["pool"] for item in eligible if item["pool_state"] == "untracked"}
+        )
         for pool in untracked_pools:
             warnings.append(f"Pool '{pool}' is absent from provider-state.json (treated as stale/unknown headroom).")
 
@@ -2617,8 +2756,8 @@ def resolve_lanes(
     # when at least one measured cross-family candidate exists.
     measured = [item for item in eligible if item["score"] is not None]
     cross_family_anchored = False
-    has_cross_family = bool(role == "review" and norm_author and any(not item["same_family"] for item in eligible))
-    cross_measured = [item for item in measured if not item["same_family"]] if has_cross_family else []
+    has_cross_family = any(item["cross_family"] for item in eligible)
+    cross_measured = [item for item in measured if item["cross_family"]]
     if has_cross_family:
         if cross_measured:
             anchor_pool = cross_measured
@@ -2648,17 +2787,21 @@ def resolve_lanes(
 
         if item["same_family"]:
             flags.append("same-family")
+        elif role == "review" and norm_author and item["family"] == "unknown":
+            flags.append("unknown-family")
         if item["deprioritized"]:
             flags.append("deprioritized")
         if item["projected_deprioritized"]:
             flags.append("projected-deprioritized")
         if item["stale"]:
             flags.append("stale")
+        if item["quota_unknown"]:
+            flags.append("quota-unknown")
         item["flags"] = flags
 
     def sort_key(item):
         is_unmeasured = item["score"] is None
-        is_same_family = item["same_family"]
+        review_fallback = role == "review" and norm_author is not None and not item["cross_family"]
         is_below = item["tier"] != "equivalent"
         # Known positive headroom is preferred over unknown (conservative neutral tie-break: 0.0).
         eff_headroom = _effective_headroom(item)
@@ -2670,12 +2813,13 @@ def resolve_lanes(
             # When cross-family review has eligible cross-family lanes but none are measured,
             # keep cross-family candidates ahead of same-family candidates so a lone same-family
             # score cannot outrank healthy cross-family reviewers.
-            primary = 0 if (unmeasured_cross_blocks_same_family and not is_same_family) else 2
+            primary = 0 if (unmeasured_cross_blocks_same_family and not review_fallback) else 2
             return (
                 primary,
-                1 if is_same_family else 0,
+                1 if review_fallback else 0,
                 1 if item["deprioritized"] else 0,
                 1 if item["stale"] else 0,
+                1 if item["quota_unknown"] else 0,
                 -headroom_rank,
                 0.0,
                 latency_rank,
@@ -2687,10 +2831,11 @@ def resolve_lanes(
             # Equivalent tier: healthy before deprioritized, cross-family first (already bucketed),
             # higher headroom first, then higher score, then lower latency.
             return (
-                0 if not is_same_family else 1,
+                1 if review_fallback else 0,
                 0,
                 1 if item["deprioritized"] else 0,
                 1 if item["stale"] else 0,
+                1 if item["quota_unknown"] else 0,
                 -headroom_rank,
                 -score_rank,
                 latency_rank,
@@ -2700,11 +2845,12 @@ def resolve_lanes(
 
         # Below tier: stronger score first, then healthy before deprioritized, higher headroom, lower latency.
         return (
-            0 if not is_same_family else 1,
+            1 if review_fallback else 0,
             1,
             -score_rank,
             1 if item["deprioritized"] else 0,
             1 if item["stale"] else 0,
+            1 if item["quota_unknown"] else 0,
             -headroom_rank,
             latency_rank,
             item["model"].lower(),
@@ -2744,11 +2890,15 @@ def resolve_lanes(
         warnings.append(
             f"No cross-family reviewer available for author family '{norm_author}'; top lane is same-family."
         )
+    elif role == "review" and norm_author and top_lane["family"] == "unknown":
+        warnings.append("Top lane's model family is unknown. Its independence cannot be verified.")
     if top_lane is not None and top_lane["stale"]:
         warnings.append("Top lane has stale or untracked quota state. Confirm live usage before routing.")
+    elif top_lane is not None and top_lane["quota_unknown"] and (state_loaded or account is not None):
+        warnings.extend(top_lane["state_reasons"])
 
     candidate_report = (
-        _evaluate_candidate(candidate, eligible, excluded, provider_states, authorized=authorized_lanes is not None)
+        _evaluate_candidate(candidate, candidate_pool, eligible, excluded, authorized=authorized_lanes is not None)
         if candidate is not None
         else None
     )
@@ -2872,6 +3022,7 @@ def render_markdown(report):
     rec = report["recommended"]
     rec_dispatch_ok = bool(report.get("dispatch_ok", dispatch_ok(rec)))
     if rec:
+        account_label = f" · account `{_md_cell(rec['account'])}`" if rec.get("account") else ""
         headroom_str = f"{_fmt_num(rec['headroom'])}%" if rec["headroom"] is not None else "unknown"
         flags_str = f" · flags: {', '.join(rec['flags'])}" if rec["flags"] else ""
         if unit_size:
@@ -2891,13 +3042,13 @@ def render_markdown(report):
             )
             lines.append(
                 f"- **Recommended lane:** `{rec['model']}` (`{rec['effort']}`) · "
-                f"pool `{rec['pool']}` · score `{_fmt_num(rec['score'])}` · "
+                f"pool `{rec['pool']}`{account_label} · score `{_fmt_num(rec['score'])}` · "
                 f"projected headroom `{proj_hr}`{proj_extra} (current `{headroom_str}`){burn_extra}{flags_str}"
             )
         else:
             lines.append(
                 f"- **Recommended lane:** `{rec['model']}` (`{rec['effort']}`) · "
-                f"pool `{rec['pool']}` · score `{_fmt_num(rec['score'])}` · "
+                f"pool `{rec['pool']}`{account_label} · score `{_fmt_num(rec['score'])}` · "
                 f"headroom `{headroom_str}`{flags_str}"
             )
         lines.append(f"- **Authorized runner:** {_md_cell(rec['runner'])}")
@@ -2920,6 +3071,8 @@ def render_markdown(report):
             elig_str = "yes" if cand["eligible"] else "no"
             dep_str = "true" if cand["deprioritized"] else "false"
             pool_str = f"pool `{_md_cell(cand['pool'])}` (`{_md_cell(cand['pool_state'])}`)"
+            if cand.get("account"):
+                pool_str += f" · account `{_md_cell(cand['account'])}`"
             cur_hr = f"{_fmt_num(cand['headroom'])}%" if cand.get("headroom") is not None else "unknown"
             if unit_size:
                 proj_hr = (
@@ -2934,7 +3087,7 @@ def render_markdown(report):
                 hr_str = f"headroom `{cur_hr}`"
             reason_str = (
                 f" · reason: {_md_cell('; '.join(cand['reasons']))}"
-                if (not cand["eligible"] and cand.get("reasons"))
+                if (not cand["dispatch_ok"] and cand.get("reasons"))
                 else ""
             )
             lines.append(
@@ -2944,7 +3097,7 @@ def render_markdown(report):
         else:
             lines.append(
                 f"- **Candidate lane:** `{_md_cell(cand['model'])}` (`{_md_cell(cand['effort'])}`) · "
-                "eligible `no` · not found in measurements"
+                f"eligible `no` · {_md_cell(cand['reasons'][0])}"
             )
         lines.append(f"- **Candidate** dispatch_ok: {'true' if cand['dispatch_ok'] else 'false'}")
 
@@ -3253,7 +3406,7 @@ def build_parser():
         type=_parse_author_family_arg,
         default=None,
         metavar="FAMILY",
-        help="Author model family for --role review (e.g. claude, openai, google, deepseek, or custom provider); prioritizes cross-family lanes first and flags same-family lanes.",
+        help="Author model family for --role review (e.g. claude, openai, google, deepseek); prioritizes known cross-family lanes and flags same-family lanes.",
     )
     parser.add_argument(
         "--providers",
@@ -3273,6 +3426,16 @@ def build_parser():
         default=None,
         metavar="MODEL:EFFORT",
         help="Check a specific chosen lane (eligibility, pool state, deprioritized, projected headroom, dispatch_ok) without changing the ranking.",
+    )
+    parser.add_argument(
+        "--candidate-pool",
+        metavar="POOL",
+        help="Pool for --candidate. Required when MODEL:EFFORT occurs in more than one pool.",
+    )
+    parser.add_argument(
+        "--account",
+        metavar="CODEX_ACCOUNT",
+        help="Check Codex lanes against the selected codex-<name> account and any shared codex pool.",
     )
     parser.add_argument(
         "--unit",
@@ -3396,6 +3559,7 @@ def dispatch_ok(recommended, *, authorized=True):
     return not (
         ("score" in recommended and recommended["score"] is None)
         or recommended.get("stale")
+        or recommended.get("quota_unknown")
         or recommended.get("deprioritized")
         or recommended.get("projected_deprioritized")
         or recommended.get("projected_overflow")
@@ -3419,15 +3583,15 @@ def _store_pending(result, unit_id, unit_size, path, raw_state, provider_states)
     if not allowed:
         return {"unit": unit_id, "stored": False, "reason": "chosen lane is not dispatchable (dispatch_ok: false)"}
 
-    pool = chosen["pool"]
+    pool = chosen.get("account") or chosen["pool"]
     pstate = provider_states[pool]
     snapshot = {
         "pool": pool,
         "model": chosen["model"],
         "effort": chosen["effort"],
         "unit_size": unit_size,
-        "five_hour_pct": pstate["five_hour_pct"],
-        "weekly_pct": pstate["weekly_pct"],
+        "five_hour_pct": pstate["five_hour_usable_pct"],
+        "weekly_pct": pstate["weekly_usable_pct"],
         "observed_at": pstate["observed_at"],
     }
     pending = parse_pending(raw_state)
@@ -3452,6 +3616,8 @@ def resolve_from_paths(
     unit_size=None,
     safety_margin=None,
     candidate=None,
+    candidate_pool=None,
+    account=None,
     unit=None,
 ):
     """Load files from disk and return the structured lane resolution report dict."""
@@ -3542,6 +3708,8 @@ def resolve_from_paths(
             safety_margin=norm_safety_margin,
             calibration=calibration,
             candidate=candidate,
+            candidate_pool=candidate_pool,
+            account=account,
         )
 
         pending_unit = None
@@ -3601,8 +3769,8 @@ def main(argv=None):
             parser.error(str(err))
 
     if args.record_burn:
-        if args.candidate is not None:
-            parser.error("--candidate cannot be used with --record-burn.")
+        if args.candidate is not None or args.candidate_pool is not None or args.account is not None:
+            parser.error("--candidate, --candidate-pool and --account cannot be used with --record-burn.")
         if args.unit is None:
             if not args.burn_provider:
                 parser.error("--burn-provider is required with --record-burn (unless --unit is given).")
@@ -3685,6 +3853,8 @@ def main(argv=None):
             unit_size=args.unit_size,
             safety_margin=args.safety_margin,
             candidate=args.candidate,
+            candidate_pool=args.candidate_pool,
+            account=args.account,
             unit=args.unit,
         )
     except (ValueError, OSError, OverflowError, RecursionError) as err:

@@ -49,7 +49,11 @@ if "--trap-signal" in args:
     signal.signal(signal.SIGTERM, _on_sig)
     signal.signal(signal.SIGINT, _on_sig)
 
-print(json.dumps({"home": str(home), "args": args}), flush=True)
+result = {"home": str(home), "args": args}
+if args and args[-1] == "Reply with exactly OK.":
+    result["probe_stdin"] = sys.stdin.read()
+    result["cwd"] = str(Path.cwd())
+print(json.dumps(result), flush=True)
 print("fake codex stderr", file=sys.stderr, flush=True)
 
 if "--wait-stdin" in args or "--echo-stdin" in args:
@@ -63,6 +67,7 @@ for arg in args:
 """
 
 FAKE_READ_QUOTA_PY = r"""from contextlib import redirect_stderr
+from datetime import datetime, timezone
 import io
 import json
 import os
@@ -98,6 +103,14 @@ if "--write" in args:
     sys.exit(0)
 
 home = Path(flag_val("--codex-home"))
+shared_to_fill = os.environ.get("POOL_TEST_FILL_SHARED_AFTER_HOME_LOCK")
+if shared_to_fill and (home / ".orchestration-busy.json").exists():
+    Path(shared_to_fill).write_text(json.dumps({"codex": {
+        "status": "up",
+        "five_hour_pct": 10,
+        "weekly_pct": 99,
+        "observed_at": datetime.now(timezone.utc).isoformat(),
+    }}), encoding="utf-8")
 quota_file = home / "quota.json"
 if not quota_file.exists():
     print(f"read_quota: No Codex sessions directory at {home / 'sessions'}.", file=sys.stderr)
@@ -302,7 +315,7 @@ class CodexPoolTests(unittest.TestCase):
         self.assertTrue(any("5h at/above" in r for r in by_name["five_full"]["reasons"]))
         self.assertTrue(any("weekly at/above" in r for r in by_name["week_full"]["reasons"]))
 
-        # Brand-new home with no quota logs yet shows unknown and sorts as 0%.
+        # A brand-new home stays visible, and the measured seat receives normal work.
         self._setup_pool(
             [
                 {"name": "used", "tier": "business", "quota": (5, 10)},
@@ -311,8 +324,9 @@ class CodexPoolTests(unittest.TestCase):
         )
         sel_fresh = self._run("select", "--json")
         self.assertEqual(sel_fresh.returncode, 0, sel_fresh.stderr)
-        fresh = json.loads(sel_fresh.stdout)
-        self.assertEqual(fresh["name"], "fresh")
+        self.assertEqual(json.loads(sel_fresh.stdout)["name"], "used")
+        status = self._run("status", "--json")
+        fresh = next(seat for seat in json.loads(status.stdout) if seat["name"] == "fresh")
         self.assertIsNone(fresh["five_hour_pct"])
         self.assertIsNone(fresh["weekly_pct"])
         st_text = self._run("status")
@@ -500,7 +514,7 @@ class CodexPoolTests(unittest.TestCase):
         self.assertEqual(sorted(state.keys()), ["codex-work1", "codex-work2"])
 
     def test_lock_released_on_missing_binary_and_on_quota_write_error(self):
-        self._setup_pool([{"name": "work1", "quota": (3, None)}])
+        self._setup_pool([{"name": "work1", "quota": (3, 0)}])
         # Quota write error warns on stderr but preserves child exit code and removes lock.
         res = self._run("run", "--", "exec", "--exit=12", env={"POOL_TEST_FAIL_WRITE": "1"})
         self.assertEqual(res.returncode, 12, res.stderr)
