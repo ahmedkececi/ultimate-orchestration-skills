@@ -92,7 +92,7 @@ controls what each worker can access and which tools it can use.
 
 For pre-dispatch overflow protection, `--candidate` gating, and automatic plan calibration, pass
 `--unit-size <xs|s|m|l|xl>` and `--unit <id>` (plus `--candidate MODEL:EFFORT` when routing picked a specific lane, and optional `--safety-margin <1.0..3.0>`) before
-dispatching each unit, and run `--record-burn --unit <id>` right after the unit completes:
+dispatching each unit. Record worker exit, refresh quota, then record burn:
 
 ```sh
 # 0a. Refresh the default Codex reading while keeping the log measurement time
@@ -108,15 +108,24 @@ python3 -I skills/update-orchestration-skills/scripts/resolve_lanes.py \
   --workspace . --role coding --unit-size l --unit u1 --candidate claude-opus-5-5:medium \
   --state .orchestration/provider-state.json
 
-# 2. Post-unit burn calibration (refresh live usage first, then record from _pending + live state)
+# 2. Mark worker exit, then refresh usage
+python3 -I skills/update-orchestration-skills/scripts/resolve_lanes.py \
+  --workspace . --state .orchestration/provider-state.json --finish-unit u1
+
+# 3. Record burn from _pending and the refreshed quota
 python3 -I skills/update-orchestration-skills/scripts/resolve_lanes.py \
   --workspace . --state .orchestration/provider-state.json --record-burn --unit u1
 ```
 
-`read_quota.py` reads Codex logs by default (newest `rate_limits` event under `~/.codex/sessions/`, or
-`--codex-home`; ChatGPT web usage shares the weekly pool and is not in the log) and supports `--source manual --provider <pool> --five-hour PCT --weekly PCT [--five-hour-resets ISO] [--weekly-resets ISO] [--note TEXT] --write` for Claude or any other pool; it never creates `provider-state.json`. Task-type routing picks the lane and `--candidate MODEL:EFFORT` gates it without changing the ranking. Markdown output prints `dispatch_ok: true|false` explicitly on its own line (and for `--candidate`), matching `--format json`: if `false` (`deprioritized`, `projected-deprioritized`, `projected-overflow`, or excluded), do not dispatch to it.
+`read_quota.py` reads Codex `rate_limits` events under `~/.codex/sessions/` by default. Use `--codex-home` for another home. ChatGPT web usage shares the weekly pool and is absent from the session log. A verified matching `account_id` outranks newer unlabelled readings. Conflicting explicit account evidence in scanned logs rules out unlabelled fallback. Legacy single-account homes with only unlabelled logs are supported. The reader updates an existing `provider-state.json` and supports `--source manual --provider <pool> --five-hour PCT --weekly PCT [--five-hour-resets ISO] [--weekly-resets ISO] [--note TEXT] --write` for Claude and other pools. Task-type routing picks the lane and `--candidate MODEL:EFFORT` gates it without changing the ranking. Markdown and JSON both report `dispatch_ok: true|false`. Dispatch requires `true`.
 
-A successful gate with `--unit-size` and a unique `--unit <id>` stores the pre-dispatch baseline and reservations in `_pending`. After refreshing quota, use `--record-burn --unit <id> --format json` to check `window_status`, `pending_windows` and `pending_scopes`. When `pending_cleared: false`, refresh and retry with the same ID. Already resolved windows are left intact. See the [reservation and calibration procedure](quota-and-failover.md#approaching-a-limit-load-balancing). Do not dispatch to any lane flagged
+With `--source all --write`, a rejected write sets that source's `ok: false` and `write_ok: false`, reports `error` and `error_kind`, and makes the sweep exit `1`. Partial read unavailability exits `0` when all readable sources write cleanly. A first explicit Codex account binding saves its reading and marks existing open units `account_unverified: true`. Those units release reservations through burn recording and are excluded from calibration.
+
+`codex_pool.py run` matches an active unstarted pending unit under the home lock, with optional `--unit <id>` and `--unit-size <size>`. It rechecks projected home and shared `codex` quota where configured, counting the launching unit once. Reaching a threshold disqualifies the seat. Exit `5` means no seat qualifies. Standalone runs without a matching unit or size use raw thresholds. The launcher records a matched unit's `finished_at` on worker exit before refreshing quota.
+
+A successful gate with `--unit-size` and a unique `--unit <id>` stores the pre-dispatch baseline and reservations in `_pending`. Use `--finish-unit <id>` at worker exit or pass `--finished-at <ISO-8601>` on the first burn call. Without a supplied or saved completion time, the first burn call stores its time and returns `finished_at` even while readings are pending. An unchanged older primary counter leaves its remaining reservation open in that case, including minor reset-time drift before the real reset. After refreshing quota, use `--record-burn --unit <id> --format json` to check `window_status`, `pending_windows` and `pending_scopes`. When `pending_cleared: false`, refresh and retry with the same ID and saved completion time. Confirmed windows preserve their overlap endpoint and completed weight on active peers. Cancelling the last such peer with `--cancel-unit <id> [--unstarted]` finalizes one deferred pool-only sample for an eligible group. Reset and unverified groups are excluded.
+
+Malformed `session_log` `source_time` or nested `_pending` timestamps block routing in `resolve_lanes.py`. Legacy missing or `None` timestamps are accepted. `session_audit.py --require-ready` reports `invalid` and exits `1`. See the [quota routing reference](../../update-orchestration-skills/references/quota-routing.md) for the affected fields and the [reservation and calibration procedure](quota-and-failover.md#approaching-a-limit-load-balancing) for the dispatch workflow. Do not dispatch to any lane flagged
 `projected-overflow` (`projected >= 95%`); route to a healthy equivalent
 fallback or split the unit into smaller pieces.
 

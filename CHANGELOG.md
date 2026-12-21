@@ -4,10 +4,21 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## Unreleased
+
+### Added
+
+- `codex_pool.py run` accepts `--unit <id>` and `--unit-size <size>` and can automatically match an active, unstarted pending unit. Under the seat lock it projects home and shared `codex` quota, charging the launching unit once. A seat at the projected threshold is ineligible, and the command exits `5` if no seat qualifies. Standalone runs without a matching unit or size use raw thresholds.
+- Record worker exit with `resolve_lanes.py --finish-unit <id>` (`mark_unit_finished`) before collecting quota. `codex_pool.py run` records `finished_at` for the matched unit before the post-run read.
 
 ### Fixed
 
+- Prefer verified matching Codex `account_id` readings to newer unlabelled readings. Conflicting explicit evidence blocks unlabelled fallback. Legacy single-account homes with only unlabelled logs remain supported.
+- `read_quota.py --source all --write` reports `ok: false`, `write_ok: false`, `error` and `error_kind` for a rejected write and exits `1`. Partial read failures still exit `0` when every readable source writes cleanly.
+- Keep remaining primary reservations open on older unchanged readings without a supplied or saved worker completion time, including minor reset-time drift before the actual reset. `record_burn` saves and returns `finished_at` on its first call even when measurements are pending.
+- Save the new quota reading when an unattributed Codex pool first binds to an explicit account so high usage can block dispatch. Mark existing open units `account_unverified: true` so burn recording can release their reservations without calibrating from them.
+- Preserve confirmed endpoints and completed weight on active overlap peers. Cancelling the last active peer with `--cancel-unit <id> [--unstarted]` finalizes one deferred pool-only sample for an eligible group. Reset and unverified groups are excluded.
+- Reject malformed `session_log` `source_time` and nested `_pending` timestamps in routing and report `invalid` in the readiness audit, with exit `1` when readiness is required. Legacy missing or `None` timestamp fields remain valid.
 - Rebind Codex homes only when previous reservations are closed. Reset that home's estimates on account changes and recheck identity before launch.
 - Keep shared reservations through mid-run readings. Accept an optional worker completion timestamp with `--finished-at` and preserve it on retries.
 - Preserve independent counter readings between consecutive jobs and reconcile identical legacy pending baselines once.

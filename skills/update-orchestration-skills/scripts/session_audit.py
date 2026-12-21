@@ -42,6 +42,7 @@ from resolve_lanes import (  # noqa: E402
     parse_provider_state,
     record_unit_status,
     remove_overlap_peer,
+    validate_pending_timestamps,
 )
 
 
@@ -566,6 +567,21 @@ def _inspect_pending_file(workspace, state_path, now, age_delta, *, apply, dry_r
                 stale.append(unit_id)
             else:
                 kept.append(unit_id)
+    pending_to_validate = pending
+    if apply and stale and not pool_errors:
+        pending_to_validate = {uid: pending[uid] for uid in kept}
+    try:
+        validate_pending_timestamps(pending_to_validate)
+    except ValueError as exc:
+        return {
+            **empty,
+            "exists": True,
+            "pools": pools,
+            "stale": sorted(stale),
+            "kept": sorted(kept),
+            "unknown_age": sorted(unknown_age),
+            "error": str(exc),
+        }
 
     pruned_count = 0
     backup_rel = None

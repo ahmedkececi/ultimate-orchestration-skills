@@ -62,11 +62,104 @@ class ResolverPhaseThreeTests(unittest.TestCase):
         self.update(10, 10, seconds=0, source_time=stamp())
         self.assertTrue(route(self.workspace, "task")["pending_unit"]["stored"])
         self.update(10, 10, seconds=7200, source_time=stamp())
-        before = self.path.read_bytes()
+        before = self.state()
+        before["_calibration"] = {"alpha": 0.5}
+        self.put(before)
         burn = lanes.record_burn(self.path, unit="task", now=stamp(7200))
         self.assertFalse(burn["calibration_updated"])
         self.assertFalse(burn["pending_cleared"])
-        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(burn["finished_at"], stamp(7200))
+        before["_pending"]["task"]["finished_at"] = stamp(7200)
+        self.assertEqual(self.state(), before)
+        recorded = self.path.read_bytes()
+        lanes.record_burn(self.path, unit="task", now=stamp(7200))
+        self.assertEqual(self.path.read_bytes(), recorded)
+
+    def test_mid_job_primary_observation_credits_only_reflected_use(self):
+        for home, increase in (("codex", 0), ("codex", 2), ("codex-a", 0)):
+            with self.subTest(home=home, increase=increase):
+                self.put({"codex": self.reading(82, 10), home: self.reading(82, 10)})
+                options = {"account": home} if home != "codex" else {}
+                first = route(self.workspace, "a", **options)["pending_unit"]
+                self.assertTrue(first["stored"])
+                self.put({**self.state(), home: self.reading(82 + increase, 10, seconds=5)})
+
+                completion = {"finished_at": stamp(60)} if increase else {}
+                burn = lanes.record_burn(self.path, unit="a", now=stamp(60), **completion)
+                self.assertFalse(burn["pending_cleared"])
+                self.assertEqual(burn["confirmed_windows"], [])
+                warning = (
+                    "Awaiting a new observation for five_hour_pct." if increase
+                    else "Awaiting a post-completion observation for five_hour_pct"
+                )
+                self.assertIn(warning, " ".join(burn["warnings"]))
+                reservations = self.state()["_pending"]["a"]["reservations"]
+                original = first["snapshot"]["reservations"][home]
+                self.assertEqual(reservations[home]["five_hour"]["remaining"], original["five_hour"]["remaining"] - increase)
+                self.assertEqual(reservations[home]["weekly"]["remaining"], original["weekly"]["remaining"])
+
+                retry = lanes.record_burn(self.path, unit="a", now=stamp(61))
+                self.assertEqual(retry["confirmed_windows"], [])
+                expected_finish = (NOW + timedelta(seconds=60)).isoformat() if increase else stamp(60)
+                self.assertEqual(burn["finished_at"], expected_finish)
+                self.assertEqual(retry["finished_at"], expected_finish)
+                next_unit = route(self.workspace, "b", seconds=61, **options)
+                self.assertEqual(next_unit["candidate"]["projected_five_hour_pct"], 96.0)
+                self.assertFalse(next_unit["candidate"]["dispatch_ok"])
+
+    def test_mid_job_primary_observation_with_reset_time_jitter_keeps_reservation(self):
+        self.update(82, 10, seconds=0, five_hour_resets_at=stamp(3600))
+        first = route(self.workspace, "a")["pending_unit"]
+        self.assertTrue(first["stored"])
+        self.update(82, 10, seconds=5, five_hour_resets_at=stamp(3602))
+
+        burn = lanes.record_burn(self.path, unit="a", now=stamp(60))
+        self.assertFalse(burn["pending_cleared"])
+        self.assertEqual(burn["confirmed_windows"], [])
+        self.assertIn("Awaiting a post-completion observation for five_hour_pct", " ".join(burn["warnings"]))
+        reservation = self.state()["_pending"]["a"]["reservations"]["codex"]["five_hour"]
+        self.assertEqual(reservation["remaining"], first["snapshot"]["reservations"]["codex"]["five_hour"]["remaining"])
+        next_unit = route(self.workspace, "b", seconds=60)
+        self.assertEqual(next_unit["candidate"]["projected_five_hour_pct"], 96.0)
+        self.assertFalse(next_unit["candidate"]["dispatch_ok"])
+        self.assertFalse(next_unit["pending_unit"]["stored"])
+
+    def test_unverified_account_completes_without_calibration(self):
+        self.assertTrue(route(self.workspace, "a")["pending_unit"]["stored"])
+        state = self.state()
+        state["_pending"]["a"]["account_unverified"] = "true"
+        with self.assertRaisesRegex(ValueError, "Invalid account_unverified flag for unit 'a'"):
+            lanes.parse_pending(state)
+        state["_pending"]["a"]["account_unverified"] = True
+        self.put(state)
+        self.update(14, 12, seconds=60)
+
+        burn = lanes.record_burn(self.path, unit="a", now=stamp(60))
+        self.assertTrue(burn["pending_cleared"])
+        self.assertFalse(burn["calibration_updated"])
+        self.assertEqual(burn["deltas"], {"five_hour_pct": None, "weekly_pct": None})
+        self.assertEqual(burn["window_status"], {"five_hour": "skipped", "weekly": "skipped"})
+        self.assertEqual(burn["skipped_windows"], ["five_hour_pct", "weekly_pct"])
+        self.assertEqual(sum("account attribution changed" in warning for warning in burn["warnings"]), 2)
+        self.assertNotIn("_calibration", self.state())
+
+    def test_first_burn_without_new_reading_preserves_endpoint_before_next_dispatch(self):
+        self.update(10, 20, seconds=0)
+        self.assertTrue(route(self.workspace, "a")["pending_unit"]["stored"])
+        first = lanes.record_burn(self.path, unit="a", now=stamp(60))
+        self.assertFalse(first["pending_cleared"])
+        self.assertEqual(first["finished_at"], stamp(60))
+        self.assertEqual(self.state()["_pending"]["a"]["finished_at"], stamp(60))
+
+        self.update(14, 24, seconds=80)
+        self.assertTrue(route(self.workspace, "b", seconds=90)["pending_unit"]["stored"])
+        endpoints = self.state()["_pending"]["a"]["window_endpoints"]
+        self.assertEqual({window: value["pct"] for window, value in endpoints.items()}, {"five_hour": 14, "weekly": 24})
+        self.update(17, 25, seconds=91)
+        burn = lanes.record_burn(self.path, unit="a", now=stamp(91))
+        self.assertTrue(burn["pending_cleared"])
+        self.assertFalse(burn["pool_only"])
+        self.assertEqual(burn["deltas"], {"five_hour_pct": 4.0, "weekly_pct": 4.0})
 
     def test_09_single_unchanged_fresh_percentage_cannot_erase_cold_start(self):
         route(self.workspace, "task")
@@ -446,11 +539,188 @@ class ResolverPhaseThreeTests(unittest.TestCase):
         self.assertTrue(first["pending_cleared"])
         self.assertFalse(first["calibration_updated"])
         self.assertTrue(lanes.cancel_unit(self.path, unit="cancelled", now=NOW)["cancelled"])
+        self.assertNotIn("_calibration", self.state())
 
         self.update(15, 12, seconds=120)
         burn = lanes.record_burn(self.path, unit="survivor", now=stamp(120))
         self.assertEqual(burn["pool_calibration"]["five_hour_per_m"], 4.0)
         self.assertTrue(burn["pool_only"])
+
+    def test_cancellation_finalizes_a_window_while_a_peer_awaits_weekly(self):
+        self.assertTrue(route(self.workspace, "a")["pending_unit"]["stored"])
+        self.assertTrue(route(self.workspace, "b", seconds=1)["pending_unit"]["stored"])
+        self.update(14, 10, seconds=60, weekly_source_time=stamp(-240))
+        burn = lanes.record_burn(self.path, unit="a", now=stamp(60))
+        self.assertEqual(burn["pending_windows"], ["weekly"])
+        self.assertFalse(burn["calibration_updated"])
+
+        self.assertTrue(lanes.cancel_unit(self.path, unit="b", now=NOW + timedelta(seconds=61))["cancelled"])
+        state = self.state()
+        self.assertIn("a", state["_pending"])
+        pool = state.get("_calibration", {}).get("pools", {}).get("codex", {})
+        self.assertEqual((pool.get("samples"), pool.get("five_hour_per_m")), (1, 4.0))
+
+        self.update(20, 12, seconds=120)
+        burn = lanes.record_burn(self.path, unit="a", now=stamp(120))
+        self.assertTrue(burn["pending_cleared"])
+        pool = burn["pool_calibration"]
+        self.assertEqual((pool["samples"], pool["five_hour_per_m"], pool["weekly_per_m"]), (1, 4.0, 2.0))
+
+    def test_cancellation_finalizes_five_hour_after_weekly_already_counted_the_group(self):
+        self.assertTrue(route(self.workspace, "a")["pending_unit"]["stored"])
+        self.assertTrue(route(self.workspace, "b", seconds=1)["pending_unit"]["stored"])
+        self.update(14, 10, seconds=60, weekly_source_time=stamp(-240))
+        self.assertEqual(lanes.record_burn(self.path, unit="a", now=stamp(60))["pending_windows"], ["weekly"])
+        self.update(14, 12, seconds=90, five_hour_source_time=stamp(-240))
+        self.assertEqual(lanes.record_burn(self.path, unit="b", now=stamp(90))["pending_windows"], ["five_hour"])
+        self.update(14, 14, seconds=120)
+        burn = lanes.record_burn(self.path, unit="a", now=stamp(120))
+        self.assertTrue(burn["pending_cleared"])
+        pool = burn["pool_calibration"]
+        self.assertEqual((pool["samples"], pool["five_hour_per_m"], pool["weekly_per_m"]), (1, None, 2.0))
+
+        self.assertTrue(lanes.cancel_unit(self.path, unit="b", now=NOW + timedelta(seconds=121))["cancelled"])
+        pool = self.state()["_calibration"]["pools"]["codex"]
+        self.assertEqual((pool["samples"], pool["five_hour_per_m"], pool["weekly_per_m"]), (1, 4.0, 2.0))
+
+    def test_later_cancellation_cannot_relearn_a_finalized_overlap_window(self):
+        for unit in ("a", "b", "c"):
+            self.assertTrue(route(self.workspace, unit)["pending_unit"]["stored"])
+        for unit, pct, seconds in (("a", 14, 60), ("b", 18, 120)):
+            self.update(pct, 10, seconds=seconds, weekly_source_time=stamp(-240))
+            burn = lanes.record_burn(self.path, unit=unit, now=stamp(seconds))
+            self.assertEqual(burn["pending_windows"], ["weekly"])
+            self.assertFalse(burn["calibration_updated"])
+
+        self.assertTrue(lanes.cancel_unit(self.path, unit="c", now=stamp(121))["cancelled"])
+        state = self.state()
+        pool = state["_calibration"]["pools"]["codex"]
+        self.assertEqual((pool["samples"], pool["five_hour_per_m"], pool["updated_at"]), (1, 4.0, stamp(121)))
+        self.assertEqual(set(state["_pending"]), {"a", "b"})
+
+        self.assertTrue(lanes.cancel_unit(self.path, unit="b", now=stamp(122))["cancelled"])
+        self.assertEqual(self.state()["_calibration"], state["_calibration"])
+
+    def test_parallel_cancellation_records_one_pool_sample_in_either_order(self):
+        for burn_first in (False, True):
+            for use_cli in (False, True):
+                with self.subTest(burn_first=burn_first, use_cli=use_cli):
+                    self.put({"codex": self.reading(10, 10)})
+                    self.assertTrue(route(self.workspace, "a")["pending_unit"]["stored"])
+                    self.assertTrue(route(self.workspace, "b", seconds=1)["pending_unit"]["stored"])
+                    self.update(14, 12, seconds=60)
+                    if burn_first:
+                        burn = lanes.record_burn(self.path, unit="a", now=stamp(60))
+                        self.assertTrue(burn["pending_cleared"])
+                        self.assertFalse(burn["calibration_updated"])
+                        for group in self.state()["_pending"]["b"]["window_overlaps"].values():
+                            self.assertEqual(group["completed_units"], ["a"])
+                            self.assertEqual(group["completed_weight"], 1.0)
+                            self.assertEqual(group["last_observation"]["source_time"], stamp(60))
+                    cancel_time = 61 if burn_first else 60
+                    if use_cli:
+                        result = run_script("resolve_lanes.py", "--workspace", str(self.workspace), "--cancel-unit", "b",
+                                            "--unstarted", "--now", stamp(cancel_time), "--format", "json")
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertTrue(json.loads(result.stdout)["cancelled"])
+                    else:
+                        self.assertTrue(lanes.cancel_unit(self.path, unit="b", now=NOW + timedelta(seconds=cancel_time))["cancelled"])
+                    if not burn_first:
+                        burn = lanes.record_burn(self.path, unit="a", now=stamp(61))
+                        self.assertTrue(burn["calibration_updated"])
+                    state = self.state()
+                    self.assertNotIn("_pending", state)
+                    cal = state["_calibration"]
+                    pool = cal["pools"]["codex"]
+                    self.assertEqual((pool["samples"], pool["five_hour_per_m"], pool["weekly_per_m"]), (1, 4.0, 2.0))
+                    self.assertEqual(bool(cal["lanes"]), not burn_first)
+                    self.assertTrue(lanes.cancel_unit(self.path, unit="b")["reused"])
+                    self.assertEqual(self.state(), state)
+
+    def test_unverified_overlap_is_excluded_when_the_last_peer_finishes_or_cancels(self):
+        for cancel in (False, True):
+            with self.subTest(cancel=cancel):
+                self.put({"codex": self.reading(10, 10)})
+                self.assertTrue(route(self.workspace, "a")["pending_unit"]["stored"])
+                self.assertTrue(route(self.workspace, "b", seconds=1)["pending_unit"]["stored"])
+                state = self.state()
+                state["_pending"]["a"]["account_unverified"] = True
+                self.put(state)
+                self.update(14, 12, seconds=60)
+                self.assertTrue(lanes.record_burn(self.path, unit="a", now=stamp(60))["pending_cleared"])
+                for group in self.state()["_pending"]["b"]["window_overlaps"].values():
+                    self.assertTrue(group["unverified"])
+                if cancel:
+                    self.assertTrue(lanes.cancel_unit(self.path, unit="b", now=NOW + timedelta(seconds=61))["cancelled"])
+                else:
+                    self.update(16, 14, seconds=61)
+                    self.assertTrue(lanes.record_burn(self.path, unit="b", now=stamp(61))["pending_cleared"])
+                self.assertNotIn("_calibration", self.state())
+
+    def test_dispatch_with_unverified_peer_cannot_defer_a_pool_sample(self):
+        self.assertTrue(route(self.workspace, "a")["pending_unit"]["stored"])
+        state = self.state()
+        state["_pending"]["a"]["account_unverified"] = True
+        self.put(state)
+        self.update(70, 70, seconds=1)
+        self.assertTrue(route(self.workspace, "b", seconds=1)["pending_unit"]["stored"])
+        groups = self.state()["_pending"]["b"]["window_overlaps"]
+        self.assertEqual(groups["five_hour"]["observations"]["five_hour"]["pct"], 10)
+
+        self.update(74, 72, seconds=60)
+        self.assertFalse(lanes.record_burn(self.path, unit="b", now=stamp(60))["calibration_updated"])
+        self.assertTrue(lanes.cancel_unit(self.path, unit="a", now=NOW + timedelta(seconds=61))["cancelled"])
+        self.assertNotIn("_calibration", self.state())
+        self.assertTrue(all(group.get("unverified") for group in groups.values()))
+
+    def test_cancellation_propagates_unverified_account_to_existing_overlap_peers(self):
+        self.assertTrue(route(self.workspace, "a")["pending_unit"]["stored"])
+        self.update(70, 70, seconds=1)
+        self.assertTrue(route(self.workspace, "b", seconds=1)["pending_unit"]["stored"])
+        self.assertTrue(route(self.workspace, "c", seconds=2)["pending_unit"]["stored"])
+        state = self.state()
+        state["_pending"]["a"]["account_unverified"] = True
+        self.put(state)
+
+        self.assertTrue(lanes.cancel_unit(self.path, unit="a", now=NOW + timedelta(seconds=3))["cancelled"])
+        for unit in ("b", "c"):
+            groups = self.state()["_pending"][unit]["window_overlaps"]
+            self.assertTrue(all(group.get("unverified") for group in groups.values()))
+        self.update(74, 72, seconds=60)
+        self.assertTrue(lanes.record_burn(self.path, unit="b", now=stamp(60))["pending_cleared"])
+        self.update(78, 74, seconds=120)
+        self.assertTrue(lanes.record_burn(self.path, unit="c", now=stamp(120))["pending_cleared"])
+        self.assertNotIn("_calibration", self.state())
+
+    def test_restored_overlap_with_unverified_peer_is_excluded_from_calibration(self):
+        self.assertTrue(route(self.workspace, "a")["pending_unit"]["stored"])
+        self.assertTrue(route(self.workspace, "b", seconds=1)["pending_unit"]["stored"])
+        state = self.state()
+        state["_pending"]["a"]["account_unverified"] = True
+        for entry in state["_pending"].values():
+            del entry["window_overlaps"]
+        pending = lanes.parse_pending(state)
+        for entry in pending.values():
+            self.assertEqual(set(entry["window_overlaps"]), {"five_hour", "weekly"})
+            self.assertTrue(all(group.get("unverified") for group in entry["window_overlaps"].values()))
+
+    def test_overlap_percentage_drop_excludes_the_reset_window(self):
+        for reset in (None, stamp(600)):
+            with self.subTest(resets_at=reset):
+                self.put({"codex": self.reading(10, 10, five_hour_resets_at=reset)})
+                self.assertTrue(route(self.workspace, "a")["pending_unit"]["stored"])
+                self.assertTrue(route(self.workspace, "b", seconds=1)["pending_unit"]["stored"])
+                self.update(5, 12, seconds=60, five_hour_resets_at=reset)
+                self.assertTrue(lanes.record_burn(self.path, unit="a", now=stamp(60))["pending_cleared"])
+                groups = self.state()["_pending"]["b"]["window_overlaps"]
+                self.assertTrue(groups["five_hour"].get("reset_occurred"))
+                self.assertFalse(groups["weekly"].get("reset_occurred"))
+
+                self.update(15, 14, seconds=120, five_hour_resets_at=reset)
+                burn = lanes.record_burn(self.path, unit="b", now=stamp(120))
+                self.assertEqual(burn["skipped_windows"], ["five_hour_pct"])
+                pool = burn["pool_calibration"]
+                self.assertEqual((pool["samples"], pool["five_hour_per_m"], pool["weekly_per_m"]), (1, None, 2.0))
 
     def test_15_reset_excludes_only_the_changed_window_from_calibration(self):
         self.update(10, 10, seconds=0, five_hour_resets_at=stamp(60), weekly_resets_at=stamp(600))

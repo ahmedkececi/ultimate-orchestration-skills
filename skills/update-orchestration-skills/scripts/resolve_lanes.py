@@ -1634,6 +1634,62 @@ def record_unit_status(state, unit_id, status):
     state[FINISHED_UNITS_KEY] = finished
 
 
+def validate_pending_timestamps(pending):
+    """Validate timestamps in both dispatch snapshots and legacy audit markers."""
+    def _check_opt_ts(value, label, allow_empty=False):
+        if value is None or (allow_empty and isinstance(value, str) and not value.strip()):
+            return
+        parse_iso_utc(value, label)
+
+    def object_field(entry, field, label):
+        value = entry.get(field, {})
+        if not isinstance(value, dict):
+            raise ValueError(f"{label}.{field} must be a JSON object.")
+        return value
+
+    def check_observation(observation, label, *, check_observed_at=False):
+        if not isinstance(observation, dict):
+            raise ValueError(f"{label} must be a JSON object.")
+        _check_opt_ts(observation.get("source_time"), f"{label}.source_time")
+        _check_opt_ts(observation.get("resets_at"), f"{label}.resets_at", allow_empty=True)
+        if check_observed_at:
+            _check_opt_ts(observation.get("observed_at"), f"{label}.observed_at")
+
+    if pending is None:
+        return
+    if not isinstance(pending, dict):
+        raise ValueError(f"'{PENDING_KEY}' must be a JSON object keyed by unit ID.")
+    for uid, entry in pending.items():
+        if not isinstance(entry, dict):
+            continue
+        label = f"{PENDING_KEY}.{uid}"
+        for field in ("created_at", "observed_at", "finished_at"):
+            _check_opt_ts(entry.get(field), f"{label}.{field}")
+        for field in ("observations", "window_endpoints"):
+            for window, observation in object_field(entry, field, label).items():
+                check_observation(observation, f"{label}.{field}.{window}", check_observed_at=True)
+        for scope, windows in object_field(entry, "reservations", label).items():
+            scope_label = f"{label}.reservations.{scope}"
+            if not isinstance(windows, dict):
+                raise ValueError(f"{scope_label} must be a JSON object.")
+            for window, reservation in windows.items():
+                field = f"{scope_label}.{window}"
+                check_observation(reservation, field)
+                check_observation(object_field(reservation, "baseline", field), f"{field}.baseline")
+                for source_time in object_field(reservation, "auto_credits", field):
+                    parse_iso_utc(source_time, f"{field}.auto_credits key")
+        groups = object_field(entry, "window_overlaps", label)
+        overlaps = [(f"{label}.window_overlaps.{window}", group) for window, group in groups.items()]
+        if "overlap" in entry:
+            overlaps.append((f"{label}.overlap", object_field(entry, "overlap", label)))
+        for field, group in overlaps:
+            if not isinstance(group, dict):
+                raise ValueError(f"{field} must be a JSON object.")
+            for window, observation in object_field(group, "observations", field).items():
+                check_observation(observation, f"{field}.observations.{window}")
+            check_observation(object_field(group, "last_observation", field), f"{field}.last_observation")
+
+
 def parse_pending(raw_state):
     """Extract and validate optional '_pending' unit snapshots from raw provider-state dict."""
     if raw_state is None:
@@ -1644,14 +1700,15 @@ def parse_pending(raw_state):
     raw_pending = raw_state.get(PENDING_KEY)
     if raw_pending is None:
         return {}
-    if not isinstance(raw_pending, dict):
-        raise ValueError(f"'{PENDING_KEY}' must be a JSON object keyed by unit ID.")
+    validate_pending_timestamps(raw_pending)
 
     out = {}
     for raw_uid, entry in raw_pending.items():
         uid = _validate_unit_id(raw_uid)
         if not isinstance(entry, dict):
             raise ValueError(f"Pending snapshot for unit {raw_uid!r} must be a JSON object.")
+        if "account_unverified" in entry and type(entry["account_unverified"]) is not bool:
+            raise ValueError(f"Invalid account_unverified flag for unit '{uid}'.")
         raw_pool = entry.get("pool")
         if not isinstance(raw_pool, str) or not raw_pool.strip():
             raise ValueError(f"Pending snapshot for unit '{uid}' is missing 'pool'.")
@@ -1675,47 +1732,30 @@ def parse_pending(raw_state):
             if obs_raw is not None
             else None
         )
-        if entry.get("created_at") is not None:
-            parse_iso_utc(entry["created_at"], f"{PENDING_KEY}[{uid}].created_at")
-        if "finished_at" in entry:
-            parse_iso_utc(entry["finished_at"], f"{PENDING_KEY}.{uid}.finished_at")
-        for field in ("observations", "reservations", "request", "overlap", "window_status", "window_endpoints"):
+        for field in ("request", "window_status"):
             if field in entry and not isinstance(entry[field], dict):
                 raise ValueError(f"{PENDING_KEY}[{uid}].{field} must be a JSON object.")
         for window, endpoint in entry.get("window_endpoints", {}).items():
-            if window not in QUOTA_WINDOWS or not isinstance(endpoint, dict):
+            if window not in QUOTA_WINDOWS:
                 raise ValueError(f"Invalid saved observation for '{uid}'.")
             parse_iso_utc(endpoint.get("source_time"), f"{uid}.{window}.source_time")
             _validate_pct_value(endpoint.get("pct"), f"{uid}.{window}.pct")
         for scope, windows in entry.get("reservations", {}).items():
-            if not isinstance(windows, dict):
-                raise ValueError(f"Reservation scope {scope!r} for unit '{uid}' must be an object.")
             for window in QUOTA_WINDOWS:
                 if window not in windows:
                     continue
                 observation = windows[window]
-                if not isinstance(observation, dict):
-                    raise ValueError(f"Reservation for '{uid}' in {scope!r}/{window} must be an object.")
                 _validate_pct_value(observation.get("pct"), "reserved observation")
                 _validate_nonneg_float(observation.get("remaining"), "reservation remaining")
                 if "settled" in observation and type(observation["settled"]) is not bool:
                     raise ValueError(f"Invalid settlement flag for '{uid}' in {scope!r}/{window}.")
                 if "baseline" in observation:
-                    baseline = observation["baseline"]
-                    if not isinstance(baseline, dict):
-                        raise ValueError(f"Reservation baseline for '{uid}' in {scope!r}/{window} must be an object.")
-                    _validate_pct_value(baseline.get("pct"), "reservation baseline")
-                credits = observation.get("auto_credits", {})
-                if not isinstance(credits, dict):
-                    raise ValueError(f"Reservation credits for '{uid}' in {scope!r}/{window} must be an object.")
-                for source_time, amount in credits.items():
-                    parse_iso_utc(source_time, "reservation credit source time")
+                    _validate_pct_value(observation["baseline"].get("pct"), "reservation baseline")
+                for amount in observation.get("auto_credits", {}).values():
                     _validate_nonneg_float(amount, "reservation credit amount")
         percentages = {}
         for window in QUOTA_WINDOWS:
             observation = entry.get("observations", {}).get(window, {})
-            if not isinstance(observation, dict):
-                raise ValueError(f"Pending observation {window} for unit '{uid}' must be an object.")
             field = f"{window}_pct"
             baseline = entry.get(field, observation.get("pct"))
             percentages[field] = (
@@ -1726,16 +1766,30 @@ def parse_pending(raw_state):
             ):
                 raise ValueError(f"Invalid calibration status for unit '{uid}' in {window}.")
         groups = entry.get("window_overlaps", {})
-        if not isinstance(groups, dict) or any(window not in QUOTA_WINDOWS for window in groups):
+        if any(window not in QUOTA_WINDOWS for window in groups):
             raise ValueError(f"Invalid window overlaps for unit '{uid}'.")
-        for overlap in _window_overlaps(entry).values():
+        overlap_groups = list(groups.values())
+        if "overlap" in entry:
+            overlap_groups.append(entry["overlap"])
+        for overlap in overlap_groups:
             if (
-                not isinstance(overlap, dict)
-                or not isinstance(overlap.get("id"), str)
+                not isinstance(overlap.get("id"), str)
                 or not isinstance(overlap.get("observations"), dict)
                 or _validate_nonneg_float(overlap.get("weight"), "overlap weight") <= 0.0
             ):
                 raise ValueError(f"Invalid overlap group for unit '{uid}'.")
+            completed = overlap.get("completed_units", [])
+            if not isinstance(completed, list) or any(not isinstance(value, str) for value in completed):
+                raise ValueError(f"Invalid overlap completed_units for unit '{uid}'.")
+            _validate_nonneg_float(overlap.get("completed_weight", 0.0), "overlap completed_weight")
+            for flag in ("reset_occurred", "unverified"):
+                if flag in overlap and type(overlap[flag]) is not bool:
+                    raise ValueError(f"Invalid overlap {flag} flag for unit '{uid}'.")
+            recorded = overlap.get("window_recorded", {})
+            if not isinstance(recorded, dict) or any(
+                window not in QUOTA_WINDOWS or type(value) is not bool for window, value in recorded.items()
+            ):
+                raise ValueError(f"Invalid overlap window_recorded flags for unit '{uid}'.")
         out[uid] = {
             **entry,
             "pool": pool,
@@ -1751,8 +1805,10 @@ def parse_pending(raw_state):
 
 def _burn_window_status(snapshot):
     status = snapshot.get("window_status", {})
+    observations = snapshot.get("observations", {})
     return {
-        window: "unmeasurable" if snapshot[f"{window}_pct"] is None else status.get(window, "pending")
+        window: "unmeasurable" if snapshot.get(f"{window}_pct", observations.get(window, {}).get("pct")) is None
+        else status.get(window, "pending")
         for window in QUOTA_WINDOWS
     }
 
@@ -1952,6 +2008,27 @@ def _update_max_ratio(entry, actual, expected):
         entry["max_ratio"] = round(max(entry.get("max_ratio", 1.0), ratio, MAX_RATIO_MIN), 4)
 
 
+def _evaluation_time(now):
+    if now is None:
+        return datetime.now(timezone.utc)
+    if isinstance(now, str):
+        return parse_iso_utc(now, "now")
+    if isinstance(now, datetime):
+        return now.astimezone(timezone.utc) if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
+    raise ValueError(f"Invalid now timestamp: {now!r}.")
+
+
+def _completion_boundary(snapshot, finished_at, now):
+    saved = _quota_time(snapshot.get("finished_at"))
+    finish = parse_iso_utc(finished_at, "finished_at") if finished_at is not None else saved
+    created = _quota_time(snapshot.get("created_at"))
+    if finish is not None and (finish > now or (created is not None and finish < created)):
+        raise ValueError("Completion must be between unit creation and burn recording.")
+    if saved is not None and saved != finish:
+        raise ValueError("Cannot change a recorded completion time.")
+    return saved, finish
+
+
 @serialized_write(lambda state_path, **kwargs: state_path)
 def record_burn(
     state_path,
@@ -1976,14 +2053,7 @@ def record_burn(
 
     unit_id = _validate_unit_id(unit) if unit is not None else None
 
-    if now is None:
-        eval_now = datetime.now(timezone.utc)
-    elif isinstance(now, str):
-        eval_now = parse_iso_utc(now, "now")
-    elif isinstance(now, datetime):
-        eval_now = now.astimezone(timezone.utc) if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
-    else:
-        raise ValueError(f"Invalid now timestamp: {now!r}.")
+    eval_now = _evaluation_time(now)
     now_iso = format_iso_utc(eval_now)
 
     s_path = Path(state_path)
@@ -2056,13 +2126,7 @@ def record_burn(
     if finished_at is not None and snap is None:
         raise ValueError("--finished-at requires a pending unit.")
     if snap is not None:
-        saved_finish = _quota_time(snap.get("finished_at"))
-        finish = parse_iso_utc(finished_at, "finished_at") if finished_at is not None else saved_finish
-        if finish is not None:
-            if finish > eval_now or (created is not None and finish < created):
-                raise ValueError("Completion must be between unit creation and burn recording.")
-            if saved_finish is not None and saved_finish != finish:
-                raise ValueError("Cannot change a recorded completion time.")
+        saved_finish, finish = _completion_boundary(snap, finished_at, eval_now)
 
     # Validate provider keys and find the entries relevant to this burn.
     reservation_scopes = snap.get("reservations", {}) if snap is not None else {}
@@ -2094,7 +2158,6 @@ def record_burn(
         if before_5h is None and before_weekly is None:
             raise ValueError("At least one metric pair (before_5h/after_5h or before_weekly/after_weekly) is required.")
 
-    had_calibration = CALIBRATION_KEY in raw_state and raw_state[CALIBRATION_KEY] is not None
     cal = parse_calibration(raw_state)
     if alpha is not None:
         if type(alpha) not in (int, float) or not math.isfinite(float(alpha)):
@@ -2131,9 +2194,14 @@ def record_burn(
     confirmed_windows = set()
     manual_readings = {}
     window_status = _burn_window_status(snap) if snap is not None else {}
-    prior_learned = "learned" in window_status.values()
     overlaps = dict(_window_overlaps(snap)) if snap else {}
+    # A peer's cancellation can record the pool sample after this unit confirms a window.
+    prior_pool_learned = "learned" in window_status.values() or any(
+        group.get("window_recorded", {}).get(window) for window, group in overlaps.items()
+    )
+    account_unverified = bool(snap and snap.get("account_unverified"))
     overlap_pending = set()
+    deferred_overlaps = {}
     for window, group in list(overlaps.items()):
         expired_weight = 0.0
         has_peer = False
@@ -2193,9 +2261,12 @@ def record_burn(
         end = dict(endpoint) if endpoint else _quota_observation(cur_entry, window)
         if explicit_after is not None:
             end["source_time"] = now_iso
+            end["pct"] = after_val
             manual_readings[window] = after_val
         if snap is not None:
             start = snap.get("observations", {}).get(window) or _quota_observation(snap, window)
+        is_reset = bool(reset_occurred or (start and _window_reset(start, end)))
+        if snap is not None:
             if explicit_after is None:
                 start_time = _quota_time(start.get("source_time"))
                 end_time = _quota_time(end.get("source_time"))
@@ -2210,14 +2281,44 @@ def record_burn(
                 ):
                     warnings.append(f"Awaiting a new observation for {pct_field}.")
                     continue
+                start_reset = _quota_time(start.get("resets_at"))
+                real_reset = bool(
+                    reset_occurred
+                    or (start_reset is not None and end_time >= start_reset)
+                    or after_val < before_val
+                )
+                if endpoint is None and finish is None and end_time < eval_now and not real_reset:
+                    res_item = reservation_scopes.get(pool, {}).get(window)
+                    res_remaining = res_item.get("remaining", 0.0) if isinstance(res_item, dict) else 0.0
+                    res_baseline = res_item.get("baseline", res_item) if isinstance(res_item, dict) else None
+                    baseline_pct = res_baseline.get("pct") if isinstance(res_baseline, dict) else None
+                    if baseline_pct is None:
+                        baseline_pct = before_val
+                    observed_inc = max(0.0, round(after_val - baseline_pct, 4))
+                    if res_remaining > 0.0 and observed_inc == 0.0:
+                        warnings.append(
+                            f"Awaiting a post-completion observation for {pct_field} "
+                            "(pass --finished-at if the worker finished before the latest reading)."
+                        )
+                        continue
         confirmed_windows.add(window)
         if snap is not None:
             window_status[window] = "skipped"
         overlap = overlaps.get(window)
+        if overlap is not None and (window in overlap_pending or account_unverified):
+            deferred_reset = is_reset or (before_val is not None and after_val < before_val)
+            deferred_overlaps[window] = (end, deferred_reset)
+        if account_unverified or (overlap is not None and overlap.get("unverified")):
+            skipped_windows.append(pct_field)
+            warnings.append(
+                f"account attribution changed after unit start; skipped calibration update for {pct_field}."
+            )
+            continue
         if overlap is not None and window not in overlap_pending:
             start = overlap["observations"].get(window, start)
             before_val = start.get("pct")
-        if reset_occurred or (start and _window_reset(start, end)):
+            is_reset = is_reset or overlap.get("reset_occurred") or _window_reset(start, end)
+        if is_reset:
             skipped_windows.append(pct_field)
             warnings.append(
                 f"{'reset_occurred set' if reset_occurred else 'window reset detected'}; "
@@ -2253,7 +2354,7 @@ def record_burn(
         pool_cal = cal["pools"].setdefault(pool, {
             "samples": 0, "five_hour_per_m": None, "weekly_per_m": None, "max_ratio": 1.0,
         })
-        if not prior_learned and any(not shared.get(field, {}).get("sample_recorded") for field in valid_deltas):
+        if not prior_pool_learned and any(not shared.get(field, {}).get("sample_recorded") for field in valid_deltas):
             pool_cal["samples"] += 1
         pool_cal["updated_at"] = now_iso
         for pct_field, delta in valid_deltas.items():
@@ -2306,7 +2407,7 @@ def record_burn(
         live_entry = cur_entry
     updated_state[target_provider_key] = live_entry
 
-    if valid_deltas or had_calibration:
+    if valid_deltas:
         updated_state[CALIBRATION_KEY] = cal
 
     pending_windows = [window for window, status in window_status.items() if status == "pending"]
@@ -2321,13 +2422,14 @@ def record_burn(
         stale_minutes = _burn_reconcile_stale_minutes(reconcile_raw, eval_now)
         parsed, _ = parse_provider_state(reconcile_raw, eval_now, stale_minutes)
         before_by_window = {window: before for window, _, before, _ in readings if before is not None}
-        # A mid-job sample may reduce the outstanding amount, but cannot
-        # discharge an entire shared reservation. Keep a stable boundary on retries.
-        has_shared = any(scope != pool for scope in reservation_scopes)
-        save_finish = finish is not None or has_shared or bool(confirmed_windows)
+        # Keep a stable completion boundary even when no window can be confirmed yet.
+        save_finish = saved_finish is None
         pending_map[unit_id] = {**snap, "window_status": window_status}
+        recorded_finish = pending_map[unit_id].get("finished_at") or (
+            finish.isoformat() if finish is not None else now_iso
+        )
         if save_finish:
-            pending_map[unit_id]["finished_at"] = finish.isoformat() if finish is not None else now_iso
+            pending_map[unit_id]["finished_at"] = recorded_finish
         remaining_pending, _ = _reconcile_reservations(
             pending_map, parsed, eval_now, priority_unit=unit_id,
             confirmed_windows=confirmed_windows, before_by_window=before_by_window,
@@ -2349,18 +2451,30 @@ def record_burn(
             bool(confirmed_windows) or pending_cleared or recorded.get("reservations", {}) != reservation_scopes
             or (save_finish and saved_finish is None)
         )
+        for window, (end, is_reset) in deferred_overlaps.items():
+            for uid, entry in remaining_pending.items():
+                if uid == unit_id and pending_cleared:
+                    continue
+                group = _window_overlaps(entry).get(window)
+                if group is not None and group["id"] == overlaps[window]["id"]:
+                    group = _retain_overlap_observation(
+                        group, unit_id, mult * weight, end,
+                        is_reset=is_reset, account_unverified=account_unverified,
+                    )
+                    _set_window_overlap(entry, window, group)
+                    pending_changed = True
         if pending_cleared:
             del remaining_pending[unit_id]
             record_unit_status(updated_state, unit_id, "completed")
         elif pending_scopes:
             warnings.append("Refresh shared quota before completing this unit: " + ", ".join(sorted(pending_scopes)))
-        # Both windows of the same group count as one pool sample.
-        sampled = {shared[field]["id"] for field in valid_deltas if field in shared}
-        if sampled:
-            for entry in remaining_pending.values():
-                for window, group in _window_overlaps(entry).items():
-                    if group["id"] in sampled and not group.get("sample_recorded"):
-                        _set_window_overlap(entry, window, {**group, "sample_recorded": True})
+        sampled_windows = defaultdict(set)
+        for window in QUOTA_WINDOWS:
+            field = f"{window}_pct"
+            if field in valid_deltas and field in shared:
+                sampled_windows[shared[field]["id"]].add(window)
+        if sampled_windows:
+            _mark_overlap_samples(remaining_pending, sampled_windows)
         if remaining_pending:
             updated_state[PENDING_KEY] = remaining_pending
         else:
@@ -2394,7 +2508,7 @@ def record_burn(
         summary["window_status"] = window_status
         summary["pending_windows"] = pending_windows
         summary["pending_scopes"] = pending_scopes
-        summary["finished_at"] = recorded.get("finished_at")
+        summary["finished_at"] = recorded_finish
         summary["confirmed_windows"] = sorted(confirmed_windows)
         summary["pool_only"] = bool(overlaps) and not lane_deltas
         summary["shared_windows"] = sorted(overlaps)
@@ -2466,16 +2580,28 @@ def _evaluate_window(entry, observation, pool, window, now, stale_delta, active_
     try:
         when = parse_iso_utc(stamp, f"{label}.observed_at")
     except ValueError as err:
-        return None, None if active_outage else str(err)
-
-    delta = now - when
-    age = round(delta.total_seconds() / 60.0, 1)
+        when = None
+        stamp_error = str(err)
+    delta = now - when if when is not None else None
+    age = round(delta.total_seconds() / 60.0, 1) if delta is not None else None
     if active_outage:
         return age, None
     if origin == "session_log":
-        source_time = _quota_time(observation["source_time"])
-        if source_time is not None and source_time > now:
-            return age, "source_time is in the future"
+        raw_source = observation["source_time"]
+        if raw_source is not None:
+            try:
+                source_time = parse_iso_utc(raw_source, f"{label}.source_time")
+            except ValueError as err:
+                return age, f"invalid source_time: {err}"
+            if source_time > now:
+                return age, "source_time is in the future"
+    elif observed_at is not None:
+        try:
+            parse_iso_utc(observed_at, f"{label}.observed_at")
+        except ValueError as err:
+            return age, f"invalid observed_at: {err}"
+    if when is None:
+        return age, stamp_error
     if source_stale is not False:
         return age, "source marked stale"
     if delta < timedelta(0):
@@ -3890,10 +4016,21 @@ def build_parser():
         metavar="ID",
         help="Cancel a pending attempt and release its quota reservations.",
     )
+    writes.add_argument(
+        "--finish-unit",
+        type=_parse_unit_id_arg,
+        metavar="ID",
+        help="Record a pending attempt's completion time before quota readings arrive.",
+    )
+    parser.add_argument(
+        "--unstarted",
+        action="store_true",
+        help="With --cancel-unit, declare that the cancelled worker never started.",
+    )
     parser.add_argument(
         "--finished-at",
         metavar="UTC",
-        help="Worker completion time for --record-burn --unit, before collecting post-run quota.",
+        help="Worker completion time for --finish-unit or --record-burn --unit.",
     )
     parser.add_argument(
         "--burn-provider",
@@ -4005,7 +4142,9 @@ def _attempt_weight(snapshot):
 def _reduce_overlap_weight(overlap, removed_weight, remaining_weight, *, solo):
     weight = max(remaining_weight, overlap["weight"] - removed_weight)
     # Completed members can still account for weight before a sample is recorded.
-    if solo and not overlap.get("sample_recorded") and math.isclose(weight, remaining_weight):
+    if (solo and not overlap.get("sample_recorded") and not overlap.get("completed_weight")
+            and not overlap.get("unverified")
+            and math.isclose(weight, remaining_weight)):
         return None
     return {**overlap, "weight": weight}
 
@@ -4030,32 +4169,79 @@ def _set_window_overlap(entry, window, group):
         entry.pop("window_overlaps", None)
 
 
-def remove_overlap_peer(pending, unit_id):
-    """Drop a cancelled or pruned unit's weight only from its own groups."""
+def _mark_overlap_samples(pending, sampled_windows):
+    """Count a group once across windows while recording which windows contributed."""
+    for entry in pending.values():
+        for window, group in _window_overlaps(entry).items():
+            windows = sampled_windows.get(group["id"])
+            if not windows:
+                continue
+            group = {**group, "sample_recorded": True}
+            if window in windows:
+                group["window_recorded"] = {**group.get("window_recorded", {}), window: True}
+            _set_window_overlap(entry, window, group)
+
+
+def _retain_overlap_observation(group, unit_id, weight, end, *, is_reset, account_unverified):
+    group = dict(group)
+    completed_units = group.get("completed_units", [])
+    if unit_id not in completed_units:
+        group["completed_units"] = [*completed_units, unit_id]
+        group["completed_weight"] = round(float(group.get("completed_weight", 0.0)) + weight, 8)
+    if is_reset:
+        group["reset_occurred"] = True
+    if account_unverified:
+        group["unverified"] = True
+    if not is_reset and not account_unverified:
+        previous = _quota_time(group.get("last_observation", {}).get("source_time"))
+        if previous is None or parse_iso_utc(end["source_time"]) >= previous:
+            group["last_observation"] = end
+    return group
+
+
+def remove_overlap_peer(pending, unit_id, *, unstarted=False):
+    """Drop a cancelled or pruned unit's weight and return eligible deferred samples."""
+    deferred_samples = []
     removed = pending.pop(unit_id)
     if not isinstance(removed, dict):
-        return
+        return deferred_samples
     if not all(isinstance(removed.get(key), str) for key in ("model", "effort", "unit_size")):
-        return
+        return deferred_samples
     try:
         removed_weight = _attempt_weight(removed)
     except ValueError:
-        return  # A legacy audit marker can have no model or unit size.
+        return deferred_samples  # A legacy audit marker can have no model or unit size.
     groups = _window_overlaps(removed)
     if not isinstance(groups, dict):
-        return
+        return deferred_samples
     for window, group in groups.items():
         if not isinstance(group, dict) or not isinstance(group.get("id"), str):
             continue
-        peers = [entry for entry in pending.values()
-                 if _window_overlaps(entry).get(window, {}).get("id") == group["id"]]
-        if peers:
+        all_peers = [
+            entry for entry in pending.values()
+            if isinstance(entry, dict) and _window_overlaps(entry).get(window, {}).get("id") == group["id"]
+        ]
+        pending_peers = [entry for entry in all_peers if _burn_window_status(entry)[window] == "pending"]
+        if all_peers:
+            peer_group = _window_overlaps(all_peers[0])[window]
+            if removed.get("account_unverified") or group.get("unverified"):
+                peer_group = {**peer_group, "unverified": True}
+            group = peer_group
+            drop_weight = unstarted or unit_id not in group.get("completed_units", [])
             reduced = _reduce_overlap_weight(
-                _window_overlaps(peers[0])[window], removed_weight,
-                sum(_attempt_weight(peer) for peer in peers), solo=len(peers) == 1,
+                group, removed_weight if drop_weight else 0.0,
+                sum(_attempt_weight(peer) for peer in all_peers), solo=len(all_peers) == 1,
             )
-            for peer in peers:
+            for peer in all_peers:
                 _set_window_overlap(peer, window, reduced)
+        if (
+            not pending_peers and not group.get("window_recorded", {}).get(window)
+            and not group.get("reset_occurred") and not group.get("unverified")
+            and not removed.get("account_unverified")
+            and float(group.get("completed_weight", 0.0)) > 0.0 and isinstance(group.get("last_observation"), dict)
+        ):
+            deferred_samples.append((window, removed["pool"], group))
+    return deferred_samples
 
 
 def _restore_missing_overlaps(pending):
@@ -4084,6 +4270,8 @@ def _restore_missing_overlaps(pending):
             start = first.get("observations", {}).get(window) or _quota_observation(first, window)
             existing = {"id": first_id, "observations": {window: start}, "weight": 0.0}
         group = {**existing, "weight": existing["weight"] + sum(_attempt_weight(peers[k]) for k in missing)}
+        if any(entry.get("account_unverified") for entry in peers.values()):
+            group["unverified"] = True
         for entry in peers.values():
             _set_window_overlap(entry, window, group)
 
@@ -4137,6 +4325,8 @@ def _start_overlap(pending, snapshot, now):
                 "weight": sum(_attempt_weight(entry) for entry in peers.values()),
             }
         group = {**group, "weight": group["weight"] + _attempt_weight(snapshot)}
+        if snapshot.get("account_unverified") or any(entry.get("account_unverified") for entry in peers.values()):
+            group["unverified"] = True
         for entry in peers.values():
             _set_window_overlap(entry, window, group)
         _set_window_overlap(snapshot, window, group)
@@ -4208,8 +4398,38 @@ def _store_pending(result, unit_id, request, path, raw_state, pending, provider_
 
 
 @serialized_write(lambda state_path, **kwargs: state_path)
-def cancel_unit(state_path, *, unit, now=None):
-    """Release a pending attempt and its reservations without recording a sample."""
+def mark_unit_finished(state_path, *, unit, finished_at=None, now=None):
+    """Persist a pending worker's completion time without confirming any windows."""
+    unit_id = _validate_unit_id(unit)
+    path = Path(state_path)
+    if path.is_symlink() or path.parent.is_symlink():
+        raise ValueError(f"Refusing to read or write provider state through symlink: {path}")
+    raw_state = json.loads(path.read_text(encoding="utf-8"))
+    pending = parse_pending(raw_state)
+    snap = pending.get(unit_id)
+    if snap is None:
+        raise ValueError(f"No pending burn snapshot found for unit '{unit_id}' in {path}.")
+    eval_now = _evaluation_time(now)
+    if _expired_pending(snap, eval_now):
+        raise ValueError(f"Unit '{unit_id}' has expired.")
+    created = _quota_time(snap.get("created_at"))
+    if created is not None and eval_now < created:
+        raise ValueError(f"Completion time precedes creation of unit '{unit_id}'.")
+    saved_finish, finish = _completion_boundary(snap, finished_at, eval_now)
+    recorded_finish = snap.get("finished_at") or (
+        finish.isoformat() if finish is not None else format_iso_utc(eval_now)
+    )
+    if saved_finish is None:
+        raw_pending = raw_state[PENDING_KEY]
+        stored_id = next(uid for uid in reversed(raw_pending) if uid.strip() == unit_id)
+        raw_pending[stored_id]["finished_at"] = recorded_finish
+        _write_json_atomic(path, raw_state)
+    return {"mode": "finish_unit", "unit": unit_id, "finished_at": recorded_finish}
+
+
+@serialized_write(lambda state_path, **kwargs: state_path)
+def cancel_unit(state_path, *, unit, now=None, unstarted=False):
+    """Release an attempt's reservations and finalize any deferred pool samples."""
     unit_id = _validate_unit_id(unit)
     path = Path(state_path)
     raw_state = json.loads(path.read_text(encoding="utf-8"))
@@ -4217,10 +4437,42 @@ def cancel_unit(state_path, *, unit, now=None):
     if unit_id not in pending:
         cancelled = _finished_units(raw_state).get(unit_id) == "cancelled"
         return {"mode": "cancel_unit", "unit": unit_id, "cancelled": cancelled, "reused": cancelled}
-    eval_now = now if now is not None else datetime.now(timezone.utc)
+    eval_now = _evaluation_time(now)
     states, _ = parse_provider_state(raw_state, eval_now, DEFAULT_STALE_MINUTES)
     pending, _ = _reconcile_reservations(pending, states, eval_now, cancelled_unit=unit_id)
-    remove_overlap_peer(pending, unit_id)
+    deferred_samples = remove_overlap_peer(pending, unit_id, unstarted=unstarted)
+    if deferred_samples:
+        cal = parse_calibration(raw_state)
+        sampled_windows = defaultdict(set)
+        for window, pool, group in deferred_samples:
+            start = group["observations"].get(window)
+            end = group["last_observation"]
+            if not isinstance(start, dict):
+                continue
+            before, after = start.get("pct"), end.get("pct")
+            if (type(before) not in (int, float) or type(after) not in (int, float)
+                    or not 0 <= before <= after <= 100 or _window_reset(start, end)):
+                continue
+            delta = round(float(after) - float(before), 4)
+            pool_weight = float(group["completed_weight"])
+            pool_cal = cal["pools"].setdefault(pool, {
+                "samples": 0, "five_hour_per_m": None, "weekly_per_m": None, "max_ratio": 1.0,
+            })
+            per_m_field = f"{window}_per_m"
+            prior_per_m = pool_cal.get(per_m_field)
+            if delta == 0.0 and prior_per_m is None:
+                continue
+            if group["id"] not in sampled_windows and not group.get("sample_recorded"):
+                pool_cal["samples"] += 1
+            sampled_windows[group["id"]].add(window)
+            pool_cal["updated_at"] = format_iso_utc(eval_now)
+            _update_burn_estimate(pool_cal, per_m_field, delta / pool_weight, cal["alpha"])
+            defaults = DEFAULT_BURN_PER_M.get(pool, FALLBACK_BURN_PER_M)
+            expected = (prior_per_m if prior_per_m is not None else defaults[f"{window}_pct"]) * pool_weight
+            _update_max_ratio(pool_cal, delta, expected)
+        if sampled_windows:
+            raw_state[CALIBRATION_KEY] = cal
+            _mark_overlap_samples(pending, sampled_windows)
     if pending:
         raw_state[PENDING_KEY] = pending
     else:
@@ -4415,16 +4667,31 @@ def main(argv=None):
         except ValueError as err:
             parser.error(str(err))
 
-    if args.cancel_unit is not None:
-        if any(value is not None for value in (args.unit, args.unit_size, args.candidate, args.candidate_pool,
-                                                args.account, args.burn_provider, args.burn_model, args.burn_effort,
-                                                args.before_5h, args.after_5h, args.before_weekly, args.after_weekly,
-                                                args.finished_at)
-               ) or args.reset_occurred:
-            parser.error("--cancel-unit selects its own pending ID and does not accept routing or burn arguments.")
+    if args.unstarted and args.cancel_unit is None:
+        parser.error("--unstarted requires --cancel-unit.")
+
+    if args.cancel_unit is not None or args.finish_unit is not None:
+        command = "--cancel-unit" if args.cancel_unit is not None else "--finish-unit"
+        routing_or_burn = (
+            args.unit, args.unit_size, args.candidate, args.candidate_pool, args.account, args.burn_provider,
+            args.burn_model, args.burn_effort, args.before_5h, args.after_5h, args.before_weekly, args.after_weekly,
+        )
+        if (any(value is not None for value in routing_or_burn) or args.reset_occurred
+                or (args.cancel_unit is not None and args.finished_at is not None)):
+            parser.error(f"{command} selects its own pending ID and does not accept routing or burn arguments.")
         target = args.state if args.state is not None else args.workspace / WORKSPACE_STATE
+        if args.finish_unit is not None:
+            try:
+                summary = mark_unit_finished(target, unit=args.finish_unit, finished_at=args.finished_at, now=eval_now)
+            except (ValueError, OSError, OverflowError, RecursionError) as err:
+                parser.exit(1, f"Completion recording failed: {err}\n")
+            if args.format == "json":
+                print(json.dumps(summary, indent=2, ensure_ascii=True))
+            else:
+                print(f"Unit {args.finish_unit!r} finished at {summary['finished_at']}.")
+            return 0
         try:
-            cancelled = cancel_unit(target, unit=args.cancel_unit, now=eval_now)
+            cancelled = cancel_unit(target, unit=args.cancel_unit, now=eval_now, unstarted=args.unstarted)
         except (ValueError, OSError, OverflowError, RecursionError) as err:
             parser.exit(1, f"Cancellation failed: {err}\n")
         if args.format == "json":
@@ -4498,9 +4765,10 @@ def main(argv=None):
         or args.before_weekly is not None
         or args.after_weekly is not None
         or args.reset_occurred
-        or args.finished_at is not None
     ):
-        parser.error("--finished-at, --burn-provider, --burn-model, --burn-effort, --before-*, --after-*, and --reset-occurred require --record-burn.")
+        parser.error("--burn-provider, --burn-model, --burn-effort, --before-*, --after-*, and --reset-occurred require --record-burn.")
+    if args.finished_at is not None:
+        parser.error("--finished-at requires --finish-unit or --record-burn --unit.")
 
     if args.unit is not None and args.unit_size is None:
         parser.error("--unit requires --unit-size (for pre-dispatch snapshot) or --record-burn.")

@@ -234,15 +234,16 @@ def _auth_json_account_id(codex_home):
 
 
 def _scan_codex_log(path, *, target_account=None, home_account=None):
-    """Return latest dated core token_count rate_limits record in path.
+    """Return the latest dated labelled and eligible unlabelled quota records in path.
 
     Requires event['type'] == 'event_msg', payload['type'] == 'token_count',
     rate_limits dict with limit_id in (None, 'codex'), and a valid ISO timestamp.
     """
     session_account = None
-    best = None  # (source_dt, line_idx, limits, recorded account)
+    recorded_best = None  # (source_dt, line_idx, limits, recorded_account)
+    unlabelled_best = None
     skipped_undated = 0
-    seen_accounts = set()
+    recorded_accounts = set()
     unmatched_account = False
     malformed_quota = False
 
@@ -280,10 +281,9 @@ def _scan_codex_log(path, *, target_account=None, home_account=None):
                 or _extract_account_id(event)
                 or session_account
             )
-            ev_account = recorded_account or home_account
-            if ev_account:
-                seen_accounts.add(ev_account)
-            if target_account is not None and ev_account != target_account:
+            if recorded_account is not None:
+                recorded_accounts.add(recorded_account)
+            if target_account is not None and (recorded_account or home_account) != target_account:
                 unmatched_account = True
                 continue
 
@@ -295,10 +295,13 @@ def _scan_codex_log(path, *, target_account=None, home_account=None):
                 continue
 
             candidate = (source_dt, line_idx, limits, recorded_account)
-            if best is None or (source_dt, line_idx) >= (best[0], best[1]):
-                best = candidate
+            if recorded_account is None:
+                if unlabelled_best is None or candidate[:2] > unlabelled_best[:2]:
+                    unlabelled_best = candidate
+            elif recorded_best is None or candidate[:2] > recorded_best[:2]:
+                recorded_best = candidate
 
-    return best, skipped_undated, seen_accounts, unmatched_account, malformed_quota
+    return recorded_best, unlabelled_best, skipped_undated, recorded_accounts, unmatched_account, malformed_quota
 
 
 def _session_logs(codex_home):
@@ -540,7 +543,7 @@ def read_codex(
     explicit_codex_home=False,
     pool=None,
 ):
-    """Return the parsed Codex reading with the newest dated rate_limits event (or CodexBar snapshot)."""
+    """Read Codex quota from a dated session event or a CodexBar snapshot."""
     if account is not None:
         if not isinstance(account, str) or not account.strip() or any(ord(c) < 32 or ord(c) == 127 for c in account):
             raise QuotaError(f"Invalid --codex-account value: {account!r}.")
@@ -574,18 +577,20 @@ def read_codex(
 
     if not explicit_codex_home:
         home_account = _auth_json_account_id(codex_home)
-    best_record = None  # ((source_dt, mtime), limits, path, ev_account)
+    resolved_target = account or home_account
+    best_verified = None  # ((source_dt, mtime), limits, path, recorded_account)
+    best_unlabelled = None
     compared = 0
     total_skipped_undated = 0
-    all_seen_accounts = set()
+    all_recorded_accounts = set()
     unreadable_log = None
     unmatched_account = False
     malformed_quota = False
 
     for mtime, path in _session_logs(codex_home)[:MAX_FILES_TRIED]:
         try:
-            record, skipped_undated, seen_accounts, unmatched, malformed = _scan_codex_log(
-                path, target_account=account, home_account=home_account
+            recorded, unlabelled, skipped_undated, recorded_accounts, unmatched, malformed = _scan_codex_log(
+                path, target_account=resolved_target, home_account=home_account
             )
         except FileNotFoundError:
             continue
@@ -593,38 +598,49 @@ def read_codex(
             unreadable_log = err
             continue
         total_skipped_undated += skipped_undated
-        all_seen_accounts.update(seen_accounts)
+        all_recorded_accounts.update(recorded_accounts)
         unmatched_account |= unmatched
         malformed_quota |= malformed
-        if record is None:
-            continue
-        source_dt, _line_idx, limits, ev_account = record
-        rank = (source_dt, mtime)
-        if best_record is None or rank > best_record[0]:
-            best_record = (rank, limits, path, ev_account)
-        compared += 1
+        if recorded is not None:
+            source_dt, _line_idx, limits, recorded_account = recorded
+            rank = (source_dt, mtime)
+            if best_verified is None or rank > best_verified[0]:
+                best_verified = (rank, limits, path, recorded_account)
+            compared += 1
+        if unlabelled is not None:
+            source_dt, _line_idx, limits, _recorded_account = unlabelled
+            rank = (source_dt, mtime)
+            if best_unlabelled is None or rank > best_unlabelled[0]:
+                best_unlabelled = (rank, limits, path, None)
         if compared >= MAX_RECORDS_COMPARED:
             break
 
-    if account is None and len(all_seen_accounts) > 1:
-        ids = ", ".join(sorted(all_seen_accounts))
+    if account is None and len(all_recorded_accounts) > 1:
+        ids = ", ".join(sorted(all_recorded_accounts))
         raise QuotaError(
             f"Multiple Codex accounts detected in session logs ({ids}); specify --codex-account <id>.",
             kind="multiple_accounts",
         )
 
+    fallback_refused = best_unlabelled is not None and bool(all_recorded_accounts - {resolved_target})
+    best_record = best_verified or (None if fallback_refused else best_unlabelled)
     if best_record is None:
-        if unreadable_log is not None:
+        if unreadable_log is not None and not fallback_refused:
             raise QuotaError(f"Could not read Codex session log: {unreadable_log}", kind="unreadable_log")
-        if total_skipped_undated > 0:
+        if total_skipped_undated > 0 and not fallback_refused:
             raise QuotaError(
                 f"No Codex rate_limits record with a valid timestamp found under {sessions} "
                 f"(skipped {total_skipped_undated} undated/invalid event(s); refusing file mtime fallback).",
                 kind="invalid_timestamp",
             )
-        if unmatched_account:
+        if unmatched_account or fallback_refused:
+            if resolved_target is None:
+                raise QuotaError(
+                    f"Unscoped session fallback refused under {sessions}; specify --codex-account <id>.",
+                    kind="account_not_found",
+                )
             raise QuotaError(
-                f"No Codex rate_limits record matched --codex-account {account!r} under {sessions}; "
+                f"No Codex rate_limits record matched --codex-account {resolved_target!r} under {sessions}; "
                 "unscoped session fallback refused.",
                 kind="account_not_found",
             )
@@ -638,7 +654,7 @@ def read_codex(
             kind="quota_unavailable",
         )
 
-    (source_dt, _mtime), limits, path, ev_account = best_record
+    (source_dt, _mtime), limits, path, recorded_account = best_record
     source_time = format_iso_utc(source_dt)
     five, weekly = _window_fields(limits)
     windows = {}
@@ -675,10 +691,12 @@ def read_codex(
             )
             w["pct"] = None
 
-    reading = {
+    return {
         "source": "codex",
         "origin": "session_log",
         "provider": pool or "codex",
+        "account": recorded_account or resolved_target,
+        "account_inferred": recorded_account is None and resolved_target is not None,
         "five_hour_pct": windows["five_hour"]["pct"],
         "weekly_pct": windows["weekly"]["pct"],
         "five_hour_resets_at": windows["five_hour"]["resets_at"],
@@ -690,12 +708,6 @@ def read_codex(
         "log_file": path,
         "warnings": warnings,
     }
-    if ev_account is not None:
-        reading["account"] = ev_account
-    elif home_account is not None:
-        reading["account"] = home_account
-        reading["account_inferred"] = True
-    return reading
 
 
 # ---------------------------------------------------------------------------
@@ -1896,8 +1908,42 @@ def _keep_window(entry, reading, window):
     return isinstance(previous, (int, float)) and current < previous
 
 
+def _mark_unverified_codex_pending(pending, target_pool):
+    """Invalidate overlap baselines shared with work dispatched before account binding."""
+    target_key = normalize_state_key(target_pool)
+    groups = []
+    unverified_ids = set()
+    for snap in pending.values():
+        if not isinstance(snap, dict):
+            continue
+        pool = snap.get("pool")
+        reservations = snap.get("reservations")
+        matches = (isinstance(pool, str) and normalize_state_key(pool) == target_key) or (
+            isinstance(reservations, dict)
+            and any(isinstance(key, str) and normalize_state_key(key) == target_key for key in reservations)
+        )
+        if matches:
+            snap["account_unverified"] = True
+        overlaps = snap.get("window_overlaps")
+        window_groups = list(overlaps.values()) if isinstance(overlaps, dict) else []
+        window_groups.append(snap.get("overlap"))
+        for group in window_groups:
+            if not isinstance(group, dict):
+                continue
+            group_id = group.get("id")
+            if matches:
+                group["unverified"] = True
+                if isinstance(group_id, str):
+                    unverified_ids.add(group_id)
+            if isinstance(group_id, str):
+                groups.append((group_id, group))
+    for group_id, group in groups:
+        if group_id in unverified_ids:
+            group["unverified"] = True
+
+
 def apply_reading(state, reading):
-    """Update only the target pool's quota fields and note; every other key is preserved."""
+    """Update the target pool's quota and reconcile Codex account attribution."""
     source = reading.get("source")
     target_pool = reading.get("provider") or "codex"
     updated_windows = QUOTA_WINDOWS
@@ -1910,9 +1956,10 @@ def apply_reading(state, reading):
         updated_windows = reading["updated_windows"]
 
     _key, entry = _find_or_create_pool_entry(state, target_pool)
+    prior_account = entry.get("account")
     switched = source == "codex" and _switch_codex_account(state, target_pool, entry, reading)
     ignored = set() if switched else {window for window in updated_windows if _keep_window(entry, reading, window)}
-    if ignored and source == "codex" and reading.get("account") and not entry.get("account"):
+    if ignored and source == "codex" and reading.get("account") and not prior_account:
         raise QuotaError(f"Cannot attribute the prior {target_pool} quota to this account. Refresh its counters.")
     if ignored:
         reading["ignored_windows"] = sorted(ignored)
@@ -1972,8 +2019,12 @@ def apply_reading(state, reading):
         entry["resets_at"] = format_iso_utc(min(reset_times)) if reset_times else None
     entry.update(metadata)
     if source == "codex":
-        if reading.get("account") is not None:
-            entry["account"] = reading["account"]
+        new_account = reading.get("account")
+        if new_account is not None:
+            entry["account"] = new_account
+            pending = state.get("_pending")
+            if new_account and not prior_account and isinstance(pending, dict):
+                _mark_unverified_codex_pending(pending, target_pool)
         else:
             entry.pop("account", None)
         if reading.get("origin") == "codexbar_cache":
@@ -2262,6 +2313,7 @@ def main(argv=None):
                 antigravity_daemon_dir=agy_daemon_dir,
             )
             any_ok = any(item["ok"] for item in summary["sources"].values())
+            write_errors = []
             if args.write and any_ok:
                 with state_lock(path):
                     state = load_state(path)
@@ -2270,15 +2322,19 @@ def main(argv=None):
                         item = summary["sources"][name]
                         if not item["ok"]:
                             continue
+                        reading = item["reading"]
+                        count = len(reading.setdefault("warnings", []))
                         try:
-                            reading = item["reading"]
-                            count = len(reading.setdefault("warnings", []))
                             apply_reading(state, reading)
+                        except QuotaError as err:
+                            item.update(ok=False, write_ok=False, error=str(err), error_kind=err.kind)
+                            summary["warnings"].append(f"[{name}] {err}")
+                            write_errors.append((name, err))
+                        else:
+                            item["write_ok"] = True
                             summary["warnings"].extend(f"[{name}] {w}" for w in reading["warnings"][count:])
                             if not reading.get("write_skipped"):
                                 written.append("gemini" if name == "antigravity" else reading.get("provider", name))
-                        except QuotaError as err:
-                            summary["warnings"].append(f"[{name}] {err}")
                     if written:
                         _write_json_atomic(path, state)
                         summary["written_pools"] = written
@@ -2294,6 +2350,10 @@ def main(argv=None):
                     f"read_quota: updated {path} ({', '.join(summary['written_pools'])})",
                     file=sys.stderr,
                 )
+            if args.write and write_errors:
+                names = ", ".join(name for name, _err in write_errors)
+                print(f"read_quota: write failed for {names}.", file=sys.stderr)
+                return 1
             if not any_ok:
                 print("read_quota: all quota sources failed.", file=sys.stderr)
                 return 1

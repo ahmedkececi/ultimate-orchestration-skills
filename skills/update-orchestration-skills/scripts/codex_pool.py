@@ -27,10 +27,20 @@ from resolve_lanes import (  # noqa: E402
     FIVE_HOUR_MOVE_PCT,
     WEEKLY_MOVE_PCT,
     WORKSPACE_STATE,
+    _expired_pending,
+    _finished_units,
+    _validate_unit_id,
+    _validate_unit_size,
+    _write_json_atomic,
+    canonical_model_id,
+    estimate_burn,
     format_iso_utc,
     normalize_state_key,
+    parse_calibration,
     parse_iso_utc,
+    parse_pending,
     parse_provider_state,
+    state_lock,
 )
 
 
@@ -41,6 +51,10 @@ MUTEX_FILENAME = ".orchestration-busy.lock"
 STATE_MUTEX_FILENAME = ".provider-state.lock"
 EXIT_NO_SEAT = 5
 PROBE_ARGS = ("exec", "--sandbox", "read-only", "--skip-git-repo-check", "--", "Reply with exactly OK.")
+QUOTA_LIMITS = (
+    ("five_hour", "5h", FIVE_HOUR_MOVE_PCT),
+    ("weekly", "weekly", WEEKLY_MOVE_PCT),
+)
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _NO_QUOTA_LOG_RE = re.compile(
     r"^(?:read_quota:\s*)?No (?:Codex sessions directory|\*\.jsonl session logs|Codex rate_limits record)\b",
@@ -50,7 +64,7 @@ _NO_QUOTA_LOG_RE = re.compile(
 USAGE = """codex_pool.py [--config PATH] [--workspace DIR] status [--json] [--bin CODEX]
 codex_pool.py [--config PATH] [--workspace DIR] select [--tier business|personal] [--json] [--bin CODEX]
 codex_pool.py [--config PATH] [--workspace DIR] probe --home NAME [--bin CODEX]
-codex_pool.py [--config PATH] [--workspace DIR] run [--home NAME] [--bin CODEX] -- <codex args...>"""
+codex_pool.py [--config PATH] [--workspace DIR] run [--home NAME] [--bin CODEX] [--unit ID] [--unit-size SIZE] -- <codex args...>"""
 
 
 class PoolError(Exception):
@@ -340,10 +354,7 @@ def quota_reasons(thresholds, quota, *, allow_unknown=False):
     stale = quota.get("quota_stale", False)
     if stale and not allow_unknown:
         reasons.append("quota stale")
-    for window, label, move_pct in (
-        ("five_hour", "5h", FIVE_HOUR_MOVE_PCT),
-        ("weekly", "weekly", WEEKLY_MOVE_PCT),
-    ):
+    for window, label, move_pct in QUOTA_LIMITS:
         if window not in quota.get("supported_windows", ("five_hour", "weekly")):
             continue
         percentage = quota.get(f"{window}_pct")
@@ -429,6 +440,169 @@ def check_login_status(home, codex_bin):
 
 def _account_key(home):
     return f"codex-{home['name'].lower()}"
+
+
+def _parse_codex_model_effort(codex_args):
+    """Read model and reasoning effort overrides before Codex's prompt separator."""
+    model = effort = None
+    args = iter(codex_args)
+    for arg in args:
+        if arg == "--":
+            break
+        flag, sep, value = arg.partition("=")
+        if flag in ("-m", "--model"):
+            model = (value if sep else next(args, "")).strip().strip("'\"") or None
+        elif flag in ("-c", "--config"):
+            config = value if sep else next(args, "")
+            key, assignment, value = config.partition("=")
+            if assignment and key.strip() == "model_reasoning_effort":
+                effort = value.strip().strip("'\"").strip().lower() or None
+    return model, effort
+
+
+def projected_quota_reasons(workspace, thresholds, seat, fresh_quota, codex_args, *,
+                            unit=None, unit_size=None, now=None):
+    """Check the next unit's burn against fresh quota and other active reservations."""
+    path = Path(workspace) / WORKSPACE_STATE
+    eval_now = now if now is not None else datetime.now(timezone.utc)
+    home_key = _account_key(seat)
+    try:
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            if unit_size is None:
+                if unit is not None:
+                    return [f"pending unit '{unit}' not found (no provider-state.json)"], None
+                return [], None
+            raw = {}
+        if not isinstance(raw, dict):
+            raise ValueError("expected a JSON object")
+        pending = {
+            uid: snapshot for uid, snapshot in parse_pending(raw).items()
+            if not _expired_pending(snapshot, eval_now)
+        }
+        calibration = parse_calibration(raw)
+        shared_entries = {
+            key: entry for key, entry in raw.items() if normalize_state_key(key) == "codex"
+        }
+        shared_states, _ = parse_provider_state(shared_entries, eval_now, DEFAULT_STALE_MINUTES)
+    except (OSError, ValueError, OverflowError, RecursionError) as err:
+        return [f"projected quota state unreadable ({err})"], None
+
+    arg_model, arg_effort = _parse_codex_model_effort(codex_args)
+    arg_model_id = canonical_model_id(arg_model).lower() if arg_model is not None else None
+
+    def matches_args(snapshot):
+        return (
+            (arg_model_id is None or canonical_model_id(snapshot["model"]).lower() == arg_model_id)
+            and (arg_effort is None or snapshot["effort"] == arg_effort)
+        )
+
+    own_unit_id = None
+    if unit is not None:
+        own_snap = pending.get(unit)
+        if own_snap is None:
+            if unit_size is None:
+                return [f"pending unit '{unit}' not found or expired"], None
+            if unit in _finished_units(raw):
+                return [f"pending unit '{unit}' is already finished"], None
+        else:
+            if home_key != normalize_state_key(own_snap["pool"]) and home_key not in {
+                normalize_state_key(scope) for scope in own_snap.get("reservations", {})
+            }:
+                return [f"pending unit '{unit}' belongs to a different seat ({own_snap['pool']})"], None
+            if own_snap.get("finished_at") is not None:
+                return [f"pending unit '{unit}' is already finished"], None
+            if not matches_args(own_snap):
+                return [f"unit {unit!r} model or effort does not match Codex arguments"], None
+            own_unit_id = unit
+    else:
+        matching = (
+            uid for uid, snapshot in pending.items()
+            if snapshot.get("finished_at") is None
+            and (snapshot["pool"] == home_key or home_key in snapshot.get("reservations", {}))
+            and matches_args(snapshot)
+        )
+
+        def created_order(uid):
+            created = pending[uid].get("created_at")
+            return (parse_iso_utc(created) if created is not None else datetime.min.replace(tzinfo=timezone.utc), uid)
+
+        own_unit_id = max(matching, key=created_order, default=None)
+
+    if own_unit_id is not None:
+        own = pending[own_unit_id]
+        own_pool, own_model, own_effort = own["pool"], own["model"], own["effort"]
+        own_size = unit_size or own["unit_size"]
+        safety_margin = own.get("request", {}).get("safety_margin")
+    else:
+        if unit_size is None:
+            return [], None
+        if arg_model is None or arg_effort is None:
+            return ["--unit-size requires Codex model (-m) and reasoning effort (-c model_reasoning_effort=...)"], None
+        own_pool, own_model, own_effort, own_size = home_key, arg_model, arg_effort, unit_size
+        safety_margin = None
+
+    try:
+        home_estimate = estimate_burn(
+            own_pool, own_model, own_effort, own_size, calibration=calibration, safety_margin=safety_margin,
+        )
+        scopes = [(home_key, "", fresh_quota, home_estimate)]
+        if home_key != "codex" and "codex" in shared_states:
+            shared_estimate = estimate_burn(
+                "codex", own_model, own_effort, own_size, calibration=calibration, safety_margin=safety_margin,
+            )
+            shared = shared_states["codex"]
+            scopes.append(("codex", "shared codex ", {
+                "five_hour_pct": shared["five_hour_usable_pct"],
+                "weekly_pct": shared["weekly_usable_pct"],
+                "supported_windows": shared["supported_windows"],
+            }, shared_estimate))
+    except ValueError as err:
+        return [f"projected quota state unreadable ({err})"], None
+
+    # Keep the stored balances of peer units and charge the launching unit its full estimate once.
+    peer_reservations = [
+        snapshot.get("reservations", {}) for uid, snapshot in pending.items() if uid != own_unit_id
+    ]
+    reasons = []
+    for window, label, move_pct in QUOTA_LIMITS:
+        pct_field = f"{window}_pct"
+        threshold = min(thresholds[window], move_pct)
+        for scope, prefix, quota, estimate in scopes:
+            if window not in quota.get("supported_windows", ("five_hour", "weekly")):
+                continue
+            percentage = quota.get(pct_field)
+            if percentage is None:
+                continue
+            cost = round(estimate[pct_field] * estimate["safety_margin"], 4)
+            outstanding = sum(
+                reservations.get(scope, {}).get(window, {}).get("remaining", 0)
+                for reservations in peer_reservations
+            )
+            projected = round(percentage + outstanding + cost, 4)
+            if projected >= threshold:
+                reasons.append(f"{prefix}projected {label} at/above threshold ({projected:g}% >= {threshold:g}%)")
+    return reasons, own_unit_id
+
+
+def _mark_unit_finished(workspace, unit_id):
+    """Best-effort completion marker for the next quota observation."""
+    path = Path(workspace) / WORKSPACE_STATE
+    finished_at = format_iso_utc(datetime.now(timezone.utc))
+    try:
+        with state_lock(path):
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            pending = raw.get("_pending") if isinstance(raw, dict) else None
+            if not isinstance(pending, dict):
+                return
+            stored_id = next((uid for uid in reversed(pending) if uid.strip() == unit_id), None)
+            snapshot = pending.get(stored_id)
+            if isinstance(snapshot, dict) and snapshot.get("finished_at") is None:
+                snapshot["finished_at"] = finished_at
+                _write_json_atomic(path, raw)
+    except (OSError, ValueError, RecursionError):
+        pass
 
 
 def inspect_home(home, codex_bin, today, thresholds, *, read_quota_override=None, is_alive=None, probe=False):
@@ -553,6 +727,8 @@ def run_with_candidates(
     read_quota_override=None,
     is_alive=None,
     probe=False,
+    unit=None,
+    unit_size=None,
 ):
     """Acquire per-home lock, execute codex, record post-run quota, and always release lock."""
     if probe:
@@ -577,6 +753,11 @@ def run_with_candidates(
                 workspace, thresholds, probe=probe, home_key=_account_key(seat),
                 home_account=fresh_quota.get("provider_account"),
             ))
+            own_unit_id = None
+            if not probe and not new_reasons:
+                new_reasons, own_unit_id = projected_quota_reasons(
+                    workspace, thresholds, seat, fresh_quota, codex_args, unit=unit, unit_size=unit_size,
+                )
             if new_reasons:
                 seat["reasons"].extend(new_reasons)
                 continue
@@ -635,6 +816,8 @@ def run_with_candidates(
                             break
                         except KeyboardInterrupt:
                             _forward_signal(signal.SIGINT, None)
+                    if own_unit_id is not None:
+                        _mark_unit_finished(workspace, own_unit_id)
                     exit_code = (128 + abs(rc)) if rc < 0 else rc
             finally:
                 for sig, handler in prev_handlers.items():
@@ -709,6 +892,8 @@ def _build_parser():
 
     p_run = sub.add_parser("run", parents=[common], help="Run codex under a PID-locked eligible home.")
     p_run.add_argument("--home", default=None, metavar="NAME", help="Pin execution to a specific home name.")
+    p_run.add_argument("--unit", default=None, metavar="ID", help="Use a specific pending unit.")
+    p_run.add_argument("--unit-size", default=None, metavar="SIZE", help="Estimate burn for xs, s, m, l, or xl.")
 
     return parser
 
@@ -736,6 +921,13 @@ def main(argv=None):
     if args.command == "run":
         if not has_sep or not codex_args:
             parser.error("`run` requires `-- <codex args...>` with at least one argument.")
+        try:
+            if args.unit is not None:
+                args.unit = _validate_unit_id(args.unit)
+            if args.unit_size is not None:
+                args.unit_size = _validate_unit_size(args.unit_size)
+        except ValueError as err:
+            parser.error(str(err))
     elif has_sep:
         parser.error("`--` is only valid with the `run` subcommand.")
     home_name = getattr(args, "home", None)
@@ -810,7 +1002,10 @@ def main(argv=None):
 
     # run or probe
     if eligible:
-        exit_code = run_with_candidates(eligible, thresholds, codex_bin, codex_args, workspace, probe=probe)
+        exit_code = run_with_candidates(
+            eligible, thresholds, codex_bin, codex_args, workspace,
+            probe=probe, unit=getattr(args, "unit", None), unit_size=getattr(args, "unit_size", None),
+        )
         if exit_code is not None:
             return exit_code
     return _no_eligible_seat(statuses, as_json=False)

@@ -1,6 +1,7 @@
 """Tests for codex_pool.py using temporary homes, mocked binaries, and isolated workspaces."""
 
 from contextlib import redirect_stderr
+from datetime import datetime, timezone
 import io
 import json
 import os
@@ -17,7 +18,7 @@ _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 
-from test_resolve_lanes import SCRIPTS_DIR  # noqa: E402
+from test_resolve_lanes import SCRIPTS_DIR, authorized_lane, profile_text, resolve_lanes  # noqa: E402
 
 import codex_pool  # noqa: E402
 
@@ -25,6 +26,7 @@ SCRIPT = SCRIPTS_DIR / "codex_pool.py"
 FIVE_RESET = "2099-01-01T05:00:00Z"
 WEEK_RESET = "2099-01-02T00:00:00Z"
 TODAY = "2026-12-20"
+WORKER_ARGS = ("exec", "-m", "gpt-6.2-sol", "-c", "model_reasoning_effort=high", "--", "synthetic")
 
 
 FAKE_CODEX_PY = r"""from contextlib import redirect_stderr
@@ -116,7 +118,11 @@ quota_file = home / "quota.json"
 if not quota_file.exists():
     print(f"read_quota: No Codex sessions directory at {home / 'sessions'}.", file=sys.stderr)
     sys.exit(1)
-print(quota_file.read_text(encoding="utf-8"))
+quota = json.loads(quota_file.read_text(encoding="utf-8"))
+locked_five_hour = os.environ.get("POOL_TEST_LOCKED_FIVE_HOUR")
+if locked_five_hour is not None and (home / ".orchestration-busy.json").exists():
+    quota["five_hour_pct"] = float(locked_five_hour)
+print(json.dumps(quota))
 """
 
 
@@ -227,6 +233,28 @@ class CodexPoolTests(unittest.TestCase):
             env=self._env(env),
             timeout=15,
         )
+
+    def _reserve_work_unit(self, five_hour=82, *, unit="trial"):
+        now = datetime.now(timezone.utc)
+        state = json.loads(self.state_file.read_bytes())
+        state["codex-work"] = {
+            "status": "up",
+            "five_hour_pct": five_hour,
+            "weekly_pct": 10,
+            "observed_at": now.isoformat(),
+        }
+        self.state_file.write_text(json.dumps(state), encoding="utf-8")
+        (self.ws / resolve_lanes.WORKSPACE_PROFILE).write_text(
+            profile_text(authorized_lane("gpt-6.2-sol", "high", "codex")), encoding="utf-8",
+        )
+        result = resolve_lanes.resolve_from_paths(
+            workspace=self.ws, now=now, account="codex-work", candidate="gpt-6.2-sol:high",
+            unit_size="m", unit=unit,
+        )
+        self.assertTrue(result["pending_unit"]["stored"], result)
+        self.assertEqual(result["candidate"]["projected_five_hour_pct"], max(
+            five_hour, state.get("codex", {}).get("five_hour_pct", 0),
+        ) + 7)
 
     def test_isolated_help_exits_0(self):
         proc = subprocess.run(
@@ -378,6 +406,218 @@ class CodexPoolTests(unittest.TestCase):
                     self.assertIn("account changed or unverified", res.stderr)
                     self.assertNotIn("fake codex stderr", res.stderr)
                 self.assertFalse((home / codex_pool.BUSY_FILENAME).exists())
+
+    def test_run_rechecks_pending_cost_under_home_lock(self):
+        self._setup_pool([{"name": "work", "quota": (82, 10)}])
+        self._reserve_work_unit()
+        initial = self.state_file.read_bytes()
+        for flags, quota, reason in (
+            ((), 87, "projected 5h at/above threshold (94% >= 90%)"),
+            (("--unit", "trial"), 87, "projected 5h at/above threshold (94% >= 90%)"),
+            ((), 99, "5h at/above threshold (99% >= 90%)"),
+        ):
+            with self.subTest(flags=flags, quota=quota):
+                proc = self._run(
+                    "run", "--home", "work", *flags, "--", *WORKER_ARGS,
+                    env={"POOL_TEST_LOCKED_FIVE_HOUR": str(quota)},
+                )
+                self.assertEqual(proc.returncode, codex_pool.EXIT_NO_SEAT, proc.stderr)
+                self.assertIn(reason, proc.stderr)
+                self.assertEqual(proc.stdout, "")
+                self.assertEqual(self.state_file.read_bytes(), initial)
+                self.assertFalse((self.root / "homes" / "work" / codex_pool.BUSY_FILENAME).exists())
+
+    def test_run_charges_matching_unit_once_and_marks_worker_exit(self):
+        self._setup_pool([{"name": "work", "quota": (82, 10)}])
+        self._reserve_work_unit()
+        initial_pending = json.loads(self.state_file.read_bytes())["_pending"]
+
+        proc = self._run("run", "--home", "work", "--", *WORKER_ARGS)
+
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["args"], list(WORKER_ARGS))
+        pending = json.loads(self.state_file.read_bytes())["_pending"]
+        finished_at = resolve_lanes.parse_iso_utc(pending["trial"].pop("finished_at"))
+        self.assertGreaterEqual(finished_at, resolve_lanes.parse_iso_utc(pending["trial"]["created_at"]))
+        self.assertEqual(pending, initial_pending)
+
+    def test_run_counts_other_units_reservations(self):
+        self._setup_pool([{"name": "work", "quota": (82, 10)}])
+        self._reserve_work_unit()
+        state = json.loads(self.state_file.read_bytes())
+        state["_pending"]["peer"] = {**state["_pending"]["trial"], "effort": "medium"}
+        self.state_file.write_text(json.dumps(state), encoding="utf-8")
+
+        proc = self._run("run", "--home", "work", "--", *WORKER_ARGS)
+
+        self.assertEqual(proc.returncode, codex_pool.EXIT_NO_SEAT, proc.stderr)
+        self.assertIn("projected 5h at/above threshold (96% >= 90%)", proc.stderr)
+        self.assertEqual(proc.stdout, "")
+        self.assertEqual(json.loads(self.state_file.read_bytes()), state)
+
+    def test_run_with_unit_size_projects_without_provider_state(self):
+        self._setup_pool([{"name": "work", "quota": (87, 10)}])
+        self.state_file.unlink()
+
+        for flags in ((), ("--unit", "missing")):
+            with self.subTest(flags=flags):
+                proc = self._run("run", "--home", "work", *flags, "--unit-size", "M", "--", *WORKER_ARGS)
+                self.assertEqual(proc.returncode, codex_pool.EXIT_NO_SEAT, proc.stderr)
+                self.assertIn("projected 5h at/above threshold (94% >= 90%)", proc.stderr)
+                self.assertEqual(proc.stdout, "")
+                self.assertFalse(self.state_file.exists())
+
+    def test_run_without_unit_size_or_provider_state_uses_raw_quota(self):
+        self._setup_pool([{"name": "work", "quota": (87, 10)}])
+        self.state_file.unlink()
+
+        proc = self._run("run", "--home", "work", "--", *WORKER_ARGS)
+
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["args"], list(WORKER_ARGS))
+
+    def test_run_rejects_invalid_pending_or_calibration_state(self):
+        self._setup_pool([{"name": "work", "quota": (10, 10)}])
+        for section in ("_pending", "_calibration"):
+            with self.subTest(section=section):
+                self.state_file.write_text(json.dumps({section: []}), encoding="utf-8")
+                proc = self._run("run", "--home", "work", "--", *WORKER_ARGS)
+                self.assertEqual(proc.returncode, codex_pool.EXIT_NO_SEAT, proc.stderr)
+                self.assertIn("projected quota state unreadable", proc.stderr)
+                self.assertIn(section, proc.stderr)
+                self.assertEqual(proc.stdout, "")
+
+    def test_run_rejects_explicit_unit_with_different_effort(self):
+        self._setup_pool([{"name": "work", "quota": (10, 10)}])
+        self._reserve_work_unit(10)
+
+        proc = self._run(
+            "run", "--home", "work", "--unit", "trial",
+            "--", "exec", "--model", "gpt-6.2-sol", "--config", "model_reasoning_effort=low",
+        )
+
+        self.assertEqual(proc.returncode, codex_pool.EXIT_NO_SEAT, proc.stderr)
+        self.assertIn("unit 'trial' model or effort does not match", proc.stderr)
+        self.assertEqual(proc.stdout, "")
+
+    def test_run_rejects_explicit_unit_owned_by_another_seat(self):
+        self._setup_pool([{"name": "work", "quota": (10, 10)}, {"name": "wrongseat", "quota": (10, 10)}])
+        self._reserve_work_unit(10, unit="u1")
+        initial = self.state_file.read_bytes()
+
+        proc = self._run("run", "--home", "wrongseat", "--unit", "u1", "--", *WORKER_ARGS)
+
+        self.assertEqual(proc.returncode, codex_pool.EXIT_NO_SEAT, proc.stderr)
+        self.assertIn("pending unit 'u1' belongs to a different seat (codex-work)", proc.stderr)
+        self.assertEqual(proc.stdout, "")
+        self.assertEqual(self.state_file.read_bytes(), initial)
+
+    def test_run_rejects_missing_or_expired_explicit_unit_without_unit_size(self):
+        self._setup_pool([{"name": "work", "quota": (10, 10)}])
+        self._reserve_work_unit(10, unit="expired")
+        state = json.loads(self.state_file.read_bytes())
+        state["_pending"]["expired"]["created_at"] = (
+            datetime.now(timezone.utc) - resolve_lanes.PENDING_TTL
+        ).isoformat()
+        self.state_file.write_text(json.dumps(state), encoding="utf-8")
+
+        for unit in ("missing", "expired"):
+            with self.subTest(unit=unit):
+                proc = self._run("run", "--home", "work", "--unit", unit, "--", *WORKER_ARGS)
+                self.assertEqual(proc.returncode, codex_pool.EXIT_NO_SEAT, proc.stderr)
+                self.assertIn(f"pending unit '{unit}' not found or expired", proc.stderr)
+                self.assertEqual(proc.stdout, "")
+
+        self.state_file.unlink()
+        with self.subTest(state_file_missing=True):
+            proc = self._run("run", "--home", "work", "--unit", "missing", "--", *WORKER_ARGS)
+            self.assertEqual(proc.returncode, codex_pool.EXIT_NO_SEAT, proc.stderr)
+            self.assertIn("pending unit 'missing' not found (no provider-state.json)", proc.stderr)
+            self.assertEqual(proc.stdout, "")
+
+    def test_run_rejects_finished_explicit_unit(self):
+        self._setup_pool([{"name": "work", "quota": (10, 10)}])
+        self._reserve_work_unit(10, unit="done")
+        state = json.loads(self.state_file.read_bytes())
+        state["_pending"]["done"]["finished_at"] = datetime.now(timezone.utc).isoformat()
+        self.state_file.write_text(json.dumps(state), encoding="utf-8")
+
+        proc = self._run("run", "--home", "work", "--unit", "done", "--", *WORKER_ARGS)
+
+        self.assertEqual(proc.returncode, codex_pool.EXIT_NO_SEAT, proc.stderr)
+        self.assertIn("pending unit 'done' is already finished", proc.stderr)
+        self.assertEqual(proc.stdout, "")
+
+        state.pop("_pending")
+        state["_finished_units"] = {"done": "completed"}
+        self.state_file.write_text(json.dumps(state), encoding="utf-8")
+
+        proc = self._run("run", "--home", "work", "--unit", "done", "--unit-size", "m", "--", *WORKER_ARGS)
+
+        self.assertEqual(proc.returncode, codex_pool.EXIT_NO_SEAT, proc.stderr)
+        self.assertIn("pending unit 'done' is already finished", proc.stderr)
+        self.assertEqual(proc.stdout, "")
+
+    def test_run_rejects_unit_size_without_pending_unit_or_model_and_effort(self):
+        self._setup_pool([{"name": "work", "quota": (10, 10)}])
+
+        proc = self._run("run", "--home", "work", "--unit-size", "m", "--", "exec", "synthetic")
+
+        self.assertEqual(proc.returncode, codex_pool.EXIT_NO_SEAT, proc.stderr)
+        self.assertIn("--unit-size requires Codex model (-m) and reasoning effort (-c model_reasoning_effort=...)", proc.stderr)
+        self.assertEqual(proc.stdout, "")
+
+    def test_run_accepts_normalized_reservation_owner_and_marks_padded_unit_id(self):
+        self._setup_pool([{"name": "work", "quota": (10, 10)}])
+        self._reserve_work_unit(10)
+        state = json.loads(self.state_file.read_bytes())
+        pending = state["_pending"]
+        snap = pending.pop("trial")
+        snap["pool"] = "codex"
+        snap["reservations"][" CODEX-WORK "] = snap["reservations"].pop("codex-work")
+        pending[" trial "] = snap
+        self.state_file.write_text(json.dumps(state), encoding="utf-8")
+
+        proc = self._run("run", "--home", "work", "--unit", "trial", "--", *WORKER_ARGS)
+
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        pending = json.loads(self.state_file.read_bytes())["_pending"]
+        self.assertIn("finished_at", pending[" trial "])
+
+    def test_run_projects_shared_calibration_and_pending_safety_margin(self):
+        self._setup_pool([{"name": "work", "quota": (84, 10)}])
+        self._reserve_work_unit(10)
+        state = json.loads(self.state_file.read_bytes())
+        state["codex"] = {
+            "five_hour_pct": 83,
+            "weekly_pct": 89,
+            "observed_at": datetime.now(timezone.utc).isoformat(),
+            "supported_windows": ["five_hour"],
+        }
+        state["_calibration"] = {"pools": {"codex": {"samples": 1, "five_hour_per_m": 6, "weekly_per_m": 20}}}
+
+        for margin, home_total, shared_total in ((None, 91, 90.5), (2, 94, 95)):
+            with self.subTest(margin=margin):
+                state["_pending"]["trial"]["request"]["safety_margin"] = margin
+                self.state_file.write_text(json.dumps(state), encoding="utf-8")
+                proc = self._run("run", "--home", "work", "--unit", "trial", "--", *WORKER_ARGS)
+                self.assertEqual(proc.returncode, codex_pool.EXIT_NO_SEAT, proc.stderr)
+                self.assertIn(f"projected 5h at/above threshold ({home_total}% >= 90%)", proc.stderr)
+                self.assertIn(f"shared codex projected 5h at/above threshold ({shared_total}% >= 90%)", proc.stderr)
+                self.assertNotIn("weekly at/above threshold", proc.stderr)
+                self.assertEqual(proc.stdout, "")
+
+    def test_parse_codex_model_effort(self):
+        for flags in (
+            ("-m", "gpt-6.2-sol", "-c", "model_reasoning_effort=high"),
+            ("--model", "gpt-6.2-sol", "--config", "model_reasoning_effort='HIGH'"),
+            ("--model=gpt-6.2-sol", '-c=model_reasoning_effort="High"'),
+            ("--model=gpt-6.2-sol", '--config=model_reasoning_effort="high"'),
+        ):
+            with self.subTest(flags=flags):
+                args = ("exec", *flags, "-c", "irrelevant=1", "--", "--model=prompt")
+                self.assertEqual(codex_pool._parse_codex_model_effort(args), ("gpt-6.2-sol", "high"))
+        self.assertEqual(codex_pool._parse_codex_model_effort(("exec", "synthetic")), (None, None))
 
     def test_run_passes_codex_home_args_exit_code_records_quota_and_releases_lock(self):
         self._setup_pool(
