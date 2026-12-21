@@ -208,6 +208,28 @@ class PartialBurnTests(unittest.TestCase):
         self.assertNotIn("overlap", second)
         self.assertNotIn("overlap", self.state()["_pending"]["u1"])
 
+    def test_partial_burn_reassigns_old_credit_only_for_the_confirmed_window(self):
+        self.observe(60, 20)
+        self.begin()
+        baseline = self.begin("u2")
+        self.observe(67, 20, seconds=60, weekly_source_time=stamp())
+        self.begin("u3", seconds=60)
+
+        first = self.burn(420, unit="u2")
+        self.assertEqual(first["confirmed_windows"], ["five_hour"])
+        self.assertEqual(first["pending_windows"], ["weekly"])
+        pending = self.state()["_pending"]
+        self.assertEqual(pending["u1"]["reservations"]["codex"]["five_hour"]["remaining"], 7.0)
+        reserved = pending["u2"]["reservations"]["codex"]
+        self.assertEqual(reserved["five_hour"]["remaining"], 0.0)
+        self.assertEqual(reserved["weekly"]["remaining"], baseline["reservations"]["codex"]["weekly"]["remaining"])
+
+        self.observe(67, 22, seconds=480, five_hour_source_time=stamp(60))
+        last = self.burn(480, unit="u2")
+        self.assertEqual(last["confirmed_windows"], ["weekly"])
+        self.assertTrue(last["pending_cleared"])
+        self.assertEqual(self.state()["_pending"]["u1"]["reservations"]["codex"]["five_hour"]["remaining"], 7.0)
+
     def test_existing_overlap_resolves_each_window_once_at_pool_level(self):
         self.observe(10, 20)
         self.begin()

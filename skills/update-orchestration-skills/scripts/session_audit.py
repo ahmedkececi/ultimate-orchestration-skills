@@ -30,15 +30,18 @@ import reject_tracker  # noqa: E402
 from state_lock import state_lock  # noqa: E402
 from resolve_lanes import (  # noqa: E402
     DEFAULT_STALE_MINUTES,
+    PENDING_KEY,
     PENDING_TTL,
     PROFILE_MARKER,
     WORKSPACE_STATE,
     _optional_pct,
+    _validate_unit_id,
     _write_json_atomic,
     format_iso_utc,
     parse_iso_utc,
     parse_provider_state,
     record_unit_status,
+    remove_overlap_peer,
 )
 
 
@@ -532,14 +535,7 @@ def _inspect_pending_file(workspace, state_path, now, age_delta, *, apply, dry_r
             pool["invalid_fields"] = invalid_fields
         pools[key] = pool
 
-    validation_error = {}
-    if not pool_errors:
-        try:
-            parse_provider_state(data, now, DEFAULT_STALE_MINUTES)
-        except ValueError as exc:
-            validation_error["error"] = str(exc)
-
-    pending = data.get("_pending")
+    pending = data.get(PENDING_KEY)
     stale = []
     kept = []
     unknown_age = []
@@ -560,18 +556,23 @@ def _inspect_pending_file(workspace, state_path, now, age_delta, *, apply, dry_r
 
     pruned_count = 0
     backup_rel = None
-    if apply and stale:
-        backup_path = _write_pending_backup(workspace, original_bytes, now)
-        backup_rel = backup_path.relative_to(Path(workspace)).as_posix()
-
-        for unit_id in stale:
-            record_unit_status(data, unit_id, "expired")
-            pending.pop(unit_id, None)
-        if not pending:
-            data.pop("_pending", None)
-
-        _write_json_atomic(state_path, data)
-        pruned_count = len(stale)
+    validation_error = {}
+    if not pool_errors:
+        try:
+            if apply and stale:
+                data, warning = _prepare_pending_prune(data, pending, stale, kept, unknown_age, now)
+                if warning is not None:
+                    validation_error["error"] = warning
+            else:
+                parse_provider_state(data, now, DEFAULT_STALE_MINUTES)
+        except ValueError as exc:
+            validation_error["error"] = str(exc)
+        else:
+            if apply and stale:
+                backup_path = _write_pending_backup(workspace, original_bytes, now)
+                _write_json_atomic(state_path, data)
+                backup_rel = backup_path.relative_to(Path(workspace)).as_posix()
+                pruned_count = len(stale)
 
     return {
         "exists": True,
@@ -585,6 +586,42 @@ def _inspect_pending_file(workspace, state_path, now, age_delta, *, apply, dry_r
         "pool_errors": pool_errors,
         **validation_error,
     }
+
+
+def _prepare_pending_prune(data, pending, stale, kept, unknown_age, now):
+    candidate = {key: value for key, value in data.items() if key != PENDING_KEY}
+    remaining = {uid: pending[uid] for uid in kept}
+    if remaining:
+        candidate[PENDING_KEY] = remaining
+
+    warning = None
+    try:
+        parse_provider_state(candidate, now, DEFAULT_STALE_MINUTES)
+    except ValueError as exc:
+        # Older audit-only files can contain dated provider markers with no dispatch snapshot.
+        # Preserve their pruning behavior while keeping the remaining markers invalid for readiness.
+        if unknown_age or not all(
+            isinstance(entry, dict) and entry.keys() == {"provider", "created_at"}
+            and isinstance(entry["provider"], str) and entry["provider"].strip()
+            for entry in pending.values()
+        ):
+            raise
+        parse_provider_state({key: value for key, value in candidate.items() if key != PENDING_KEY},
+                             now, DEFAULT_STALE_MINUTES)
+        warning = str(exc)
+
+    for uid in stale:
+        remaining[uid] = pending[uid]
+        remove_overlap_peer(remaining, uid)
+        try:
+            _validate_unit_id(uid)
+        except ValueError:
+            continue  # An invalid ID cannot be dispatched again.
+        record_unit_status(candidate, uid, "expired")
+
+    # Check serialization before creating the backup, including unused fields the resolver ignores.
+    json.dumps(candidate, allow_nan=False)
+    return candidate, warning
 
 
 def _run_git(workspace, args, timeout=8):

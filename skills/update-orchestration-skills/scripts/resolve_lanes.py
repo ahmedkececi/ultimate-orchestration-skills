@@ -1691,6 +1691,17 @@ def parse_pending(raw_state):
                     raise ValueError(f"Reservation for '{uid}' in {scope!r}/{window} must be an object.")
                 _validate_pct_value(observation.get("pct"), "reserved observation")
                 _validate_nonneg_float(observation.get("remaining"), "reservation remaining")
+                if "baseline" in observation:
+                    baseline = observation["baseline"]
+                    if not isinstance(baseline, dict):
+                        raise ValueError(f"Reservation baseline for '{uid}' in {scope!r}/{window} must be an object.")
+                    _validate_pct_value(baseline.get("pct"), "reservation baseline")
+                credits = observation.get("auto_credits", {})
+                if not isinstance(credits, dict):
+                    raise ValueError(f"Reservation credits for '{uid}' in {scope!r}/{window} must be an object.")
+                for source_time, amount in credits.items():
+                    parse_iso_utc(source_time, "reservation credit source time")
+                    _validate_nonneg_float(amount, "reservation credit amount")
         percentages = {}
         for window in QUOTA_WINDOWS:
             observation = entry.get("observations", {}).get(window, {})
@@ -1737,7 +1748,57 @@ def _expired_pending(snapshot, now):
     return created is not None and now - created >= PENDING_TTL
 
 
-def _reconcile_reservations(pending, provider_states, now, *, priority_unit=None):
+def _apply_reservation_credit(item, amount, source_time=None):
+    reflected = min(amount, item["remaining"])
+    item["remaining"] = round(item["remaining"] - reflected, 4)
+    if reflected and source_time is not None:
+        credits = item.setdefault("auto_credits", {})
+        credits[source_time] = round(credits.get(source_time, 0.0) + reflected, 4)
+    return reflected
+
+
+def _during_reservation(observed, start, created):
+    return start is not None and start < observed and (created is None or created <= observed)
+
+
+def _consume_auto_credit(credits, time, amount):
+    balance = round(credits[time] - amount, 4)
+    if balance:
+        credits[time] = balance
+    else:
+        del credits[time]
+
+
+def _claim_reservation_credit(item, siblings, start, created, latest, amount):
+    """Settle a confirmed burn against quota use already reflected in the pool."""
+    def eligible(source_time):
+        observed = parse_iso_utc(source_time)
+        return observed <= latest and _during_reservation(observed, start, created)
+
+    left = amount
+    own_credits = item.get("auto_credits", {})
+    for time, used in list(own_credits.items()):
+        if left and eligible(time):
+            attributed = min(used, left)
+            _consume_auto_credit(own_credits, time, attributed)
+            left = round(left - attributed, 4)
+    for sibling in siblings:
+        credits = sibling.get("auto_credits", {})
+        for time, used in list(credits.items()):
+            if not left or not item["remaining"]:
+                return left
+            if eligible(time):
+                restored = _apply_reservation_credit(item, min(used, left))
+                sibling["remaining"] = round(sibling["remaining"] + restored, 4)
+                left = round(left - restored, 4)
+                _consume_auto_credit(credits, time, restored)
+    return left
+
+
+def _reconcile_reservations(
+    pending, provider_states, now, *, priority_unit=None, confirmed_windows=(), before_by_window=None,
+    reset_windows=(), cancelled_unit=None,
+):
     """Apply each newly observed increase once and return the outstanding quota."""
     groups = defaultdict(list)
     updated = {}
@@ -1752,6 +1813,8 @@ def _reconcile_reservations(pending, provider_states, now, *, priority_unit=None
                     reservations[pool][window] = reading
                     continue
                 item = dict(reading)
+                if "auto_credits" in item:
+                    item["auto_credits"] = dict(item["auto_credits"])
                 reservations[pool][window] = item
                 groups[(pool, window)].append((uid, item))
         if reservations:
@@ -1764,19 +1827,82 @@ def _reconcile_reservations(pending, provider_states, now, *, priority_unit=None
         prior = items[-1][1]
         prior_time = _quota_time(prior.get("source_time"))
         current_time = _quota_time(current.get("source_time")) if current and current["pct"] is not None else None
-        if current_time is not None and (prior_time is None or current_time > prior_time):
-            used = 0.0
-            if prior_time is not None and not _window_reset(prior, current):
-                used = max(0.0, current["pct"] - prior["pct"])
-            if priority_unit is not None:
-                items = sorted(items, key=lambda pair: pair[0] != priority_unit)
-            for _, item in items:
-                reflected = min(used, item["remaining"])
-                used -= reflected
-                item["remaining"] = round(item["remaining"] - reflected, 4)
+        active = {uid: item for uid, item in items if uid != cancelled_unit}
+        advanced = current_time is not None and current_time <= now and (prior_time is None or current_time > prior_time)
+        used = 0.0
+        if advanced and prior_time is not None:
+            if window in reset_windows or _window_reset(prior, current):
+                for _, item in items:
+                    item.pop("auto_credits", None)
+            else:
+                used = max(0.0, round(current["pct"] - prior["pct"], 4))
+
+        # A unit can only claim a reading taken after its baseline and during its attempt.
+        # Preserve its original baseline when advancing the shared watermark.
+        starts = {}
+        for uid, item in active.items():
+            baseline = item.get("baseline", item)
+            start = _quota_time(baseline.get("source_time"))
+            created = _quota_time(pending[uid].get("created_at"))
+            starts[uid] = (start, created)
+            if advanced and "baseline" not in item:
+                item["baseline"] = {key: item.get(key) for key in ("pct", "source_time", "resets_at")}
+
+        finishing = priority_unit if window in confirmed_windows else None
+
+        def distribute(amount, source_time):
+            observed = parse_iso_utc(source_time)
+            for uid, item in active.items():
+                if uid != finishing and amount > 0.0 and _during_reservation(observed, *starts[uid]):
+                    amount = round(amount - _apply_reservation_credit(item, amount, source_time), 4)
+
+        if cancelled_unit is not None:
+            cancelled = dict(items).get(cancelled_unit, {})
+            for time, amount in cancelled.get("auto_credits", {}).items():
+                distribute(amount, time)
+
+        priority = active.get(finishing)
+        if (
+            priority is not None and window not in reset_windows and current_time is not None and current_time <= now
+            and _during_reservation(current_time, *starts[finishing])
+            and (prior_time is None or prior_time <= current_time)
+        ):
+            baseline = priority.get("baseline", priority)
+            if not _window_reset(baseline, current):
+                before = baseline["pct"]
+                if pool == pending[finishing]["pool"]:
+                    before = (before_by_window or {}).get(window, before)
+                amount = max(0.0, round(current["pct"] - before, 4))
+                siblings = [item for uid, item in active.items() if uid != finishing]
+                start, created = starts[finishing]
+                left = _claim_reservation_credit(priority, siblings, start, created, current_time, amount)
+                used = round(used - _apply_reservation_credit(priority, min(used, left)), 4)
+                for time, amount in priority.pop("auto_credits", {}).items():
+                    distribute(amount, time)
+
+        if advanced:
+            if used:
+                distribute(used, current_time.isoformat())
+            for item in active.values():
                 item.update(current)
-        totals[pool][window] = sum(item["remaining"] for _, item in items)
+        totals[pool][window] = sum(item["remaining"] for item in active.values())
     return {**pending, **updated}, totals
+
+
+def _burn_reconcile_stale_minutes(raw_state, now):
+    # Burn recording accepts older post-unit observations. Keep the parser's
+    # source-stale, future, reset and supported-window checks in effect.
+    minutes = DEFAULT_STALE_MINUTES
+    for entry in raw_state.values():
+        for window in QUOTA_WINDOWS:
+            origin = entry.get(f"{window}_origin", entry.get("origin"))
+            stamp = _quota_observation(entry, window)["source_time"]
+            if origin == "session_log":
+                stamp = entry.get(f"{window}_observed_at", entry.get("observed_at"))
+            observed = _quota_time(stamp)
+            if observed is not None:
+                minutes = max(minutes, math.ceil((now - observed).total_seconds() / 60))
+    return minutes
 
 
 def _update_burn_estimate(entry, field, observation, alpha):
@@ -2144,8 +2270,14 @@ def record_burn(
             if scope in seen_keys:
                 raw_key = seen_keys[scope]
                 reconcile_raw[raw_key] = updated_state[raw_key]
-        parsed, _ = parse_provider_state(reconcile_raw, eval_now, DEFAULT_STALE_MINUTES)
-        remaining_pending, _ = _reconcile_reservations(pending_map, parsed, eval_now, priority_unit=unit_id)
+        stale_minutes = _burn_reconcile_stale_minutes(reconcile_raw, eval_now)
+        parsed, _ = parse_provider_state(reconcile_raw, eval_now, stale_minutes)
+        before_by_window = {window: before for window, _, before, _ in readings if before is not None}
+        remaining_pending, _ = _reconcile_reservations(
+            pending_map, parsed, eval_now, priority_unit=unit_id,
+            confirmed_windows=confirmed_windows, before_by_window=before_by_window,
+            reset_windows=confirmed_windows if reset_occurred else (),
+        )
         if pending_cleared:
             del remaining_pending[unit_id]
             record_unit_status(updated_state, unit_id, "completed")
@@ -2157,6 +2289,7 @@ def record_burn(
                 for window, status in window_status.items():
                     if status != "pending" and window in windows:
                         windows[window]["remaining"] = 0.0
+                        windows[window].pop("auto_credits", None)
         # Another member can finish a late window for the same pool sample.
         if overlap is not None and valid_deltas and not overlap.get("sample_recorded"):
             for uid in (unit_id, *overlap_peers):
@@ -2301,6 +2434,8 @@ def parse_provider_state(raw_state, now, stale_minutes):
 
     if CALIBRATION_KEY in raw_state:
         parse_calibration(raw_state)
+    if FINISHED_UNITS_KEY in raw_state:
+        _finished_units(raw_state)
     if PENDING_KEY in raw_state:
         parse_pending(raw_state)
 
@@ -3792,7 +3927,8 @@ def dispatch_ok(recommended, *, authorized=True):
 
 
 def _attempt_weight(snapshot):
-    return UNIT_SIZE_MULTIPLIERS[snapshot["unit_size"]] * model_burn_weight(snapshot["model"], snapshot["effort"])
+    size = _validate_unit_size(snapshot.get("unit_size"))
+    return UNIT_SIZE_MULTIPLIERS[size] * model_burn_weight(snapshot["model"], snapshot["effort"])
 
 
 def _reduce_overlap_weight(overlap, removed_weight, remaining_weight, *, solo):
@@ -3801,6 +3937,33 @@ def _reduce_overlap_weight(overlap, removed_weight, remaining_weight, *, solo):
     if solo and not overlap.get("sample_recorded") and math.isclose(weight, remaining_weight):
         return None
     return {**overlap, "weight": weight}
+
+
+def remove_overlap_peer(pending, unit_id):
+    """Remove a cancelled or pruned attempt and update the surviving overlap group."""
+    removed = pending.pop(unit_id)
+    overlap = removed.get("overlap") if isinstance(removed, dict) else None
+    group_id = overlap.get("id") if isinstance(overlap, dict) else None
+    if not isinstance(group_id, str):
+        return
+    peers = [entry for entry in pending.values() if entry.get("overlap", {}).get("id") == group_id]
+    if not peers:
+        return
+    # A stale snapshot can be pruned even when its weight cannot be read.
+    if not all(isinstance(removed.get(key), str) and removed[key].strip() for key in ("model", "effort")):
+        return
+    try:
+        removed_weight = _attempt_weight(removed)
+    except ValueError:
+        return
+    overlap = _reduce_overlap_weight(
+        peers[0]["overlap"], removed_weight, sum(_attempt_weight(peer) for peer in peers), solo=len(peers) == 1,
+    )
+    for peer in peers:
+        if overlap is None:
+            del peer["overlap"]
+        else:
+            peer["overlap"] = overlap
 
 
 def _start_overlap(pending, snapshot, now):
@@ -3905,21 +4068,8 @@ def cancel_unit(state_path, *, unit, now=None):
         return {"mode": "cancel_unit", "unit": unit_id, "cancelled": cancelled, "reused": cancelled}
     eval_now = now if now is not None else datetime.now(timezone.utc)
     states, _ = parse_provider_state(raw_state, eval_now, DEFAULT_STALE_MINUTES)
-    pending, _ = _reconcile_reservations(pending, states, eval_now)
-    cancelled = pending.pop(unit_id)
-    overlap = cancelled.get("overlap")
-    if overlap is not None:
-        peers = [entry for entry in pending.values() if entry.get("overlap", {}).get("id") == overlap["id"]]
-        if peers:
-            overlap = _reduce_overlap_weight(
-                overlap, _attempt_weight(cancelled), sum(_attempt_weight(peer) for peer in peers),
-                solo=len(peers) == 1,
-            )
-            for peer in peers:
-                if overlap is None:
-                    del peer["overlap"]
-                else:
-                    peer["overlap"] = overlap
+    pending, _ = _reconcile_reservations(pending, states, eval_now, cancelled_unit=unit_id)
+    remove_overlap_peer(pending, unit_id)
     if pending:
         raw_state[PENDING_KEY] = pending
     else:

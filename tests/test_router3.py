@@ -213,6 +213,81 @@ class ResolverPhaseThreeTests(unittest.TestCase):
         remaining = self.state()["_pending"]["u1"]["reservations"]["codex"]["five_hour"]["remaining"]
         self.assertEqual(remaining, 5.0)
 
+    def test_out_of_order_burn_reconciles_a_six_minute_old_observation(self):
+        self.update(75, 10, seconds=0)
+        for unit in ("u1", "u2"):
+            snapshot = route(self.workspace, unit)["pending_unit"]["snapshot"]
+            self.assertEqual(snapshot["reservations"]["codex"]["five_hour"]["remaining"], 7.0)
+
+        self.update(82, 12, seconds=60)
+        self.assertTrue(lanes.record_burn(self.path, unit="u2", now=stamp(420))["pending_cleared"])
+        self.assertEqual(self.state()["_pending"]["u1"]["reservations"]["codex"]["five_hour"]["remaining"], 7.0)
+        self.update(82, 12, seconds=420)
+        third = route(self.workspace, "u3", seconds=420)
+        self.assertEqual(third["candidate"]["projected_five_hour_pct"], 96.0)
+        self.assertFalse(third["candidate"]["dispatch_ok"])
+        self.assertFalse(third["pending_unit"]["stored"])
+
+    def test_out_of_order_burn_reassigns_credit_after_dispatch_or_cancellation(self):
+        for interleave in ("dispatch", "cancel"):
+            with self.subTest(interleave=interleave):
+                self.put({"codex": self.reading(40, 10)})
+                for unit in ("u1", "u2"):
+                    snapshot = route(self.workspace, unit, size="xl")["pending_unit"]["snapshot"]
+                    self.assertEqual(snapshot["reservations"]["codex"]["five_hour"]["remaining"], 22.4)
+                if interleave == "cancel":
+                    self.assertTrue(route(self.workspace, "cancelled", size="xs")["pending_unit"]["stored"])
+
+                self.update(62.4, 12, seconds=60)
+                if interleave == "dispatch":
+                    third = route(self.workspace, "u3", size="xs", seconds=60)
+                    self.assertTrue(third["pending_unit"]["stored"])
+                    self.assertEqual(third["candidate"]["projected_five_hour_pct"], 86.55)
+                    self.assertEqual(third["pending_unit"]["snapshot"]["reservations"]["codex"]["five_hour"]["remaining"], 1.75)
+                    advisory = route(self.workspace, None, size="xs", seconds=60)
+                    self.assertEqual(advisory["candidate"]["projected_five_hour_pct"], 88.3)
+                else:
+                    self.assertTrue(lanes.cancel_unit(self.path, unit="cancelled", now=NOW + timedelta(minutes=1))["cancelled"])
+
+                pending = self.state()["_pending"]
+                outstanding = sum(entry["reservations"]["codex"]["five_hour"]["remaining"] for entry in pending.values())
+                self.assertAlmostEqual(outstanding, 24.15 if interleave == "dispatch" else 22.4)
+                self.assertTrue(lanes.record_burn(self.path, unit="u2", now=stamp(60))["pending_cleared"])
+                pending = self.state()["_pending"]
+                self.assertEqual(pending["u1"]["reservations"]["codex"]["five_hour"]["remaining"], 22.4)
+                self.assertNotIn("u2", pending)
+                fourth = route(self.workspace, "u4", size="xl", seconds=60)
+                self.assertEqual(fourth["candidate"]["projected_five_hour_pct"], 108.95 if interleave == "dispatch" else 107.2)
+                self.assertFalse(fourth["candidate"]["dispatch_ok"])
+
+    def test_zero_burn_leaves_credit_from_before_the_unit_started(self):
+        self.update(40, 10, seconds=0)
+        self.assertTrue(route(self.workspace, "u1", size="xl")["pending_unit"]["stored"])
+        self.update(62.4, 12, seconds=60)
+        self.assertTrue(route(self.workspace, "u2", size="xs", seconds=60)["pending_unit"]["stored"])
+
+        self.update(62.4, 12, seconds=120)
+        self.assertTrue(lanes.record_burn(self.path, unit="u2", now=stamp(120))["pending_cleared"])
+        self.assertEqual(self.state()["_pending"]["u1"]["reservations"]["codex"]["five_hour"]["remaining"], 0.0)
+        self.assertTrue(lanes.record_burn(self.path, unit="u1", now=stamp(120))["pending_cleared"])
+        self.assertNotIn("_pending", self.state())
+
+    def test_zero_burn_releases_previously_assigned_credit_to_its_peer(self):
+        self.update(40, 10, seconds=0)
+        for unit in ("u2", "u1"):
+            self.assertTrue(route(self.workspace, unit, size="xl")["pending_unit"]["stored"])
+        self.update(62.4, 12, seconds=60)
+        self.assertTrue(route(self.workspace, "u3", size="xs", seconds=60)["pending_unit"]["stored"])
+        self.assertEqual(self.state()["_pending"]["u2"]["reservations"]["codex"]["five_hour"]["remaining"], 0.0)
+
+        self.update(62.4, 12, seconds=120)
+        burn = lanes.record_burn(self.path, unit="u2", now=stamp(120), before_5h=62.4, after_5h=62.4)
+        self.assertTrue(burn["pending_cleared"])
+        self.assertEqual(self.state()["_pending"]["u1"]["reservations"]["codex"]["five_hour"]["remaining"], 0.0)
+        self.assertTrue(lanes.record_burn(self.path, unit="u1", now=stamp(120))["pending_cleared"])
+        self.assertTrue(lanes.record_burn(self.path, unit="u3", now=stamp(120))["pending_cleared"])
+        self.assertNotIn("_pending", self.state())
+
     def test_seat_burn_reconciles_the_shared_codex_reservation(self):
         self.put({
             "codex": self.reading(75, 10),

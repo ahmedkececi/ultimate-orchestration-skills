@@ -20,6 +20,9 @@ import check_updates  # noqa: E402
 import reject_tracker  # noqa: E402
 import session_audit  # noqa: E402
 
+from test_router3 import lanes, route, stamp  # noqa: E402
+from test_resolve_lanes import authorized_lane, profile_text  # noqa: E402
+
 
 NOW = datetime(2026, 12, 21, 12, 0, 0, tzinfo=timezone.utc)
 
@@ -339,6 +342,9 @@ class ProviderStateReadiness(unittest.TestCase):
         invalid_states = (
             ({"codex": {"status": "bogus"}}, "unsupported status 'bogus'"),
             ({"codex": {}, "_pending": []}, "'_pending' must be a JSON object"),
+            ({"codex": {
+                "status": "up", "five_hour_pct": 10, "weekly_pct": 20, "observed_at": stamp(),
+            }, "_finished_units": []}, "_finished_units must be a JSON object"),
         )
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp)
@@ -379,6 +385,83 @@ class ProviderStateReadiness(unittest.TestCase):
                     report = session_audit.run_audit(ws, dry_run=True, now=NOW)
                     self.assertEqual(report["readiness"]["status"], "ready")
                     self.assertTrue(report["readiness"]["ready"])
+
+
+class PendingPruneValidation(unittest.TestCase):
+    flags = ("--prune-pending", "--no-update-check", "--no-stamp", "--format", "json")
+    reading = {"status": "up", "five_hour_pct": 10, "weekly_pct": 10, "observed_at": stamp()}
+    stale = {"expired": {"created_at": "2020-01-01T00:00:00Z"}}
+
+    def test_prune_repairs_invalid_stale_snapshot_and_rechecks_readiness(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            state_path = _write_state(ws, {"codex": self.reading, "_pending": self.stale})
+            original = state_path.read_bytes()
+            proc = run_cli(ws, *self.flags, "--require-ready")
+            report = json.loads(proc.stdout)
+            self.assertEqual(proc.returncode, 0, proc.stderr or report["readiness"])
+            self.assertEqual(report["readiness"], {"ready": True, "status": "ready", "reason": None})
+            self.assertEqual(report["quota"]["pruned"], 1)
+            self.assertEqual((ws / report["quota"]["backup"]).read_bytes(), original)
+            self.assertEqual(json.loads(state_path.read_bytes()), {
+                "codex": self.reading, "_finished_units": {"expired": "expired"},
+            })
+
+    def test_prune_preserves_invalid_state_without_creating_a_backup(self):
+        cases = (
+            ({"_finished_units": []}, "error", "_finished_units"),
+            ({"_calibration": []}, "error", "_calibration"),
+            ({"codex": {**self.reading, "five_hour_pct": float("nan")}}, "pool_errors", "nan"),
+            ({"codex": {**self.reading, "unused": float("nan")}}, "error", "not JSON compliant"),
+            ({"codex": {**self.reading, "status": "bogus"}}, "error", "unsupported status"),
+            ({"codex": []}, "error", "must be a JSON object"),
+            ({"_pending": {**self.stale, "unknown": {"pool": "codex"}}}, "error", "unknown"),
+            (None, "error", "Expecting property name"),
+        )
+        for extra, field, reason in cases:
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as tmp:
+                ws = Path(tmp)
+                state_path = _write_state(ws, {"codex": self.reading, "_pending": self.stale, **(extra or {})})
+                if extra is None:
+                    state_path.write_bytes(b"{")
+                original = state_path.read_bytes()
+                for flags, exit_code in (((), 0), (("--require-ready",), 1), (("--autonomous",), 1)):
+                    with self.subTest(flags=flags):
+                        proc = run_cli(ws, *self.flags, *flags)
+                        self.assertEqual(proc.returncode, exit_code, proc.stderr)
+                        report = json.loads(proc.stdout)
+                        self.assertEqual(report["readiness"]["status"], "invalid")
+                        self.assertFalse(report["readiness"]["ready"])
+                        self.assertIn(reason, str(report["quota"][field]))
+                        self.assertEqual(report["quota"]["pruned"], 0)
+                        self.assertIsNone(report["quota"]["backup"])
+                        self.assertEqual(state_path.read_bytes(), original)
+                        self.assertEqual(list((ws / session_audit.PENDING_BACKUPS_REL).glob("*")), [])
+
+    def test_pruning_an_overlap_peer_restores_solo_calibration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            state_path = _write_state(ws, {"codex": self.reading})
+            (ws / lanes.WORKSPACE_PROFILE).write_text(
+                profile_text(authorized_lane("gpt-6.2-sol", "high", "codex")), encoding="utf-8",
+            )
+            self.assertTrue(route(ws, "expired", size="xl")["pending_unit"]["stored"])
+            self.assertTrue(route(ws, "survivor", size="xs", seconds=60)["pending_unit"]["stored"])
+            state = json.loads(state_path.read_bytes())
+            self.assertEqual(state["_pending"]["survivor"]["overlap"]["weight"], 3.45)
+            cutoff = 48 * 3600
+            state["codex"] = {**self.reading, "five_hour_pct": 15, "weekly_pct": 12, "observed_at": stamp(cutoff)}
+            _write_state(ws, state)
+
+            report = session_audit.inspect_or_prune_pending(ws, prune=True, now=lanes.parse_iso_utc(stamp(cutoff)))
+            self.assertEqual(report["pruned"], 1)
+            self.assertEqual(report["stale"], ["expired"])
+            self.assertNotIn("overlap", json.loads(state_path.read_bytes())["_pending"]["survivor"])
+            burn = lanes.record_burn(state_path, unit="survivor", now=stamp(cutoff))
+            self.assertFalse(burn["pool_only"])
+            self.assertTrue(burn["calibration_updated"])
+            self.assertEqual(burn["lane_calibration"]["samples"], 1)
+            self.assertEqual(burn["pool_calibration"]["five_hour_per_m"], 20.0)
 
 
 if __name__ == "__main__":
