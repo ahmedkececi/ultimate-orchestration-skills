@@ -245,6 +245,74 @@ class ReaderStateTests(unittest.TestCase):
         self.assertTrue(self.candidate("gpt-6.2-sol", "codex")["dispatch_ok"])
         self.assertFalse(self.candidate("gpt-6.2-sol", "codex", account=seat_key)["dispatch_ok"])
 
+    def test_account_rebinding_uses_its_own_measurement_and_stops_with_open_units(self):
+        seat = "codex-work"
+        model = "gpt-6.2-sol"
+        self.state.write_text("{}", encoding="utf-8")
+
+        def refresh(account, timestamp, pct):
+            row = event(timestamp, primary=(300, pct, FIVE_RESET), secondary=(10080, 10, WEEK_RESET))
+            row["payload"]["account_id"] = account
+            write_log(self.home, account + ".jsonl", [row])
+            (self.home / "auth.json").write_text(json.dumps({"tokens": {"account_id": account}}), encoding="utf-8")
+            return run("--source", "codex", "--codex-home", str(self.home), "--codex-pool", seat,
+                       "--workspace", str(self.ws), "--write", "--now", NOW, "--format", "json")
+
+        newer, older = "2026-11-23T13:59:00Z", "2026-11-23T13:58:30Z"
+        self.assertEqual(refresh("alpha", newer, 10).returncode, 0)
+        self.assertTrue(self.candidate(model, "codex", account=seat, unit="held")["dispatch_ok"])
+        before = self.state.read_bytes()
+        denied = refresh("beta", older, 87)
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertIn("outstanding reservations", denied.stderr)
+        self.assertEqual(self.state.read_bytes(), before)
+        resolve_lanes.cancel_unit(self.state, unit="held", now=resolve_lanes.parse_iso_utc(NOW))
+        resolve_lanes.record_burn(self.state, provider=seat, model=model, effort="high", unit_size="m",
+                                  before_5h=9, after_5h=10, now=NOW)
+        self.assertIn(seat, json.loads(self.state.read_bytes())["_calibration"]["pools"])
+
+        self.assertEqual(refresh("beta", older, 87).returncode, 0)
+        state = json.loads(self.state.read_bytes())
+        self.assertEqual(state[seat]["account"], "beta")
+        self.assertNotIn(seat, state["_calibration"]["pools"])
+        self.assertNotIn(f"{seat}/{model}/high", state["_calibration"]["lanes"])
+        beta = self.candidate(model, "codex", account=seat)
+        self.assertEqual(beta["projected_five_hour_pct"], 94)
+        self.assertFalse(beta["dispatch_ok"])
+        self.assertEqual(refresh("alpha", newer, 10).returncode, 0)
+        self.assertTrue(self.candidate(model, "codex", account=seat)["dispatch_ok"])
+
+    def test_older_identified_reading_cannot_reuse_anonymous_quota(self):
+        seat = "codex-work"
+        self.state.write_text(json.dumps({seat: {"five_hour_pct": 10, "weekly_pct": 10, "observed_at": NOW}}),
+                              encoding="utf-8")
+        row = event("2026-11-23T13:59:00Z", primary=(300, 87, FIVE_RESET))
+        row["payload"]["account_id"] = "beta"
+        write_log(self.home, "beta.jsonl", [row])
+        before = self.state.read_bytes()
+        result = run("--codex-home", str(self.home), "--codex-pool", seat, "--workspace", str(self.ws),
+                     "--write", "--now", NOW, "--format", "json")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Cannot attribute", result.stderr)
+        self.assertEqual(self.state.read_bytes(), before)
+
+    def test_unlabelled_session_cannot_rebind_an_existing_account(self):
+        write_log(self.home, "unlabelled.jsonl", [event(NOW)])
+        auth = self.home / "auth.json"
+        args = ("--codex-home", str(self.home), "--codex-pool", "codex-work",
+                "--workspace", str(self.ws), "--write", "--now", NOW, "--format", "json")
+        auth.write_text(json.dumps({"tokens": {"account_id": "alpha"}}), encoding="utf-8")
+        self.state.write_text("{}", encoding="utf-8")
+        first = run(*args)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertTrue(json.loads(first.stdout)["account_inferred"])
+        before = self.state.read_bytes()
+        auth.write_text(json.dumps({"tokens": {"account_id": "beta"}}), encoding="utf-8")
+        switched = run(*args)
+        self.assertNotEqual(switched.returncode, 0)
+        self.assertIn("Cannot verify", switched.stderr)
+        self.assertEqual(self.state.read_bytes(), before)
+
     def test_explicit_codex_home_rejects_previous_accounts_logs(self):
         observation = event(NOW)
         observation["payload"]["account_id"] = "acct-previous"

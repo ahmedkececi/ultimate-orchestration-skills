@@ -358,6 +358,27 @@ class CodexPoolTests(unittest.TestCase):
         self.assertEqual(run_missing.returncode, 5)
         self.assertIn("not in config", run_missing.stderr)
 
+    def test_run_rechecks_bound_account_under_home_lock(self):
+        self._setup_pool([{"name": "work", "quota": (10, 10)}])
+        home = self.root / "homes" / "work"
+        self.state_file.write_text(json.dumps({"codex-work": {"account": "original-id"}}), encoding="utf-8")
+        for account in (None, "other-id", "original-id"):
+            with self.subTest(account=account):
+                (home / "quota.json").write_text(json.dumps({
+                    "account": account, "five_hour_pct": 10, "weekly_pct": 10,
+                }), encoding="utf-8")
+                selected = self._run("select", "--json")
+                self.assertEqual(selected.returncode, 0, selected.stderr)
+                self.assertNotIn("provider_account", selected.stdout)
+                res = self._run("run", "--home", "work", "--", "exec", "hi")
+                if account == "original-id":
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                else:
+                    self.assertEqual(res.returncode, 5, res.stderr)
+                    self.assertIn("account changed or unverified", res.stderr)
+                    self.assertNotIn("fake codex stderr", res.stderr)
+                self.assertFalse((home / codex_pool.BUSY_FILENAME).exists())
+
     def test_run_passes_codex_home_args_exit_code_records_quota_and_releases_lock(self):
         self._setup_pool(
             [

@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from state_lock import state_lock  # noqa: E402
 from resolve_lanes import (  # noqa: E402
+    CALIBRATION_KEY,
     CODEX_SEAT_ID,
     LANE_ID,
     POOL_ID,
@@ -26,6 +27,7 @@ from resolve_lanes import (  # noqa: E402
     format_iso_utc,
     normalize_state_key,
     parse_iso_utc,
+    parse_pending,
     preserve_window_metadata,
 )
 
@@ -238,7 +240,7 @@ def _scan_codex_log(path, *, target_account=None, home_account=None):
     rate_limits dict with limit_id in (None, 'codex'), and a valid ISO timestamp.
     """
     session_account = None
-    best = None  # (source_dt, line_idx, limits, event_account)
+    best = None  # (source_dt, line_idx, limits, recorded account)
     skipped_undated = 0
     seen_accounts = set()
     unmatched_account = False
@@ -272,13 +274,13 @@ def _scan_codex_log(path, *, target_account=None, home_account=None):
             if limits.get("limit_id") not in (None, "codex"):
                 continue
 
-            ev_account = (
+            recorded_account = (
                 _extract_account_id(limits)
                 or _extract_account_id(payload)
                 or _extract_account_id(event)
                 or session_account
-                or home_account
             )
+            ev_account = recorded_account or home_account
             if ev_account:
                 seen_accounts.add(ev_account)
             if target_account is not None and ev_account != target_account:
@@ -292,7 +294,7 @@ def _scan_codex_log(path, *, target_account=None, home_account=None):
                 skipped_undated += 1
                 continue
 
-            candidate = (source_dt, line_idx, limits, ev_account)
+            candidate = (source_dt, line_idx, limits, recorded_account)
             if best is None or (source_dt, line_idx) >= (best[0], best[1]):
                 best = candidate
 
@@ -690,6 +692,9 @@ def read_codex(
     }
     if ev_account is not None:
         reading["account"] = ev_account
+    elif home_account is not None:
+        reading["account"] = home_account
+        reading["account_inferred"] = True
     return reading
 
 
@@ -1840,6 +1845,33 @@ def _find_or_create_pool_entry(state, target_pool):
     return key, state[key]
 
 
+def _switch_codex_account(state, pool, entry, reading):
+    """Keep calibration and active reservations bound to the identity that earned them."""
+    old, new = entry.get("account"), reading.get("account")
+    if not old or old == new:
+        return False
+    if not new or reading.get("account_inferred"):
+        # The current login cannot establish who produced an older, unlabelled log.
+        raise QuotaError(f"Cannot verify the Codex account change for {pool}. Use an account-specific reading.")
+    if any(snap["pool"] == pool or pool in snap.get("reservations", {}) for snap in parse_pending(state).values()):
+        raise QuotaError(
+            f"Codex account changed for {pool} with outstanding reservations. "
+            "Finish the prior account's units or use a separate pool key."
+        )
+
+    # Only the key being rebound loses its former account's learned rates.
+    calibration = state.get(CALIBRATION_KEY)
+    if isinstance(calibration, dict):
+        for section in ("pools", "lanes"):
+            rates = calibration.get(section)
+            if isinstance(rates, dict):
+                for key in list(rates):
+                    if normalize_state_key(key.split("/", 1)[0]) == pool:
+                        del rates[key]
+    reading.setdefault("warnings", []).append(f"Codex account changed for {pool}. Starting fresh quota estimates.")
+    return True
+
+
 def _keep_window(entry, reading, window):
     """Compare measurement times under the state lock, independently for each counter."""
     if f"{window}_pct" not in entry:
@@ -1878,7 +1910,10 @@ def apply_reading(state, reading):
         updated_windows = reading["updated_windows"]
 
     _key, entry = _find_or_create_pool_entry(state, target_pool)
-    ignored = {window for window in updated_windows if _keep_window(entry, reading, window)}
+    switched = source == "codex" and _switch_codex_account(state, target_pool, entry, reading)
+    ignored = set() if switched else {window for window in updated_windows if _keep_window(entry, reading, window)}
+    if ignored and source == "codex" and reading.get("account") and not entry.get("account"):
+        raise QuotaError(f"Cannot attribute the prior {target_pool} quota to this account. Refresh its counters.")
     if ignored:
         reading["ignored_windows"] = sorted(ignored)
         reading.setdefault("warnings", []).append(

@@ -160,6 +160,18 @@ class AuditStartupTests(unittest.TestCase):
                 self.assertEqual(data["readiness"]["status"], "setup_required" if expected else "ready")
                 self.assertIn("weekly", data["quota"]["measurements"]["codex"]["missing"])
 
+    def test_bad_counter_timestamps_fail_autonomous_readiness(self):
+        for field in ("observed_at", "weekly_source_time", "five_hour_resets_at"):
+            with self.subTest(field=field):
+                entry = {"five_hour_pct": 10, "weekly_pct": 20, "observed_at": START.isoformat()}
+                entry[field] = "invalid"
+                self.state_path.write_text(json.dumps({"codex": entry}), encoding="utf-8")
+                result = self.cli("--autonomous", "--strict", "--dry-run", "--format", "json")
+                self.assertEqual(result.returncode, 1)
+                readiness = json.loads(result.stdout)["readiness"]
+                self.assertEqual(readiness["status"], "invalid")
+                self.assertIn(field, readiness["reason"])
+
     def test_readiness_distinguishes_corruption_and_first_setup(self):
         flags = ("--require-ready", "--no-stamp", "--format", "json")
         for raw, expected in ((None, "setup_required"), ("{}", "setup_required"), ("{", "invalid"),

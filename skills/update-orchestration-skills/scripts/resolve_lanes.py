@@ -1677,9 +1677,16 @@ def parse_pending(raw_state):
         )
         if entry.get("created_at") is not None:
             parse_iso_utc(entry["created_at"], f"{PENDING_KEY}[{uid}].created_at")
-        for field in ("observations", "reservations", "request", "overlap", "window_status"):
+        if "finished_at" in entry:
+            parse_iso_utc(entry["finished_at"], f"{PENDING_KEY}.{uid}.finished_at")
+        for field in ("observations", "reservations", "request", "overlap", "window_status", "window_endpoints"):
             if field in entry and not isinstance(entry[field], dict):
                 raise ValueError(f"{PENDING_KEY}[{uid}].{field} must be a JSON object.")
+        for window, endpoint in entry.get("window_endpoints", {}).items():
+            if window not in QUOTA_WINDOWS or not isinstance(endpoint, dict):
+                raise ValueError(f"Invalid saved observation for '{uid}'.")
+            parse_iso_utc(endpoint.get("source_time"), f"{uid}.{window}.source_time")
+            _validate_pct_value(endpoint.get("pct"), f"{uid}.{window}.pct")
         for scope, windows in entry.get("reservations", {}).items():
             if not isinstance(windows, dict):
                 raise ValueError(f"Reservation scope {scope!r} for unit '{uid}' must be an object.")
@@ -1738,6 +1745,7 @@ def parse_pending(raw_state):
             **percentages,
             "observed_at": obs_iso,
         }
+    _restore_missing_overlaps(out)
     return out
 
 
@@ -1865,6 +1873,8 @@ def _reconcile_reservations(
             if pool != pending[uid]["pool"] and not item.get("settled")
             and _burn_window_status(pending[uid])[window] != "pending"
             and current_time is not None and current_time <= now
+            and pending[uid].get("finished_at") is not None
+            and current_time >= parse_iso_utc(pending[uid]["finished_at"])
             and (prior_time is None or prior_time <= current_time)
             and _during_reservation(current_time, *starts[uid])
         }
@@ -1956,6 +1966,7 @@ def record_burn(
     before_weekly=None,
     after_weekly=None,
     reset_occurred=False,
+    finished_at=None,
     now=None,
     alpha=None,
 ):
@@ -2041,6 +2052,17 @@ def record_burn(
         created = _quota_time(snap.get("created_at"))
         if created is not None and eval_now < created:
             raise ValueError(f"Burn recording time precedes creation of unit '{unit_id}'.")
+
+    if finished_at is not None and snap is None:
+        raise ValueError("--finished-at requires a pending unit.")
+    if snap is not None:
+        saved_finish = _quota_time(snap.get("finished_at"))
+        finish = parse_iso_utc(finished_at, "finished_at") if finished_at is not None else saved_finish
+        if finish is not None:
+            if finish > eval_now or (created is not None and finish < created):
+                raise ValueError("Completion must be between unit creation and burn recording.")
+            if saved_finish is not None and saved_finish != finish:
+                raise ValueError("Cannot change a recorded completion time.")
 
     # Validate provider keys and find the entries relevant to this burn.
     reservation_scopes = snap.get("reservations", {}) if snap is not None else {}
@@ -2144,13 +2166,14 @@ def record_burn(
     for window, option, explicit_before, explicit_after in readings:
         pct_field = f"{window}_pct"
         before_val, after_val = explicit_before, explicit_after
+        endpoint = snap.get("window_endpoints", {}).get(window) if snap else None
         if snap is not None:
             if window_status[window] != "pending":
                 continue
             if before_val is None:
                 before_val = snap[pct_field]
             if after_val is None:
-                after_val = _optional_pct(cur_entry, pct_field)
+                after_val = endpoint["pct"] if endpoint else _optional_pct(cur_entry, pct_field)
             if after_val is None:
                 if explicit_before is not None:
                     raise ValueError(
@@ -2167,7 +2190,7 @@ def record_burn(
         before_val = _validate_pct_value(before_val, f"before_{option}")
         after_val = _validate_pct_value(after_val, f"after_{option}")
         start = {}
-        end = _quota_observation(cur_entry, window)
+        end = dict(endpoint) if endpoint else _quota_observation(cur_entry, window)
         if explicit_after is not None:
             end["source_time"] = now_iso
             manual_readings[window] = after_val
@@ -2177,10 +2200,13 @@ def record_burn(
                 start_time = _quota_time(start.get("source_time"))
                 end_time = _quota_time(end.get("source_time"))
                 created = _quota_time(snap.get("created_at"))
-                source_stale = cur_entry.get(f"{window}_source_stale", cur_entry.get("source_stale", False))
+                source_stale = False if endpoint else cur_entry.get(
+                    f"{window}_source_stale", cur_entry.get("source_stale", False)
+                )
                 if (
                     end_time is None or start_time is None or not start_time < end_time <= eval_now
                     or (created is not None and end_time < created) or source_stale is not False
+                    or (finish is not None and end_time < finish)
                 ):
                     warnings.append(f"Awaiting a new observation for {pct_field}.")
                     continue
@@ -2295,7 +2321,13 @@ def record_burn(
         stale_minutes = _burn_reconcile_stale_minutes(reconcile_raw, eval_now)
         parsed, _ = parse_provider_state(reconcile_raw, eval_now, stale_minutes)
         before_by_window = {window: before for window, _, before, _ in readings if before is not None}
+        # A mid-job sample may reduce the outstanding amount, but cannot
+        # discharge an entire shared reservation. Keep a stable boundary on retries.
+        has_shared = any(scope != pool for scope in reservation_scopes)
+        save_finish = finish is not None or has_shared or bool(confirmed_windows)
         pending_map[unit_id] = {**snap, "window_status": window_status}
+        if save_finish:
+            pending_map[unit_id]["finished_at"] = finish.isoformat() if finish is not None else now_iso
         remaining_pending, _ = _reconcile_reservations(
             pending_map, parsed, eval_now, priority_unit=unit_id,
             confirmed_windows=confirmed_windows, before_by_window=before_by_window,
@@ -2315,6 +2347,7 @@ def record_burn(
         pending_cleared = not pending_windows and not pending_scopes
         pending_changed = (
             bool(confirmed_windows) or pending_cleared or recorded.get("reservations", {}) != reservation_scopes
+            or (save_finish and saved_finish is None)
         )
         if pending_cleared:
             del remaining_pending[unit_id]
@@ -2361,6 +2394,7 @@ def record_burn(
         summary["window_status"] = window_status
         summary["pending_windows"] = pending_windows
         summary["pending_scopes"] = pending_scopes
+        summary["finished_at"] = recorded.get("finished_at")
         summary["confirmed_windows"] = sorted(confirmed_windows)
         summary["pool_only"] = bool(overlaps) and not lane_deltas
         summary["shared_windows"] = sorted(overlaps)
@@ -3857,6 +3891,11 @@ def build_parser():
         help="Cancel a pending attempt and release its quota reservations.",
     )
     parser.add_argument(
+        "--finished-at",
+        metavar="UTC",
+        help="Worker completion time for --record-burn --unit, before collecting post-run quota.",
+    )
+    parser.add_argument(
         "--burn-provider",
         default=None,
         metavar="PROVIDER",
@@ -4019,8 +4058,63 @@ def remove_overlap_peer(pending, unit_id):
                 _set_window_overlap(peer, window, reduced)
 
 
+def _restore_missing_overlaps(pending):
+    """Older versions could leave a late counter and its peer ungrouped on disk."""
+    buckets = defaultdict(dict)
+    for uid, entry in pending.items():
+        for window, status in _burn_window_status(entry).items():
+            if status != "pending" or window in entry.get("window_endpoints", {}):
+                continue
+            start = entry.get("observations", {}).get(window) or _quota_observation(entry, window)
+            stamp = _quota_time(start.get("source_time"))
+            if stamp is not None:
+                key = (entry["pool"], window, stamp, entry[f"{window}_pct"])
+                buckets[key][uid] = entry
+    for (_, window, _, _), peers in buckets.items():
+        if len(peers) < 2:
+            continue
+        missing = [uid for uid, entry in peers.items() if window not in _window_overlaps(entry)]
+        if not missing:
+            continue
+        existing = next((_window_overlaps(entry)[window] for entry in peers.values()
+                         if window in _window_overlaps(entry)), None)
+        if existing is None:
+            first_id = min(peers, key=lambda uid: peers[uid].get("created_at") or "")
+            first = peers[first_id]
+            start = first.get("observations", {}).get(window) or _quota_observation(first, window)
+            existing = {"id": first_id, "observations": {window: start}, "weight": 0.0}
+        group = {**existing, "weight": existing["weight"] + sum(_attempt_weight(peers[k]) for k in missing)}
+        for entry in peers.values():
+            _set_window_overlap(entry, window, group)
+
+
+def _save_completed_windows(pending, snapshot, now):
+    """Freeze a finished attempt's valid endpoint before a new job changes the counter."""
+    for window, observation in snapshot["observations"].items():
+        measured = _quota_time(observation.get("source_time"))
+        if measured is None or measured > now:
+            continue
+        peers = [entry for entry in pending.values() if entry["pool"] == snapshot["pool"]
+                 and not _expired_pending(entry, now) and _burn_window_status(entry)[window] == "pending"
+                 and window not in entry.get("window_endpoints", {})]
+        # An active peer could still contribute to this interval.
+        if not peers or any(not entry.get("finished_at") or parse_iso_utc(entry["finished_at"]) > measured
+                            for entry in peers):
+            continue
+        for entry in peers:
+            start = entry.get("observations", {}).get(window) or _quota_observation(entry, window)
+            baseline = _quota_time(start.get("source_time"))
+            if baseline is not None and measured > baseline:
+                entry["window_endpoints"] = {**entry.get("window_endpoints", {}), window: observation}
+                item = entry.get("reservations", {}).get(entry["pool"], {}).get(window)
+                if item is not None:
+                    item["remaining"] = 0.0
+                    item.pop("auto_credits", None)
+
+
 def _start_overlap(pending, snapshot, now):
     """A late weekly reading may still be shared after a five-hour sample closed."""
+    _save_completed_windows(pending, snapshot, now)
     for window, status in _burn_window_status(snapshot).items():
         if status != "pending":
             continue
@@ -4028,6 +4122,7 @@ def _start_overlap(pending, snapshot, now):
             uid: entry for uid, entry in pending.items()
             if entry["pool"] == snapshot["pool"] and not _expired_pending(entry, now)
             and _burn_window_status(entry)[window] == "pending"
+            and window not in entry.get("window_endpoints", {})
         }
         if not peers:
             continue
@@ -4323,7 +4418,8 @@ def main(argv=None):
     if args.cancel_unit is not None:
         if any(value is not None for value in (args.unit, args.unit_size, args.candidate, args.candidate_pool,
                                                 args.account, args.burn_provider, args.burn_model, args.burn_effort,
-                                                args.before_5h, args.after_5h, args.before_weekly, args.after_weekly)
+                                                args.before_5h, args.after_5h, args.before_weekly, args.after_weekly,
+                                                args.finished_at)
                ) or args.reset_occurred:
             parser.error("--cancel-unit selects its own pending ID and does not accept routing or burn arguments.")
         target = args.state if args.state is not None else args.workspace / WORKSPACE_STATE
@@ -4379,6 +4475,7 @@ def main(argv=None):
                 before_weekly=args.before_weekly,
                 after_weekly=args.after_weekly,
                 reset_occurred=args.reset_occurred,
+                finished_at=args.finished_at,
                 now=eval_now,
             )
         except (ValueError, OSError, OverflowError, RecursionError) as err:
@@ -4401,8 +4498,9 @@ def main(argv=None):
         or args.before_weekly is not None
         or args.after_weekly is not None
         or args.reset_occurred
+        or args.finished_at is not None
     ):
-        parser.error("--burn-provider, --burn-model, --burn-effort, --before-*, --after-*, and --reset-occurred require --record-burn.")
+        parser.error("--finished-at, --burn-provider, --burn-model, --burn-effort, --before-*, --after-*, and --reset-occurred require --record-burn.")
 
     if args.unit is not None and args.unit_size is None:
         parser.error("--unit requires --unit-size (for pre-dispatch snapshot) or --record-burn.")

@@ -263,7 +263,8 @@ def record_rejection(
             if (
                 prior.get("attempt") == attempt
                 and prior.get("raw_type", prior["type"]) == reject_type
-                and all(prior.get(key) == value for key, value in record.items())
+                # The default day belongs to the original event, even on an overnight retry.
+                and all(prior.get(key) == value for key, value in record.items() if key != "date" or today is not None)
             ):
                 return {
                     "target": target,

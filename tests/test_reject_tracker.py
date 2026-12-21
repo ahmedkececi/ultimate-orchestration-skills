@@ -7,6 +7,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 import unittest
 
 
@@ -66,6 +67,21 @@ class RejectTrackerTests(unittest.TestCase):
             self.assertEqual(old_data["summary"]["counted_rejects"], 0)
             self.assertEqual(old_data["summary"]["total_rejects"], 2)
             self.assertEqual(old_data["entry"]["operator_approval"], "2026-12-21")
+
+    def test_overnight_retries_keep_the_original_implicit_day(self):
+        for event_id in (None, "event-1"):
+            with tempfile.TemporaryDirectory() as tmp:
+                fields = dict(target="invoice", unit="u1", reject_type="scope", reason="edge case",
+                              event_id=event_id, attempt="1")
+                with patch.object(reject_tracker, "local_today", side_effect=["2026-12-20", "2026-12-21"]):
+                    reject_tracker.record_rejection(tmp, **fields)
+                    result = reject_tracker.record_rejection(tmp, **fields)
+                self.assertTrue(result["duplicate"])
+                self.assertEqual(result["summary"]["counted_rejects"], 1)
+                self.assertEqual(result["entry"]["rejects"][0]["date"], "2026-12-20")
+                if event_id:
+                    with self.assertRaisesRegex(ValueError, "identity conflict"):
+                        reject_tracker.record_rejection(tmp, today="2026-12-21", **fields)
 
     def test_event_id_conflicts_without_mutating_registry(self):
         with tempfile.TemporaryDirectory() as tmp:

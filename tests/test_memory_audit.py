@@ -444,6 +444,25 @@ class MemoryAuditTests(unittest.TestCase):
         closed = run_cli("--close", str(summary))
         self.assertEqual(closed.returncode, 0, closed.stderr)
 
+    def test_redacted_same_timestamp_rows_survive_append_and_rewrite(self):
+        root, project, out_dir, transcript = self._cursor_fixture()
+        args = (root, project, out_dir)
+        rows = [make_msg("2026-12-20T12:00:00Z", "user", f"Check order {order}")
+                for order in ("123456", "654321", "111111")]
+        write_jsonl(transcript, rows[:2])
+        first = self._run_extraction(*args, "--since", "2026-12-19")
+        self.assertEqual(first.read_text(encoding="utf-8").count("Check order"), 2)
+        self.assertNotIn("123456", first.read_text(encoding="utf-8"))
+        self._close_extraction(first)
+        with transcript.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(rows[2]) + "\n")
+        appended = self._run_extraction(*args)
+        self.assertEqual(appended.read_text(encoding="utf-8").count("Check order"), 1)
+        self._close_extraction(appended)
+        write_jsonl(transcript, [{"type": "meta"}] + rows)
+        replay = self._run_extraction(*args)
+        self.assertNotIn("Check order", replay.read_text(encoding="utf-8"))
+
     def test_rewritten_file_emits_unseen_messages_at_and_before_cursor(self):
         root, project, out_dir, transcript = self._cursor_fixture()
         already_seen = make_msg("2026-12-20T12:00:10Z", "user", "Reviewed opening", uuid="a")

@@ -367,6 +367,44 @@ class ResolverPhaseThreeTests(unittest.TestCase):
                     decision = route(self.workspace, "b", seconds=121, account="codex-b")["candidate"]
                     self.assertEqual(decision["dispatch_ok"], allowed)
 
+    def test_intermediate_shared_reading_cannot_release_the_unobserved_balance(self):
+        for scope in ("codex", MODEL):
+            for midway in (82, 85):
+                with self.subTest(scope=scope, midway=midway):
+                    self.put({scope: self.reading(82, 10), "codex-a": self.reading(10, 10),
+                              "codex-b": self.reading(10, 10)})
+                    self.assertTrue(route(self.workspace, "a", account="codex-a")["candidate"]["dispatch_ok"])
+                    self.put({**self.state(), scope: self.reading(midway, 10, seconds=5),
+                              "codex-a": self.reading(17, 12, seconds=60)})
+                    result = lanes.record_burn(self.path, unit="a", now=stamp(60))
+                    self.assertFalse(result["pending_cleared"])
+                    self.assertEqual(result["pending_scopes"][scope], ["five_hour", "weekly"])
+                    self.assertEqual(self.state()["_pending"]["a"]["reservations"][scope]["five_hour"]["remaining"],
+                                     89 - midway)
+                    other = route(self.workspace, "b", seconds=61, account="codex-b")["candidate"]
+                    self.assertFalse(other["dispatch_ok"])
+                    self.assertEqual(other["projected_five_hour_pct"], 96)
+                    self.put({**self.state(), scope: self.reading(89, 12, seconds=65)})
+                    final = lanes.record_burn(self.path, unit="a", now=stamp(70))
+                    self.assertTrue(final["pending_cleared"])
+                    self.assertFalse(final["calibration_updated"])
+
+    def test_explicit_worker_finish_accepts_either_post_run_read_order(self):
+        for home_time, shared_time in ((60, 65), (65, 60)):
+            self.put({"codex": self.reading(82, 10), "codex-a": self.reading(10, 10)})
+            route(self.workspace, "a", account="codex-a")
+            self.put({**self.state(), "codex": self.reading(89, 12, seconds=shared_time),
+                      "codex-a": self.reading(17, 12, seconds=home_time)})
+            before = self.path.read_bytes()
+            for when in (-1, 80):
+                with self.assertRaises(ValueError):
+                    lanes.record_burn(self.path, unit="a", now=stamp(70), finished_at=stamp(when))
+            self.assertEqual(self.path.read_bytes(), before)
+            result = run_script("resolve_lanes.py", "--workspace", str(self.workspace), "--record-burn",
+                                "--unit", "a", "--finished-at", stamp(55), "--now", stamp(70), "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(json.loads(result.stdout)["pending_cleared"])
+
     def test_partial_burn_keeps_weekly_capacity_reserved_until_observed(self):
         self.update(10, 80, seconds=0)
         self.assertTrue(route(self.workspace, "u1", size="xl")["pending_unit"]["stored"])

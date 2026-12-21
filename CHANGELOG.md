@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Rebind Codex homes only when previous reservations are closed. Reset that home's estimates on account changes and recheck identity before launch.
+- Keep shared reservations through mid-run readings. Accept an optional worker completion timestamp with `--finished-at` and preserve it on retries.
+- Preserve independent counter readings between consecutive jobs and reconcile identical legacy pending baselines once.
+- Keep rejection retries idempotent across midnight, report malformed quota timestamps at startup and preserve repeated redacted transcript rows without IDs.
 - Preserve newer quota observations when a delayed cache or concurrent reader reports older usage.
 - Keep shared pool and model reservations until their own measurements arrive. Burn reports now list outstanding shared counters in `pending_scopes`.
 - Track overlap per quota window so a delayed counter contributes once to pool calibration. Keep untouched manual windows open.

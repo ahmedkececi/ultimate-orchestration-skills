@@ -321,6 +321,7 @@ def read_home_quota(home, *, read_quota_override=None):
             if data.get("origin") != "session_log":
                 stale = stale or age > timedelta(minutes=DEFAULT_STALE_MINUTES)
         return {
+            "provider_account": data.get("account"),
             "five_hour_pct": float(five) if five is not None else None,
             "weekly_pct": float(weekly) if weekly is not None else None,
             "five_hour_resets_at": data.get("five_hour_resets_at"),
@@ -363,13 +364,21 @@ def home_quota_reasons(thresholds, quota, *, probe):
     return reasons
 
 
-def shared_quota_reasons(workspace, thresholds, *, probe=False):
+def shared_quota_reasons(workspace, thresholds, *, probe=False, home_key=None, home_account=None):
     """Evaluate a configured shared Codex quota separately from home quota."""
     path = Path(workspace) / WORKSPACE_STATE
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
             raise ValueError("expected a JSON object")
+        if home_key is not None and not probe:
+            for key, entry in raw.items():
+                if normalize_state_key(key) != home_key:
+                    continue
+                if not isinstance(entry, dict):
+                    raise ValueError(f"invalid state for {home_key}")
+                if entry.get("account") and entry["account"] != home_account:
+                    return [f"{home_key} account changed or unverified. Refresh quota and repeat the gate."]
         entries = {key: entry for key, entry in raw.items() if normalize_state_key(key) == "codex"}
         if not entries:
             return []
@@ -427,6 +436,7 @@ def inspect_home(home, codex_bin, today, thresholds, *, read_quota_override=None
     busy, lock_err = check_busy(home["path"], is_alive=is_alive)
     expired = home["expires"] is not None and home["expires"] < today
     quota = read_home_quota(home, read_quota_override=read_quota_override)
+    quota.pop("provider_account", None)  # Only the local seat alias belongs in status/select output.
 
     reasons = []
     if login_reason:
@@ -563,7 +573,10 @@ def run_with_candidates(
         try:
             fresh_quota = read_home_quota(seat, read_quota_override=read_quota_override)
             new_reasons = home_quota_reasons(thresholds, fresh_quota, probe=probe)
-            new_reasons.extend(shared_quota_reasons(workspace, thresholds, probe=probe))
+            new_reasons.extend(shared_quota_reasons(
+                workspace, thresholds, probe=probe, home_key=_account_key(seat),
+                home_account=fresh_quota.get("provider_account"),
+            ))
             if new_reasons:
                 seat["reasons"].extend(new_reasons)
                 continue

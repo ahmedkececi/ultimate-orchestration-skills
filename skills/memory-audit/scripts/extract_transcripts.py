@@ -348,6 +348,7 @@ def iter_messages(since: datetime, project: str, root=None, counters=None, state
 
         chunks = []
         ids = []
+        occurrences = {}
         has_user = False
         start = 0
         saved_offset = 0
@@ -420,6 +421,18 @@ def iter_messages(since: datetime, project: str, root=None, counters=None, state
                 if not is_new:
                     continue
                 ident = message_id(record, name, msg_type, ts, cleaned)
+                if ident.startswith("fp:"):
+                    # Redaction can make different rows identical. Number occurrences
+                    # within a file, keeping the legacy ID for the first occurrence.
+                    base = ident
+                    occurrence = occurrences.get(base, 0) + 1
+                    if saved_offset and base not in occurrences:
+                        while ident in seen:
+                            occurrence += 1
+                            ident = f"{base}:{occurrence}"
+                    occurrences[base] = occurrence
+                    if occurrence > 1:
+                        ident = f"{base}:{occurrence}"
                 if ident in seen:
                     continue
                 seen.add(ident)

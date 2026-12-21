@@ -520,6 +520,19 @@ def _inspect_pending_file(workspace, state_path, now, age_delta, *, apply, dry_r
             "weekly_pct": val.get("weekly_pct"),
             "observed_at": val.get("observed_at"),
         }
+        # Stale readings can be refreshed, malformed timestamps need repair.
+        fields = ("observed_at", "source_time", "resets_at")
+        timestamp_fields = [*fields, "down_until"]
+        for window in ("five_hour", "weekly"):
+            timestamp_fields.extend(f"{window}_{field}" for field in fields)
+        for field in timestamp_fields:
+            value = val.get(field)
+            if value is None or (value == "" and (field.endswith("resets_at") or field == "down_until")):
+                continue
+            try:
+                parse_iso_utc(value, f"{key}.{field}")
+            except ValueError as exc:
+                return {**empty, "exists": True, "error": str(exc)}
         invalid_fields = []
         for field in ("five_hour_pct", "weekly_pct"):
             try:

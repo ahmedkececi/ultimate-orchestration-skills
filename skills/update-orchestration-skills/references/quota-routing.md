@@ -16,7 +16,11 @@ An identical pending replay reports `pending_unit.reused: true` and sets `dispat
 
 Refresh quota after the worker finishes, then run `resolve_lanes.py --record-burn --unit <id> --format json`. A confirmed post-unit window releases remaining reserved capacity. If another window still needs a fresh post-unit reading, `pending_cleared` is `false`. Read `window_status` and refresh `pending_windows` for the chosen account. Refresh each shared pool or model listed in `pending_scopes` with its own measurements, then rerun the burn command with the same ID. The account can finish calibration while a shared reservation remains open. Overlap is tracked separately for each window. A late weekly counter can be shared even after the five-hour counter has closed. Each resolved window is processed once. A reset excludes that window from EWMA. Valid overlapping measurements update pool-level calibration only. Use `session_audit.py --prune-pending --dry-run` to preview cleanup when attempts reach 48 hours by `created_at`. Quota `source_time` measures reading freshness, and entries of unknown creation age are retained.
 
+Capture the worker completion time in UTC before collecting post-run readings. Pass it on the first burn call, for example `--finished-at 2026-12-20T12:01:00Z`. Retries reuse the saved time. If omitted, shared reservations use the first burn call as the boundary. Earlier measurements can reduce the outstanding amount but cannot close a shared reservation. Refresh the listed counters after that boundary and retry the same unit. A valid reading between a completed job and the next dispatch stays attached to the completed job.
+
 ## Route a named Codex account
+
+When changing the signed-in account on a home, finish existing reservations under the original account or choose a separate home. A log with only an inferred account cannot establish an account change. Use a reading that identifies the new account. A successful account change resets only that home's calibration. Refresh and rerun the gate if the launcher reports a changed or unverified identity.
 
 Set up the workspace profile and provider state before using `--write`. Configure `.orchestration/codex-pool.json` with the signed-in Codex homes.
 

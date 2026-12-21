@@ -217,6 +217,55 @@ class PartialBurnTests(unittest.TestCase):
                 self.assertEqual(last["lane_calibration"]["samples"], 2)
                 self.assertNotIn("_pending", self.state())
 
+    def test_completed_window_before_next_dispatch_stays_independent(self):
+        for action in ("cancel", "first_then_second", "second_then_first"):
+            with self.subTest(action=action):
+                self.put({})
+                self.observe(10, 20)
+                self.begin()
+                self.observe(13, 20, seconds=60, weekly_source_time=stamp())
+                self.assertEqual(self.burn(60)["pending_windows"], ["weekly"])
+                self.observe(13, 24, seconds=80)
+                self.begin("u2", seconds=90)
+                if action == "second_then_first":
+                    self.observe(16, 25, seconds=120)
+                    second = self.burn(120, unit="u2")
+                    first = self.burn(121)
+                else:
+                    first = self.burn(91)
+                    if action == "cancel":
+                        lanes.cancel_unit(self.path, unit="u2", now=NOW + timedelta(seconds=92))
+                    else:
+                        self.observe(16, 25, seconds=120)
+                        second = self.burn(120, unit="u2")
+                self.assertEqual(first["deltas"]["weekly_pct"], 4)
+                self.assertFalse(first["pool_only"])
+                if action != "cancel":
+                    self.assertEqual(second["deltas"]["weekly_pct"], 1)
+                else:
+                    self.assertEqual(first["lane_calibration"]["weekly_per_m"], 4)
+                self.assertNotIn("_pending", self.state())
+
+    def test_upgrade_restores_ungrouped_legacy_pending_windows(self):
+        for order in (("u1", "u2"), ("u2", "u1")):
+            self.put({})
+            self.observe(10, 20)
+            self.begin()
+            self.observe(13, 20, seconds=60, weekly_source_time=stamp())
+            self.burn(60)
+            self.begin("u2", seconds=61)
+            # Before per-window overlaps, a partially learned unit was not grouped.
+            state = self.state()
+            for snapshot in state["_pending"].values():
+                snapshot.pop("window_overlaps", None)
+                snapshot.pop("finished_at", None)
+            self.put(state)
+            self.observe(16, 24, seconds=120)
+            results = [self.burn(120, unit=uid) for uid in order]
+            self.assertEqual([res["deltas"]["weekly_pct"] for res in results], [None, 4])
+            self.assertEqual(results[-1]["pool_calibration"]["weekly_per_m"], 2)
+            self.assertIsNone(results[-1]["lane_calibration"]["weekly_per_m"])
+
     def test_legacy_whole_attempt_overlap_still_learns_once(self):
         self.observe(10, 20)
         self.begin()
