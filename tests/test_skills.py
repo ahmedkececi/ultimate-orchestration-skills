@@ -728,6 +728,7 @@ class SkillIntegrityTests(unittest.TestCase):
                 "manager_lock.py",
                 "orchestration_hook.py",
                 "session_audit.py",
+                "state_lock.py",
                 "reject_tracker.py",
                 "check_updates.py",
                 "brief_lint.py",

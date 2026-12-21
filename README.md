@@ -201,6 +201,10 @@ Install [add-provider-orchestration-skills](skills/add-provider-orchestration-sk
 
 ### Workspace files, `.gitignore` & FAQ
 
+**Before dispatch:** Check the selected lane’s `dispatch_ok` (use `candidate.dispatch_ok` with `--candidate`). Advisory rankings, unscored candidates and stale readings cannot start a unit. A fresh pool or model projection still counts when the other reading is stale. Refresh quota before retrying.
+
+**Concurrent writes:** The bundled helpers use local OS locks on sibling files. Leave the hidden `.lock` files in place, even after release. Their presence does not indicate an active manager. Check `manager_lock.py status`. Update all writers together and avoid editing the state JSON while they run.
+
 All runtime artifacts live under `.orchestration/`:
 
 | File | Git status | Purpose |
@@ -228,6 +232,9 @@ Add the machine-local quota, lock, cache, autonomous-plan, and pre-prune backup 
 # Local account quota readings, single-manager lock, caches, autonomous plans, and prune backups
 .orchestration/provider-state.json
 .orchestration/manager-lock.json
+.orchestration/.manager-lock.json.lock
+.orchestration/.provider-state.json.lock
+.orchestration/.provider-state.lock
 .orchestration/update-check.json
 .orchestration/session-stamp.json
 .orchestration/autonomous-*.md
@@ -437,6 +444,10 @@ Güncelleme, her model ve efor seviyesi için arşivdeki testlerin tamamını ar
 
 ### Çalışma alanı dosyaları, `.gitignore` ve SSS
 
+**Görev öncesinde** seçilen modelin `dispatch_ok` değerini kontrol edin. `--candidate` ile `candidate.dispatch_ok` alanını kullanın. Danışma modunda, karşılaştırılabilir puan yokken veya kota ölçümü eskidiğinde görev başlatmayın. Havuz ve model ölçümlerinden biri eskise de diğerinin güncel tahmini hesaba katılır. Tekrar denemeden önce kotayı yenileyin.
+
+**Eşzamanlı yazma** sırasında paket araçları aynı dizindeki dosyalara işletim sistemi kilidi uygular. Kilit bırakıldığında da gizli `.lock` dosyalarını silmeyin. Aktif yöneticiyi `manager_lock.py status` ile kontrol edin. Durumu yazan tüm araçları birlikte güncelleyin ve çalışırken JSON dosyasını elle değiştirmeyin.
+
 Tüm çalışma zamanı dosyaları `.orchestration/` altında tutulur:
 
 | Dosya | Git durumu | Amaç |
@@ -464,6 +475,9 @@ Makineye özel kota, yönetici kilidi, önbellek, otonom plan ve budama yedeği 
 # Yerel hesap kota okumaları, tek yönetici kilidi, önbellekler, otonom planlar ve budama yedekleri
 .orchestration/provider-state.json
 .orchestration/manager-lock.json
+.orchestration/.manager-lock.json.lock
+.orchestration/.provider-state.json.lock
+.orchestration/.provider-state.lock
 .orchestration/update-check.json
 .orchestration/session-stamp.json
 .orchestration/autonomous-*.md

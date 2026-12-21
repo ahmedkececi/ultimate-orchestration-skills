@@ -68,6 +68,10 @@ as fast as possible within that. Act **before** a pool runs dry, not after.
      to validate (0–100 and ISO timestamps) and atomically write that pool's reading with `observed_at = now` instead of hand-editing JSON.
 
    **Pre-dispatch projected overflow guard, `--candidate` & self-calibration (`_calibration` / `_pending`):**
+   Use the selected lane's dispatch decision. Advisory rankings, unscored candidates and stale
+   readings cannot authorize a new unit. Refresh stale data even if another window is fresh.
+   Leave the hidden local lock files in place across handoffs.
+
    Task-type routing picks the lane; before dispatching, classify unit size and gate that lane with
    `resolve_lanes.py --role <role> --unit-size <xs|s|m|l|xl> --unit <id> [--candidate MODEL:EFFORT]`
    against fresh live readings in `.orchestration/provider-state.json`. `--candidate MODEL:EFFORT`

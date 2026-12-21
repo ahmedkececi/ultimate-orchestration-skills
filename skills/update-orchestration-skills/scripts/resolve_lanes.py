@@ -2,6 +2,7 @@
 
 import argparse
 from collections import defaultdict
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 import json
 import math
@@ -17,6 +18,7 @@ from tempfile import NamedTemporaryFile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from refresh import normalize
+from state_lock import serialized_write, state_lock
 
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
@@ -1593,6 +1595,7 @@ def parse_pending(raw_state):
     return out
 
 
+@serialized_write(lambda state_path, **kwargs: state_path)
 def record_burn(
     state_path,
     *,
@@ -2215,13 +2218,18 @@ def _is_unconfigured_placeholder(state):
     )
 
 
-def _evaluate_candidate(candidate_spec, eligible, excluded, provider_states):
+def _evaluate_candidate(candidate_spec, eligible, excluded, provider_states, *, authorized):
     """Inspect a specific MODEL:EFFORT lane without altering the overall ranking."""
     req_model, req_effort = parse_candidate_spec(candidate_spec)
     target_model_key = canonical_model_id(req_model).lower()
 
     for row in eligible:
         if canonical_model_id(row["model"]).lower() == target_model_key and row["effort"].lower() == req_effort:
+            reasons = list(row["state_reasons"])
+            if not authorized:
+                reasons.append("advisory ranking only: no explicit authorized lanes")
+            if row["score"] is None:
+                reasons.append("no comparable score for this candidate")
             return {
                 "requested": candidate_spec,
                 "found": True,
@@ -2245,8 +2253,8 @@ def _evaluate_candidate(candidate_spec, eligible, excluded, provider_states):
                 "projected_headroom_pct": row["projected_headroom_pct"],
                 "estimated_burn": row["estimated_burn"],
                 "flags": list(row["flags"]),
-                "reasons": list(row["state_reasons"]),
-                "dispatch_ok": dispatch_ok(row),
+                "reasons": reasons,
+                "dispatch_ok": dispatch_ok(row, authorized=authorized),
             }
 
     for row in excluded:
@@ -2467,7 +2475,9 @@ def resolve_lanes(
         projected_deprioritized = False
         projected_headroom_pct = None
 
-        if norm_unit_size is not None and not stale:
+        # A stale model must not suppress a fresh pool constraint (or vice versa).
+        # Filter the two readings independently for each window.
+        if norm_unit_size is not None:
             cur_5h_vals = [
                 st["five_hour_pct"]
                 for st in (pstate, active_mstate)
@@ -2738,7 +2748,7 @@ def resolve_lanes(
         warnings.append("Top lane has stale or untracked quota state. Confirm live usage before routing.")
 
     candidate_report = (
-        _evaluate_candidate(candidate, eligible, excluded, provider_states)
+        _evaluate_candidate(candidate, eligible, excluded, provider_states, authorized=authorized_lanes is not None)
         if candidate is not None
         else None
     )
@@ -3374,21 +3384,56 @@ def build_parser():
     return parser
 
 
-def dispatch_ok(recommended):
-    """True only when a lane is recommended and neither its pool nor its projection is past the move mark.
+def dispatch_ok(recommended, *, authorized=True):
+    """Reject stale lanes and lanes past the observed or projected move mark.
 
     Overflowing lanes (projected >= 95%) never become the recommendation; they are excluded and
     reported as blocked. A recommendation that is `deprioritized` or `projected-deprioritized`
     means: do not dispatch new units to that pool (take the next ladder step or wait for the reset).
     """
-    if not isinstance(recommended, dict):
+    if not authorized or not isinstance(recommended, dict):
         return False
     return not (
-        recommended.get("deprioritized")
+        ("score" in recommended and recommended["score"] is None)
+        or recommended.get("stale")
+        or recommended.get("deprioritized")
         or recommended.get("projected_deprioritized")
         or recommended.get("projected_overflow")
         or recommended.get("pool_state") == "blocked"
     )
+
+
+def _store_pending(result, unit_id, unit_size, path, raw_state, provider_states):
+    """Persist the selected baseline while the caller holds the state mutex."""
+    if path is None:
+        reason = "no provider-state.json found"
+        result["warnings"].append(f"Cannot store pending snapshot for unit '{unit_id}': {reason}.")
+        return {"unit": unit_id, "stored": False, "reason": reason}
+
+    chosen = result["candidate"]
+    if chosen is None:
+        chosen = result["recommended"]
+        allowed = dispatch_ok(chosen)
+    else:
+        allowed = chosen["dispatch_ok"]
+    if not allowed:
+        return {"unit": unit_id, "stored": False, "reason": "chosen lane is not dispatchable (dispatch_ok: false)"}
+
+    pool = chosen["pool"]
+    pstate = provider_states[pool]
+    snapshot = {
+        "pool": pool,
+        "model": chosen["model"],
+        "effort": chosen["effort"],
+        "unit_size": unit_size,
+        "five_hour_pct": pstate["five_hour_pct"],
+        "weekly_pct": pstate["weekly_pct"],
+        "observed_at": pstate["observed_at"],
+    }
+    pending = parse_pending(raw_state)
+    pending[unit_id] = snapshot
+    _write_json_atomic(path, {**raw_state, PENDING_KEY: pending})
+    return {"unit": unit_id, "stored": True, "snapshot": snapshot}
 
 
 def resolve_from_paths(
@@ -3435,15 +3480,7 @@ def resolve_from_paths(
         if not m_path.is_file():
             raise ValueError(f"Bundled measurements file not found: {m_path}")
 
-    eval_now = now if now is not None else datetime.now(timezone.utc)
-
-    state_loaded = False
     resolved_state_path = None
-    raw_state = None
-    provider_states = {}
-    state_warnings = []
-    calibration = empty_calibration()
-
     if state_path is not None:
         s_path = Path(state_path)
         if not s_path.is_file():
@@ -3453,19 +3490,6 @@ def resolve_from_paths(
         ws_state = ws / WORKSPACE_STATE
         if ws_state.is_file():
             resolved_state_path = ws_state
-
-    if resolved_state_path is not None:
-        try:
-            raw_state = json.loads(resolved_state_path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, RecursionError) as err:
-            raise ValueError(f"Invalid JSON in {resolved_state_path}: {err}") from err
-        provider_states, state_warnings = parse_provider_state(raw_state, eval_now, stale_minutes)
-        calibration = parse_calibration(raw_state)
-        state_loaded = True
-    else:
-        state_warnings.append(
-            "No provider-state.json found. Availability is unverified and quota headroom is unknown."
-        )
 
     meas_text = m_path.read_text(encoding="utf-8")
     historical = parse_historical_candidates(meas_text)
@@ -3478,68 +3502,53 @@ def resolve_from_paths(
         else None
     )
 
-    result = resolve_lanes(
-        candidates,
-        provider_states,
-        role=role,
-        author_family=author_family,
-        allowed_providers=norm_allowed,
-        authorized_lanes=authorized_lanes,
-        restricted_data=restricted_data,
-        state_loaded=state_loaded,
-        state_warnings=state_warnings,
-        cohort=cohort,
-        unit_size=norm_unit_size,
-        safety_margin=norm_safety_margin,
-        calibration=calibration,
-        candidate=candidate,
-    )
+    # The profile and measurements are read-only. Serialize the actual decision
+    # and snapshot against other writers, without creating a mutex for advisory calls.
+    writing = unit_id is not None and authorized_lanes is not None and resolved_state_path is not None
+    with state_lock(resolved_state_path) if writing else nullcontext():
+        eval_now = now if now is not None else datetime.now(timezone.utc)
 
-    pending_unit = None
-    if unit_id is not None and norm_unit_size is not None:
-        if result["candidate"] is not None:
-            chosen = result["candidate"]
-            chosen_ok = bool(chosen["found"] and chosen["eligible"] and chosen["dispatch_ok"])
-        else:
-            chosen = result["recommended"]
-            chosen_ok = bool(chosen is not None and dispatch_ok(chosen))
+        state_loaded = False
+        raw_state = None
+        provider_states = {}
+        state_warnings = []
+        calibration = empty_calibration()
 
-        if resolved_state_path is None:
-            reason = "no provider-state.json found"
-            result["warnings"].append(f"Cannot store pending snapshot for unit '{unit_id}': {reason}.")
-            pending_unit = {"unit": unit_id, "stored": False, "reason": reason}
-        elif not chosen_ok:
-            reason = "chosen lane is not dispatchable (dispatch_ok: false)"
-            pending_unit = {"unit": unit_id, "stored": False, "reason": reason}
+        if resolved_state_path is not None:
+            try:
+                raw_state = json.loads(resolved_state_path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, RecursionError) as err:
+                raise ValueError(f"Invalid JSON in {resolved_state_path}: {err}") from err
+            provider_states, state_warnings = parse_provider_state(raw_state, eval_now, stale_minutes)
+            calibration = parse_calibration(raw_state)
+            state_loaded = True
         else:
-            pstate = provider_states.get(chosen["pool"])
-            if pstate is not None and not pstate["stale"]:
-                snap_5h = pstate["five_hour_pct"]
-                snap_wk = pstate["weekly_pct"]
-                snap_obs = pstate["observed_at"] or format_iso_utc(eval_now)
-            else:
-                snap_5h = None
-                snap_wk = None
-                snap_obs = (pstate.get("observed_at") if pstate else None) or format_iso_utc(eval_now)
-                result["warnings"].append(
-                    f"Pending snapshot for unit '{unit_id}' saved without live baseline percentages "
-                    f"(pool '{chosen['pool']}' is stale or untracked)."
-                )
-            snapshot = {
-                "pool": chosen["pool"],
-                "model": chosen["model"],
-                "effort": chosen["effort"],
-                "unit_size": norm_unit_size,
-                "five_hour_pct": snap_5h,
-                "weekly_pct": snap_wk,
-                "observed_at": snap_obs,
-            }
-            updated_raw = dict(raw_state)
-            pending_map = dict(parse_pending(raw_state))
-            pending_map[unit_id] = snapshot
-            updated_raw[PENDING_KEY] = pending_map
-            _write_json_atomic(resolved_state_path, updated_raw)
-            pending_unit = {"unit": unit_id, "stored": True, "snapshot": snapshot}
+            state_warnings.append(
+                "No provider-state.json found. Availability is unverified and quota headroom is unknown."
+            )
+
+        result = resolve_lanes(
+            candidates,
+            provider_states,
+            role=role,
+            author_family=author_family,
+            allowed_providers=norm_allowed,
+            authorized_lanes=authorized_lanes,
+            restricted_data=restricted_data,
+            state_loaded=state_loaded,
+            state_warnings=state_warnings,
+            cohort=cohort,
+            unit_size=norm_unit_size,
+            safety_margin=norm_safety_margin,
+            calibration=calibration,
+            candidate=candidate,
+        )
+
+        pending_unit = None
+        if unit_id is not None:
+            pending_unit = _store_pending(
+                result, unit_id, norm_unit_size, resolved_state_path, raw_state, provider_states
+            )
 
     return {
         "role": role,

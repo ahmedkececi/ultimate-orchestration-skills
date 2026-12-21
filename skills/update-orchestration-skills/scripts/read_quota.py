@@ -15,6 +15,7 @@ import urllib.request
 # Isolated mode (python3 -I) leaves the script directory off sys.path; add it for sibling imports.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from state_lock import state_lock  # noqa: E402
 from resolve_lanes import (  # noqa: E402
     LANE_ID,
     POOL_ID,
@@ -2028,11 +2029,10 @@ def main(argv=None):
     agy_daemon_dir = _resolve_antigravity_daemon_dir(args.antigravity_daemon_dir)
 
     try:
-        state = None
         path = None
         if args.write:
             path = state_path_for(args.workspace)
-            state = load_state(path)
+            load_state(path)  # Validate before collecting, then reload under the mutex.
 
         if args.source == "all":
             summary = read_all(
@@ -2048,19 +2048,21 @@ def main(argv=None):
             )
             any_ok = any(item["ok"] for item in summary["sources"].values())
             if args.write and any_ok:
-                written = []
-                for name in ("codex", "claude", "antigravity"):
-                    item = summary["sources"][name]
-                    if not item["ok"]:
-                        continue
-                    try:
-                        apply_reading(state, item["reading"])
-                        written.append("gemini" if name == "antigravity" else item["reading"].get("provider", name))
-                    except QuotaError as err:
-                        summary["warnings"].append(f"[{name}] {err}")
-                if written:
-                    _write_json_atomic(path, state)
-                    summary["written_pools"] = written
+                with state_lock(path):
+                    state = load_state(path)
+                    written = []
+                    for name in ("codex", "claude", "antigravity"):
+                        item = summary["sources"][name]
+                        if not item["ok"]:
+                            continue
+                        try:
+                            apply_reading(state, item["reading"])
+                            written.append("gemini" if name == "antigravity" else item["reading"].get("provider", name))
+                        except QuotaError as err:
+                            summary["warnings"].append(f"[{name}] {err}")
+                    if written:
+                        _write_json_atomic(path, state)
+                        summary["written_pools"] = written
 
             if args.format == "json":
                 print(json.dumps(summary, indent=2, ensure_ascii=True))
@@ -2108,7 +2110,8 @@ def main(argv=None):
             )
 
         if args.write:
-            _write_json_atomic(path, apply_reading(state, reading))
+            with state_lock(path):
+                _write_json_atomic(path, apply_reading(load_state(path), reading))
     except (QuotaError, ValueError, OSError) as err:
         print(f"read_quota: {err}", file=sys.stderr)
         return 1
