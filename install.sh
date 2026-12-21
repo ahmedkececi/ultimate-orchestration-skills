@@ -32,12 +32,17 @@ Options:
   --preset <name>     Install a single coordinator preset:
                         sol | astra | opus | fable | neon
   --skills <list>     Install or update an explicit space- or comma-separated
-                        list of skill folder names (overrides --client/--preset)
+                        list of skill folder names (overrides --client and --preset).
+                        Without --dir, the highest-priority selected coordinator
+                        sets the destination. In order: sol, astra, neon
+                        (.agents/skills), then opus and fable (.claude/skills).
+                        Helper-only installs use .agents/skills.
   --with-provider     Also install add-provider-orchestration-skills
   --rollback [skill]  Restore the newest backup(s) scoped to the destination.
                         Moves current folders into a pre-rollback backup.
                         Supports --dir, --client and --dry-run.
   --dir <path>        Override destination skills directory
+  --target <path>     Alias for --dir
   --ref <branch|tag>  Git branch or tag to install (default: main)
   --source <path>     Copy from a local clone instead of cloning from GitHub
   --dry-run           Print what would be installed or rolled back without writing files
@@ -84,8 +89,8 @@ while [ "$#" -gt 0 ]; do
       WITH_PROVIDER=1
       shift
       ;;
-    --dir)
-      [ "$#" -ge 2 ] || fail "--dir requires a value"
+    --dir|--target)
+      [ "$#" -ge 2 ] || fail "$1 requires a value"
       TARGET_DIR="$2"
       TARGET_DIR_EXPLICIT=1
       shift 2
@@ -143,7 +148,6 @@ case "$REF" in
 esac
 
 SKILLS=""
-STARTER_CMD=""
 
 if [ -n "$CUSTOM_SKILLS" ]; then
   case "$CUSTOM_SKILLS" in
@@ -167,46 +171,22 @@ if [ -n "$CUSTOM_SKILLS" ]; then
   done
   set +f
   [ -n "$SKILLS" ] || fail "--skills must include at least one valid skill name"
-  case " $SKILLS " in
-    *" opus-orchestration "*|*" fable-orchestration "*)
-      [ -n "$TARGET_DIR" ] || TARGET_DIR=".claude/skills"
-      STARTER_CMD="/opus-orchestration"
-      ;;
-    *" neon-orchestration "*)
-      [ -n "$TARGET_DIR" ] || TARGET_DIR=".agents/skills"
-      STARTER_CMD="/neon-orchestration"
-      ;;
-    *)
-      [ -n "$TARGET_DIR" ] || TARGET_DIR=".agents/skills"
-      STARTER_CMD="\$sol-orchestration"
-      ;;
-  esac
 elif [ -n "$PRESET" ]; then
   case "$PRESET" in
     sol|sol-orchestration)
       SKILLS="sol-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit"
-      [ -n "$TARGET_DIR" ] || TARGET_DIR=".agents/skills"
-      STARTER_CMD="\$sol-orchestration"
       ;;
     astra|astra-orchestration)
       SKILLS="astra-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit"
-      [ -n "$TARGET_DIR" ] || TARGET_DIR=".agents/skills"
-      STARTER_CMD="\$astra-orchestration"
       ;;
     neon|neon-orchestration)
       SKILLS="neon-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit"
-      [ -n "$TARGET_DIR" ] || TARGET_DIR=".agents/skills"
-      STARTER_CMD="/neon-orchestration"
       ;;
     opus|opus-orchestration)
       SKILLS="opus-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit"
-      [ -n "$TARGET_DIR" ] || TARGET_DIR=".claude/skills"
-      STARTER_CMD="/opus-orchestration"
       ;;
     fable|fable-orchestration)
       SKILLS="fable-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit"
-      [ -n "$TARGET_DIR" ] || TARGET_DIR=".claude/skills"
-      STARTER_CMD="/fable-orchestration"
       ;;
     *)
       fail "unsupported --preset: $PRESET (expected: sol, astra, opus, fable, or neon)"
@@ -217,18 +197,12 @@ else
   case "$EFFECTIVE_CLIENT" in
     codex)
       SKILLS="sol-orchestration astra-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit"
-      [ -n "$TARGET_DIR" ] || TARGET_DIR=".agents/skills"
-      STARTER_CMD="\$sol-orchestration"
       ;;
     claude|claude-code)
       SKILLS="opus-orchestration fable-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit"
-      [ -n "$TARGET_DIR" ] || TARGET_DIR=".claude/skills"
-      STARTER_CMD="/opus-orchestration"
       ;;
     antigravity|agy)
       SKILLS="neon-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit"
-      [ -n "$TARGET_DIR" ] || TARGET_DIR=".agents/skills"
-      STARTER_CMD="/neon-orchestration"
       ;;
     *)
       fail "unsupported --client: $EFFECTIVE_CLIENT (expected: codex, claude, or antigravity)"
@@ -242,6 +216,23 @@ if [ "$WITH_PROVIDER" -eq 1 ]; then
     *) SKILLS="$SKILLS add-provider-orchestration-skills" ;;
   esac
 fi
+
+STARTER_CMD=""
+DEFAULT_TARGET_DIR=".agents/skills"
+case " $SKILLS " in
+  *" sol-orchestration "*) STARTER_CMD='$sol-orchestration' ;;
+  *" astra-orchestration "*) STARTER_CMD='$astra-orchestration' ;;
+  *" neon-orchestration "*) STARTER_CMD='/neon-orchestration' ;;
+  *" opus-orchestration "*)
+    STARTER_CMD='/opus-orchestration'
+    DEFAULT_TARGET_DIR=".claude/skills"
+    ;;
+  *" fable-orchestration "*)
+    STARTER_CMD='/fable-orchestration'
+    DEFAULT_TARGET_DIR=".claude/skills"
+    ;;
+esac
+TARGET_DIR=${TARGET_DIR:-$DEFAULT_TARGET_DIR}
 
 # Resolve existing parent directories and symlinks before deriving the backup namespace.
 physical_path() (
@@ -476,6 +467,13 @@ if [ "$ROLLBACK" -eq 1 ] && [ "$DRY_RUN" -eq 1 ]; then
 fi
 
 if [ "$ROLLBACK" -eq 0 ]; then
+  if [ "$DRY_RUN" -eq 1 ]; then
+    printf 'Dry run — no files written.\n'
+  fi
+  printf 'Destination: %s\n' "$TARGET_PATH"
+  if [ -n "$CUSTOM_SKILLS" ] && [ -n "$CLIENT" ]; then
+    printf '%s\n' "--skills overrides --client $CLIENT"
+  fi
   if [ -n "$SOURCE_DIR" ]; then
     REPO_ROOT=$(physical_path "$SOURCE_DIR") || fail "invalid source: $SOURCE_DIR"
     validate_sources
@@ -488,7 +486,7 @@ if [ "$ROLLBACK" -eq 0 ]; then
     validate_sources
   fi
   if [ "$DRY_RUN" -eq 1 ]; then
-    printf 'Dry run — no files written.\nDestination: %s\nRef: %s\nSkills:\n' "$TARGET_DIR" "$REF"
+    printf 'Ref: %s\nSkills:\n' "$REF"
     if [ -n "$SOURCE_DIR" ]; then
       printf 'Validated local SKILL.md files in %s\n' "$REPO_ROOT"
     else
@@ -567,7 +565,23 @@ for skill in $SELECTED; do
     printf 'Installed %s -> %s/%s\n' "$skill" "$TARGET_PATH" "$skill"
   fi
 done
-if [ "$ROLLBACK" -eq 0 ]; then
+if [ "$ROLLBACK" -eq 0 ] && [ -n "$STARTER_CMD" ]; then
   printf '\nDone! Open your client in this project root and paste:\n'
   printf '  %s Check my installed CLIs (claude, codex, agy) and sign-in status, guide me through installing or signing in to the ones I want to use, set up .orchestration/ if missing, and wait for me to give you a task to delegate.\n' "$STARTER_CMD"
+elif [ "$ROLLBACK" -eq 0 ]; then
+  printf '\nDone! Usage for the installed skills:\n'
+  for skill in $SKILLS; do
+    case "$skill" in
+      memory-audit) example="scripts/extract_transcripts.py" ;;
+      update-orchestration-skills) example="scripts/refresh.py" ;;
+      *) example="" ;;
+    esac
+    skill_dir="$TARGET_PATH/$skill"
+    if [ -n "$example" ] && [ -f "$skill_dir/$example" ]; then
+      quoted_script=$(printf '%s' "$skill_dir/$example" | sed "s/'/'\\\\''/g")
+      printf "  python3 -I -B '%s' --help\n" "$quoted_script"
+    else
+      printf '  Read %s/SKILL.md for usage instructions.\n' "$skill_dir"
+    fi
+  done
 fi

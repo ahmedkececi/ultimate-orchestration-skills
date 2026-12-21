@@ -30,6 +30,128 @@ class RejectTrackerTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("record", res.stdout)
 
+    def test_replayed_event_counts_once_and_distinct_event_parks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = (
+                "--format", "json", "record", "--target", "billing-parser", "--unit", "U-1",
+                "--type", "scope", "--reason", "New edge case", "--evidence", "fixture failed",
+                "--date", "2026-12-20", "--event-id",
+            )
+            first = run_cli(tmp, *args, "reject-1")
+            self.assertEqual(first.returncode, 0, first.stderr)
+            first_data = json.loads(first.stdout)
+            self.assertFalse(first_data["duplicate"])
+            self.assertEqual(first_data["entry"]["rejects"][0]["event_id"], "reject-1")
+
+            replay = run_cli(tmp, *args, "reject-1")
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            replay_data = json.loads(replay.stdout)
+            self.assertTrue(replay_data["duplicate"])
+            self.assertEqual(replay_data["entry"], first_data["entry"])
+            self.assertEqual(replay_data["summary"]["counted_rejects"], 1)
+            self.assertEqual(replay_data["summary"]["status"], "open")
+
+            second = run_cli(tmp, *args, "reject-2")
+            self.assertEqual(second.returncode, 0, second.stderr)
+            second_data = json.loads(second.stdout)
+            self.assertFalse(second_data["duplicate"])
+            self.assertEqual(second_data["summary"]["counted_rejects"], 2)
+            self.assertEqual(second_data["summary"]["status"], "PARKED")
+
+            reject_tracker.reopen_target(tmp, target="billing-parser", approval_date="2026-12-21")
+            old_replay = run_cli(tmp, *args, "reject-1")
+            self.assertEqual(old_replay.returncode, 0, old_replay.stderr)
+            old_data = json.loads(old_replay.stdout)
+            self.assertTrue(old_data["duplicate"])
+            self.assertEqual(old_data["summary"]["counted_rejects"], 0)
+            self.assertEqual(old_data["summary"]["total_rejects"], 2)
+            self.assertEqual(old_data["entry"]["operator_approval"], "2026-12-21")
+
+    def test_event_id_conflicts_without_mutating_registry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            payload = {
+                "target": "pdf-extract", "unit": "U-1", "reason": "New edge case",
+                "today": "2026-12-20", "reject_type": "impl", "evidence": "",
+                "event_id": "reject-1", "attempt": "1",
+            }
+            reject_tracker.record_rejection(tmp, **payload)
+            reg_path = Path(tmp) / reject_tracker.REJECTS_REL
+            original = reg_path.read_bytes()
+            replay = reject_tracker.record_rejection(tmp, **payload)
+            self.assertTrue(replay["duplicate"])
+            for field, value in (
+                ("reason", "Changed reason"), ("unit", "U-2"), ("evidence", "failing fixture"),
+                ("today", "2026-12-21"), ("reject_type", "scope"), ("attempt", "2"),
+            ):
+                with self.subTest(field=field):
+                    with self.assertRaisesRegex(ValueError, "reject-1"):
+                        reject_tracker.record_rejection(tmp, **{**payload, field: value})
+                    self.assertEqual(reg_path.read_bytes(), original)
+
+            conflict = run_cli(
+                tmp, "record", "--target", "pdf-extract", "--unit", "U-1", "--type", "impl",
+                "--reason", "Changed reason", "--date", "2026-12-20", "--event-id", "reject-1",
+                "--attempt", "1",
+            )
+            self.assertEqual(conflict.returncode, 1, conflict.stderr)
+            self.assertIn("reject-1", conflict.stderr)
+            self.assertEqual(reg_path.read_bytes(), original)
+
+            other_target = reject_tracker.record_rejection(tmp, **{**payload, "target": "ocr-pipe"})
+            self.assertFalse(other_target["duplicate"])
+            self.assertEqual(other_target["summary"]["counted_rejects"], 1)
+
+    def test_attempt_distinguishes_identical_rejections_without_an_event_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            payload = {
+                "target": "auth-flow", "unit": "U-1", "reason": "New edge case",
+                "reject_type": "scope", "today": "2026-12-20",
+            }
+            reject_tracker.record_rejection(tmp, **payload, attempt="1")
+            replay = reject_tracker.record_rejection(tmp, **payload, attempt="1")
+            self.assertTrue(replay["duplicate"])
+            self.assertEqual(replay["summary"]["counted_rejects"], 1)
+
+            second = reject_tracker.record_rejection(tmp, **payload, attempt="2")
+            self.assertFalse(second["duplicate"])
+            self.assertEqual(second["summary"]["counted_rejects"], 2)
+            self.assertEqual(second["summary"]["status"], "PARKED")
+            self.assertEqual([r["attempt"] for r in second["entry"]["rejects"]], ["1", "2"])
+
+    def test_rejects_blank_or_nonprintable_identifiers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for field, flag in (("event_id", "--event-id"), ("attempt", "--attempt")):
+                for value in ("", "  ", "reject\n1"):
+                    with self.subTest(field=field, value=value):
+                        with self.assertRaisesRegex(ValueError, flag):
+                            reject_tracker.record_rejection(
+                                tmp, target="auth-flow", unit="U-1", reason="Rejected", **{field: value},
+                            )
+            self.assertFalse((Path(tmp) / reject_tracker.REJECTS_REL).exists())
+
+    def test_legacy_rejection_without_identity_still_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            legacy = {
+                "date": "2026-12-20", "unit": "U-1", "type": "scope",
+                "reason": "New edge case", "evidence": "fixture failed",
+            }
+            reg_path = Path(tmp) / reject_tracker.REJECTS_REL
+            reg_path.parent.mkdir()
+            reg_path.write_text(json.dumps({
+                "auth-flow": {"status": "open", "rejects": [legacy], "events": []},
+            }), encoding="utf-8")
+            loaded = reject_tracker.load_registry(tmp)["auth-flow"]
+            self.assertEqual(reject_tracker.evaluate_entry(loaded)["counted_rejects"], 1)
+
+            second = reject_tracker.record_rejection(
+                tmp, target="auth-flow", unit="U-1", reject_type="scope", reason="New edge case",
+                evidence="fixture failed", today="2026-12-20",
+            )
+            self.assertFalse(second["duplicate"])
+            self.assertEqual(second["summary"]["counted_rejects"], 2)
+            self.assertEqual(second["summary"]["status"], "PARKED")
+            self.assertEqual(second["entry"]["rejects"], [legacy, legacy])
+
     def test_env_failures_never_count_and_warn_on_second_hit(self):
         with tempfile.TemporaryDirectory() as tmp:
             r1 = run_cli(

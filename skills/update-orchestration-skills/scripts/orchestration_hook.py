@@ -43,6 +43,7 @@ CHECKPOINT_REL = Path(".orchestration") / "orchestration-checkpoint.md"
 REJECTS_REL = Path(".orchestration") / "target-rejects.json"
 CHECKPOINT_BUDGET_BYTES = 8 * 1024
 TRANSCRIPT_TAIL_BYTES = 256 * 1024
+MAX_TRANSCRIPT_TAIL_BYTES = 8 * 1024 * 1024
 DEFAULT_CTX_WARN_TOKENS = 250_000
 DEFAULT_CTX_HANDOVER_TOKENS = 330_000
 OPTIONAL_USAGE_TOKEN_KEYS = ("cache_read_input_tokens", "cache_creation_input_tokens")
@@ -899,63 +900,88 @@ def _env_positive_int(name, default_value):
     return val if val > 0 else default_value
 
 
-def read_transcript_context_tokens(transcript_path):
-    """Read the latest assistant total input context tokens from a JSONL transcript tail."""
-    if not isinstance(transcript_path, str) or not transcript_path.strip():
-        return None
-    path = Path(transcript_path)
-    if not path.is_file() or path.is_symlink():
+def _assistant_usage_total(line):
+    """Return total input context tokens for a complete assistant JSONL row, else None."""
+    if not line.strip():
         return None
     try:
-        size = path.stat().st_size
-        offset = max(0, size - TRANSCRIPT_TAIL_BYTES - 1)
-        with path.open("rb") as handle:
-            handle.seek(offset)
-            chunk = handle.read()
-    except OSError:
+        row = json.loads(line)
+    except (json.JSONDecodeError, RecursionError):
         return None
+    if not isinstance(row, dict) or row.get("type") != "assistant":
+        return None
+    msg = row.get("message")
+    usage = msg.get("usage") if isinstance(msg, dict) else None
+    if not isinstance(usage, dict):
+        return None
+    inp = usage.get("input_tokens")
+    if isinstance(inp, bool) or not isinstance(inp, int) or inp < 0:
+        return None
+    total = inp
+    for key in OPTIONAL_USAGE_TOKEN_KEYS:
+        val = usage.get(key, 0)
+        if val is None:
+            val = 0
+        if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+            return None
+        total += val
+    return total
 
-    lines = chunk.decode("utf-8", errors="replace").splitlines()
-    if size > TRANSCRIPT_TAIL_BYTES and lines:
-        lines = lines[1:]
 
-    for line in reversed(lines):
-        if not line.strip():
-            continue
-        try:
-            row = json.loads(line)
-        except (json.JSONDecodeError, RecursionError):
-            continue
-        if not isinstance(row, dict) or row.get("type") != "assistant":
-            continue
-        msg = row.get("message")
-        usage = msg.get("usage") if isinstance(msg, dict) else None
-        if not isinstance(usage, dict):
-            continue
-        inp = usage.get("input_tokens")
-        if isinstance(inp, bool) or not isinstance(inp, int) or inp < 0:
-            continue
-        total = inp
-        valid = True
-        for key in OPTIONAL_USAGE_TOKEN_KEYS:
-            val = usage.get(key, 0)
-            if val is None:
-                val = 0
-            if isinstance(val, bool) or not isinstance(val, int) or val < 0:
-                valid = False
-                break
-            total += val
-        if not valid:
-            continue
-        return total
-    return None
+def read_transcript_context_status(transcript_path):
+    """Return (tokens, uncertainty_reason) for the latest assistant usage row.
+
+    The tail window grows from TRANSCRIPT_TAIL_BYTES, doubling up to
+    MAX_TRANSCRIPT_TAIL_BYTES, so a single oversized final JSONL line is still
+    parsed. `uncertainty_reason` is non-None only when measurement was genuinely
+    impossible (cap reached without a usable row, or a read error) — a small
+    transcript with no assistant rows yet returns (None, None).
+    """
+    if not isinstance(transcript_path, str) or not transcript_path.strip():
+        return None, None
+    path = Path(transcript_path)
+    if not path.is_file() or path.is_symlink():
+        return None, None
+    window = max(1, TRANSCRIPT_TAIL_BYTES)
+    cap = max(window, MAX_TRANSCRIPT_TAIL_BYTES)
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as handle:
+            while True:
+                offset = max(0, size - window - 1)
+                handle.seek(offset)
+                chunk = handle.read(size - offset)
+                lines = chunk.split(b"\n")
+                if offset > 0 and lines:
+                    lines = lines[1:]  # Landed mid-line; the first fragment is incomplete.
+                for raw in reversed(lines):
+                    # An unparseable (e.g. partially flushed) line is simply skipped.
+                    total = _assistant_usage_total(raw.decode("utf-8", errors="replace"))
+                    if total is not None:
+                        return total, None
+                if offset == 0:
+                    return None, None
+                if window >= cap:
+                    return None, (
+                        f"no complete assistant usage row within the last {cap // 1024} KiB of the transcript"
+                    )
+                window = min(window * 2, cap)
+    except OSError as exc:
+        return None, f"transcript unreadable ({exc.__class__.__name__})"
+
+
+def read_transcript_context_tokens(transcript_path):
+    """Read the latest assistant total input context tokens from a JSONL transcript tail."""
+    return read_transcript_context_status(transcript_path)[0]
 
 
 def build_context_warning(payload):
     """Return a 1-line context threshold warning when transcript tokens cross limits, else None."""
     transcript_path = payload.get("transcript_path") or payload.get("transcriptPath")
-    tokens = read_transcript_context_tokens(transcript_path)
+    tokens, uncertainty = read_transcript_context_status(transcript_path)
     if tokens is None:
+        if uncertainty:
+            return f"[Orchestration Context] measurement unavailable: {uncertainty}; check context size manually."
         return None
 
     warn_at = _env_positive_int("ORCHESTRATION_CTX_WARN_TOKENS", DEFAULT_CTX_WARN_TOKENS)

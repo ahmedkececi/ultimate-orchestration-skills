@@ -1,4 +1,4 @@
-"""Local-only coverage for installer target isolation and interrupted activation."""
+"""Local-only coverage for installer transactions and usage guidance."""
 
 import os
 from pathlib import Path
@@ -42,8 +42,9 @@ class InstallerTransactionTests(unittest.TestCase):
         if injected:
             env["PATH"] = str(self.bin) + os.pathsep + env["PATH"]
             env["TEST_TARGET"] = str(target.resolve())
+        target_args = ["--dir", str(target)] if target is not None else []
         return subprocess.run(
-            ["sh", str(INSTALLER), "--dir", str(target), *args],
+            ["sh", str(INSTALLER), *target_args, *args],
             cwd=self.root, env=env, capture_output=True, text=True, timeout=15,
         )
 
@@ -130,3 +131,61 @@ class InstallerTransactionTests(unittest.TestCase):
         self.assertNotEqual(second.returncode, 0)
         self.assertIn("could not stage", second.stderr)
         self.assert_original(self.alpha, "alpha")
+
+    def test_31_astra_only_recommends_astra(self):
+        for flag in ("--dir", "--target"):
+            with self.subTest(flag=flag):
+                target = self.root / f"astra {flag}"
+                result = self.run_installer(
+                    None, "--client", "claude", "--skills", "astra-orchestration",
+                    "--source", str(ROOT), flag, str(target),
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("  $astra-orchestration ", result.stdout)
+                self.assertNotIn("$sol-orchestration", result.stdout)
+                self.assertTrue(result.stdout.startswith(
+                    f"Destination: {target.resolve()}\n--skills overrides --client claude\n"
+                ), result.stdout)
+
+    def test_31_fable_only_recommends_fable(self):
+        for flag in ("--dir", "--target"):
+            with self.subTest(flag=flag):
+                result = self.run_installer(
+                    None, "--skills", "fable-orchestration", "--source", str(ROOT),
+                    flag, str(self.root / f"fable {flag}"),
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("  /fable-orchestration ", result.stdout)
+                self.assertNotIn("/opus-orchestration", result.stdout)
+
+    def test_31_memory_audit_only_prints_helper_usage(self):
+        for flag in ("--dir", "--target"):
+            with self.subTest(flag=flag):
+                target = self.root / f"memory {flag}"
+                result = self.run_installer(
+                    None, "--skills", "memory-audit", "--source", str(ROOT),
+                    flag, str(target),
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for command in ("$sol-orchestration", "$astra-orchestration",
+                                "/neon-orchestration", "/opus-orchestration",
+                                "/fable-orchestration"):
+                    self.assertNotIn(command, result.stdout)
+                script = target.resolve() / "memory-audit" / "scripts" / "extract_transcripts.py"
+                self.assertIn(f"  python3 -I -B '{script}' --help\n", result.stdout)
+
+    def test_31_preview_reports_skills_override_and_resolved_destination(self):
+        target = self.root.resolve() / ".agents" / "skills"
+        result = self.run_installer(
+            None, "--client", "claude", "--skills", "astra-orchestration",
+            "--source", str(ROOT), "--dry-run",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Destination: {target}\n", result.stdout)
+        self.assertIn("--skills overrides --client claude", result.stdout)
+        self.assertLess(result.stdout.index("--skills overrides --client claude"),
+                        result.stdout.index("Skills:\n"))
+        self.assertIn("  - astra-orchestration\n", result.stdout)
+        self.assertNotIn(".claude/skills", result.stdout)
+        self.assertNotIn("opus-orchestration", result.stdout)
+        self.assertFalse(target.exists())

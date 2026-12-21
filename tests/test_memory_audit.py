@@ -416,6 +416,164 @@ class MemoryAuditTests(unittest.TestCase):
             close4 = run_cli("--close", str(summary4))
             self.assertEqual(close4.returncode, 0, close4.stderr)
 
+    def _extract(self, project, out_dir, root, *extra):
+        res = run_cli(
+            f"--project={project}", "--out-dir", str(out_dir), "--projects-dir", str(root), *extra
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return json.loads(res.stdout)
+
+    def test_same_second_and_late_arriving_messages_are_extracted_once(self):
+        project = "-Users-dev-f1-overlap"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "projects"
+            out_dir = Path(tmp) / "audit-out"
+            proj_dir = root / project
+            proj_dir.mkdir(parents=True)
+            write_jsonl(
+                proj_dir / "sess-one.jsonl",
+                [
+                    make_msg("2026-12-20T12:00:00Z", "user", "File one opening question", uuid="u1-a"),
+                    make_msg("2026-12-20T12:00:10Z", "assistant", "File one final answer", uuid="u1-b"),
+                ],
+            )
+
+            p1 = self._extract(project, out_dir, root, "--since", "2026-12-20T11:00:00Z")
+            self.assertEqual(p1["sessions"], 1)
+            close1 = run_cli("--close", p1["summary_path"])
+            self.assertEqual(close1.returncode, 0, close1.stderr)
+            self.assertEqual(json.loads(close1.stdout)["cursor"]["timestamp"], "2026-12-20T12:00:10Z")
+
+            write_jsonl(
+                proj_dir / "sess-two.jsonl",
+                [
+                    make_msg("2026-12-20T12:00:05Z", "user", "Late earlier message", uuid="u2-a"),
+                    make_msg("2026-12-20T12:00:10Z", "user", "Same second alpha", uuid="u2-b"),
+                    make_msg("2026-12-20T12:00:10Z", "assistant", "Same second beta", uuid="u2-c"),
+                    make_msg("2026-12-20T12:00:11Z", "user", "One second later", uuid="u2-d"),
+                ],
+            )
+
+            p2 = self._extract(project, out_dir, root)
+            self.assertEqual(p2["source"], "cursor")
+            self.assertEqual(p2["sessions"], 1)
+            text2 = Path(p2["summary_path"]).read_text(encoding="utf-8")
+            for expected in (
+                "Late earlier message",
+                "Same second alpha",
+                "Same second beta",
+                "One second later",
+            ):
+                self.assertIn(expected, text2)
+            self.assertNotIn("File one opening question", text2)
+            self.assertNotIn("File one final answer", text2)
+            close2 = run_cli("--close", p2["summary_path"])
+            self.assertEqual(close2.returncode, 0, close2.stderr)
+            self.assertEqual(json.loads(close2.stdout)["cursor"]["timestamp"], "2026-12-20T12:00:11Z")
+
+            p3 = self._extract(project, out_dir, root)
+            self.assertEqual(p3["sessions"], 0)
+            self.assertIsNone(p3["review_note"])
+            self.assertEqual(run_cli("--clean", p3["summary_path"]).returncode, 0)
+
+            # Appending same-second messages (no uuid) to a tracked file: both distinct ones surface once.
+            with (proj_dir / "sess-two.jsonl").open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(make_msg("2026-12-20T12:00:11Z", "user", "Appended gamma")) + "\n")
+                handle.write(json.dumps(make_msg("2026-12-20T12:00:11Z", "user", "Appended delta")) + "\n")
+            p4 = self._extract(project, out_dir, root)
+            self.assertEqual(p4["sessions"], 1)
+            text4 = Path(p4["summary_path"]).read_text(encoding="utf-8")
+            self.assertIn("Appended gamma", text4)
+            self.assertIn("Appended delta", text4)
+            self.assertNotIn("Same second alpha", text4)
+            self.assertNotIn("One second later", text4)
+            self.assertEqual(run_cli("--close", p4["summary_path"]).returncode, 0)
+
+            p5 = self._extract(project, out_dir, root)
+            self.assertEqual(p5["sessions"], 0)
+            self.assertEqual(run_cli("--clean", p5["summary_path"]).returncode, 0)
+
+            # In-place rewrite of a tracked file (same inode, longer, different prefix): the stale
+            # offset must not be trusted; only genuinely new content surfaces.
+            sess_one = proj_dir / "sess-one.jsonl"
+            ino_before = sess_one.stat().st_ino
+            with sess_one.open("r+", encoding="utf-8") as handle:
+                handle.seek(0)
+                handle.truncate()
+                handle.write(
+                    "\n".join(
+                        json.dumps(rec)
+                        for rec in (
+                            make_msg("2026-12-20T12:01:00Z", "user", "Rewritten head question " + "q" * 400),
+                            make_msg("2026-12-20T12:00:10Z", "assistant", "File one final answer", uuid="u1-b"),
+                            make_msg("2026-12-20T12:01:30Z", "user", "Rewritten tail question"),
+                        )
+                    )
+                    + "\n"
+                )
+            self.assertEqual(sess_one.stat().st_ino, ino_before)
+            p6 = self._extract(project, out_dir, root)
+            self.assertEqual(p6["sessions"], 1)
+            text6 = Path(p6["summary_path"]).read_text(encoding="utf-8")
+            self.assertIn("Rewritten head question", text6)
+            self.assertIn("Rewritten tail question", text6)
+            self.assertNotIn("File one final answer", text6)
+            self.assertEqual(run_cli("--close", p6["summary_path"]).returncode, 0)
+
+    def test_legacy_schema1_cursor_without_files_still_works(self):
+        project = "-Users-dev-legacy-cursor"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "projects"
+            out_dir = Path(tmp) / "audit-out"
+            proj_dir = root / project
+            proj_dir.mkdir(parents=True)
+            write_jsonl(
+                proj_dir / "sess-old.jsonl",
+                [
+                    make_msg("2026-12-20T12:00:00Z", "user", "Old processed question"),
+                    make_msg("2026-12-20T12:00:10Z", "assistant", "Old processed answer"),
+                    make_msg("2026-12-20T12:00:20Z", "user", "Fresh legacy question"),
+                ],
+            )
+            sys.path.insert(0, str(SCRIPT.parent))
+            try:
+                import extract_transcripts  # noqa: E402
+
+                legacy_path = extract_transcripts.cursor_path(out_dir, project)
+            finally:
+                sys.path.remove(str(SCRIPT.parent))
+            legacy_path.parent.mkdir(parents=True)
+            legacy_path.write_text(
+                json.dumps(
+                    {
+                        "schema": 1,
+                        "project": project,
+                        "timestamp": "2026-12-20T12:00:10Z",
+                        "session": "sess-old",
+                        "note": None,
+                        "closed_at": "2026-12-20T13:00:00+00:00",
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            p1 = self._extract(project, out_dir, root)
+            self.assertEqual(p1["source"], "cursor")
+            self.assertEqual(p1["sessions"], 1)
+            text1 = Path(p1["summary_path"]).read_text(encoding="utf-8")
+            self.assertIn("Fresh legacy question", text1)
+            self.assertNotIn("Old processed answer", text1)
+            close1 = run_cli("--close", p1["summary_path"])
+            self.assertEqual(close1.returncode, 0, close1.stderr)
+            cursor_json = json.loads(legacy_path.read_text(encoding="utf-8"))
+            self.assertEqual(cursor_json["schema"], 1)
+            self.assertEqual(cursor_json["timestamp"], "2026-12-20T12:00:20Z")
+            self.assertIn("sess-old.jsonl", cursor_json["files"])
+
+            p2 = self._extract(project, out_dir, root)
+            self.assertEqual(p2["sessions"], 0)
+            self.assertEqual(run_cli("--clean", p2["summary_path"]).returncode, 0)
+
     def test_clean_refuses_unknown_files_and_forged_marker(self):
         now = datetime.now(timezone.utc)
         since_day = (now - timedelta(days=1)).strftime("%Y-%m-%d")
