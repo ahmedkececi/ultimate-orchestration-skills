@@ -1,7 +1,6 @@
 """Multi-seat Codex CODEX_HOME pool manager: status, select, and PID-locked run."""
 
 import argparse
-from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
 import math
@@ -12,13 +11,13 @@ import shutil
 import signal
 import subprocess
 import sys
-import time
 
 # Isolated mode (python3 -I) leaves the script directory off sys.path; add it for sibling imports.
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
+from state_lock import file_mutex as _file_mutex  # noqa: E402
 from read_quota import is_pid_alive  # noqa: E402
 from resolve_lanes import format_iso_utc  # noqa: E402
 
@@ -138,49 +137,6 @@ def load_config(config_path):
             }
         )
     return {"thresholds": norm_thresholds, "homes": homes}
-
-
-@contextmanager
-def _file_mutex(lock_path, *, timeout_sec=15.0):
-    """Cross-platform exclusive file lock using fcntl.flock (POSIX) or msvcrt.locking (Windows)."""
-    path = Path(lock_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(path), os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        if os.name == "nt":
-            import msvcrt
-
-            deadline = time.monotonic() + timeout_sec
-            while True:
-                try:
-                    os.lseek(fd, 0, os.SEEK_SET)
-                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError:
-                    if time.monotonic() >= deadline:
-                        raise PoolError(f"Timed out waiting for lock {path}")
-                    time.sleep(0.02)
-            try:
-                yield
-            finally:
-                try:
-                    os.lseek(fd, 0, os.SEEK_SET)
-                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-                except OSError:
-                    pass
-        else:
-            import fcntl
-
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_UN)
-                except OSError:
-                    pass
-    finally:
-        os.close(fd)
 
 
 def _read_busy_record(busy_path):
@@ -471,6 +427,8 @@ def record_post_run_quota(home, workspace, *, read_quota_override=None):
     orch_dir = Path(workspace) / ".orchestration"
     if not orch_dir.is_dir():
         raise PoolError(f"{orch_dir} does not exist")
+    # Serialize legacy external readers separately. The bundled reader takes
+    # the shared JSON transaction lock itself, after collecting quota.
     mutex_path = orch_dir / STATE_MUTEX_FILENAME
     with _file_mutex(mutex_path):
         proc = subprocess.run(args, capture_output=True, text=True, timeout=15)

@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check_updates  # noqa: E402
 import manager_lock  # noqa: E402
 import reject_tracker  # noqa: E402
+from state_lock import state_lock  # noqa: E402
 from resolve_lanes import (  # noqa: E402
     PROFILE_MARKER,
     WORKSPACE_STATE,
@@ -542,13 +543,14 @@ def inspect_or_prune_pending(workspace, *, max_age_hours=48.0, prune=False, dry_
         if not pending:
             data.pop("_pending", None)
 
-        # Race guard: refuse to overwrite if provider-state.json changed since we read it.
-        if state_path.is_symlink() or not state_path.is_file():
-            raise ValueError("provider-state.json is no longer a regular file.")
-        if state_path.read_bytes() != original_bytes:
-            raise ValueError("provider-state.json changed concurrently during --prune-pending; rerun.")
+        # Compare and replace under the same mutex used for quota and burn writes.
+        with state_lock(state_path):
+            if state_path.is_symlink() or not state_path.is_file():
+                raise ValueError("provider-state.json is no longer a regular file.")
+            if state_path.read_bytes() != original_bytes:
+                raise ValueError("provider-state.json changed concurrently during --prune-pending; rerun.")
 
-        _write_json_atomic(state_path, data)
+            _write_json_atomic(state_path, data)
         pruned_count = len(stale)
 
     return {
@@ -1053,7 +1055,7 @@ def main(argv=None):
             autonomous=args.autonomous,
             write_stamp=not args.no_stamp and not args.dry_run,
         )
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 

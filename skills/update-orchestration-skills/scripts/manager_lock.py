@@ -12,6 +12,7 @@ import sys
 # Isolated mode (python3 -I) leaves the script directory off sys.path; add it for sibling imports.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from state_lock import serialized_write  # noqa: E402
 from resolve_lanes import (  # noqa: E402
     _write_json_atomic,
     format_iso_utc,
@@ -220,6 +221,14 @@ def get_status(workspace=".", *, now=None):
     }
 
 
+def _manager_target(workspace=".", **kwargs):
+    _check_workspace(workspace)
+    path = lock_path_for(workspace)
+    _check_no_symlink(path)
+    return path
+
+
+@serialized_write(_manager_target)
 def claim_lock(
     workspace=".",
     *,
@@ -230,7 +239,6 @@ def claim_lock(
     now=None,
 ):
     """Acquire or renew the workspace manager lock. Returns (exit_code, result_dict)."""
-    _check_workspace(workspace)
     clean_who = _validate_who(who)
     ttl = _validate_ttl(ttl_minutes)
     now_dt = _resolve_now(now)
@@ -307,9 +315,9 @@ def claim_lock(
     }
 
 
+@serialized_write(_manager_target)
 def heartbeat_lock(workspace=".", *, who=None, token=None, ttl_minutes=None, now=None):
     """Refresh heartbeat_at on a lock whose stored token matches `--token`. Returns (exit_code, result_dict)."""
-    _check_workspace(workspace)
     clean_who = _validate_who(who) if who is not None else None
     ttl_override = _validate_ttl(ttl_minutes) if ttl_minutes is not None else None
     now_dt = _resolve_now(now)
@@ -366,9 +374,9 @@ def heartbeat_lock(workspace=".", *, who=None, token=None, ttl_minutes=None, now
     }
 
 
+@serialized_write(_manager_target)
 def release_lock(workspace=".", *, who=None, token=None, force=False, now=None):
     """Release the manager lock if `--token` matches or `--force` is passed. Returns (exit_code, result_dict)."""
-    _check_workspace(workspace)
     if who is not None:
         _validate_who(who)
     now_dt = _resolve_now(now)
@@ -573,7 +581,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     try:
-        now_dt = parse_iso_utc(args.now, "--now") if args.now else datetime.now(timezone.utc)
+        now_dt = parse_iso_utc(args.now, "--now") if args.now else None
     except ValueError as err:
         parser.error(str(err))
 
