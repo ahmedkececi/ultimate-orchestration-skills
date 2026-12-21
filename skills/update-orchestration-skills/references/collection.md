@@ -8,7 +8,7 @@ Pass a JSON object with the applicable arrays. Every supplied row should use the
 
 | Array | Fields |
 | --- | --- |
-| `models` | `model`, `provider`, `released` (ISO date or null), `url` (official release or model documentation) |
+| `models` | `model`, `provider`, `released` (ISO date or null), `url` (official release or model documentation) and optional `family` (verified model family) |
 | `measurements` | `model`, `effort`, `metric`, `cohort`, `unit`, `source`, `date` (ISO date), `value` (number), `url` (direct result or documented export source) |
 | `benchmark_checks` | `model`, `effort`, `date` (ISO lookup date), `checked` (all metric IDs in the checklist), `sources` (URLs actually inspected, or an empty array when none could be read) |
 

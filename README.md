@@ -106,7 +106,7 @@ flowchart LR
 #### v2.0.0 highlights
 
 - **Live multi-pool quota reader (`read_quota.py --source all`):** Reads live Codex session logs (`--codex-account`), Claude OAuth usage (`api.anthropic.com`, `NoRedirect`, tokens never logged) with `--claude-observation` / `~/.claude.json` / CodexBar cache fallbacks, and Antigravity local loopback RPC (`127.0.0.1`, PII/CSRF stripped) in one command alongside `--source manual`.
-- **Compact routing gate & multi-seat Codex pool (`resolve_lanes.py --compact`, `codex_pool.py`):** Outputs concise `<= 12`-line dispatch summaries via `--compact`, and manages multi-seat `CODEX_HOME` pools (`status` / `select` / `run`) with cross-platform PID locking and `business` > `personal` priority.
+- **Compact routing gate & multi-seat Codex pool (`resolve_lanes.py --compact`, `codex_pool.py`)**. `--compact` outputs dispatch summaries in up to 12 lines. `codex_pool.py` manages multiple `CODEX_HOME` accounts (`status` / `select` / `probe` / `run`) with cross-platform PID locking and `business` > `personal` priority.
 - **Zero-token hygiene & commit guards (`brief_lint.py`, `json_query.py`, `records_commit_guard.py`):** Lints worker briefs before dispatch (`STATUS`/`RESULT`/`EVIDENCE`/`NOT DONE`, `PARKED`/`LOCKED` checks, `> 8 KB` bloat, `agy` traps), queries large JSON files with UTF-8 byte caps, and limits records-only commits per session via an optional Git pre-commit hook.
 - **Approval-only memory & rule maintenance ([`/memory-audit`](skills/memory-audit/SKILL.md)):** Runs offline secret-redacted transcript extraction (`extract_transcripts.py`) and proposes up to 20 rule, stale-fact, and open-work updates — zero auto-edits, strict untrusted-data framing.
 - **Update-safe local overrides & instant rollback (`.orchestration/skill-local/<skill>.md`, `install.sh --rollback`):** Keeps repo-local skill customizations safe across upgrades and restores any backed-up skill folder non-destructively from `skill-backups/`.
@@ -201,7 +201,9 @@ Install [add-provider-orchestration-skills](skills/add-provider-orchestration-sk
 
 ### Workspace files, `.gitignore` & FAQ
 
-**Before dispatch:** Check the selected lane’s `dispatch_ok` (use `candidate.dispatch_ok` with `--candidate`). Advisory rankings, unscored candidates and stale readings cannot start a unit. A fresh pool or model projection still counts when the other reading is stale. Refresh quota before retrying.
+**Before dispatch**, check the selected lane’s `dispatch_ok` (use `candidate.dispatch_ok` with `--candidate`). Starting a unit requires an authorized, scored lane and current readings for its supported quota windows. A measured `0` is usable. At 90% usage or projected usage, move new work to another lane. A fresh pool or model projection still counts when the other reading is stale. Antigravity's local reader explicitly supports just the five-hour window. Manual updates preserve omitted measurements and their timestamps, and rereading a cache preserves its source age.
+
+**For named Codex accounts**, run `select --json`, refresh the selected home's state with `read_quota.py --codex-pool`, resolve with `--account`, then pin the approved home with `run --home`. A configured shared `codex` quota also applies. Pass `--candidate-pool` for a model and effort available in several pools. Review independence follows the model's `family` across deployment providers. See the [complete command sequence and quota rules](skills/update-orchestration-skills/references/quota-routing.md).
 
 **Concurrent writes:** The bundled helpers use local OS locks on sibling files. Leave the hidden `.lock` files in place, even after release. Their presence does not indicate an active manager. Check `manager_lock.py status`. Update all writers together and avoid editing the state JSON while they run.
 
@@ -349,7 +351,7 @@ flowchart LR
 #### v2.0.0 yenilikleri
 
 - **Canlı çoklu havuz kota okuyucusu (`read_quota.py --source all`):** Tek komutta Codex oturum günlüklerini (`--codex-account`), Claude OAuth kullanımını (`api.anthropic.com`, `NoRedirect`, token’lar asla loglanmaz; `--claude-observation` / `~/.claude.json` / CodexBar önbellek yedeğiyle) ve Antigravity yerel loopback RPC’sini (`127.0.0.1`, PII/CSRF arındırılmış) `--source manual` ile birlikte okur.
-- **Kompakt yönlendirme kapısı ve çoklu Codex havuzu (`resolve_lanes.py --compact`, `codex_pool.py`):** `--compact` ile `<= 12` satırlık öz karar çıktısı üretir; `codex_pool.py` (`status` / `select` / `run`) çoklu `CODEX_HOME` hesaplarını çapraz platform PID kilidi ve `business` > `personal` önceliğiyle yönetir.
+- **Kompakt yönlendirme kapısı ve çoklu Codex havuzu (`resolve_lanes.py --compact`, `codex_pool.py`)** `--compact` ile `<= 12` satırlık karar özeti üretir. `codex_pool.py` (`status` / `select` / `probe` / `run`) çoklu `CODEX_HOME` hesaplarını çapraz platform PID kilidi ve `business` > `personal` önceliğiyle yönetir.
 - **Sıfır token hijyen ve commit koruyucuları (`brief_lint.py`, `json_query.py`, `records_commit_guard.py`):** İşçi briflerini token harcamadan önce doğrular (`STATUS`/`RESULT`/`EVIDENCE`/`NOT DONE`, `PARKED`/`LOCKED` kontrolleri, `> 8 KB` şişkinlik, `agy` tuzakları), büyük JSON dosyalarını UTF-8 bayt sınırıyla sorgular ve isteğe bağlı Git pre-commit kancasıyla oturum başına yalnızca-kayıt commit’lerini sınırlar.
 - **Yalnızca onaylı bellek ve kural bakımı ([`/memory-audit`](skills/memory-audit/SKILL.md)):** Çevrimdışı ve gizli veri maskeli transkript çıkarımı (`extract_transcripts.py`) yapar; en fazla 20 kural, bayat bilgi ve açık iş önerisi sunar — sıfır otomatik düzenleme, katı güvenilmeyen-veri sınırı.
 - **Güncellemeye dayanıklı yerel geçersiz kılmalar ve anında geri alma (`.orchestration/skill-local/<skill>.md`, `install.sh --rollback`):** Projeye özel skill uyarlamalarını kurulu skill klasörlerinin dışında güvende tutar ve herhangi bir güncellemeyi `skill-backups/` içinden kayıpsız geri yükler.
@@ -444,7 +446,9 @@ Güncelleme, her model ve efor seviyesi için arşivdeki testlerin tamamını ar
 
 ### Çalışma alanı dosyaları, `.gitignore` ve SSS
 
-**Görev öncesinde** seçilen modelin `dispatch_ok` değerini kontrol edin. `--candidate` ile `candidate.dispatch_ok` alanını kullanın. Danışma modunda, karşılaştırılabilir puan yokken veya kota ölçümü eskidiğinde görev başlatmayın. Havuz ve model ölçümlerinden biri eskise de diğerinin güncel tahmini hesaba katılır. Tekrar denemeden önce kotayı yenileyin.
+**Görev öncesinde** seçilen hattın `dispatch_ok` değerini kontrol edin. `--candidate` ile `candidate.dispatch_ok` alanını kullanın. Görev başlatmak için yetkili ve puanlanmış bir hat ile desteklenen kota pencerelerinin güncel ölçümleri gerekir. Ölçülmüş `%0` kullanılabilir. Kullanım veya güvenlik paylı tahmin `%90`’a ulaşırsa yeni işi başka hatta verin. Havuz ve model ölçümlerinden biri eskise de diğerinin güncel tahmini hesaba katılır. Antigravity’nin yerel okuyucusu yalnızca beş saatlik pencereyi destekler. Elle güncellemede gönderilmeyen ölçümler ve zamanları, önbellek tekrar okunduğunda ise kaynak yaşı korunur.
+
+**Adlandırılmış Codex hesapları için** `select --json` ile seçilen hesabın kotasını `read_quota.py --codex-pool` ile yenileyin, `--account` ile değerlendirin ve onaylanan hesabı `run --home` ile sabitleyin. Ortak `codex` kotası tanımlıysa o da uygulanır. Aynı model ve efor birden çok havuzda varsa `--candidate-pool` kullanın. Bağımsız inceleme, modeli çalıştıran havuzdan bağımsız olarak modelin `family` alanına göre değerlendirilir. [Komut örneği](examples/first-run.md#adlandırılmış-codex-hesabıyla-çalıştırma).
 
 **Eşzamanlı yazma** sırasında paket araçları aynı dizindeki dosyalara işletim sistemi kilidi uygular. Kilit bırakıldığında da gizli `.lock` dosyalarını silmeyin. Aktif yöneticiyi `manager_lock.py status` ile kontrol edin. Durumu yazan tüm araçları birlikte güncelleyin ve çalışırken JSON dosyasını elle değiştirmeyin.
 

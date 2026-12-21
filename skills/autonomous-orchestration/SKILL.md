@@ -89,6 +89,7 @@ Read the push policy from `.orchestration/project-profile.md` or the startup con
 
 - **Time budget:** Never launch a large unit that cannot finish before `end_time - 20 min`; split it or defer it to the Morning Queue.
 - **Quota & lane gating:** Follow the active coordinator's unified **90% move / 95% stop** thresholds and `dispatch_ok: true|false` gate (`read_quota.py` + `resolve_lanes.py --unit-size ... --unit <id>` before dispatch; `--record-burn --unit <id>` after completion). Protect the main loop's own pool — keep main-loop turns lean and delegate execution to separate pools.
+- Require a fresh measurement of every supported window before autonomous dispatch. For named Codex homes, refresh and resolve the selected `--account`, then pin it with `run --home`. Carry that account into any retry evaluation. Use `--candidate-pool` for ambiguous model and effort matches. Verify reviewer independence by model family. Follow the [quota and account workflow](../update-orchestration-skills/references/quota-routing.md).
 - **Segmented waiting + lock heartbeats (never exceed lock TTL):**
   - If all eligible pools hit `90%`/`95%` and a window resets before `end_time - 20 min`, wait for reset + 2–3 minutes.
   - **Never** run a single uninterrupted `sleep` longer than **20 minutes (`1200s`)**: break longer waits into 20-minute slices so every wake cycle renews `manager_lock.py heartbeat --token <token>` before the 30-minute TTL expires and re-checks time/quota.

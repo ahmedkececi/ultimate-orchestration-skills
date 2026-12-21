@@ -105,6 +105,8 @@ A report with no `EVIDENCE` is treated as `partial`.
 
 ## Verification ladder
 
+Compare the author’s model family with the reviewer’s. A Claude model in a partner pool still belongs to the Claude family. Use the profile’s `family` field for an aliased model with a verified family, and treat unknown families as unverified for independence.
+
 | Stakes | Check |
 |---|---|
 | Low: reversible, easy to see when wrong (a summary, a lookup) | Main loop reads the report and one sample |

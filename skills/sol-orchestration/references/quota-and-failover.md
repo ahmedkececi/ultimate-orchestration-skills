@@ -46,7 +46,7 @@ as fast as possible within that. Act **before** a pool runs dry, not after.
    |---|---|---|
    | Codex five-hour & weekly | **90 %** | **95 %** |
    | Claude five-hour & weekly | **90 %** | **95 %** (keep the checkpoint current from 90 %) |
-   | Gemini/Neon five-hour & weekly, Hydrogen daily | **90 %** | **95 %** |
+   | Gemini/Antigravity five-hour via local RPC | **90 %** | **95 %** |
    | DeepSeek gateway daily, when applicable | **90 %** | **95 %** |
 
    Both five-hour/daily and weekly windows share the same **90 % move / 95 %
@@ -61,15 +61,25 @@ as fast as possible within that. Act **before** a pool runs dry, not after.
      event from `~/.codex/sessions/` and updates `five_hour_pct`, `weekly_pct`,
      `resets_at` and `observed_at` of `codex` in `.orchestration/provider-state.json`
      (file must already exist; other pools, `_calibration`, and `_pending` are untouched).
-     `observed_at` is the reading time so the pool is not treated as `stale` (5-minute TTL).
+     `observed_at` records the read time. `source_time` and the per-window source
+     metadata establish freshness. Rereading a Codex log or Claude cache preserves the
+     source measurement time and validity.
      ChatGPT web usage shares the weekly pool but is not in the Codex log; read the weekly figure as a lower bound.
    - **Claude (`/usage`) or any non-Codex pool:** run
      `python3 -I <skills>/update-orchestration-skills/scripts/read_quota.py --source manual --provider <pool> --five-hour <pct> --weekly <pct> [--five-hour-resets ISO] [--weekly-resets ISO] [--note TEXT] --write`
-     to validate (0–100 and ISO timestamps) and atomically write that pool's reading with `observed_at = now` instead of hand-editing JSON.
+     to validate and atomically write the reading. Supply only the windows measured.
+     Omitted percentages, resets and observation times remain in state.
+   - **Antigravity local RPC:** only the measured five-hour window applies. The reader
+     declares `supported_windows: ["five_hour"]` and preserves any legacy weekly reading
+     and timestamp without using them for dispatch.
+   - **Named Codex homes:** follow the [account workflow](../../update-orchestration-skills/references/quota-routing.md#route-a-named-codex-account)
+     to select, write the chosen home’s quota under its account key, evaluate `--account`,
+     then launch with the same `run --home`. A configured shared `codex` reading also applies.
 
    **Pre-dispatch projected overflow guard, `--candidate` & self-calibration (`_calibration` / `_pending`):**
-   Use the selected lane's dispatch decision. Advisory rankings, unscored candidates and stale
-   readings cannot authorize a new unit. Refresh stale data even if another window is fresh.
+   Use the selected lane's dispatch decision. Normal dispatch requires a scored, authorized lane
+   and a fresh percentage for every supported window. A measured `0` is usable. Refresh unknown
+   or stale windows before dispatch. If `MODEL:EFFORT` matches several pools, pass `--candidate-pool`.
    Leave the hidden local lock files in place across handoffs.
 
    Task-type routing picks the lane; before dispatching, classify unit size and gate that lane with
@@ -93,7 +103,7 @@ as fast as possible within that. Act **before** a pool runs dry, not after.
      `blocked` and **must not receive the unit** (for example, Codex at 89 %
      five-hour with an ~11 % `l` unit projects `89 % + 11 % × 1.2 = 102.2 % >= 95 %`).
      Route to a healthy equivalent fallback or split the unit into smaller
-     pieces that fit safely below 95 %.
+     pieces that project below 90 % in every supported window.
    - **`projected-deprioritized` (`90 % <= projected < 95 %`):** The lane is
      deprioritized so healthy equivalent lanes with headroom rank ahead of it.
    - **A recommended or `--candidate` lane flagged `deprioritized` or `projected-deprioritized`**
@@ -290,9 +300,9 @@ pool that is down instead of rediscovering it.
   and right after it finishes (`resolve_lanes.py --record-burn`, which updates
   live `after` percentages and the reserved `_calibration` EWMA key inside
   `.orchestration/provider-state.json`; `_calibration` is never treated as a
-  provider entry). Readings with `observed_at` older than **5 minutes** (or
-  `null`) are `stale` — the 5-minute TTL is the upper bound for idle readings,
-  not permission to skip pre-dispatch or post-unit checks.
+  provider entry). A missing percentage is unknown. Use the source metadata
+  and reset times of each supported window to determine whether its measurement
+  is usable, including the default **5-minute** freshness limit.
 - **Single-writer invariant:** Only the coordinator writes `.orchestration/*`
   state files (`provider-state.json`, `orchestration-checkpoint.md`,
   `orchestration-ledger.md`); workers write only to their scoped deliverable or

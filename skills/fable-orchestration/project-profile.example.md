@@ -42,6 +42,8 @@ resolver only reports it. List the permitted `roles` from `coding`,
 `"restricted_data": true` only if your project allows that worker to receive
 restricted data. Omitting it keeps restricted data out of that lane.
 
+Use `pool: "codex"` for Codex model entries. For a named Codex home, pass its `codex-<name>` state key as `--account`. A configured `codex` state entry adds a shared quota check. Use `--candidate-pool` when `MODEL:EFFORT` matches several pools. Declare the optional `"family": "claude"` on a Claude model when the model ID is an alias or the hosting pool could obscure its family.
+
 Include only worker configurations suitable for delegation. Keep workspace
 access, data handling and billing rules in the profile above. A profile
 without this block produces an advisory ranking. An empty array explicitly

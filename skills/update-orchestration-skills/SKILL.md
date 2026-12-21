@@ -46,3 +46,5 @@ For deterministic lane ranking, run `python3 -I scripts/resolve_lanes.py --works
 Use `--cohort ID` to select a compatible live benchmark cohort. When multiple
 live cohorts are applicable and no cohort is selected, the resolver warns
 and compares the historical evidence. Estimated task times do not break ties.
+
+Require current readings for every supported quota window. When a model and effort are available in several pools, use `--candidate-pool`. The optional `family` field records the model family independently of its hosting provider. For named Codex homes, carry `select --json` account selection through the quota write, `--account` evaluation and pinned `run --home`. Follow the [quota and account workflow](references/quota-routing.md).
