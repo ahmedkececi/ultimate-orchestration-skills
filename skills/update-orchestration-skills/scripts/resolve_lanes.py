@@ -1691,6 +1691,8 @@ def parse_pending(raw_state):
                     raise ValueError(f"Reservation for '{uid}' in {scope!r}/{window} must be an object.")
                 _validate_pct_value(observation.get("pct"), "reserved observation")
                 _validate_nonneg_float(observation.get("remaining"), "reservation remaining")
+                if "settled" in observation and type(observation["settled"]) is not bool:
+                    raise ValueError(f"Invalid settlement flag for '{uid}' in {scope!r}/{window}.")
                 if "baseline" in observation:
                     baseline = observation["baseline"]
                     if not isinstance(baseline, dict):
@@ -1716,13 +1718,17 @@ def parse_pending(raw_state):
                 "pending", "learned", "skipped", "unmeasurable",
             ):
                 raise ValueError(f"Invalid calibration status for unit '{uid}' in {window}.")
-        overlap = entry.get("overlap")
-        if overlap is not None and (
-            not isinstance(overlap.get("id"), str)
-            or not isinstance(overlap.get("observations"), dict)
-            or _validate_nonneg_float(overlap.get("weight"), "overlap weight") <= 0.0
-        ):
-            raise ValueError(f"Invalid overlap group for unit '{uid}'.")
+        groups = entry.get("window_overlaps", {})
+        if not isinstance(groups, dict) or any(window not in QUOTA_WINDOWS for window in groups):
+            raise ValueError(f"Invalid window overlaps for unit '{uid}'.")
+        for overlap in _window_overlaps(entry).values():
+            if (
+                not isinstance(overlap, dict)
+                or not isinstance(overlap.get("id"), str)
+                or not isinstance(overlap.get("observations"), dict)
+                or _validate_nonneg_float(overlap.get("weight"), "overlap weight") <= 0.0
+            ):
+                raise ValueError(f"Invalid overlap group for unit '{uid}'.")
         out[uid] = {
             **entry,
             "pool": pool,
@@ -1848,12 +1854,26 @@ def _reconcile_reservations(
             if advanced and "baseline" not in item:
                 item["baseline"] = {key: item.get(key) for key in ("pct", "source_time", "resets_at")}
 
-        finishing = priority_unit if window in confirmed_windows else None
+        # A home measurement can finish calibration while a shared constraint
+        # still has no post-dispatch reading. Settle that constraint only once
+        # its own counter advances, even if the next operation is another gate.
+        settling = {}
+        if window in confirmed_windows and priority_unit in active:
+            settling[priority_unit] = active[priority_unit]
+        delayed = {
+            uid: item for uid, item in active.items()
+            if pool != pending[uid]["pool"] and not item.get("settled")
+            and _burn_window_status(pending[uid])[window] != "pending"
+            and current_time is not None and current_time <= now
+            and (prior_time is None or prior_time <= current_time)
+            and _during_reservation(current_time, *starts[uid])
+        }
+        settling.update(delayed)
 
         def distribute(amount, source_time):
             observed = parse_iso_utc(source_time)
             for uid, item in active.items():
-                if uid != finishing and amount > 0.0 and _during_reservation(observed, *starts[uid]):
+                if uid not in settling and amount > 0.0 and _during_reservation(observed, *starts[uid]):
                     amount = round(amount - _apply_reservation_credit(item, amount, source_time), 4)
 
         if cancelled_unit is not None:
@@ -1861,24 +1881,29 @@ def _reconcile_reservations(
             for time, amount in cancelled.get("auto_credits", {}).items():
                 distribute(amount, time)
 
-        priority = active.get(finishing)
-        if (
-            priority is not None and window not in reset_windows and current_time is not None and current_time <= now
-            and _during_reservation(current_time, *starts[finishing])
-            and (prior_time is None or prior_time <= current_time)
-        ):
-            baseline = priority.get("baseline", priority)
-            if not _window_reset(baseline, current):
-                before = baseline["pct"]
-                if pool == pending[finishing]["pool"]:
-                    before = (before_by_window or {}).get(window, before)
-                amount = max(0.0, round(current["pct"] - before, 4))
-                siblings = [item for uid, item in active.items() if uid != finishing]
-                start, created = starts[finishing]
-                left = _claim_reservation_credit(priority, siblings, start, created, current_time, amount)
-                used = round(used - _apply_reservation_credit(priority, min(used, left)), 4)
-                for time, amount in priority.pop("auto_credits", {}).items():
-                    distribute(amount, time)
+        for finishing, priority in settling.items():
+            if (
+                window not in reset_windows and current_time is not None and current_time <= now
+                and _during_reservation(current_time, *starts[finishing])
+                and (prior_time is None or prior_time <= current_time)
+            ):
+                baseline = priority.get("baseline", priority)
+                if not _window_reset(baseline, current):
+                    before = baseline["pct"]
+                    if pool == pending[finishing]["pool"] and finishing == priority_unit:
+                        before = (before_by_window or {}).get(window, before)
+                    amount = max(0.0, round(current["pct"] - before, 4))
+                    siblings = [item for uid, item in active.items() if uid != finishing]
+                    start, created = starts[finishing]
+                    left = _claim_reservation_credit(priority, siblings, start, created, current_time, amount)
+                    used = round(used - _apply_reservation_credit(priority, min(used, left)), 4)
+                    for time, amount in priority.pop("auto_credits", {}).items():
+                        distribute(amount, time)
+
+            if finishing in delayed:
+                priority["settled"] = True
+                priority["remaining"] = 0.0
+                priority.pop("auto_credits", None)
 
         if advanced:
             if used:
@@ -2085,33 +2110,36 @@ def record_burn(
     manual_readings = {}
     window_status = _burn_window_status(snap) if snap is not None else {}
     prior_learned = "learned" in window_status.values()
-    overlap = snap.get("overlap") if snap is not None else None
-    overlap_peers = {}
-    if overlap is not None:
+    overlaps = dict(_window_overlaps(snap)) if snap else {}
+    overlap_pending = set()
+    for window, group in list(overlaps.items()):
         expired_weight = 0.0
+        has_peer = False
         for uid, entry in pending_map.items():
-            if uid == unit_id or entry.get("overlap", {}).get("id") != overlap["id"]:
+            other = _window_overlaps(entry).get(window)
+            if uid == unit_id or not other or other["id"] != group["id"]:
                 continue
             if _expired_pending(entry, eval_now):
                 expired_weight += _attempt_weight(entry)
             else:
-                overlap_peers[uid] = entry
+                has_peer = True
+                if _burn_window_status(entry)[window] == "pending":
+                    overlap_pending.add(window)
         if expired_weight:
-            # Keep the stored weight unchanged while expired snapshots still exist.
-            overlap = _reduce_overlap_weight(overlap, expired_weight, mult * weight, solo=not overlap_peers)
-    overlap_pending = {
-        window for entry in overlap_peers.values()
-        for window, status in _burn_window_status(entry).items() if status == "pending"
-    }
+            # Pruning adjusts stored weights separately.
+            group = _reduce_overlap_weight(group, expired_weight, mult * weight, solo=not has_peer)
+            if group:
+                overlaps[window] = group
+            else:
+                del overlaps[window]
+    prior_lane_learned = any(
+        status == "learned" and window not in overlaps for window, status in window_status.items()
+    )
     prior_lane = cal["lanes"].get(lkey, {})
 
     readings = (
         ("five_hour", "5h", before_5h, after_5h),
         ("weekly", "weekly", before_weekly, after_weekly),
-    )
-    first_manual_pair = not prior_learned and "skipped" not in window_status.values() and any(
-        window_status.get(window) == "pending" and before is not None and after is not None
-        for window, _, before, after in readings
     )
     for window, option, explicit_before, explicit_after in readings:
         pct_field = f"{window}_pct"
@@ -2154,20 +2182,12 @@ def record_burn(
                     end_time is None or start_time is None or not start_time < end_time <= eval_now
                     or (created is not None and end_time < created) or source_stale is not False
                 ):
-                    # Preserve completion when a fully explicit first burn leaves a prior manual reading alone.
-                    origin = cur_entry.get(f"{window}_origin", cur_entry.get("origin"))
-                    if (
-                        first_manual_pair and explicit_before is None and origin == "manual"
-                        and start_time is not None and end_time == start_time
-                        and after_val == before_val and source_stale is False
-                    ):
-                        window_status[window] = "skipped"
-                    else:
-                        warnings.append(f"Awaiting a new observation for {pct_field}.")
+                    warnings.append(f"Awaiting a new observation for {pct_field}.")
                     continue
         confirmed_windows.add(window)
         if snap is not None:
             window_status[window] = "skipped"
+        overlap = overlaps.get(window)
         if overlap is not None and window not in overlap_pending:
             start = overlap["observations"].get(window, start)
             before_val = start.get("pct")
@@ -2201,29 +2221,31 @@ def record_burn(
     if overlap_pending & confirmed_windows:
         warnings.append("Consumption overlaps another unit with an unresolved window. Model calibration was skipped.")
 
+    shared = {f"{window}_pct": group for window, group in overlaps.items()}
+    lane_deltas = {field: delta for field, delta in valid_deltas.items() if field not in shared}
     if valid_deltas:
         pool_cal = cal["pools"].setdefault(pool, {
             "samples": 0, "five_hour_per_m": None, "weekly_per_m": None, "max_ratio": 1.0,
         })
-        if not prior_learned and not (overlap and overlap.get("sample_recorded")):
+        if not prior_learned and any(not shared.get(field, {}).get("sample_recorded") for field in valid_deltas):
             pool_cal["samples"] += 1
         pool_cal["updated_at"] = now_iso
-        pool_weight = overlap["weight"] if overlap is not None else mult * weight
         for pct_field, delta in valid_deltas.items():
+            pool_weight = shared[pct_field]["weight"] if pct_field in shared else mult * weight
             per_m_field = pct_field.replace("_pct", "_per_m")
             _update_burn_estimate(pool_cal, per_m_field, delta / pool_weight, eff_alpha)
             _update_max_ratio(pool_cal, delta, prev_pool_est[pct_field] * pool_weight / (mult * weight))
-        if overlap is None:
+        if lane_deltas:
             lane = cal["lanes"].setdefault(lkey, {
                 "samples": 0, "five_hour_per_m": None, "weekly_per_m": None, "max_ratio": 1.0, "by_size": {},
             })
-            if not prior_learned:
+            if not prior_lane_learned:
                 lane["samples"] += 1
             lane["updated_at"] = now_iso
             size_bucket = lane["by_size"].setdefault(norm_size, {"samples": 0, "five_hour_pct": None, "weekly_pct": None})
-            if not prior_learned:
+            if not prior_lane_learned:
                 size_bucket["samples"] += 1
-            for pct_field, delta in valid_deltas.items():
+            for pct_field, delta in lane_deltas.items():
                 _update_burn_estimate(lane, pct_field.replace("_pct", "_per_m"), delta / mult, eff_alpha)
                 _update_burn_estimate(size_bucket, pct_field, delta, eff_alpha)
                 _update_max_ratio(lane, delta, prev_lane_est[pct_field])
@@ -2262,9 +2284,9 @@ def record_burn(
         updated_state[CALIBRATION_KEY] = cal
 
     pending_windows = [window for window, status in window_status.items() if status == "pending"]
-    pending_cleared = snap is not None and not pending_windows
-    pending_changed = snap is not None and (bool(confirmed_windows) or pending_cleared)
-    if pending_changed:
+    pending_scopes = {}
+    pending_cleared = pending_changed = False
+    if snap is not None:
         reconcile_raw = {target_provider_key: live_entry}
         for scope in reservation_scopes:
             if scope in seen_keys:
@@ -2273,31 +2295,39 @@ def record_burn(
         stale_minutes = _burn_reconcile_stale_minutes(reconcile_raw, eval_now)
         parsed, _ = parse_provider_state(reconcile_raw, eval_now, stale_minutes)
         before_by_window = {window: before for window, _, before, _ in readings if before is not None}
+        pending_map[unit_id] = {**snap, "window_status": window_status}
         remaining_pending, _ = _reconcile_reservations(
             pending_map, parsed, eval_now, priority_unit=unit_id,
             confirmed_windows=confirmed_windows, before_by_window=before_by_window,
             reset_windows=confirmed_windows if reset_occurred else (),
         )
+        recorded = remaining_pending[unit_id]
+        for scope, windows in recorded.get("reservations", {}).items():
+            for window, status in window_status.items():
+                if window not in windows:
+                    continue
+                item = windows[window]
+                if scope == pool and status != "pending":
+                    item["remaining"] = 0.0
+                    item.pop("auto_credits", None)
+                elif scope != pool and not item.get("settled"):
+                    pending_scopes.setdefault(scope, []).append(window)
+        pending_cleared = not pending_windows and not pending_scopes
+        pending_changed = (
+            bool(confirmed_windows) or pending_cleared or recorded.get("reservations", {}) != reservation_scopes
+        )
         if pending_cleared:
             del remaining_pending[unit_id]
             record_unit_status(updated_state, unit_id, "completed")
-        else:
-            recorded = remaining_pending[unit_id]
-            recorded["window_status"] = {**recorded.get("window_status", {}), **window_status}
-            # Each resolved window releases the attempt's capacity across all scopes.
-            for windows in recorded.get("reservations", {}).values():
-                for window, status in window_status.items():
-                    if status != "pending" and window in windows:
-                        windows[window]["remaining"] = 0.0
-                        windows[window].pop("auto_credits", None)
-        # Another member can finish a late window for the same pool sample.
-        if overlap is not None and valid_deltas and not overlap.get("sample_recorded"):
-            for uid in (unit_id, *overlap_peers):
-                if uid in remaining_pending:
-                    recorded = remaining_pending[uid]
-                    remaining_pending[uid] = {
-                        **recorded, "overlap": {**recorded["overlap"], "sample_recorded": True},
-                    }
+        elif pending_scopes:
+            warnings.append("Refresh shared quota before completing this unit: " + ", ".join(sorted(pending_scopes)))
+        # Both windows of the same group count as one pool sample.
+        sampled = {shared[field]["id"] for field in valid_deltas if field in shared}
+        if sampled:
+            for entry in remaining_pending.values():
+                for window, group in _window_overlaps(entry).items():
+                    if group["id"] in sampled and not group.get("sample_recorded"):
+                        _set_window_overlap(entry, window, {**group, "sample_recorded": True})
         if remaining_pending:
             updated_state[PENDING_KEY] = remaining_pending
         else:
@@ -2330,8 +2360,10 @@ def record_burn(
         summary["pending_cleared"] = pending_cleared
         summary["window_status"] = window_status
         summary["pending_windows"] = pending_windows
+        summary["pending_scopes"] = pending_scopes
         summary["confirmed_windows"] = sorted(confirmed_windows)
-        summary["pool_only"] = overlap is not None
+        summary["pool_only"] = bool(overlaps) and not lane_deltas
+        summary["shared_windows"] = sorted(overlaps)
     return summary
 
 
@@ -3939,56 +3971,80 @@ def _reduce_overlap_weight(overlap, removed_weight, remaining_weight, *, solo):
     return {**overlap, "weight": weight}
 
 
+def _window_overlaps(entry):
+    """Read older whole-attempt groups as the same group in each window."""
+    if "overlap" in entry:
+        return dict.fromkeys(QUOTA_WINDOWS, entry["overlap"])
+    return entry.get("window_overlaps", {})
+
+
+def _set_window_overlap(entry, window, group):
+    groups = dict(_window_overlaps(entry))
+    entry.pop("overlap", None)
+    if group:
+        groups[window] = group
+    else:
+        groups.pop(window, None)
+    if groups:
+        entry["window_overlaps"] = groups
+    else:
+        entry.pop("window_overlaps", None)
+
+
 def remove_overlap_peer(pending, unit_id):
-    """Remove a cancelled or pruned attempt and update the surviving overlap group."""
+    """Drop a cancelled or pruned unit's weight only from its own groups."""
     removed = pending.pop(unit_id)
-    overlap = removed.get("overlap") if isinstance(removed, dict) else None
-    group_id = overlap.get("id") if isinstance(overlap, dict) else None
-    if not isinstance(group_id, str):
+    if not isinstance(removed, dict):
         return
-    peers = [entry for entry in pending.values() if entry.get("overlap", {}).get("id") == group_id]
-    if not peers:
-        return
-    # A stale snapshot can be pruned even when its weight cannot be read.
-    if not all(isinstance(removed.get(key), str) and removed[key].strip() for key in ("model", "effort")):
+    if not all(isinstance(removed.get(key), str) for key in ("model", "effort", "unit_size")):
         return
     try:
         removed_weight = _attempt_weight(removed)
     except ValueError:
+        return  # A legacy audit marker can have no model or unit size.
+    groups = _window_overlaps(removed)
+    if not isinstance(groups, dict):
         return
-    overlap = _reduce_overlap_weight(
-        peers[0]["overlap"], removed_weight, sum(_attempt_weight(peer) for peer in peers), solo=len(peers) == 1,
-    )
-    for peer in peers:
-        if overlap is None:
-            del peer["overlap"]
-        else:
-            peer["overlap"] = overlap
+    for window, group in groups.items():
+        if not isinstance(group, dict) or not isinstance(group.get("id"), str):
+            continue
+        peers = [entry for entry in pending.values()
+                 if _window_overlaps(entry).get(window, {}).get("id") == group["id"]]
+        if peers:
+            reduced = _reduce_overlap_weight(
+                _window_overlaps(peers[0])[window], removed_weight,
+                sum(_attempt_weight(peer) for peer in peers), solo=len(peers) == 1,
+            )
+            for peer in peers:
+                _set_window_overlap(peer, window, reduced)
 
 
 def _start_overlap(pending, snapshot, now):
-    peers = {
-        uid: entry for uid, entry in pending.items()
-        if entry["pool"] == snapshot["pool"] and not _expired_pending(entry, now)
-        and not {"learned", "skipped"}.intersection(_burn_window_status(entry).values())
-    }
-    if not peers:
-        return
-    first_id = min(peers, key=lambda uid: peers[uid].get("created_at") or "")
-    first = peers[first_id]
-    overlap = first.get("overlap")
-    if overlap is None:
-        overlap = {
-            "id": first_id,
-            "observations": {window: _quota_observation(first, window) for window in QUOTA_WINDOWS},
-            "weight": sum(_attempt_weight(entry) for entry in peers.values()),
+    """A late weekly reading may still be shared after a five-hour sample closed."""
+    for window, status in _burn_window_status(snapshot).items():
+        if status != "pending":
+            continue
+        peers = {
+            uid: entry for uid, entry in pending.items()
+            if entry["pool"] == snapshot["pool"] and not _expired_pending(entry, now)
+            and _burn_window_status(entry)[window] == "pending"
         }
-        overlap["observations"].update(first.get("observations", {}))
-    overlap = {**overlap, "weight": overlap["weight"] + _attempt_weight(snapshot)}
-    for uid, entry in pending.items():
-        if uid in peers or (entry.get("overlap", {}).get("id") == overlap["id"] and not _expired_pending(entry, now)):
-            pending[uid] = {**entry, "overlap": overlap}
-    snapshot["overlap"] = overlap
+        if not peers:
+            continue
+        first_id = min(peers, key=lambda uid: peers[uid].get("created_at") or "")
+        first = peers[first_id]
+        group = _window_overlaps(first).get(window)
+        if group is None:
+            baseline = first.get("observations", {}).get(window) or _quota_observation(first, window)
+            group = {
+                "id": first_id,
+                "observations": {window: baseline},
+                "weight": sum(_attempt_weight(entry) for entry in peers.values()),
+            }
+        group = {**group, "weight": group["weight"] + _attempt_weight(snapshot)}
+        for entry in peers.values():
+            _set_window_overlap(entry, window, group)
+        _set_window_overlap(snapshot, window, group)
 
 
 def _store_pending(result, unit_id, request, path, raw_state, pending, provider_states, now):

@@ -448,7 +448,7 @@ class PendingPruneValidation(unittest.TestCase):
             self.assertTrue(route(ws, "expired", size="xl")["pending_unit"]["stored"])
             self.assertTrue(route(ws, "survivor", size="xs", seconds=60)["pending_unit"]["stored"])
             state = json.loads(state_path.read_bytes())
-            self.assertEqual(state["_pending"]["survivor"]["overlap"]["weight"], 3.45)
+            self.assertEqual(state["_pending"]["survivor"]["window_overlaps"]["five_hour"]["weight"], 3.45)
             cutoff = 48 * 3600
             state["codex"] = {**self.reading, "five_hour_pct": 15, "weekly_pct": 12, "observed_at": stamp(cutoff)}
             _write_state(ws, state)
@@ -456,7 +456,7 @@ class PendingPruneValidation(unittest.TestCase):
             report = session_audit.inspect_or_prune_pending(ws, prune=True, now=lanes.parse_iso_utc(stamp(cutoff)))
             self.assertEqual(report["pruned"], 1)
             self.assertEqual(report["stale"], ["expired"])
-            self.assertNotIn("overlap", json.loads(state_path.read_bytes())["_pending"]["survivor"])
+            self.assertNotIn("window_overlaps", json.loads(state_path.read_bytes())["_pending"]["survivor"])
             burn = lanes.record_burn(state_path, unit="survivor", now=stamp(cutoff))
             self.assertFalse(burn["pool_only"])
             self.assertTrue(burn["calibration_updated"])

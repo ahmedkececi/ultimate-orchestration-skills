@@ -557,14 +557,21 @@ def _inspect_pending_file(workspace, state_path, now, age_delta, *, apply, dry_r
     pruned_count = 0
     backup_rel = None
     validation_error = {}
+    measurements = {}
     if not pool_errors:
         try:
             if apply and stale:
                 data, warning = _prepare_pending_prune(data, pending, stale, kept, unknown_age, now)
                 if warning is not None:
                     validation_error["error"] = warning
-            else:
-                parse_provider_state(data, now, DEFAULT_STALE_MINUTES)
+            if not validation_error:
+                states, _ = parse_provider_state(data, now, DEFAULT_STALE_MINUTES)
+                for name, state in states.items():
+                    measurements[name] = {
+                        "missing": [window for window in state["supported_windows"]
+                                    if state[f"{window}_pct"] is None],
+                        "stale": state["stale"],
+                    }
         except ValueError as exc:
             validation_error["error"] = str(exc)
         else:
@@ -584,6 +591,7 @@ def _inspect_pending_file(workspace, state_path, now, age_delta, *, apply, dry_r
         "backup": backup_rel,
         "pools": pools,
         "pool_errors": pool_errors,
+        "measurements": measurements,
         **validation_error,
     }
 
@@ -1017,6 +1025,11 @@ def run_audit(
     elif not pending["pools"]:
         reason = "provider-state.json has no quota pools." if pending["exists"] else "provider-state.json is missing."
         readiness = {"ready": False, "status": "setup_required", "reason": reason}
+    elif all(m["missing"] for m in pending["measurements"].values()):
+        readiness = {
+            "ready": False, "status": "setup_required",
+            "reason": "No quota pool has readings for all its supported windows.",
+        }
     else:
         readiness = {"ready": True, "status": "ready", "reason": None}
     if pending["stale"] and not (prune_pending and not dry_run):
@@ -1109,6 +1122,8 @@ def format_text(report):
             wk = _pct("weekly_pct")
             pool_parts.append(f"{name}={info['status']}(5h:{fh},wk:{wk})")
         quota_line = "Quota pools: " + " · ".join(pool_parts)
+        if report["readiness"]["status"] == "setup_required":
+            quota_line += f" · Quota setup required: {report['readiness']['reason']}"
     else:
         quota_line = f"Quota setup required: {report['readiness']['reason']}"
 
@@ -1187,7 +1202,7 @@ def build_parser():
     parser.add_argument(
         "--require-ready",
         action="store_true",
-        help="Exit 1 when quota state is unreadable, invalid, missing, or has no pools (implied by --autonomous).",
+        help="Require valid quota state and a pool with all supported counters (implied by --autonomous).",
     )
     parser.add_argument("--prune-pending", action="store_true", help="Remove stale _pending entries from provider-state.json.")
     parser.add_argument(

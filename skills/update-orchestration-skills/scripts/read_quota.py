@@ -1840,6 +1840,30 @@ def _find_or_create_pool_entry(state, target_pool):
     return key, state[key]
 
 
+def _keep_window(entry, reading, window):
+    """Compare measurement times under the state lock, independently for each counter."""
+    if f"{window}_pct" not in entry:
+        return False
+    previous = entry[f"{window}_pct"]
+    observed = entry.get(f"{window}_observed_at", entry.get("observed_at"))
+    fallback = observed if f"{window}_observed_at" in entry else entry.get("source_time", observed)
+    old = _parse_iso_optional(entry.get(f"{window}_source_time", fallback))
+    old_read = _parse_iso_optional(observed)
+    if old is None or (old_read and old > old_read) or entry.get(f"{window}_source_stale", entry.get("source_stale")):
+        return False
+
+    new = _parse_iso_optional(reading.get("source_time", reading["observed_at"]))
+    if new is None or new < old:
+        return True
+    if new > old or previous is None:
+        return False
+    # Tied counters can be reread, including an explicit clear or an expired period.
+    current = reading[f"{window}_pct"]
+    if current is None:
+        return False
+    return isinstance(previous, (int, float)) and current < previous
+
+
 def apply_reading(state, reading):
     """Update only the target pool's quota fields and note; every other key is preserved."""
     source = reading.get("source")
@@ -1854,6 +1878,16 @@ def apply_reading(state, reading):
         updated_windows = reading["updated_windows"]
 
     _key, entry = _find_or_create_pool_entry(state, target_pool)
+    ignored = {window for window in updated_windows if _keep_window(entry, reading, window)}
+    if ignored:
+        reading["ignored_windows"] = sorted(ignored)
+        reading.setdefault("warnings", []).append(
+            f"{target_pool}: kept existing {', '.join(sorted(ignored))} quota over older or conflicting data."
+        )
+        updated_windows = tuple(window for window in updated_windows if window not in ignored)
+        if not updated_windows:
+            reading["write_skipped"] = True
+            return state
     metadata = {
         "observed_at": reading["observed_at"],
         "source_time": reading.get("source_time"),
@@ -1872,7 +1906,8 @@ def apply_reading(state, reading):
             # The legacy flat fields describe the last read. Snapshot them before
             # refreshing them so an untouched window keeps its own provenance.
             preserve_window_metadata(entry, window)
-        if window not in updated_windows and source == "manual" and reading.get(reset_key) is not None:
+        if (window not in updated_windows and window not in ignored
+                and source == "manual" and reading.get(reset_key) is not None):
             entry[reset_key] = reading[reset_key]
 
     supported_windows = entry.get("supported_windows")
@@ -1889,7 +1924,7 @@ def apply_reading(state, reading):
             ]
 
     entry["resets_at"] = reading["resets_at"]
-    if source == "manual":
+    if source == "manual" or ignored:
         observed = parse_iso_utc(reading["observed_at"])
         supported = entry.get("supported_windows", QUOTA_WINDOWS)
         if not isinstance(supported, list):
@@ -2201,8 +2236,12 @@ def main(argv=None):
                         if not item["ok"]:
                             continue
                         try:
-                            apply_reading(state, item["reading"])
-                            written.append("gemini" if name == "antigravity" else item["reading"].get("provider", name))
+                            reading = item["reading"]
+                            count = len(reading.setdefault("warnings", []))
+                            apply_reading(state, reading)
+                            summary["warnings"].extend(f"[{name}] {w}" for w in reading["warnings"][count:])
+                            if not reading.get("write_skipped"):
+                                written.append("gemini" if name == "antigravity" else reading.get("provider", name))
                         except QuotaError as err:
                             summary["warnings"].append(f"[{name}] {err}")
                     if written:
@@ -2257,7 +2296,9 @@ def main(argv=None):
 
         if args.write:
             with state_lock(path):
-                _write_json_atomic(path, apply_reading(load_state(path), reading))
+                state = apply_reading(load_state(path), reading)
+                if not reading.get("write_skipped"):
+                    _write_json_atomic(path, state)
     except (QuotaError, ValueError, OSError) as err:
         if args.source == "codex" and args.format == "json":
             print(json.dumps({"error_kind": getattr(err, "kind", "error"), "error": str(err)}))
@@ -2270,7 +2311,7 @@ def main(argv=None):
         print(render_text(reading))
     for warning in reading["warnings"]:
         print(f"read_quota: warning: {warning}", file=sys.stderr)
-    if args.write:
+    if args.write and not reading.get("write_skipped"):
         print(f"read_quota: updated {path}", file=sys.stderr)
     return 0
 

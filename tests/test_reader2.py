@@ -163,6 +163,45 @@ class ReaderStateTests(unittest.TestCase):
         self.assertTrue(pool["weekly_source_stale"])
         self.assertEqual(pool["weekly_observed_at"], timestamp)
 
+    def test_older_claude_cache_cannot_reopen_weekly_stop(self):
+        cache = self.ws / "claude.json"
+        now = resolve_lanes.parse_iso_utc(NOW)
+        cache.write_text(json.dumps({"cachedUsageUtilization": {
+            "fetchedAtMs": (now - timedelta(minutes=1)).timestamp() * 1000,
+            "utilization": {"five_hour": {"utilization": 10}, "seven_day": {"utilization": 10}},
+        }}), encoding="utf-8")
+        state = read_quota.apply_reading({}, read_quota.read_manual("claude", five_hour=10, weekly=99, now=now))
+        self.state.write_text(json.dumps(state), encoding="utf-8")
+        original = self.state.read_bytes()
+        for source in ("claude", "all"):
+            with self.subTest(source=source):
+                missing = str(self.ws / "absent")
+                extra = ("--codex-home", missing, "--antigravity-daemon-dir", missing) if source == "all" else ()
+                result = run("--source", source, "--claude-json", str(cache), "--claude-credentials", missing,
+                             "--codexbar-cache", missing, "--write", "--workspace", str(self.ws), "--format", "json",
+                             "--now", read_quota.format_iso_utc(now + timedelta(seconds=30)), *extra)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("kept existing", result.stderr)
+                self.assertEqual(self.state.read_bytes(), original)
+                self.assertFalse(self.candidate("claude-opus-5-5", "claude")["dispatch_ok"])
+
+    def test_out_of_order_writes_compare_each_window_and_allow_newer_updates(self):
+        now = resolve_lanes.parse_iso_utc(NOW)
+
+        def update(state, seconds, **options):
+            reading = read_quota.read_manual("claude", now=now + timedelta(seconds=seconds), **options)
+            read_quota.apply_reading(state, reading)
+            return state["claude"]
+
+        for order in ((0, 60), (60, 0)):
+            state = {}
+            readings = {0: {"five_hour": 11, "weekly": 10}, 60: {"weekly": 99}}
+            for t in order:
+                pool = update(state, t, **readings[t])
+            self.assertEqual((pool["five_hour_pct"], pool["weekly_pct"]), (11, 99))
+            self.assertEqual(update(state, 60, weekly=12)["weekly_pct"], 99)
+            self.assertEqual(update(state, 61, weekly=12)["weekly_pct"], 12)
+
     def test_antigravity_preserves_historical_week_without_synthesizing_an_observation(self):
         now = datetime(2026, 11, 23, 14, tzinfo=timezone.utc)
         with patch.object(read_quota, "find_antigravity_hub", return_value={"synthetic": True}), \

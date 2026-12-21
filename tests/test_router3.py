@@ -326,13 +326,46 @@ class ResolverPhaseThreeTests(unittest.TestCase):
         state["gemini"] = {"five_hour_pct": "invalid"}
         state["claude"] = None
         self.put(state)
-        self.assertTrue(lanes.record_burn(self.path, unit="u1", now=stamp(60))["pending_cleared"])
+        result = lanes.record_burn(self.path, unit="u1", now=stamp(60))
+        self.assertFalse(result["pending_cleared"])
+        self.assertEqual(result["pending_scopes"], {"codex": ["five_hour", "weekly"]})
         recorded = self.state()
         self.assertEqual(recorded["gemini"], state["gemini"])
         self.assertIsNone(recorded["claude"])
         model_reservation = recorded["_pending"]["u2"]["reservations"][MODEL]["five_hour"]
         self.assertEqual(model_reservation["remaining"], 7.0)
         self.assertEqual(model_reservation["pct"], 82.0)
+
+    def test_shared_capacity_waits_for_each_scope_and_retry_does_not_relearn(self):
+        for scope in ("codex", MODEL):
+            for after, allowed in ((82, True), (89, False)):
+                with self.subTest(scope=scope, after=after):
+                    self.put({
+                        scope: self.reading(82, 10),
+                        "codex-a": self.reading(10, 10),
+                        "codex-b": self.reading(10, 10),
+                    })
+                    self.assertTrue(route(self.workspace, "a", account="codex-a")["candidate"]["dispatch_ok"])
+                    self.put({**self.state(), "codex-a": self.reading(17, 12, seconds=60)})
+                    first = lanes.record_burn(self.path, unit="a", now=stamp(60))
+                    self.assertFalse(first["pending_cleared"])
+                    self.assertEqual(first["pending_scopes"], {scope: ["five_hour", "weekly"]})
+                    calibration = self.state()["_calibration"]
+                    blocked = route(self.workspace, "b", seconds=61, account="codex-b")["candidate"]
+                    self.assertEqual(blocked["projected_five_hour_pct"], 96)
+                    self.assertFalse(blocked["dispatch_ok"])
+
+                    self.put({**self.state(), scope: self.reading(after, 10, seconds=90, weekly_source_time=stamp())})
+                    partial = lanes.record_burn(self.path, unit="a", now=stamp(90))
+                    self.assertEqual(partial["pending_scopes"], {scope: ["weekly"]})
+                    self.assertFalse(partial["pending_cleared"])
+                    self.put({**self.state(), scope: self.reading(after, 12, seconds=120)})
+                    final = lanes.record_burn(self.path, unit="a", now=stamp(120))
+                    self.assertTrue(final["pending_cleared"])
+                    self.assertEqual(final["pending_scopes"], {})
+                    self.assertEqual(self.state()["_calibration"], calibration)
+                    decision = route(self.workspace, "b", seconds=121, account="codex-b")["candidate"]
+                    self.assertEqual(decision["dispatch_ok"], allowed)
 
     def test_partial_burn_keeps_weekly_capacity_reserved_until_observed(self):
         self.update(10, 80, seconds=0)
@@ -351,7 +384,7 @@ class ResolverPhaseThreeTests(unittest.TestCase):
         self.assertTrue(route(self.workspace, "u1", size="xs")["pending_unit"]["stored"])
         self.assertTrue(route(self.workspace, "u2", size="xl")["pending_unit"]["stored"])
         self.assertTrue(lanes.cancel_unit(self.path, unit="u2", now=NOW)["cancelled"])
-        self.assertNotIn("overlap", self.state()["_pending"]["u1"])
+        self.assertNotIn("window_overlaps", self.state()["_pending"]["u1"])
 
         self.update(15, 12, seconds=60)
         burn = lanes.record_burn(self.path, unit="u1", now=stamp(60))

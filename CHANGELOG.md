@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Preserve newer quota observations when a delayed cache or concurrent reader reports older usage.
+- Keep shared pool and model reservations until their own measurements arrive. Burn reports now list outstanding shared counters in `pending_scopes`.
+- Track overlap per quota window so a delayed counter contributes once to pool calibration. Keep untouched manual windows open.
+- Report incomplete quota setup when no pool has all supported counters and expose measurement freshness in startup audits.
+
 ## [2.0.0] - 2026-12-20
 
 ### Added

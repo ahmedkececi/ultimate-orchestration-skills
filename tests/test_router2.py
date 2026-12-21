@@ -192,7 +192,8 @@ class ResolverPhaseTwoTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         burn = json.loads(proc.stdout)
         self.assertEqual(burn["provider"], account)
-        self.assertTrue(burn["pending_cleared"])
+        self.assertFalse(burn["pending_cleared"])
+        self.assertEqual(burn["pending_scopes"], {"codex": ["five_hour", "weekly"]})
 
         estimate = self.resolve(None, account=account)["candidate"]["estimated_burn"]
         self.assertEqual(estimate["source"], "lane_exact")

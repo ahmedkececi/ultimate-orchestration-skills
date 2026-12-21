@@ -197,16 +197,60 @@ class PartialBurnTests(unittest.TestCase):
                 self.assertTrue(result["pending_cleared"])
                 self.assert_completed()
 
-    def test_waiting_unit_does_not_create_overlap_for_a_new_dispatch(self):
+    def test_delayed_window_is_shared_once_in_either_completion_order(self):
+        for order in (("u1", "u2"), ("u2", "u1")):
+            with self.subTest(order=order):
+                self.put({})
+                self.observe(10, 20)
+                self.begin()
+                self.observe(13, 20, seconds=60, weekly_source_time=stamp())
+                self.assertEqual(self.burn(60)["pending_windows"], ["weekly"])
+                second = self.begin("u2", seconds=61)
+                self.assertEqual(set(second["window_overlaps"]), {"weekly"})
+                self.observe(16, 24, seconds=120)
+                first, last = (self.burn(120, unit=uid) for uid in order)
+                self.assertIsNone(first["deltas"]["weekly_pct"])
+                self.assertEqual(last["deltas"]["weekly_pct"], 4)
+                self.assertEqual(last["pool_calibration"]["weekly_per_m"], 2)
+                self.assertIsNone(last["lane_calibration"]["weekly_per_m"])
+                self.assertEqual(last["lane_calibration"]["five_hour_per_m"], 3)
+                self.assertEqual(last["lane_calibration"]["samples"], 2)
+                self.assertNotIn("_pending", self.state())
+
+    def test_legacy_whole_attempt_overlap_still_learns_once(self):
         self.observe(10, 20)
         self.begin()
-        self.observe(13, 20, seconds=60, weekly_source_time=stamp())
-        first = self.burn(60)
-        self.assertFalse(first["pending_cleared"])
+        self.begin("u2")
+        state = self.state()
+        for snap in state["_pending"].values():
+            groups = snap.pop("window_overlaps")
+            snap["overlap"] = {**groups["weekly"], "observations": snap["observations"]}
+        self.put(state)
+        self.observe(16, 24, seconds=120)
+        self.assertFalse(self.burn(120)["calibration_updated"])
+        last = self.burn(120, unit="u2")
+        self.assertEqual(last["pool_calibration"]["weekly_per_m"], 2)
+        self.assertEqual(last["pool_calibration"]["five_hour_per_m"], 3)
+        self.assertIsNone(last["lane_calibration"])
 
-        second = self.begin("u2", seconds=60)
-        self.assertNotIn("overlap", second)
-        self.assertNotIn("overlap", self.state()["_pending"]["u1"])
+    def test_manual_single_pair_keeps_other_manual_window_open(self):
+        for window, args, later in (
+            ("weekly", {"before_5h": 10, "after_5h": 13}, {"after_weekly": 22}),
+            ("five_hour", {"before_weekly": 20, "after_weekly": 22}, {"after_5h": 13}),
+        ):
+            with self.subTest(window=window):
+                self.put({})
+                self.observe(10, 20, origin="manual")
+                self.begin()
+                first = self.burn(60, **args)
+                self.assertEqual(first["pending_windows"], [window])
+                held = self.state()["_pending"]["u1"]["reservations"]["codex"][window]
+                self.assertGreater(held["remaining"], 0)
+                final = self.burn(120, **later)
+                self.assertTrue(final["pending_cleared"])
+                self.assertEqual(final["lane_calibration"]["samples"], 1)
+                self.assertEqual(final["lane_calibration"]["weekly_per_m"], 2)
+                self.assertEqual(final["lane_calibration"]["five_hour_per_m"], 3)
 
     def test_partial_burn_reassigns_old_credit_only_for_the_confirmed_window(self):
         self.observe(60, 20)

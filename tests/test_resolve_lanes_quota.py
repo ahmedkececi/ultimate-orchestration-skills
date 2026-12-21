@@ -1302,6 +1302,7 @@ class CandidateAndPendingBurnTests(unittest.TestCase):
                 "--unit", "u2b",
                 "--before-5h", "10",
                 "--after-5h", "17",
+                "--after-weekly", "23",
                 "--now", self.after_iso,
                 "--format", "json",
             )

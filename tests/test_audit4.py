@@ -146,6 +146,20 @@ class AuditStartupTests(unittest.TestCase):
         self.assertTrue(unsafe_report["plan"]["valid"])
         self.assertEqual(unsafe_report["readiness"]["status"], "invalid")
 
+    def test_readiness_requires_one_complete_pool_and_reports_missing_windows(self):
+        for state, expected in (
+            ({"codex": {}}, 1),
+            ({"codex": {"five_hour_pct": 0}}, 1),
+            ({"codex": {}, "gemini": {"supported_windows": ["five_hour"], "five_hour_pct": 0}}, 0),
+        ):
+            with self.subTest(state=state):
+                self.state_path.write_text(json.dumps(state), encoding="utf-8")
+                result = self.cli("--autonomous", "--strict", "--dry-run", "--format", "json")
+                self.assertEqual(result.returncode, expected, result.stderr)
+                data = json.loads(result.stdout)
+                self.assertEqual(data["readiness"]["status"], "setup_required" if expected else "ready")
+                self.assertIn("weekly", data["quota"]["measurements"]["codex"]["missing"])
+
     def test_readiness_distinguishes_corruption_and_first_setup(self):
         flags = ("--require-ready", "--no-stamp", "--format", "json")
         for raw, expected in ((None, "setup_required"), ("{}", "setup_required"), ("{", "invalid"),
