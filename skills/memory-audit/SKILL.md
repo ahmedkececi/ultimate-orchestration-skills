@@ -36,7 +36,7 @@ Arguments: `$ARGUMENTS`
 - **Claude transcripts root:** `~/.claude/projects/<project>/` (or `$CLAUDE_CONFIG_DIR/projects/<project>/`). List valid project folder names without reading contents using `--list`.
 - **Audit output directory** (local, git-ignored — default `.orchestration/memory-audit/`, passed via `--out-dir`):
   - `<YYYY-MM-DD>-<project>.md` (and `-2.md`, `-3.md` on same-day reruns) — review note created by `extract_transcripts.py` and filled by the audit agent.
-  - `state/<short>-<hash12>.json` — per-project cursor files (advanced **only** by `extract_transcripts.py --close`).
+  - `state/<short>-<hash12>.json` — per-project cursors with byte offsets for each transcript and up to 2,000 recent `seen_ids`, advanced only by `extract_transcripts.py --close`.
   - `status.md` — chronological run log table.
   - `rejected.md` — previously rejected proposals with rationale so future audits do not re-propose them.
 
@@ -54,7 +54,7 @@ Arguments: `$ARGUMENTS`
        --out-dir .orchestration/memory-audit \
        [--since YYYY-MM-DD]
      ```
-   - If `sessions` is `0`, no review note is created; clean up the empty temporary summary with `--clean <summary_path>` and inform the operator.
+   - Cursor-based scans resume appended files at the saved offset, scan newly discovered files from the start, and skip recently seen messages. Explicit `--since` uses a timestamp-based scan. If `sessions` is `0`, report the empty run and clean the temporary summary with `--clean <summary_path>`.
    - If `chars` exceeds **300,000 characters**, pause and ask the operator before spending audit tokens (suggest narrowing with `--since`). If the operator cancels, run `--clean <summary_path>` so the cursor does not advance.
 
 2. **Dispatch the Claude-pool audit subagent:**

@@ -119,9 +119,7 @@ python3 -I skills/update-orchestration-skills/scripts/resolve_lanes.py \
 `read_quota.py` reads Codex logs by default (newest `rate_limits` event under `~/.codex/sessions/`, or
 `--codex-home`; ChatGPT web usage shares the weekly pool and is not in the log) and supports `--source manual --provider <pool> --five-hour PCT --weekly PCT [--five-hour-resets ISO] [--weekly-resets ISO] [--note TEXT] --write` for Claude or any other pool; it never creates `provider-state.json`. Task-type routing picks the lane and `--candidate MODEL:EFFORT` gates it without changing the ranking. Markdown output prints `dispatch_ok: true|false` explicitly on its own line (and for `--candidate`), matching `--format json`: if `false` (`deprioritized`, `projected-deprioritized`, `projected-overflow`, or excluded), do not dispatch to it.
 
-Passing `--unit <id>` with `--unit-size` saves a pending baseline under `_pending` in `provider-state.json`; `--record-burn --unit <id>` then reads "before" from `_pending` and "after" from live state (explicit `--before-*/--after-*` still override) and clears `_pending`. If a window resets mid-unit (`after < before`, or when `--reset-occurred` is
-passed), `--record-burn` skips the EWMA update for that reset window while
-still recording the live `after` percentage. Do not dispatch to any lane flagged
+A successful gate with `--unit-size` and a unique `--unit <id>` stores the pre-dispatch baseline and reservations in `_pending`. After refreshing quota, use `--record-burn --unit <id> --format json` to check `window_status` and `pending_windows`. When `pending_cleared: false`, refresh and retry with the same ID. Already resolved windows are left intact. See the [reservation and calibration procedure](quota-and-failover.md#approaching-a-limit-load-balancing). Do not dispatch to any lane flagged
 `projected-overflow` (`projected >= 95%`); route to a healthy equivalent
 fallback or split the unit into smaller pieces.
 

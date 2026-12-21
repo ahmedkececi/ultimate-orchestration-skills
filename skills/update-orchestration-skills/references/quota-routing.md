@@ -6,7 +6,15 @@ Refresh quota before dispatch and after work finishes. A fresh reading of `0` is
 
 `observed_at` records the read time. `source_time` and the per-window source metadata record the measurement's age and validity. A recent read of a Codex session log can use a counter from an idle session while its quota period is active. Rereading a Claude cache preserves the original measurement time and validity. A manual update can include only the window that was measured. For example, `read_quota.py --source manual --provider claude --five-hour 11 --write` preserves the previous weekly percentage, reset and observation time.
 
-Antigravity's local reader declares `supported_windows: ["five_hour"]` and uses the measured five-hour window for routing. An unsupported weekly window produces no quota projection. A legacy weekly value may remain on disk with its original timestamp. Declare single-window support only when it matches the provider's actual quota policy.
+Antigravity's local reader declares `supported_windows: ["five_hour"]`. It prefers provider-reported pool IDs, then uses the Python reader's optional `pool_map` from exact model IDs to verified pool IDs. The built-in fallback groups `gemini-` and `hydrogen-` models under `gemini` and `claude-` models under `claude-agy`. Other models get their own `unmapped:` bucket in the pool report. Only the `gemini` bucket supplies the top-level Gemini quota reading. An unsupported weekly window produces no quota projection. A legacy weekly value may remain on disk with its original timestamp.
+
+## Reserve capacity and record burn
+
+Gate each attempt with `resolve_lanes.py --unit-size <size> --unit <id>`. A successful gate saves the request, resolved lane and pre-dispatch observations under `_pending`. The projection adds outstanding reservations to current usage and the new attempt's estimated burn with its safety margin. Reservations apply per supported window and quota constraint, including a named account and its shared Codex pool when configured.
+
+An identical pending replay reports `pending_unit.reused: true` and sets `dispatch_ok: false`. A changed request for the same ID conflicts. Use a new ID for a different attempt or after completion, cancellation or expiry. Run `resolve_lanes.py --cancel-unit <id>` if the attempt is abandoned before collecting a sample.
+
+Refresh quota after the worker finishes, then run `resolve_lanes.py --record-burn --unit <id> --format json`. A confirmed post-unit window releases remaining reserved capacity. If another window still needs a fresh post-unit reading, `pending_cleared` is `false`. Read `window_status` and refresh `pending_windows`, then rerun the burn command with the same ID. Each resolved window is processed once. A reset excludes that window from EWMA. Valid overlapping measurements update pool-level calibration only. Use `session_audit.py --prune-pending --dry-run` to preview cleanup when attempts reach 48 hours by `created_at`. Quota `source_time` measures reading freshness, and entries of unknown creation age are retained.
 
 ## Route a named Codex account
 
@@ -45,7 +53,7 @@ python3 -I -B "$scripts/codex_pool.py" --workspace . run --home "$name" -- \
   'Read README.md and list the supported quota windows.' < /dev/null
 ```
 
-`select` identifies a home with available measured quota. The resolver applies project authorization and projects burn for the chosen unit. `run --home` pins the same home and rechecks its actual quota plus any shared `codex` quota under the home lock. The launcher accepts ordinary Codex arguments, so pass the same model and effort that the resolver approved. If the home becomes ineligible, select and evaluate again before using another account. Successful quota collection after a run writes to the named key and preserves the log's source time.
+`select` identifies a home with available measured quota and rejects future-dated `session_log` measurements. The resolver applies project authorization and projects burn for the chosen unit. `run --home` pins that home and rechecks its quota plus any shared `codex` quota under the home lock. Pass the approved model and effort to Codex. If the home becomes ineligible before launch, cancel the pending attempt and evaluate another account with a new unit ID. Post-run quota collection writes to the named key and preserves the log's source time. A quota-write timeout emits a warning and preserves the worker's exit code.
 
 For a signed-in home without a current measurement, `python3 -I -B "$scripts/codex_pool.py" --workspace . probe --home work1` can make one fixed read-only measurement request. The probe respects quota blocks and uses its own prompt. Check `status` and retry `select` after the reading is available.
 

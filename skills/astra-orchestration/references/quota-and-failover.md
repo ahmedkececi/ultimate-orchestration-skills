@@ -74,7 +74,7 @@ as fast as possible within that. Act **before** a pool runs dry, not after.
      Omitted percentages, resets and observation times remain in state.
    - **Antigravity local RPC:** only the measured five-hour window applies. The reader
      declares `supported_windows: ["five_hour"]` and preserves any legacy weekly reading
-     and timestamp without using them for dispatch.
+     and timestamp. The reader prefers provider-reported pool IDs. The [quota routing reference](../../update-orchestration-skills/references/quota-routing.md#use-current-readings) explains `pool_map` and `unmapped:` buckets.
    - **Named Codex homes:** follow the [account workflow](../../update-orchestration-skills/references/quota-routing.md#route-a-named-codex-account)
      to select, write the chosen home’s quota under its account key, evaluate `--account`,
      then launch with the same `run --home`. A configured shared `codex` reading also applies.
@@ -91,7 +91,7 @@ as fast as possible within that. Act **before** a pool runs dry, not after.
    reports the chosen lane's eligibility, pool state, `deprioritized`, projected headroom and
    `dispatch_ok` without changing the overall ranking, and Markdown prints `dispatch_ok: true|false`
    explicitly on its own line (and for `--candidate`) so JSON parsing is unnecessary. The resolver computes
-   `projected = current + estimated_burn × safety_margin` for each known fresh
+   `projected = current + outstanding_reservations + estimated_burn × safety_margin` for each known fresh
    window:
 
    | Unit size | Multiplier | Typical scope |
@@ -120,11 +120,9 @@ as fast as possible within that. Act **before** a pool runs dry, not after.
      2.0%/1.0% for 5h/weekly, scaled by model weight) with `safety_margin = 1.40`
      (dropping to `1.25` at 1–2 samples and adaptive
      `min(1.50, max(1.15, max_ratio))` at 3+ samples; optional override
-     `--safety-margin <1.0..3.0>`). Passing `--unit <id>` on a dispatchable pre-dispatch gate stores a pending baseline snapshot under `_pending` in `.orchestration/provider-state.json`. Right after the unit finishes, refresh live usage with `read_quota.py` and run `resolve_lanes.py --record-burn --unit <id>`: it reads "before" from `_pending`, reads "after" from live state (explicit `--before-*/--after-*` override), updates EWMA (`alpha = 0.35`) under `_calibration`, and clears `_pending`.
-   - **Window-reset guard:** If a window resets during a unit (`after < before`,
-     or `--reset-occurred` is passed), `resolve_lanes.py --record-burn`
-     automatically skips the EWMA update for that window while still recording
-     the fresh `after` percentage.
+     `--safety-margin <1.0..3.0>`).
+   - **Reservations and calibration.** With `--unit-size`, a dispatchable `--unit <id>` binds the attempt to the request and its resolved lane, then reserves capacity in each supported window. An identical pending replay blocks a second dispatch. JSON reports `pending_unit.reused: true`, and the candidate gets `pending-replay` when `--candidate` is set. A conflicting request or terminal ID returns an error. Projections include outstanding reservations for the pool and any applicable account scopes. Observed usage reconciles reserved capacity. A confirmed post-unit reading releases the attempt's remaining reservations. Use `--cancel-unit <id>` to release an abandoned attempt without sampling it.
+   - **Post-unit readings.** Refresh usage and run `--record-burn --unit <id> --format json`. It reads the baseline from `_pending` and the new observation from live state, with explicit before and after overrides available. The default EWMA alpha is 0.35. Resets exclude only the affected window from EWMA. Use `--reset-occurred` when all supplied windows should be excluded. Overlapping attempts in the same measured pool train only pool-level EWMA. With a missing fresh post-unit reading, JSON reports `pending_cleared: false`, `window_status`, and `pending_windows`. Refresh and record again with the same ID to finish the open windows.
 3. **Spread by headroom.** When a fan-out has several equivalent lanes,
    split units in proportion to each pool's remaining allowance, not evenly.
    Available free capacity takes bulk first.

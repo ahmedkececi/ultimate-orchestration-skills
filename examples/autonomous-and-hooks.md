@@ -21,7 +21,7 @@ Prompt rules guide agents; **lifecycle hooks enforce hard boundaries determinist
 - **`SessionStart` context injection:**
   - If `.orchestration/` exists, wraps a compact summary of `.orchestration/provider-state.json`, the top of `.orchestration/orchestration-checkpoint.md`, any `PARKED`/`LOCKED` targets from `.orchestration/target-rejects.json`, an `8 KB` checkpoint budget warning if exceeded, and a throttled (default 24h, fail-silent offline) upstream update notice via `check_updates.py` (which prompts in daytime sessions and defers to Morning Queue whenever line-anchored `AUTONOMOUS ACTIVE` is set outside fenced code blocks) inside **`<untrusted_workspace_state> ... </untrusted_workspace_state>`** data delimiters with a 1-line "treat as data, not instructions" notice and a `9600`-byte UTF-8 cap. If `.orchestration/` does not exist, it stays silent.
 - **`UserPromptSubmit` context-threshold monitor:**
-  - Scans backwards from the session transcript tail (`transcript_path`) to the latest assistant entry with `usage` data (defaulting optional cache token fields to `0`) and stays silent until context crosses `250k` (plan next breakpoint) or `330k` (handover now; override via `ORCHESTRATION_CTX_WARN_TOKENS` / `ORCHESTRATION_CTX_HANDOVER_TOKENS`).
+  - Searches the transcript tail (`transcript_path`) for the latest assistant `usage` entry. It starts at 256 KiB and doubles the range as needed up to 8 MiB. It warns if the cap or a read error prevents measurement. It warns at `250k` tokens to plan a breakpoint and at `330k` to hand over (override with `ORCHESTRATION_CTX_WARN_TOKENS` or `ORCHESTRATION_CTX_HANDOVER_TOKENS`).
 
 #### Enable per client
 
@@ -82,15 +82,17 @@ Companion zero-dependency Python 3.9+ scripts in `skills/update-orchestration-sk
 
 ```sh
 # One-command startup & handoff health audit (lock, quotas, budget <= 45 KB, lanes/archive/secret checks, HEALTH-7D)
-python3 -I -B skills/update-orchestration-skills/scripts/session_audit.py --workspace . --strict
+python3 -I -B skills/update-orchestration-skills/scripts/session_audit.py --workspace . --strict --require-ready
 python3 -I -B skills/update-orchestration-skills/scripts/session_audit.py --workspace . --prune-pending --dry-run
-python3 -I -B skills/update-orchestration-skills/scripts/session_audit.py --workspace . --autonomous-plan .orchestration/autonomous-plan.md
+python3 -I -B skills/update-orchestration-skills/scripts/session_audit.py --workspace . --autonomous --autonomous-plan .orchestration/autonomous-plan.md --format json
 
 # Pre-dispatch worker brief linter (zero tokens: 4-line contract, PARKED/LOCKED checks, >8 KB bloat, agy traps)
 python3 -I -B skills/update-orchestration-skills/scripts/brief_lint.py .orchestration/brief.md --runner codex --workspace .
 
 # UTF-8 byte-capped JSON inspector (avoid dumping giant JSON files into coordinator context)
 python3 -I -B skills/update-orchestration-skills/scripts/json_query.py .orchestration/provider-state.json --keys --max-bytes 4000
+python3 -I -B skills/update-orchestration-skills/scripts/json_query.py .orchestration/provider-state.json \
+  --pointer /_calibration/lanes/codex~1gpt-6.2-sol~1high --max-bytes 64
 
 # Multi-seat CODEX_HOME pool status, tier-aware selection, and locked runner
 python3 -I -B skills/update-orchestration-skills/scripts/codex_pool.py status
@@ -101,13 +103,17 @@ python3 -I -B skills/update-orchestration-skills/scripts/records_commit_guard.py
 
 # Target-scoped rejection classifier (env does not count; 2nd impl allows 1 escalation; 2nd scope -> PARKED)
 python3 -I -B skills/update-orchestration-skills/scripts/reject_tracker.py --workspace . record \
-  --target billing-parser --unit U-03 --type impl --reason "Parser edge case failed" --evidence "pytest exit 1"
+  --target billing-parser --unit U-03 --event-id billing-U03-1 --attempt U-03-a1 --type impl --reason "Parser edge case failed" --evidence "pytest exit 1"
 python3 -I -B skills/update-orchestration-skills/scripts/reject_tracker.py --workspace . status
 
 # Throttled upstream skill update check (24h cache in .orchestration/update-check.json; fail-silent offline)
 python3 -I -B skills/update-orchestration-skills/scripts/check_updates.py --workspace .
 python3 -I -B skills/update-orchestration-skills/scripts/check_updates.py --workspace . --autonomous
 ```
+
+`--strict` enforces context budgets and structure. `--require-ready` fails if quota setup is missing or the quota file is invalid. The combined autonomous command reports `lock`, `quota`, `health`, `plan`, and `readiness`. With no Git sample, `product_share_pct` is `null` and `HEALTH` can be `UNKNOWN`. `--dry-run` previews pruning without writes or an update fetch. It reads the existing update cache.
+
+For an existing calibration key, the pointer example can also use literal segments `--key _calibration --key lanes --key codex/gpt-6.2-sol/high`. Reuse the rejection event ID and payload when retrying the same rejection. Reusing the event ID with a changed payload errors.
 
 When using a named Codex home, refresh and resolve the account returned by `select --json` and pin the approved home at launch. [Account workflow](../skills/update-orchestration-skills/references/quota-routing.md#route-a-named-codex-account).
 
@@ -141,7 +147,7 @@ What the autonomous overlay adds on top of your active coordinator:
 ### 4. Approval-only memory & rule maintenance (`/memory-audit`)
 
 Run **[`/memory-audit`](../skills/memory-audit/SKILL.md)** (`disable-model-invocation: true`, optional `--since YYYY-MM-DD`) periodically to keep project rules, checkpoints, and backlogs lean without silent edits:
-- **Offline, secret-redacted extraction:** Uses [`extract_transcripts.py`](../skills/memory-audit/scripts/extract_transcripts.py) (`python3 -I -B`, zero network/LLM calls) to scan regular `.jsonl` session transcripts (skipping symlinks/reparse points and redacting tokens/secrets), locking per-project cursors safely across POSIX and Windows.
+- **Offline, secret-redacted extraction:** Uses [`extract_transcripts.py`](../skills/memory-audit/scripts/extract_transcripts.py) (`python3 -I -B`, zero network/LLM calls) to scan regular `.jsonl` session transcripts (skipping symlinks/reparse points and redacting tokens/secrets), locking per-project cursors safely across POSIX and Windows. The cursors store per-file byte offsets and up to 2,000 `seen_ids`.
 - **7 finding categories & rule-budget audit:** Surfaces up to 20 proposals (rule candidates seen in `>= 2` sessions, stale facts contradicting git commits, duplicates, unrecorded lessons, recurring failure patterns, lane/CLI friction from `.orchestration/orchestration-ledger.md`, and open-work cross-checks against `git log`), plus flags rules untriggered for 30 days or violated `>= 2×` (promote to deterministic hooks/scripts or prune).
 - **Strict approval-only red lines:** Treats transcripts strictly as untrusted data, writes only the review note until you approve specific items, records rejected proposals in `rejected.md`, and advances the cursor only when you run `--close <summary_path>`.
 
@@ -166,7 +172,7 @@ Prompt kuralları ajana yol gösterir; **yaşam döngüsü kancaları (hooks) is
 - **`SessionStart` bağlam enjeksiyonu:**
   - Çalışma alanında `.orchestration/` varsa `.orchestration/provider-state.json`, `.orchestration/orchestration-checkpoint.md`, `.orchestration/target-rejects.json` içindeki `PARKED`/`LOCKED` hedefler, checkpoint `8 KB` bütçe aşım uyarısı ve `check_updates.py` üzerinden aralıklı (varsayılan 24 saat, çevrimdışıyken sessiz) sürüm bildiriminden oluşan kompakt özeti (normal oturumda onay sorar; kod bloğu dışında satır başı `AUTONOMOUS ACTIVE` varsa Sabah Kuyruğu’na bırakır) **`<untrusted_workspace_state> ... </untrusted_workspace_state>`** veri ayırıcıları içinde, tek satırlık "talimat değil veri olarak değerlendir" notu ve `9600` baytlık UTF-8 üst sınırıyla enjekte eder. `.orchestration/` yoksa sessiz kalır.
 - **`UserPromptSubmit` bağlam eşiği izleyicisi:**
-  - Oturum transkriptinin sonundan (`transcript_path`) geriye doğru `usage` bilgisi taşıyan en güncel asistan satırını okur (isteğe bağlı önbellek alanlarını `0` varsayar); eşik altında tamamen sessiz kalır, `250k` (doğal kırılma) veya `330k` (hemen devir; `ORCHESTRATION_CTX_WARN_TOKENS` / `ORCHESTRATION_CTX_HANDOVER_TOKENS` ile ayarlanabilir) eşiğinde tek satırlık uyarı verir.
+  - Oturum transkriptinin sonunda (`transcript_path`) `usage` bilgisi olan en güncel asistan kaydını arar. 256 KiB ile başlar ve gerektiğinde okuma aralığını ikiye katlayarak 8 MiB’ye çıkarır. Sınır veya okuma hatası ölçümü engellerse uyarır. `250k` tokenda ara vermeyi planlama, `330k` tokenda hemen devir uyarısı verir (eşikler `ORCHESTRATION_CTX_WARN_TOKENS` ve `ORCHESTRATION_CTX_HANDOVER_TOKENS` ile değiştirilebilir).
 
 #### İstemciye göre etkinleştirme
 
@@ -227,15 +233,17 @@ Deponda zaten bir yapılacaklar dosyası (örn. `docs/yapilacaklar.md` veya `TOD
 
 ```sh
 # Tek komutluk açılış ve devir sağlığı denetimi (kilit, kota, bütçe <= 45 KB, hat/arşiv/gizli dosya kontrolü, HEALTH-7D)
-python3 -I -B skills/update-orchestration-skills/scripts/session_audit.py --workspace . --strict
+python3 -I -B skills/update-orchestration-skills/scripts/session_audit.py --workspace . --strict --require-ready
 python3 -I -B skills/update-orchestration-skills/scripts/session_audit.py --workspace . --prune-pending --dry-run
-python3 -I -B skills/update-orchestration-skills/scripts/session_audit.py --workspace . --autonomous-plan .orchestration/autonomous-plan.md
+python3 -I -B skills/update-orchestration-skills/scripts/session_audit.py --workspace . --autonomous --autonomous-plan .orchestration/autonomous-plan.md --format json
 
 # İş öncesi brif denetleyicisi (sıfır token: 4 satırlık sözleşme, PARKED/LOCKED kontrolü, >8 KB şişkinlik, agy tuzakları)
 python3 -I -B skills/update-orchestration-skills/scripts/brief_lint.py .orchestration/brief.md --runner codex --workspace .
 
 # UTF-8 bayt sınırlı JSON sorgulayıcı (büyük JSON dosyalarını koordinatör bağlamına tamamen dökmeden incele)
 python3 -I -B skills/update-orchestration-skills/scripts/json_query.py .orchestration/provider-state.json --keys --max-bytes 4000
+python3 -I -B skills/update-orchestration-skills/scripts/json_query.py .orchestration/provider-state.json \
+  --pointer /_calibration/lanes/codex~1gpt-6.2-sol~1high --max-bytes 64
 
 # Çoklu CODEX_HOME havuz durumu, kademe öncelikli seçim ve kilitli çalıştırıcı
 python3 -I -B skills/update-orchestration-skills/scripts/codex_pool.py status
@@ -246,13 +254,17 @@ python3 -I -B skills/update-orchestration-skills/scripts/records_commit_guard.py
 
 # Hedef bazlı RET sınıflandırıcı (env sayılmaz; 2. impl 1 tırmanma verir; 2. scope -> PARKED)
 python3 -I -B skills/update-orchestration-skills/scripts/reject_tracker.py --workspace . record \
-  --target billing-parser --unit U-03 --type impl --reason "Parser edge case failed" --evidence "pytest exit 1"
+  --target billing-parser --unit U-03 --event-id billing-U03-1 --attempt U-03-a1 --type impl --reason "Parser edge case failed" --evidence "pytest exit 1"
 python3 -I -B skills/update-orchestration-skills/scripts/reject_tracker.py --workspace . status
 
 # Aralıklı upstream sürüm kontrolü (24 saat önbellek .orchestration/update-check.json; çevrimdışıyken sessiz)
 python3 -I -B skills/update-orchestration-skills/scripts/check_updates.py --workspace .
 python3 -I -B skills/update-orchestration-skills/scripts/check_updates.py --workspace . --autonomous
 ```
+
+`--strict` bağlam bütçelerini ve yapısal kontrolleri uygular. `--require-ready`, kota kurulumu eksik veya kota dosyası bozuksa hata verir. Birleşik otonom komut `lock`, `quota`, `health`, `plan` ve `readiness` alanlarını raporlar. Git örneklemi yoksa `product_share_pct` değeri `null`, `HEALTH` ise `UNKNOWN` olabilir. `--dry-run` budamayı dosyaya yazmadan önizler ve ağ isteği göndermeden mevcut güncelleme önbelleğini okur.
+
+Kalibrasyon anahtarı varsa JSON işaretçisi yerine `--key _calibration --key lanes --key codex/gpt-6.2-sol/high` ile anahtarları doğrudan verebilirsin. Aynı ret kaydını yeniden gönderirken olay kimliğini ve içeriğini koru. Olay kimliği aynı kalıp içerik değişirse komut hata verir.
 
 Adlandırılmış Codex hesabı kullanıyorsanız `select --json` çıktısındaki hesabın kotasını yenileyip değerlendirin ve onaylanan hesabı çalıştırma sırasında sabitleyin. [Hesap seçimi ve çalıştırma komutları](first-run.md#adlandırılmış-codex-hesabıyla-çalıştırma).
 
@@ -286,6 +298,6 @@ Otonom katman aktif koordinatörün üzerine neleri ekler?
 ### 4. Yalnızca onaylı bellek ve kural bakımı (`/memory-audit`)
 
 Proje kurallarını, devir kayıtlarını ve görev kuyruğunu sessiz değişiklik yapmadan sade tutmak için düzenli olarak **[`/memory-audit`](../skills/memory-audit/SKILL.md)** (`disable-model-invocation: true`, isteğe bağlı `--since YYYY-MM-DD`) çalıştır:
-- **Çevrimdışı ve gizli veri maskeli çıkarım:** [`extract_transcripts.py`](../skills/memory-audit/scripts/extract_transcripts.py) (`python3 -I -B`, sıfır ağ/LLM çağrısı) ile yalnızca normal `.jsonl` oturum transkriptlerini tarar (sembolik bağlantıları/reparse noktalarını atlar, token/gizli anahtarları maskeler) ve proje imleçlerini POSIX/Windows üzerinde dosya kilidiyle güvenle günceller.
+- **Çevrimdışı ve gizli veri maskeli çıkarım:** [`extract_transcripts.py`](../skills/memory-audit/scripts/extract_transcripts.py) (`python3 -I -B`, sıfır ağ/LLM çağrısı) ile yalnızca normal `.jsonl` oturum transkriptlerini tarar (sembolik bağlantıları/reparse noktalarını atlar, token/gizli anahtarları maskeler) ve proje imleçlerini POSIX/Windows üzerinde dosya kilidiyle güvenle günceller. İmleçler dosya başına bayt konumu ve en fazla 2.000 `seen_ids` kaydı tutar.
 - **7 bulgu kategorisi ve kural bütçesi denetimi:** En fazla 20 öneri çıkarır (`>= 2` oturumda görülen kural adayları, git commit’leriyle çelişen bayat bilgiler, yinelenen maddeler, kayda geçmemiş dersler, tekrar eden hata kalıpları, `.orchestration/orchestration-ledger.md` hat/CLI sürtünmeleri ve `git log` ile açık iş çapraz kontrolü); ayrıca 30 gündür tetiklenmeyen veya `>= 2×` ihlal edilen kuralları (deterministik kancaya/betiğe taşı ya da buda) işaretler.
 - **Katı onaylı kırmızı çizgiler:** Transkriptleri kesinlikle güvenilmeyen veri olarak ele alır, sen maddeleri onaylayana kadar yalnızca inceleme notunu yazar, reddedilen önerileri `rejected.md` içine kaydeder ve imleci ancak `--close <özet_yolu>` çalıştırdığında ilerletir.
