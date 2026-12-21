@@ -81,11 +81,17 @@ class PartialBurnTests(unittest.TestCase):
         self.put(state)
 
         self.observe(None, None, seconds=30)
-        before_finish = self.path.read_bytes()
+        before_finish = self.state()
         waiting = self.burn(30)
         self.assertFalse(waiting["pending_cleared"])
+        self.assertFalse(waiting["calibration_updated"])
         self.assertEqual(waiting["pending_windows"], ["five_hour", "weekly"])
-        self.assertEqual(self.path.read_bytes(), before_finish)
+        self.assertEqual(waiting["finished_at"], stamp(30))
+        before_finish["_pending"]["u1"]["finished_at"] = stamp(30)
+        self.assertEqual(self.state(), before_finish)
+        recorded = self.path.read_bytes()
+        self.burn(30)
+        self.assertEqual(self.path.read_bytes(), recorded)
 
         self.observe(13, None, seconds=60)
         first_result = self.burn_cli(60)
@@ -133,6 +139,45 @@ class PartialBurnTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Terminal status: completed"):
             self.burn(180)
         self.assertEqual(self.path.read_bytes(), terminal)
+
+    def test_finish_unit_keeps_late_weekly_reading_before_next_dispatch(self):
+        for use_cli in (False, True):
+            with self.subTest(use_cli=use_cli):
+                self.put({})
+                self.observe(10, 20)
+                self.begin()
+                before = self.state()
+                if use_cli:
+                    result = run_script(
+                        "resolve_lanes.py", "--workspace", str(self.workspace), "--finish-unit", "u1",
+                        "--finished-at", stamp(55), "--now", stamp(56), "--format", "json",
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    finished = json.loads(result.stdout)
+                else:
+                    finished = lanes.mark_unit_finished(self.path, unit="u1", now=stamp(55))
+                self.assertEqual(lanes.parse_iso_utc(finished["finished_at"]), lanes.parse_iso_utc(stamp(55)))
+                before["_pending"]["u1"]["finished_at"] = finished["finished_at"]
+                self.assertEqual(self.state(), before)
+                recorded = self.path.read_bytes()
+                self.assertEqual(lanes.mark_unit_finished(self.path, unit="u1", now=stamp(57)), finished)
+                with self.assertRaisesRegex(ValueError, "Cannot change a recorded completion time"):
+                    lanes.mark_unit_finished(self.path, unit="u1", finished_at=stamp(56), now=stamp(57))
+                self.assertEqual(self.path.read_bytes(), recorded)
+
+                self.observe(13, 20, seconds=60, weekly_source_time=stamp())
+                first = self.burn(70)
+                self.assertEqual(first["deltas"], {"five_hour_pct": 3.0, "weekly_pct": None})
+                self.assertEqual(first["finished_at"], finished["finished_at"])
+                self.observe(13, 24, seconds=80, weekly_source_time=stamp(65))
+                self.begin("u2", seconds=90)
+                endpoint = self.state()["_pending"]["u1"]["window_endpoints"]["weekly"]
+                self.assertEqual(endpoint["source_time"], stamp(65))
+                late = self.burn(91)
+                self.assertEqual(late["deltas"], {"five_hour_pct": None, "weekly_pct": 4.0})
+                self.assertTrue(late["pending_cleared"])
+                self.observe(16, 25, seconds=120)
+                self.assertEqual(self.burn(120, unit="u2")["deltas"]["weekly_pct"], 1.0)
 
     def test_single_window_provider_completes_immediately(self):
         self.observe(10, 98, pool="gemini", supported_windows=["five_hour"])

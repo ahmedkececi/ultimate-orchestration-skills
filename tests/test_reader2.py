@@ -182,6 +182,10 @@ class ReaderStateTests(unittest.TestCase):
                              "--now", read_quota.format_iso_utc(now + timedelta(seconds=30)), *extra)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("kept existing", result.stderr)
+                if source == "all":
+                    summary = json.loads(result.stdout)
+                    self.assertIs(summary["sources"]["claude"]["write_ok"], True)
+                    self.assertEqual(summary["written_pools"], [])
                 self.assertEqual(self.state.read_bytes(), original)
                 self.assertFalse(self.candidate("claude-opus-5-5", "claude")["dispatch_ok"])
 
@@ -282,6 +286,83 @@ class ReaderStateTests(unittest.TestCase):
         self.assertEqual(refresh("alpha", newer, 10).returncode, 0)
         self.assertTrue(self.candidate(model, "codex", account=seat)["dispatch_ok"])
 
+    def test_all_write_reports_rebinding_rejected_by_open_reservation(self):
+        self.state.write_text(json.dumps({"codex": {
+            "account": "alpha", "five_hour_pct": 10, "weekly_pct": 10, "observed_at": NOW,
+        }}), encoding="utf-8")
+        self.assertTrue(self.candidate("gpt-6.2-sol", "codex", unit="held")["dispatch_ok"])
+        before = self.state.read_bytes()
+        row = event(NOW)
+        row["payload"]["account_id"] = "beta"
+        write_log(self.home, "beta.jsonl", [row])
+        missing = str(self.ws / "absent")
+        args = ("--source", "all", "--codex-home", str(self.home), "--claude-credentials", missing,
+                "--claude-json", missing, "--codexbar-cache", missing, "--antigravity-daemon-dir", missing,
+                "--workspace", str(self.ws), "--write", "--format", "json", "--now", NOW)
+        result = run(*args)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        summary = json.loads(result.stdout)
+        codex = summary["sources"]["codex"]
+        self.assertIs(codex["ok"], False)
+        self.assertIs(codex["write_ok"], False)
+        self.assertIn("outstanding reservations", codex["error"])
+        self.assertEqual(codex["error_kind"], "error")
+        self.assertIn(f"[codex] {codex['error']}", summary["warnings"])
+        self.assertIn("write failed for codex", result.stderr)
+        self.assertEqual(summary["written_pools"], [])
+        self.assertEqual(self.state.read_bytes(), before)
+
+        resolve_lanes.cancel_unit(self.state, unit="held", now=resolve_lanes.parse_iso_utc(NOW))
+        result = run(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        summary = json.loads(result.stdout)
+        self.assertIs(summary["sources"]["codex"]["write_ok"], True)
+        self.assertIs(summary["sources"]["claude"]["ok"], False)
+        self.assertIs(summary["sources"]["antigravity"]["ok"], False)
+        self.assertEqual(summary["written_pools"], ["codex"])
+
+    def test_first_codex_account_binding_marks_preexisting_pending_unit(self):
+        earlier = "2026-11-23T13:59:00Z"
+        self.state.write_text(json.dumps({"codex": {
+            "account": None, "five_hour_pct": 10, "weekly_pct": 10, "observed_at": earlier,
+        }}), encoding="utf-8")
+        self.assertTrue(self.candidate("gpt-6.2-sol", "codex", unit="a")["dispatch_ok"])
+        row = event(NOW, primary=(300, 99, FIVE_RESET), secondary=(10080, 10, WEEK_RESET))
+        row["payload"]["account_id"] = "beta"
+        write_log(self.home, "beta.jsonl", [row])
+        result = run("--codex-home", str(self.home), "--workspace", str(self.ws), "--write", "--now", NOW)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        state = json.loads(self.state.read_bytes())
+        self.assertEqual(state["codex"]["account"], "beta")
+        self.assertEqual(state["codex"]["five_hour_pct"], 99)
+        self.assertIs(state["_pending"]["a"]["account_unverified"], True)
+        self.assertFalse(self.candidate("gpt-6.2-sol", "codex")["dispatch_ok"])
+
+    def test_first_codex_account_binding_normalizes_pending_pools_and_marks_overlap_peers(self):
+        row = event(NOW)
+        row["payload"]["account_id"] = "beta"
+        write_log(self.home, "beta.jsonl", [row])
+        reading = read_quota.read_codex(self.home, read_quota.parse_iso_utc(NOW), explicit_codex_home=True)
+        for matched_fields in ({"pool": "Codex"}, {"pool": "codex-seat", "reservations": {"Codex": {}}}):
+            with self.subTest(matched_fields=matched_fields):
+                state = {"_pending": {
+                    "a": {**matched_fields, "window_overlaps": {"five_hour": {"id": "recent"}},
+                          "overlap": {"id": "legacy"}},
+                    "b": {"pool": "codex-seat", "overlap": {"id": "recent"}},
+                    "c": {"pool": "codex-seat", "window_overlaps": {
+                        "five_hour": {"id": "legacy"}, "weekly": {"id": "unrelated"},
+                    }},
+                }}
+                pending = read_quota.apply_reading(state, reading)["_pending"]
+                self.assertIs(pending["a"].get("account_unverified"), True)
+                self.assertIs(pending["a"]["window_overlaps"]["five_hour"].get("unverified"), True)
+                self.assertIs(pending["a"]["overlap"].get("unverified"), True)
+                self.assertIs(pending["b"]["overlap"].get("unverified"), True)
+                self.assertIs(pending["c"]["window_overlaps"]["five_hour"].get("unverified"), True)
+                self.assertNotIn("unverified", pending["c"]["window_overlaps"]["weekly"])
+                self.assertNotIn("account_unverified", pending["b"])
+                self.assertNotIn("account_unverified", pending["c"])
+
     def test_older_identified_reading_cannot_reuse_anonymous_quota(self):
         seat = "codex-work"
         self.state.write_text(json.dumps({seat: {"five_hour_pct": 10, "weekly_pct": 10, "observed_at": NOW}}),
@@ -312,6 +393,62 @@ class ReaderStateTests(unittest.TestCase):
         self.assertNotEqual(switched.returncode, 0)
         self.assertIn("Cannot verify", switched.stderr)
         self.assertEqual(self.state.read_bytes(), before)
+
+    def test_verified_codex_record_outranks_newer_unlabelled_records(self):
+        alpha = event("2026-11-23T13:58:30Z", primary=(300, 10, FIVE_RESET))
+        alpha["payload"]["account_id"] = "alpha"
+        beta = event("2026-11-23T13:58:45Z", primary=(300, 99, FIVE_RESET))
+        beta["payload"]["account_id"] = "beta"
+        unlabelled = event("2026-11-23T13:59:00Z", primary=(300, 10, FIVE_RESET))
+        write_log(self.home, "alpha.jsonl", [alpha], mtime=1_700_000_000)
+        write_log(self.home, "beta.jsonl", [beta, unlabelled], mtime=1_700_000_001)
+        for index in range(read_quota.MAX_RECORDS_COMPARED):
+            write_log(self.home, f"unlabelled-{index}.jsonl", [unlabelled], mtime=1_700_000_002 + index)
+        (self.home / "auth.json").write_text(json.dumps({"account_id": "beta"}), encoding="utf-8")
+
+        now = read_quota.parse_iso_utc(NOW)
+        reading = read_quota.read_codex(self.home, now, explicit_codex_home=True)
+        self.assertEqual(reading["account"], "beta")
+        self.assertEqual(reading["five_hour_pct"], 99)
+        self.assertIs(reading["account_inferred"], False)
+        with self.assertRaises(read_quota.QuotaError) as raised:
+            read_quota.read_codex(self.home, now)
+        self.assertEqual(raised.exception.kind, "multiple_accounts")
+
+    def test_codex_refuses_inference_with_conflicting_explicit_account(self):
+        alpha = event("2026-11-23T13:58:30Z", primary=(300, 10, FIVE_RESET))
+        alpha["payload"]["account_id"] = "alpha"
+        write_log(self.home, "alpha.jsonl", [alpha])
+        write_log(self.home, "unlabelled.jsonl", [event("2026-11-23T13:59:00Z", primary=(300, 10, FIVE_RESET))])
+        (self.home / "auth.json").write_text(json.dumps({"account_id": "beta"}), encoding="utf-8")
+
+        result = run("--codex-home", str(self.home), "--format", "json", "--now", NOW)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(json.loads(result.stdout)["error_kind"], "account_not_found")
+        self.assertIn("unscoped session fallback refused", result.stderr)
+
+    def test_codex_infers_account_for_legacy_unlabelled_home(self):
+        write_log(self.home, "unlabelled.jsonl", [event(NOW)])
+        (self.home / "auth.json").write_text(json.dumps({"account_id": "alpha"}), encoding="utf-8")
+
+        reading = read_quota.read_codex(self.home, read_quota.parse_iso_utc(NOW), explicit_codex_home=True)
+        self.assertEqual(reading["account"], "alpha")
+        self.assertIs(reading["account_inferred"], True)
+
+    def test_codex_leaves_account_unset_when_no_account_id_is_available(self):
+        write_log(self.home, "unlabelled.jsonl", [event(NOW)])
+        reading = read_quota.read_codex(self.home, read_quota.parse_iso_utc(NOW), explicit_codex_home=True)
+        self.assertIsNone(reading["account"])
+        self.assertIs(reading["account_inferred"], False)
+
+    def test_codex_refused_fallback_without_a_target_requests_an_account_id(self):
+        labelled = event("invalid timestamp")
+        labelled["payload"]["account_id"] = "alpha"
+        write_log(self.home, "mixed.jsonl", [labelled, event(NOW)])
+        with self.assertRaises(read_quota.QuotaError) as raised:
+            read_quota.read_codex(self.home, read_quota.parse_iso_utc(NOW), explicit_codex_home=True)
+        self.assertEqual(raised.exception.kind, "account_not_found")
+        self.assertIn("specify --codex-account <id>", str(raised.exception))
 
     def test_explicit_codex_home_rejects_previous_accounts_logs(self):
         observation = event(NOW)

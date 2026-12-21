@@ -13,6 +13,7 @@ class SeatQuotaTests(unittest.TestCase):
     _setup_pool = fixtures.CodexPoolTests._setup_pool
     _run = fixtures.CodexPoolTests._run
     _env = fixtures.CodexPoolTests._env
+    _reserve_work_unit = fixtures.CodexPoolTests._reserve_work_unit
 
     def write_shared_quota(self, five_hour, weekly):
         self.state_file.write_text(json.dumps({"codex": {
@@ -149,6 +150,21 @@ class SeatQuotaTests(unittest.TestCase):
         self.assertEqual(blocked.stdout, "")
         self.assertIn("shared codex quota", blocked.stderr)
         self.assertFalse((self.root / "homes" / "healthy" / fixtures.codex_pool.BUSY_FILENAME).exists())
+
+    def test_run_projects_matching_pending_unit_against_shared_quota(self):
+        self._setup_pool([{"name": "work", "quota": (10, 10)}])
+        self.write_shared_quota(82, 10)
+        self._reserve_work_unit(10)
+        state = json.loads(self.state_file.read_bytes())
+        state["codex"]["five_hour_pct"] = 87
+        self.state_file.write_text(json.dumps(state), encoding="utf-8")
+
+        proc = self._run("run", "--home", "work", "--", *fixtures.WORKER_ARGS)
+
+        self.assertEqual(proc.returncode, fixtures.codex_pool.EXIT_NO_SEAT, proc.stderr)
+        self.assertIn("shared codex projected 5h at/above threshold (94% >= 90%)", proc.stderr)
+        self.assertEqual(proc.stdout, "")
+        self.assertEqual(json.loads(self.state_file.read_bytes()), state)
 
     def test_weekly_move_threshold_blocks_direct_run(self):
         self._setup_pool([{"name": "weekly", "quota": (0, 90)}])

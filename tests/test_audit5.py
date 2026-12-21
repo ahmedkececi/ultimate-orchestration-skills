@@ -338,6 +338,57 @@ class Item27MalformedQuota(unittest.TestCase):
 
 
 class ProviderStateReadiness(unittest.TestCase):
+    def test_live_timestamp_corruption_blocks_dispatch_and_audit_readiness(self):
+        for readings, field in (
+            ({"origin": "session_log", "observed_at": stamp(), "source_time": "broken"}, "source_time"),
+            ({"observed_at": "broken", "source_time": stamp()}, "observed_at"),
+        ):
+            with self.subTest(readings=readings), tempfile.TemporaryDirectory() as tmp:
+                ws = Path(tmp)
+                _write_state(ws, {"codex": {"five_hour_pct": 10, "weekly_pct": 20, **readings}})
+                (ws / lanes.WORKSPACE_PROFILE).write_text(
+                    profile_text(authorized_lane("gpt-6.2-sol", "high", "codex")), encoding="utf-8",
+                )
+                routing = route(ws, "a")
+                self.assertFalse(routing["candidate"]["dispatch_ok"])
+                self.assertIn(f"invalid {field}", " ".join(routing["warnings"]))
+                result = run_cli(ws, "--no-update-check", "--no-stamp", "--format", "json", "--require-ready")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                readiness = json.loads(result.stdout)["readiness"]
+                self.assertEqual(readiness["status"], "invalid")
+                self.assertIn(field, readiness["reason"])
+
+    def test_nested_pending_timestamp_corruption_blocks_audit_and_resolver(self):
+        paths = (
+            ("observations", "weekly"),
+            ("reservations", "codex", "weekly", "baseline"),
+        )
+        for fields in paths:
+            with self.subTest(fields=fields), tempfile.TemporaryDirectory() as tmp:
+                ws = Path(tmp)
+                state_path = _write_state(ws, {"codex": {"five_hour_pct": 10, "weekly_pct": 20, "observed_at": stamp()}})
+                (ws / lanes.WORKSPACE_PROFILE).write_text(
+                    profile_text(authorized_lane("gpt-6.2-sol", "high", "codex")), encoding="utf-8",
+                )
+                self.assertTrue(route(ws, "a")["pending_unit"]["stored"])
+                state = json.loads(state_path.read_bytes())
+                nested = state["_pending"]["a"]
+                for field in fields:
+                    nested = nested.setdefault(field, {})
+                if fields[-1] == "baseline":
+                    nested["pct"] = 20.0
+                nested["source_time"] = "broken"
+                _write_state(ws, state)
+                label = ".".join(("_pending", "a", *fields, "source_time"))
+                with self.assertRaises(ValueError) as raised:
+                    lanes.parse_pending(state)
+                self.assertIn(label, str(raised.exception))
+                result = run_cli(ws, "--no-update-check", "--no-stamp", "--format", "json", "--require-ready")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                readiness = json.loads(result.stdout)["readiness"]
+                self.assertEqual(readiness["status"], "invalid")
+                self.assertIn(label, readiness["reason"])
+
     def test_resolver_rejected_state_blocks_readiness_in_json_and_text(self):
         invalid_states = (
             ({"codex": {"status": "bogus"}}, "unsupported status 'bogus'"),
