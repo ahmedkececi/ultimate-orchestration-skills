@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -12,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "install.sh"
 
 
+@unittest.skipIf(sys.platform == "win32", "POSIX sh installer")
 @unittest.skipUnless(shutil.which("sh"), "POSIX shell is unavailable")
 class InstallerTransactionTests(unittest.TestCase):
     def setUp(self):

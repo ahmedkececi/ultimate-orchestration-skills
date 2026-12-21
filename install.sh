@@ -237,17 +237,41 @@ TARGET_DIR=${TARGET_DIR:-$DEFAULT_TARGET_DIR}
 # Resolve existing parent directories and symlinks before deriving the backup namespace.
 physical_path() (
   item=$1
-  case "$item" in /*) ;; *) item="$PWD/$item" ;; esac
-  while [ "$item" != / ] && [ "${item%/}" != "$item" ]; do item=${item%/}; done
+  case "$item" in
+    /*) ;;
+    [A-Za-z]:/* | [A-Za-z]:\\*)
+      # Use forward slashes for dirname and keep any trailing newlines intact.
+      item=$(printf '%s.' "$item" | tr '\\' /)
+      item=${item%.}
+      ;;
+    *) item="$PWD/$item" ;;
+  esac
+  while [ "${item%/}" != "$item" ]; do
+    case "$item" in / | [A-Za-z]:/) break ;; esac
+    item=${item%/}
+  done
   if [ -d "$item" ]; then
     cd -P -- "$item" && pwd -P
   elif [ -e "$item" ] || [ -L "$item" ]; then
     return 1
   else
-    parent=$(physical_path "$(dirname -- "$item")") || return 1
+    case "$item" in [A-Za-z]:/) return 1 ;; esac
+    parent=$(dirname -- "$item") || return 1
+    # dirname can return a bare drive letter for a child of a drive root.
+    case "$parent" in [A-Za-z]:) parent="$parent/" ;; esac
+    parent=$(physical_path "$parent") || return 1
     case "$(basename -- "$item")" in
       .) printf '%s\n' "$parent" ;;
-      ..) dirname -- "$parent" ;;
+      ..)
+        case "$parent" in
+          [A-Za-z]:/*)
+            parent=${parent%/*}
+            case "$parent" in [A-Za-z]:) parent="$parent/" ;; esac
+            printf '%s\n' "$parent"
+            ;;
+          *) dirname -- "$parent" ;;
+        esac
+        ;;
       *) printf '%s/%s\n' "${parent%/}" "$(basename -- "$item")" ;;
     esac
   fi
