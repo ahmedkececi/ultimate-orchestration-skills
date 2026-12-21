@@ -17,15 +17,15 @@ Safely upgrade an existing installation of [`ahmedkececi/ultimate-orchestration-
 ## Hard safety invariants
 
 1. **Never delete existing skill folders with `rm -rf`.** Always let `install.sh` move each replaced folder to `<skills parent>/skill-backups/<skill>-<UTC timestamp>/` (outside `skills/`, so clients never load duplicates).
-2. **Never modify `.orchestration/`.** Preserve `.orchestration/project-profile.md`, `backlog.md`, `target-rejects.json`, `provider-state.json` (including `_calibration` and `_pending`), `orchestration-checkpoint.md`, `orchestration-ledger.md`, `model-measurements.md`, `provider-catalogs.json`, `manager-lock.json`, and `update-check.json` untouched.
-3. **Never overwrite user hook files automatically.** Do not overwrite `.codex/hooks.json` or `.agents/hooks.json` unless the operator explicitly asks to install or replace them.
+2. **Never modify `.orchestration/`.** Preserve `.orchestration/project-profile.md`, `backlog.md`, `target-rejects.json`, `provider-state.json` (including `_calibration` and `_pending`), `orchestration-checkpoint.md`, `orchestration-ledger.md`, `model-measurements.md`, `provider-catalogs.json`, `manager-lock.json`, `update-check.json`, `autonomous-*.md`, `session-stamp.json`, `codex-pool.json`, and `skill-local/` untouched.
+3. **Never overwrite user hook files automatically.** Do not overwrite `.codex/hooks.json` or `.agents/hooks.json` unless the operator explicitly asks to install or replace them. If upstream `hooks/hooks.json` or `examples/hooks/*.json` templates changed, require an explicit `trust_review` of the hook diff before adopting any updated hook template.
 4. **Always preview (`--dry-run`) and get explicit operator approval** before writing or moving files.
 
 ## 5-step update workflow
 
 ### 1. Detect current installation
 Inspect how `ultimate-orchestration-skills` is installed in this repository:
-- Check `.claude/skills/` and `.agents/skills/` for existing folders matching known upstream skill names (`astra-orchestration`, `sol-orchestration`, `neon-orchestration`, `fable-orchestration`, `opus-orchestration`, `autonomous-orchestration`, `update-orchestration-skills`, `add-provider-orchestration-skills`, `update-ultimate-orchestration-skills`).
+- Check `.claude/skills/` and `.agents/skills/` for existing folders matching known upstream skill names (`astra-orchestration`, `sol-orchestration`, `neon-orchestration`, `fable-orchestration`, `opus-orchestration`, `autonomous-orchestration`, `memory-audit`, `update-orchestration-skills`, `add-provider-orchestration-skills`, `update-ultimate-orchestration-skills` — 10 total skills).
 - If the operator installed via the **Claude Code native plugin** (`/plugin install ultimate-orchestration-skills --marketplace ahmedkececi/ultimate-orchestration-skills`) rather than copying into `.claude/skills/`, stop before touching local folders and show the native plugin update commands:
   ```text
   /plugin marketplace update ahmedkececi/ultimate-orchestration-skills
@@ -34,7 +34,7 @@ Inspect how `ultimate-orchestration-skills` is installed in this repository:
 - Note whether `.codex/hooks.json` or `.agents/hooks.json` already exists.
 
 ### 2. Check latest upstream version (read-only)
-Determine the target ref (if the operator named a tag/branch such as `v1.4.0`, use that; otherwise default to `main` and also report the latest GitHub Release tag):
+Determine the target ref (if the operator named a tag/branch such as `v2.0.0`, use that; otherwise default to `main` and also report the latest GitHub Release tag):
 - Prefer `gh release view --repo ahmedkececi/ultimate-orchestration-skills --json tagName,publishedAt,name,body` if `gh` is available, or fall back to:
   ```sh
   git ls-remote --tags --sort=-v:refname https://github.com/ahmedkececi/ultimate-orchestration-skills.git | head -n 5
@@ -55,7 +55,7 @@ Show the operator:
 - Target ref (`main` or tag) and destination directory (`.agents/skills` or `.claude/skills`)
 - Exact skills to be updated and their backup destinations (`skill-backups/<skill>-<UTC>/`)
 - Any `warning: project-local file not in upstream:` lines reported by `--dry-run`
-- If new optional files (such as `examples/hooks/codex-hooks.json` or `examples/hooks/antigravity-hooks.json`) are available and not yet configured, mention them as an optional separate step.
+- If upstream `hooks/hooks.json` or `examples/hooks/*.json` templates changed (or new optional hook templates are available and not yet configured), remind the operator to perform a `trust_review` of the diff as a separate optional step before adopting any hook changes.
 
 **Pause and wait for explicit operator approval before continuing.** If the operator declines, remove `$tmp_dir` and stop.
 
@@ -71,7 +71,7 @@ rm -rf -- "$tmp_dir"
 If both `.agents/skills` and `.claude/skills` contain installed copies in the same repository, preview and update each directory separately with its own installed skill list.
 
 ### 5. Verify scripts & finish
-Run read-only isolated-mode smoke checks on the updated helper scripts (if `update-orchestration-skills` is installed):
+Run read-only isolated-mode smoke checks on the updated helper scripts (if `update-orchestration-skills` and/or `memory-audit` are installed):
 
 ```sh
 python3 -I -B "<detected_skills_dir>/update-orchestration-skills/scripts/resolve_lanes.py" --help >/dev/null
@@ -80,10 +80,19 @@ python3 -I -B "<detected_skills_dir>/update-orchestration-skills/scripts/orchest
 python3 -I -B "<detected_skills_dir>/update-orchestration-skills/scripts/session_audit.py" --help >/dev/null
 python3 -I -B "<detected_skills_dir>/update-orchestration-skills/scripts/reject_tracker.py" --help >/dev/null
 python3 -I -B "<detected_skills_dir>/update-orchestration-skills/scripts/check_updates.py" --help >/dev/null
+python3 -I -B "<detected_skills_dir>/update-orchestration-skills/scripts/brief_lint.py" --help >/dev/null
+python3 -I -B "<detected_skills_dir>/update-orchestration-skills/scripts/json_query.py" --help >/dev/null
+python3 -I -B "<detected_skills_dir>/update-orchestration-skills/scripts/codex_pool.py" --help >/dev/null
+python3 -I -B "<detected_skills_dir>/update-orchestration-skills/scripts/records_commit_guard.py" --help >/dev/null
+python3 -I -B "<detected_skills_dir>/memory-audit/scripts/extract_transcripts.py" --help >/dev/null
 ```
 
 Report:
 - Updated skill list and ref
 - Backup folder paths under `skill-backups/` (and any project-local files the operator may want to carry forward)
+- Instant rollback command if anything looks wrong (restores directly from `skill-backups/` without deleting anything):
+  ```sh
+  sh install.sh --rollback --dir "<detected_skills_dir>"
+  ```
 - Confirmation that `.orchestration/` was not modified
 - Reminder to **start a fresh chat session** so the client reloads the updated `SKILL.md` files.

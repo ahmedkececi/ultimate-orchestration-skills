@@ -7,6 +7,7 @@ Safety & ergonomics:
 - Zero third-party dependencies (Python 3.9+ stdlib, safe under `python3 -I -B`).
 - Short HTTPS timeout (default 3s); offline/network/rate-limit errors fail silently and
   record `last_attempt_at` so offline sessions never hang or retry every turn.
+- Rejects HTTP redirects (`NoRedirect`), non-HTTPS URLs, unexpected hosts, and prereleases.
 - Opt-out via `ORCHESTRATION_NO_UPDATE_CHECK=1`.
 - Never modifies skill files automatically: in daytime sessions it prompts the coordinator
   to ask the operator; in `--autonomous` mode it directs the coordinator to defer the
@@ -16,34 +17,68 @@ Safety & ergonomics:
 import argparse
 from datetime import datetime, timedelta, timezone
 import json
+import math
 import os
 from pathlib import Path
 import re
 import sys
-import tempfile
 from urllib.error import URLError
 from urllib.parse import urlparse
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 # Isolated mode (python3 -I) leaves the script directory off sys.path; add it for sibling imports.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from resolve_lanes import parse_iso_utc  # noqa: E402
+from resolve_lanes import _write_json_atomic, parse_iso_utc  # noqa: E402
 
 
 CACHE_REL = Path(".orchestration") / "update-check.json"
 DEFAULT_REPO = "ahmedkececi/ultimate-orchestration-skills"
 DEFAULT_RELEASE_URL = f"https://api.github.com/repos/{DEFAULT_REPO}/releases/latest"
+ALLOWED_HOSTS = frozenset({"api.github.com"})
 DEFAULT_INTERVAL_HOURS = 24.0
 DEFAULT_TIMEOUT_SECONDS = 3.0
-SEMVER_RE = re.compile(r"^\s*v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$")
+SEMVER_RE = re.compile(r"^\s*v?(\d+)\.(\d+)\.(\d+)\s*$")
+
+
+def _configure_stdio():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
+class NoRedirect(HTTPRedirectHandler):
+    """HTTP redirect handler that refuses all redirects."""
+
+    def _reject(self, req, fp, code, msg, headers, newurl=None):
+        if fp is not None:
+            try:
+                fp.close()
+            except OSError:
+                pass
+        target = f" to {newurl!r}" if newurl else ""
+        raise ValueError(f"Refusing HTTP redirect ({code}){target} for {req.full_url!r}")
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        self._reject(req, fp, code, msg, headers, newurl)
+
+    def http_error_301(self, req, fp, code, msg, headers):
+        self._reject(req, fp, code, msg, headers, headers.get("Location") if headers else None)
+
+    http_error_302 = http_error_301
+    http_error_303 = http_error_301
+    http_error_307 = http_error_301
+    http_error_308 = http_error_301
 
 
 def parse_semver(raw):
-    """Parse `vX.Y.Z` or `X.Y.Z` into an integer 3-tuple, or None if invalid."""
+    """Parse strict stable `vX.Y.Z` or `X.Y.Z` into an integer 3-tuple, or None if invalid."""
     if not isinstance(raw, str):
         return None
-    match = SEMVER_RE.match(raw.strip())
+    match = SEMVER_RE.match(raw)
     if not match:
         return None
     return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
@@ -65,9 +100,11 @@ def read_installed_version(script_dir=None, workspace=None):
         except OSError:
             pass
 
-    candidates = [sdir.parents[2] / ".claude-plugin" / "plugin.json"]
+    candidates = []
     if workspace:
-        candidates.insert(0, Path(workspace) / ".claude-plugin" / "plugin.json")
+        candidates.append(Path(workspace) / ".claude-plugin" / "plugin.json")
+    if len(sdir.parents) > 2:
+        candidates.append(sdir.parents[2] / ".claude-plugin" / "plugin.json")
     for plugin_json in candidates:
         if plugin_json.is_file() and not plugin_json.is_symlink():
             try:
@@ -80,15 +117,31 @@ def read_installed_version(script_dir=None, workspace=None):
     return None
 
 
+def _validate_interval(value, label="interval_hours"):
+    if isinstance(value, bool):
+        raise ValueError(f"{label} must be a finite number >= 0.")
+    try:
+        val = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} must be a finite number >= 0: {value!r}") from exc
+    if not math.isfinite(val) or val < 0:
+        raise ValueError(f"{label} must be a finite number >= 0: {value!r}")
+    try:
+        delta = timedelta(hours=val)
+    except OverflowError as exc:
+        raise ValueError(f"{label} is too large: {value!r}") from exc
+    return val, delta
+
+
 def _env_interval_hours(default_value=DEFAULT_INTERVAL_HOURS):
     raw = os.environ.get("ORCHESTRATION_UPDATE_INTERVAL_HOURS")
     if not raw:
         return default_value
     try:
-        val = float(raw.strip())
+        val, _ = _validate_interval(raw.strip(), "ORCHESTRATION_UPDATE_INTERVAL_HOURS")
     except ValueError:
         return default_value
-    return val if val >= 0 else default_value
+    return val
 
 
 def _is_disabled():
@@ -119,26 +172,28 @@ def _save_cache(cache_path, data):
     if not orch_dir.is_dir():
         # Do not create `.orchestration/` in a workspace that has not initialized orchestration.
         return False
-    payload = json.dumps(data, indent=2, sort_keys=True, ensure_ascii=True) + "\n"
-    fd, tmp_name = tempfile.mkstemp(prefix=".update-check.", suffix=".tmp", dir=str(orch_dir))
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(payload)
-        os.replace(tmp_name, cache_path)
+        _write_json_atomic(cache_path, data)
         return True
-    except OSError:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
+    except (OSError, ValueError):
         return False
 
 
-def fetch_latest_release(url=DEFAULT_RELEASE_URL, timeout=DEFAULT_TIMEOUT_SECONDS):
-    """Fetch latest GitHub Release tag and URL over HTTPS; return (tag, html_url) or raise."""
+def fetch_latest_release(
+    url=DEFAULT_RELEASE_URL,
+    timeout=DEFAULT_TIMEOUT_SECONDS,
+    allowed_hosts=ALLOWED_HOSTS,
+):
+    """Fetch latest stable GitHub Release tag and URL over HTTPS without redirects."""
     parsed = urlparse(url)
-    if parsed.scheme != "https" or not parsed.netloc:
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or not host:
         raise ValueError(f"Refusing non-HTTPS update URL: {url!r}")
+    norm_allowed = {h.lower() for h in allowed_hosts}
+    if host not in norm_allowed:
+        raise ValueError(f"Refusing unexpected update host: {host!r}")
+    if isinstance(timeout, bool) or not math.isfinite(float(timeout)) or float(timeout) <= 0:
+        raise ValueError(f"Invalid timeout: {timeout!r}")
 
     req = Request(
         url,
@@ -147,18 +202,33 @@ def fetch_latest_release(url=DEFAULT_RELEASE_URL, timeout=DEFAULT_TIMEOUT_SECOND
             "User-Agent": "ultimate-orchestration-skills-update-check",
         },
     )
-    with urlopen(req, timeout=timeout) as resp:
+    opener = build_opener(NoRedirect())
+    with opener.open(req, timeout=float(timeout)) as resp:
+        final_url = resp.geturl() if hasattr(resp, "geturl") else url
+        if isinstance(final_url, str) and final_url:
+            final_parsed = urlparse(final_url)
+            final_host = (final_parsed.hostname or "").lower()
+            if final_parsed.scheme != "https" or final_host not in norm_allowed:
+                raise ValueError(f"Refusing unexpected redirect destination: {final_url!r}")
         body = resp.read(256 * 1024).decode("utf-8", errors="replace")
+
     data = json.loads(body)
     if not isinstance(data, dict):
         raise ValueError("Unexpected GitHub release payload")
+    if data.get("prerelease") is True or data.get("draft") is True:
+        raise ValueError("Ignoring prerelease or draft GitHub release")
     tag = data.get("tag_name")
     if parse_semver(tag) is None:
-        raise ValueError(f"Invalid release tag_name: {tag!r}")
+        raise ValueError(f"Invalid or non-stable release tag_name: {tag!r}")
+    clean_tag = str(tag).strip().lstrip("v")
     html_url = data.get("html_url")
-    if not isinstance(html_url, str) or not html_url.startswith("https://"):
-        html_url = f"https://github.com/{DEFAULT_REPO}/releases/tag/{tag}"
-    return str(tag).strip().lstrip("v"), html_url
+    if isinstance(html_url, str):
+        hp = urlparse(html_url)
+        if hp.scheme != "https" or (hp.hostname or "").lower() != "github.com":
+            html_url = f"https://github.com/{DEFAULT_REPO}/releases/tag/v{clean_tag}"
+    else:
+        html_url = f"https://github.com/{DEFAULT_REPO}/releases/tag/v{clean_tag}"
+    return clean_tag, html_url
 
 
 def build_notice(installed, latest, *, autonomous=False):
@@ -192,7 +262,10 @@ def check_for_updates(
     """Check whether a newer upstream release is available, honoring cooldown and opt-out."""
     ws = Path(workspace)
     now_dt = now or datetime.now(timezone.utc)
-    interval = _env_interval_hours() if interval_hours is None else float(interval_hours)
+    if interval_hours is None:
+        interval, cooldown_delta = _validate_interval(_env_interval_hours(), "interval_hours")
+    else:
+        interval, cooldown_delta = _validate_interval(interval_hours, "interval_hours")
     installed = installed_version or read_installed_version(workspace=ws)
     installed_tuple = parse_semver(installed)
 
@@ -222,12 +295,17 @@ def check_for_updates(
     cached_latest = cache.get("latest_version")
     cached_url = cache.get("release_url")
     last_attempt_raw = cache.get("last_attempt_at") or cache.get("checked_at")
-    last_attempt_dt = parse_iso_utc(last_attempt_raw) if isinstance(last_attempt_raw, str) else None
+    last_attempt_dt = None
+    if isinstance(last_attempt_raw, str):
+        try:
+            last_attempt_dt = parse_iso_utc(last_attempt_raw)
+        except ValueError:
+            last_attempt_dt = None
 
     within_cooldown = (
         not force
         and last_attempt_dt is not None
-        and (now_dt - last_attempt_dt) < timedelta(hours=interval)
+        and timedelta(0) <= (now_dt - last_attempt_dt) < cooldown_delta
     )
 
     checked_network = False
@@ -242,7 +320,9 @@ def check_for_updates(
         updated_cache["last_attempt_at"] = format_iso_utc(now_dt)
         try:
             fetched_ver, fetched_url = fetch_fn()
-            latest = fetched_ver
+            if parse_semver(fetched_ver) is None:
+                raise ValueError(f"Invalid or non-stable fetched version: {fetched_ver!r}")
+            latest = str(fetched_ver).strip().lstrip("v")
             release_url = fetched_url
             updated_cache["latest_version"] = latest
             updated_cache["release_url"] = release_url
@@ -300,11 +380,15 @@ def build_parser():
 
 
 def main(argv=None):
+    _configure_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.interval_hours is not None and args.interval_hours < 0:
-        print("ERROR: --interval-hours must be >= 0.", file=sys.stderr)
-        return 2
+    if args.interval_hours is not None:
+        try:
+            _validate_interval(args.interval_hours, "--interval-hours")
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
 
     res = check_for_updates(
         args.workspace,

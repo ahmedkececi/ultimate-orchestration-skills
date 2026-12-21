@@ -24,6 +24,7 @@ EXPECTED_SKILLS = (
     "astra-orchestration",
     "autonomous-orchestration",
     "fable-orchestration",
+    "memory-audit",
     "neon-orchestration",
     "opus-orchestration",
     "sol-orchestration",
@@ -50,6 +51,7 @@ MAX_DESCRIPTION_CHARS = 1024
 
 TOP_LEVEL_DOCS = (
     REPO_ROOT / "README.md",
+    REPO_ROOT / "SECURITY.md",
     REPO_ROOT / "examples" / "first-run.md",
     REPO_ROOT / "examples" / "autonomous-and-hooks.md",
     REPO_ROOT / "CONTRIBUTING.md",
@@ -94,7 +96,19 @@ V120_INVARIANT_PATTERNS = (
     ("dispatch_ok", re.compile(r"dispatch_ok")),
 )
 
+V200_INVARIANT_PATTERNS = (
+    ("session_audit.py", re.compile(r"session_audit\.py")),
+    ("reject_tracker.py", re.compile(r"reject_tracker\.py")),
+    ("brief_lint.py", re.compile(r"brief_lint\.py")),
+    ("json_query.py", re.compile(r"json_query\.py")),
+    ("CODE ACCEPTED", re.compile(r"CODE ACCEPTED")),
+    ("Task backlog", re.compile(r"Task backlog")),
+    ("Deferred verification queue", re.compile(r"Deferred verification queue")),
+    ("skill-local", re.compile(r"skill-local")),
+)
+
 LEGACY_WEEKLY_85_RE = re.compile(r"(?:\b85\s*%|%85\b)")
+LEGACY_QUOTA_RATIO_RE = re.compile(r"2\.5\s*[x×]", re.IGNORECASE)
 
 
 def parse_frontmatter(text):
@@ -392,7 +406,7 @@ class SkillIntegrityTests(unittest.TestCase):
                 combined_parts.append((preset_dir / rel_ref).read_text(encoding="utf-8"))
             combined_text = "\n".join(combined_parts)
 
-            for label, pattern in V120_INVARIANT_PATTERNS:
+            for label, pattern in V120_INVARIANT_PATTERNS + V200_INVARIANT_PATTERNS:
                 with self.subTest(preset=preset, invariant=label):
                     self.assertIsNotNone(
                         pattern.search(combined_text),
@@ -410,6 +424,21 @@ class SkillIntegrityTests(unittest.TestCase):
                     self.assertIsNone(
                         LEGACY_WEEKLY_85_RE.search(doc_text),
                         f"{preset}/{rel_doc} still contains a legacy 85% threshold reference",
+                    )
+
+            for rel_doc in (
+                "SKILL.md",
+                "references/delegation-and-verification.md",
+                "references/quota-and-failover.md",
+                "references/cli-lanes-and-ledger.md",
+                "project-profile.example.md",
+                "workflow-templates.md",
+            ):
+                doc_text = (preset_dir / rel_doc).read_text(encoding="utf-8")
+                with self.subTest(preset=preset, doc=rel_doc, invariant="no-unverified-2.5x"):
+                    self.assertIsNone(
+                        LEGACY_QUOTA_RATIO_RE.search(doc_text),
+                        f"{preset}/{rel_doc} still contains an unverified 2.5x/2.5× quota ratio claim",
                     )
 
     def test_example_project_profiles_authorize_valid_lanes(self):
@@ -542,6 +571,7 @@ class SkillIntegrityTests(unittest.TestCase):
             f".claude-plugin/icon.png is too large ({len(icon_bytes)} bytes, limit 2 MB)",
         )
 
+    @unittest.skipIf(sys.platform == "win32", "POSIX sh installer")
     def test_install_sh_syntax_flags_and_end_to_end(self):
         install_sh = REPO_ROOT / "install.sh"
         self.assertTrue(install_sh.is_file(), f"Missing {install_sh}")
@@ -568,6 +598,7 @@ class SkillIntegrityTests(unittest.TestCase):
         self.assertIn("Usage:", help_res.stdout)
         self.assertIn("--client", help_res.stdout)
         self.assertIn("--dry-run", help_res.stdout)
+        self.assertIn("--rollback", help_res.stdout)
 
         dry_res = subprocess.run(
             ["sh", str(install_sh), "--dry-run"],
@@ -579,6 +610,7 @@ class SkillIntegrityTests(unittest.TestCase):
         self.assertIn("Dry run", dry_res.stdout)
         self.assertIn("sol-orchestration", dry_res.stdout)
         self.assertIn("astra-orchestration", dry_res.stdout)
+        self.assertIn("memory-audit", dry_res.stdout)
         self.assertIn("update-orchestration-skills", dry_res.stdout)
 
         for bad_ref in ("../bad", "main;rm", ""):
@@ -624,6 +656,7 @@ class SkillIntegrityTests(unittest.TestCase):
                 (
                     "neon-orchestration",
                     "autonomous-orchestration",
+                    "memory-audit",
                     "update-orchestration-skills",
                     "update-ultimate-orchestration-skills",
                     "add-provider-orchestration-skills",
@@ -632,15 +665,21 @@ class SkillIntegrityTests(unittest.TestCase):
             actual_installed = sorted(p.name for p in target_dir.iterdir() if p.is_dir())
             self.assertEqual(actual_installed, expected_installed)
 
-            # Verify explicit --skills flag and rejection of unsafe skill names.
-            bad_skill = subprocess.run(
-                ["sh", str(install_sh), "--skills", "../evil", "--dry-run"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertNotEqual(bad_skill.returncode, 0)
-            self.assertIn("invalid skill name", bad_skill.stderr)
+            # Verify explicit --skills flag and safe rejection of traversal & glob characters.
+            for bad_skill_arg in ("../evil", "*"):
+                with self.subTest(bad_skill=bad_skill_arg):
+                    bad_skill = subprocess.run(
+                        ["sh", str(install_sh), "--skills", bad_skill_arg, "--dry-run"],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertNotEqual(
+                        bad_skill.returncode,
+                        0,
+                        f"install.sh must reject unsafe --skills {bad_skill_arg!r}",
+                    )
+                    self.assertIn("invalid skill name", bad_skill.stderr)
 
             custom_dir = Path(tmp_dir) / "custom-skills"
             custom = subprocess.run(
@@ -677,14 +716,31 @@ class SkillIntegrityTests(unittest.TestCase):
                 )
 
             self.assertTrue(
-                (target_dir / "update-orchestration-skills" / "scripts" / "resolve_lanes.py").is_file(),
-                "Installed update-orchestration-skills is missing scripts/resolve_lanes.py",
+                (target_dir / "memory-audit" / "scripts" / "extract_transcripts.py").is_file(),
+                "Installed memory-audit is missing scripts/extract_transcripts.py",
             )
             self.assertTrue(
-                (target_dir / "update-orchestration-skills" / "scripts" / "manager_lock.py").is_file(),
-                "Installed update-orchestration-skills is missing scripts/manager_lock.py",
+                (target_dir / "update-orchestration-skills" / "VERSION").is_file(),
+                "Installed update-orchestration-skills is missing VERSION",
             )
+            for script_name in (
+                "resolve_lanes.py",
+                "manager_lock.py",
+                "orchestration_hook.py",
+                "session_audit.py",
+                "reject_tracker.py",
+                "check_updates.py",
+                "brief_lint.py",
+                "json_query.py",
+                "codex_pool.py",
+                "records_commit_guard.py",
+            ):
+                self.assertTrue(
+                    (target_dir / "update-orchestration-skills" / "scripts" / script_name).is_file(),
+                    f"Installed update-orchestration-skills is missing scripts/{script_name}",
+                )
 
+    @unittest.skipIf(sys.platform == "win32", "POSIX sh installer")
     def test_install_sh_backs_up_existing_skill_folders(self):
         install_sh = REPO_ROOT / "install.sh"
         with tempfile.TemporaryDirectory() as tmp:
@@ -717,6 +773,84 @@ class SkillIntegrityTests(unittest.TestCase):
                 "backups must live outside the skills directory",
             )
 
+    @unittest.skipIf(sys.platform == "win32", "POSIX sh installer")
+    def test_install_sh_rollback(self):
+        install_sh = REPO_ROOT / "install.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            skills = Path(tmp) / "proj" / ".claude" / "skills"
+            backup_root = Path(tmp) / "proj" / ".claude" / "skill-backups"
+            install_args = [
+                "sh",
+                str(install_sh),
+                "--preset",
+                "opus",
+                "--dir",
+                str(skills),
+                "--source",
+                str(REPO_ROOT),
+            ]
+            first = subprocess.run(install_args, capture_output=True, text=True)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            (skills / "opus-orchestration" / "v1-local.md").write_text("original-v1", encoding="utf-8")
+
+            second = subprocess.run(install_args, capture_output=True, text=True)
+            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertFalse((skills / "opus-orchestration" / "v1-local.md").exists())
+            (skills / "opus-orchestration" / "v2-current.md").write_text("current-v2", encoding="utf-8")
+
+            dry = subprocess.run(
+                [
+                    "sh",
+                    str(install_sh),
+                    "--rollback",
+                    "opus-orchestration",
+                    "--dir",
+                    str(skills),
+                    "--dry-run",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(dry.returncode, 0, dry.stderr)
+            self.assertIn("Dry run", dry.stdout)
+            self.assertIn("Would move current", dry.stdout)
+            self.assertIn("Would restore", dry.stdout)
+            self.assertTrue((skills / "opus-orchestration" / "v2-current.md").is_file())
+            self.assertFalse((skills / "opus-orchestration" / "v1-local.md").exists())
+
+            rollback = subprocess.run(
+                [
+                    "sh",
+                    str(install_sh),
+                    "--rollback",
+                    "opus-orchestration",
+                    "--dir",
+                    str(skills),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(rollback.returncode, 0, rollback.stderr)
+            self.assertIn("Moved current", rollback.stdout)
+            self.assertIn("Restored", rollback.stdout)
+            self.assertEqual(
+                (skills / "opus-orchestration" / "v1-local.md").read_text(encoding="utf-8"),
+                "original-v1",
+            )
+            self.assertTrue((skills / "opus-orchestration" / "SKILL.md").is_file())
+            self.assertFalse((skills / "opus-orchestration" / "v2-current.md").exists())
+
+            pre_rollbacks = sorted(backup_root.glob("opus-orchestration-pre-rollback-*"))
+            self.assertEqual(
+                len(pre_rollbacks),
+                1,
+                "rollback must preserve the replaced skill folder under skill-backups/*-pre-rollback-*",
+            )
+            self.assertEqual(
+                (pre_rollbacks[0] / "v2-current.md").read_text(encoding="utf-8"),
+                "current-v2",
+            )
+
     def test_docs_simulator_and_demo_gif(self):
         docs_index = REPO_ROOT / "docs" / "index.html"
         self.assertTrue(docs_index.is_file(), f"Missing {docs_index}")
@@ -725,6 +859,17 @@ class SkillIntegrityTests(unittest.TestCase):
         self.assertIn("<html", html.lower(), "docs/index.html must contain an <html> element")
         self.assertIn('href="icon.png"', html, "docs/index.html must reference canonical icon.png favicon")
         self.assertIn('src="icon.png"', html, "docs/index.html must render canonical icon.png brand logo")
+        self.assertIn("v2.0.0", html, "docs/index.html must display version v2.0.0")
+        self.assertNotIn(
+            "89 zero-dependency",
+            html,
+            "docs/index.html must not contain stale '89 zero-dependency' test count",
+        )
+        self.assertNotIn(
+            "89 sıfır-bağımlılıklı",
+            html,
+            "docs/index.html must not contain stale '89 sıfır-bağımlılıklı' test count",
+        )
 
         plugin_icon = REPO_ROOT / ".claude-plugin" / "icon.png"
         docs_icon = REPO_ROOT / "docs" / "icon.png"

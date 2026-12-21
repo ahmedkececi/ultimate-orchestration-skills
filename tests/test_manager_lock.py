@@ -229,7 +229,12 @@ class ManagerLockTests(unittest.TestCase):
         (self.ws / ".orchestration").mkdir(parents=True, exist_ok=True)
         real = Path(self._tmp.name) / "outside.json"
         real.write_text("{}", encoding="utf-8")
-        self.lock_path.symlink_to(real)
+        try:
+            self.lock_path.symlink_to(real)
+        except (OSError, NotImplementedError) as exc:
+            if sys.platform == "win32":
+                self.skipTest(f"Symlink creation unavailable on Windows runner: {exc}")
+            raise
 
         st_sym = run("status", "--workspace", str(self.ws), "--now", T0)
         self.assertEqual(st_sym.returncode, 1)

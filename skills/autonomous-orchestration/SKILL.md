@@ -3,12 +3,13 @@ name: autonomous-orchestration
 description: >-
   Autonomous overnight/unattended overlay for an active orchestration coordinator
   session (Claude Code, Codex CLI, or Antigravity). Runs explicit goals or queued
-  items from .orchestration/backlog.md until a local end time (default 07:00 system
-  local timezone) with backup refs, morning queue safety gates, segmented lock
-  heartbeats, quota handoffs, and full closing verification. Use only when the
-  operator explicitly invokes /autonomous-orchestration or $autonomous-orchestration.
+  items from the configured task backlog (default .orchestration/backlog.md) until
+  a local end time (default 07:00 system local timezone) with backup refs, morning
+  queue safety gates, segmented lock heartbeats, quota handoffs, and full closing
+  verification. Use only when the operator explicitly invokes
+  /autonomous-orchestration or $autonomous-orchestration.
 disable-model-invocation: true
-argument-hint: "[end time HH:MM] [optional focus; defaults to .orchestration/backlog.md]"
+argument-hint: "[end time HH:MM] [optional focus; defaults to configured task backlog (default .orchestration/backlog.md)]"
 ---
 
 # Autonomous Orchestration Mode (Coordinator Overlay)
@@ -36,14 +37,17 @@ Arguments: `$ARGUMENTS`
    3. **1-turn pre-flight interview (only if no source has an approved actionable item):** If neither `$ARGUMENTS`, `.orchestration/orchestration-checkpoint.md`, nor the configured task backlog contains a clear, finite approved item, ask **one** compact message confirming: (a) the exact approved goal(s) and finite definition of done (and record them into the configured task backlog), (b) end time, and (c) push policy (`no-push` default, `branch-only` to `autonomous/<YYYYMMDD-HHMM>`, or explicitly approved `main`). Once confirmed, start and do not ask further questions. *(If pairing with native `/goal`, you can also generate the exact `/goal` text from these answers.)*
 4. **Keep-awake (best-effort across clients & OS):**
    - If the host exposes a keep-awake tool (e.g., `mcp__ccd_host__request_keep_awake`), enable it.
-   - Otherwise, if running locally on macOS/Linux, note in the opening message that the operator can keep the machine awake in another terminal tab (`caffeinate -dimsu` on macOS; `systemd-inhibit` on Linux — closing a laptop lid still sleeps).
+   - On **Windows**, start the bundled PowerShell keep-awake helper in another terminal or background process (releases automatically on timeout or when the sentinel file is removed):
+     ```powershell
+     pwsh -NoProfile -File <skills>/autonomous-orchestration/scripts/keep_awake.ps1 -SentinelFile .orchestration/manager-lock.json -TimeoutMinutes 480
+     ```
+   - On **macOS / Linux**, note in the opening message that the operator can keep the machine awake in another terminal tab (`caffeinate -dimsu` on macOS; `systemd-inhibit` on Linux — closing a laptop lid still sleeps).
 5. **Create a non-destructive backup ref & snapshot pre-existing dirty files:**
-   - Record start commit: `start_sha=$(git rev-parse HEAD)`
-   - Save recovery ref (never rewrites history): `git update-ref refs/backups/autonomous-<YYYYMMDD-HHMM> HEAD`
-   - Capture `git status --short` before making any changes. Any pre-existing dirty files belong to the operator: **never modify, stage, or commit them**.
+   - First check whether the workspace is a git repository with at least one commit: `git rev-parse --verify HEAD >/dev/null 2>&1`. If the workspace is not a git repo or has 0 commits, skip the backup ref gracefully, record `start_sha: none (no git HEAD)` in the run log, and continue.
+   - Otherwise, record start commit (`start_sha=$(git rev-parse HEAD)`), save a recovery ref without rewriting history (`git update-ref refs/backups/autonomous-<YYYYMMDD-HHMM> HEAD`), and capture `git status --short` before making any changes. Any pre-existing dirty files belong to the operator: **never modify, stage, or commit them**.
 6. **Run one-command startup audit, live quota & lane readiness:**
-   - Run `python3 -I -B <skills>/update-orchestration-skills/scripts/session_audit.py --workspace . --autonomous` to inspect lock state, quota pools, locked/parked targets, context budget, `HEALTH-7D`, and throttled skill update status in a single turn. If a newer `ultimate-orchestration-skills` release is detected, **do not update during autonomous mode** — record it in the **Morning Queue** for operator decision in the morning briefing.
-   - Refresh Codex (`python3 -I -B <skills>/update-orchestration-skills/scripts/read_quota.py --write`) and any other authorized pool (`--source manual ... --write`), then run read-only auth checks (`codex login status`, `CI=true claude auth status --text`, `agy --help`).
+   - Run `python3 -I -B <skills>/update-orchestration-skills/scripts/session_audit.py --workspace . --autonomous` (or add `--autonomous-plan <plan.md>` to validate a dedicated single-target overnight plan file) to inspect lock state, quota pools, locked/parked targets, context budget, `HEALTH-7D`, and throttled skill update status in a single turn. Note that `.orchestration/autonomous-*.md` and `.orchestration/session-stamp.json` are local, git-ignored runtime files. If a newer `ultimate-orchestration-skills` release is detected, **do not update during autonomous mode** — record it in the **Morning Queue** for operator decision in the morning briefing.
+   - Refresh authorized pools (`python3 -I -B <skills>/update-orchestration-skills/scripts/read_quota.py --source all --write`, or `--source manual ... --write` for manual updates), then run read-only auth checks (`codex login status`, `CI=true claude auth status --text`, `agy --help`).
    - Treat any signed-out or unreachable lane as unavailable for the session and mention it in the opening message.
 7. **Write persistent compaction marker & autonomous log:**
    - Prepend to `.orchestration/orchestration-checkpoint.md` (and commit it):

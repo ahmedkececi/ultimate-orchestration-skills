@@ -1,12 +1,22 @@
 """Tests for read_quota.py using temporary Codex homes and workspaces only (never the real ~/.codex)."""
 
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from unittest.mock import MagicMock, patch
+import urllib.error
+
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
 
 from test_resolve_lanes import SCRIPTS_DIR, resolve_lanes  # noqa: F401  (adds SCRIPTS_DIR to sys.path)
 
@@ -35,8 +45,26 @@ def write_log(home, relpath, events, mtime=None):
     return path
 
 
-def run(*args):
-    return subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), *args], capture_output=True, text=True)
+def _symlink_or_skip(test_case, link_path, target_path, *, is_dir=False):
+    try:
+        os.symlink(str(target_path), str(link_path), target_is_directory=is_dir)
+    except (OSError, NotImplementedError) as exc:
+        if sys.platform == "win32":
+            test_case.skipTest(f"Symlink creation unavailable on Windows runner: {exc}")
+        raise
+
+
+def run(*args, env=None):
+    run_env = None
+    if env is not None:
+        run_env = {**os.environ, **env}
+    return subprocess.run(
+        [sys.executable, "-I", "-B", str(SCRIPT), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=run_env,
+    )
 
 
 class ReadQuotaTests(unittest.TestCase):
@@ -169,7 +197,7 @@ class ReadQuotaTests(unittest.TestCase):
         write_log(self.home, "a.jsonl", [event("2026-11-23T12:09:25Z")])
         target = Path(self._tmp.name) / "real.json"
         target.write_text("{}", encoding="utf-8")
-        self.state.symlink_to(target)
+        _symlink_or_skip(self, self.state, target)
         result = run("--codex-home", str(self.home), "--workspace", str(self.ws), "--write", "--now", NOW)
         self.assertEqual(result.returncode, 1)
         self.assertIn("symlink", result.stderr)
@@ -315,7 +343,7 @@ class ReadQuotaTests(unittest.TestCase):
 
         target = Path(self._tmp.name) / "real-manual.json"
         target.write_text("{}", encoding="utf-8")
-        self.state.symlink_to(target)
+        _symlink_or_skip(self, self.state, target)
         sym = run(
             "--source", "manual", "--provider", "claude", "--five-hour", "34", "--weekly", "40",
             "--workspace", str(self.ws), "--now", NOW, "--write",
@@ -323,6 +351,919 @@ class ReadQuotaTests(unittest.TestCase):
         self.assertEqual(sym.returncode, 1)
         self.assertIn("symlink", sym.stderr.lower())
         self.assertEqual(target.read_text(encoding="utf-8"), "{}")
+
+
+class CodexParserRegressionTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.home = Path(self._tmp.name) / "codex"
+        self.now_dt = resolve_lanes.parse_iso_utc(NOW)
+
+    def test_bug1_ignores_response_item_and_non_token_count_spoofing(self):
+        write_log(
+            self.home,
+            "spoof.jsonl",
+            [
+                event("2026-11-23T12:00:00Z", primary=(300, 22.0, FIVE_RESET), secondary=(10080, 44.0, WEEK_RESET)),
+                {
+                    "timestamp": "2026-11-23T12:05:00Z",
+                    "type": "response_item",
+                    "payload": {
+                        "type": "function_call_output",
+                        "rate_limits": {
+                            "limit_id": "codex",
+                            "primary": {"window_minutes": 300, "used_percent": 99.0, "resets_at": FIVE_RESET},
+                        },
+                    },
+                },
+                {
+                    "timestamp": "2026-11-23T12:06:00Z",
+                    "type": "event_msg",
+                    "payload": {
+                        "type": "agent_message",
+                        "rate_limits": {
+                            "limit_id": "codex",
+                            "primary": {"window_minutes": 300, "used_percent": 98.0, "resets_at": FIVE_RESET},
+                        },
+                    },
+                },
+            ],
+        )
+        res = run("--codex-home", str(self.home), "--format", "json", "--now", NOW)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["five_hour_pct"], 22.0)
+        self.assertEqual(data["weekly_pct"], 44.0)
+        self.assertEqual(data["source_time"], "2026-11-23T12:00:00Z")
+
+    def test_bug2_accepts_null_and_missing_limit_id_while_ignoring_other_buckets(self):
+        missing_id_event = {
+            "timestamp": "2026-11-23T12:10:00Z",
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "rate_limits": {
+                    "primary": {"window_minutes": 300, "used_percent": 17.5, "resets_at": FIVE_RESET},
+                    "secondary": {"window_minutes": 10080, "used_percent": 52.0, "resets_at": WEEK_RESET},
+                },
+            },
+        }
+        write_log(
+            self.home,
+            "a.jsonl",
+            [
+                event("2026-11-23T12:05:00Z", limit_id=None, primary=(300, 12.0, FIVE_RESET)),
+                missing_id_event,
+                event("2026-11-23T12:15:00Z", limit_id="spark", primary=(300, 99.0, FIVE_RESET)),
+            ],
+        )
+        res = run("--codex-home", str(self.home), "--format", "json", "--now", NOW)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["five_hour_pct"], 17.5)
+        self.assertEqual(data["weekly_pct"], 52.0)
+
+        # Also test explicit limit_id: None alone
+        home2 = Path(self._tmp.name) / "codex2"
+        write_log(home2, "b.jsonl", [event("2026-11-23T12:05:00Z", limit_id=None, primary=(300, 31.0, FIVE_RESET))])
+        res2 = run("--codex-home", str(home2), "--format", "json", "--now", NOW)
+        self.assertEqual(res2.returncode, 0, res2.stderr)
+        self.assertEqual(json.loads(res2.stdout)["five_hour_pct"], 31.0)
+
+    def test_bug3_empty_latest_measurement_does_not_resurrect_older_reading(self):
+        # Within same log: valid older record followed by newer empty rate_limits record.
+        write_log(
+            self.home,
+            "same.jsonl",
+            [
+                event("2026-11-23T11:00:00Z", primary=(300, 30.0, FIVE_RESET), secondary=(10080, 40.0, WEEK_RESET)),
+                event("2026-11-23T12:00:00Z", primary=None, secondary=None),
+            ],
+        )
+        same_res = run("--codex-home", str(self.home), "--format", "json", "--now", NOW)
+        self.assertEqual(same_res.returncode, 1)
+        self.assertIn("empty or unreadable", same_res.stderr)
+
+        # Across two logs: older log valid, newer log has empty/unreadable windows.
+        home2 = Path(self._tmp.name) / "codex_two_logs"
+        write_log(
+            home2,
+            "old.jsonl",
+            [event("2026-11-23T11:00:00Z", primary=(300, 40.0, FIVE_RESET), secondary=(10080, 60.0, WEEK_RESET))],
+            mtime=1_700_000_100,
+        )
+        write_log(
+            home2,
+            "new.jsonl",
+            [
+                {
+                    "timestamp": "2026-11-23T12:30:00Z",
+                    "type": "event_msg",
+                    "payload": {
+                        "type": "token_count",
+                        "rate_limits": {
+                            "limit_id": "codex",
+                            "primary": {"window_minutes": 300, "used_percent": "bad", "resets_at": FIVE_RESET},
+                        },
+                    },
+                }
+            ],
+            mtime=1_700_000_200,
+        )
+        two_res = run("--codex-home", str(home2), "--format", "json", "--now", NOW)
+        self.assertEqual(two_res.returncode, 1)
+        self.assertIn("refusing to resurrect older logs", two_res.stderr)
+
+        # Meanwhile, rate_limits: null and partial truncated JSON do NOT hide valid measurements.
+        home3 = Path(self._tmp.name) / "codex_null_partial"
+        p = write_log(
+            home3,
+            "partial.jsonl",
+            [
+                event("2026-11-23T12:00:00Z", primary=(300, 33.0, FIVE_RESET)),
+                {"timestamp": "2026-11-23T12:05:00Z", "type": "event_msg", "payload": {"type": "token_count", "rate_limits": None}},
+                '{"timestamp": "2026-11-23T12:06:00Z", "type": "event_msg", "payload": {"rate_limits":',
+            ],
+        )
+        self.assertTrue(p.exists())
+        partial_res = run("--codex-home", str(home3), "--format", "json", "--now", NOW)
+        self.assertEqual(partial_res.returncode, 0, partial_res.stderr)
+        self.assertEqual(json.loads(partial_res.stdout)["five_hour_pct"], 33.0)
+
+    def test_bug4_missing_or_invalid_timestamp_never_falls_back_to_mtime(self):
+        undated = event("2026-11-23T12:00:00Z", primary=(300, 55.0, FIVE_RESET))
+        del undated["timestamp"]
+        bad_ts = event("not-an-iso-timestamp", primary=(300, 56.0, FIVE_RESET))
+        write_log(self.home, "only_undated.jsonl", [undated, bad_ts], mtime=1_795_442_000)
+        res = run("--codex-home", str(self.home), "--format", "json", "--now", NOW)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("timestamp", res.stderr.lower())
+
+        # Undated event in newer-mtime file must NOT beat an older-mtime dated event.
+        home2 = Path(self._tmp.name) / "codex_dated_wins"
+        write_log(
+            home2,
+            "dated.jsonl",
+            [event("2026-11-23T11:00:00Z", primary=(300, 25.0, FIVE_RESET))],
+            mtime=1_700_000_100,
+        )
+        write_log(
+            home2,
+            "undated_newer_mtime.jsonl",
+            [undated],
+            mtime=1_795_442_300,
+        )
+        res2 = run("--codex-home", str(home2), "--format", "json", "--now", NOW)
+        self.assertEqual(res2.returncode, 0, res2.stderr)
+        data = json.loads(res2.stdout)
+        self.assertEqual(data["five_hour_pct"], 25.0)
+        self.assertEqual(data["source_time"], "2026-11-23T11:00:00Z")
+        self.assertTrue(any("missing or invalid timestamp" in w for w in data["warnings"]))
+
+    def test_bug5_compares_up_to_40_parallel_sessions(self):
+        self.assertEqual(read_quota.MAX_RECORDS_COMPARED, 40)
+        # 12 parallel logs: first 11 by mtime have older timestamps; 12th by mtime has newest timestamp.
+        for i in range(11):
+            write_log(
+                self.home,
+                f"s_{i:02d}.jsonl",
+                [event(f"2026-11-23T12:{i:02d}:00Z", primary=(300, 10.0 + i, FIVE_RESET))],
+                mtime=1_700_001_000 + i * 10,
+            )
+        write_log(
+            self.home,
+            "s_newest_event_older_mtime.jsonl",
+            [event("2026-11-23T13:30:00Z", primary=(300, 67.0, FIVE_RESET))],
+            mtime=1_700_000_500,
+        )
+        res = run("--codex-home", str(self.home), "--format", "json", "--now", NOW)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["five_hour_pct"], 67.0)
+        self.assertEqual(data["source_time"], "2026-11-23T13:30:00Z")
+
+    def test_bug6_codex_account_filter_and_codexbar_cache_guards(self):
+        # Multi-account session logs require --codex-account.
+        ev_a = event("2026-11-23T12:00:00Z", primary=(300, 15.0, FIVE_RESET))
+        ev_a["payload"]["rate_limits"]["account_id"] = "acct-a"
+        ev_b = event("2026-11-23T12:10:00Z", primary=(300, 82.0, FIVE_RESET))
+        ev_b["payload"]["rate_limits"]["account_id"] = "acct-b"
+        write_log(self.home, "a.jsonl", [ev_a])
+        write_log(self.home, "b.jsonl", [ev_b])
+
+        ambiguous = run("--codex-home", str(self.home), "--format", "json", "--now", NOW)
+        self.assertEqual(ambiguous.returncode, 1)
+        self.assertIn("--codex-account", ambiguous.stderr)
+
+        pick_a = run("--codex-home", str(self.home), "--codex-account", "acct-a", "--format", "json", "--now", NOW)
+        self.assertEqual(pick_a.returncode, 0, pick_a.stderr)
+        self.assertEqual(json.loads(pick_a.stdout)["five_hour_pct"], 15.0)
+
+        missing = run("--codex-home", str(self.home), "--codex-account", "acct-missing", "--format", "json", "--now", NOW)
+        self.assertEqual(missing.returncode, 1)
+        self.assertIn("unscoped session fallback refused", missing.stderr)
+
+        # CodexBar Windows/Linux snapshots cache with multiple accounts + sentinel guard.
+        cb_win = Path(self._tmp.name) / "snapshots.json"
+        cb_win.write_text(
+            json.dumps(
+                {
+                    "snapshots": {
+                        "one": {
+                            "updatedAt": "2026-11-23T13:55:00Z",
+                            "plan": "pro",
+                            "primaryWindow": {
+                                "usedPercent": 19,
+                                "resetAt": "2026-11-23T17:08:18Z",
+                                "limitWindowSeconds": 18000,
+                            },
+                            "secondaryWindow": {
+                                "usedPercent": 41,
+                                "resetAt": "2026-11-25T19:34:32Z",
+                                "limitWindowSeconds": 604800,
+                            },
+                        },
+                        "two": {
+                            "updatedAt": "2026-11-23T13:55:00Z",
+                            "limitReached": True,
+                            "primaryWindow": {
+                                "usedPercent": 100,
+                                "resetAt": "2026-11-23T17:08:18Z",
+                                "limitWindowSeconds": 18000,
+                            },
+                        },
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        cb_multi = run("--source", "codex", "--codexbar-cache", str(cb_win), "--format", "json", "--now", NOW)
+        self.assertEqual(cb_multi.returncode, 1)
+        self.assertIn("--codex-account", cb_multi.stderr)
+
+        cb_one = run(
+            "--source", "codex", "--codexbar-cache", str(cb_win), "--codex-account", "one", "--format", "json", "--now", NOW
+        )
+        self.assertEqual(cb_one.returncode, 0, cb_one.stderr)
+        one_data = json.loads(cb_one.stdout)
+        self.assertEqual(one_data["origin"], "codexbar_cache")
+        self.assertEqual(one_data["five_hour_pct"], 19.0)
+        self.assertEqual(one_data["weekly_pct"], 41.0)
+        self.assertEqual(one_data["account"], "one")
+
+        cb_sentinel = run(
+            "--source", "codex", "--codexbar-cache", str(cb_win), "--codex-account", "two", "--format", "json", "--now", NOW
+        )
+        self.assertEqual(cb_sentinel.returncode, 1)
+        self.assertIn("limitReached", cb_sentinel.stderr)
+
+        # CodexBar macOS Swift format (Core Data reference epoch 2001-01-01).
+        now_ts = self.now_dt.timestamp()
+        cb_swift = Path(self._tmp.name) / "swift-snapshots.json"
+        cb_swift.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "records": [
+                        {
+                            "id": "mac1",
+                            "snapshot": {
+                                "updatedAt": now_ts - 60 - read_quota.SWIFT_REF_EPOCH,
+                                "primary": {
+                                    "usedPercent": 28,
+                                    "windowMinutes": 300,
+                                    "resetsAt": now_ts + 3600 - read_quota.SWIFT_REF_EPOCH,
+                                },
+                                "secondary": {
+                                    "usedPercent": 63,
+                                    "windowMinutes": 10080,
+                                    "resetsAt": now_ts + 86400 - read_quota.SWIFT_REF_EPOCH,
+                                },
+                            },
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        swift_res = run("--source", "codex", "--codexbar-cache", str(cb_swift), "--format", "json", "--now", NOW)
+        self.assertEqual(swift_res.returncode, 0, swift_res.stderr)
+        swift_data = json.loads(swift_res.stdout)
+        self.assertEqual(swift_data["five_hour_pct"], 28.0)
+        self.assertEqual(swift_data["weekly_pct"], 63.0)
+        self.assertFalse(swift_data["stale"])
+
+
+class ClaudeQuotaTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.now_dt = resolve_lanes.parse_iso_utc(NOW)
+        self.now_ts = int(self.now_dt.timestamp())
+        self.cred_path = self.root / ".credentials.json"
+        self.claude_json = self.root / ".claude.json"
+        self.codexbar_cache = self.root / "codexbar-claude.json"
+        self.secret_token = "sk-ant-oat01-SUPER-SECRET-TOKEN-DO-NOT-LEAK-98765"
+
+    def _write_creds(self, *, token=None, expires_ms=None, plan="max"):
+        payload = {
+            "claudeAiOauth": {
+                "accessToken": token if token is not None else self.secret_token,
+                "expiresAt": expires_ms if expires_ms is not None else (self.now_ts + 3600) * 1000,
+                "subscriptionType": plan,
+            }
+        }
+        self.cred_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    def _mock_response(self, body_dict, status=200):
+        resp = MagicMock()
+        resp.status = status
+        resp.read.return_value = json.dumps(body_dict).encode("utf-8")
+        resp.__enter__.return_value = resp
+        resp.__exit__.return_value = False
+        return resp
+
+    def test_claude_oauth_live_success_extra_windows_no_token_leak_and_write_permissions(self):
+        self._write_creds()
+        live_payload = {
+            "five_hour": {"utilization": 24.5, "resets_at": "2026-11-23T18:00:00Z"},
+            "seven_day": {"utilization": 41.0, "resets_at": "2026-11-28T00:00:00Z"},
+            "seven_day_sonnet": {"utilization": 12.5, "resets_at": "2026-11-28T00:00:00Z"},
+            "seven_day_opus": {"utilization": 8.0, "resets_at": "2026-11-27T12:00:00Z"},
+        }
+        seen_req = {}
+
+        def fake_open(req, timeout=None):
+            seen_req["url"] = req.full_url
+            seen_req["auth"] = req.get_header("Authorization")
+            seen_req["beta"] = req.get_header("Anthropic-beta")
+            seen_req["timeout"] = timeout
+            return self._mock_response(live_payload)
+
+        opener = MagicMock()
+        opener.open.side_effect = fake_open
+
+        reading = read_quota.read_claude(
+            self.now_dt,
+            credentials_path=self.cred_path,
+            claude_json_path=self.claude_json,
+            codexbar_cache_path=self.codexbar_cache,
+            http_opener=opener,
+        )
+        self.assertEqual(seen_req["url"], "https://api.anthropic.com/api/oauth/usage")
+        self.assertEqual(seen_req["auth"], f"Bearer {self.secret_token}")
+        self.assertEqual(seen_req["beta"], "oauth-2025-04-20")
+        self.assertLessEqual(seen_req["timeout"], 5.0)
+
+        self.assertEqual(reading["origin"], "oauth_api")
+        self.assertEqual(reading["plan"], "max")
+        self.assertEqual(reading["five_hour_pct"], 24.5)
+        self.assertEqual(reading["weekly_pct"], 41.0)
+        self.assertEqual(reading["extra_windows"]["seven_day_sonnet"]["pct"], 12.5)
+        self.assertEqual(reading["extra_windows"]["seven_day_opus"]["pct"], 8.0)
+
+        text_out = read_quota.render_text(reading)
+        json_out = json.dumps(reading)
+        self.assertIn("seven_day_sonnet 12.5%", text_out)
+        self.assertIn("seven_day_opus 8%", text_out)
+        self.assertNotIn(self.secret_token, text_out)
+        self.assertNotIn(self.secret_token, json_out)
+
+        # Verify atomic write preserves existing file mode (no 0600 downgrade).
+        ws = self.root / "ws"
+        (ws / ".orchestration").mkdir(parents=True)
+        state_file = ws / ".orchestration" / "provider-state.json"
+        state_file.write_text(json.dumps({"claude": {"status": "up"}}), encoding="utf-8")
+        if os.name != "nt":
+            os.chmod(state_file, 0o644)
+        state = read_quota.load_state(state_file)
+        resolve_lanes._write_json_atomic(state_file, read_quota.apply_reading(state, reading))
+        updated = json.loads(state_file.read_text(encoding="utf-8"))
+        self.assertEqual(updated["claude"]["five_hour_pct"], 24.5)
+        self.assertEqual(updated["claude"]["weekly_pct"], 41.0)
+        self.assertIn("seven_day_sonnet 12.5%", updated["claude"]["note"])
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(state_file.stat().st_mode), 0o644)
+
+    def test_claude_oauth_429_vs_100_noredirect_and_no_token_leak(self):
+        self._write_creds()
+        # 1. Verify NoRedirect refuses to follow redirects.
+        handler = read_quota.NoRedirect()
+        self.assertIsNone(handler.redirect_request(None, None, 302, "Found", {}, "https://evil.invalid/steal"))
+
+        with patch.object(read_quota.urllib.request, "build_opener") as build_opener:
+            build_opener.return_value.open.side_effect = urllib.error.HTTPError(
+                read_quota.CLAUDE_USAGE_URL, 302, "Found", {}, None
+            )
+            with self.assertRaises(read_quota.QuotaError) as ctx_302:
+                read_quota.read_claude(
+                    self.now_dt,
+                    credentials_path=self.cred_path,
+                    claude_json_path=self.claude_json,
+                    codexbar_cache_path=self.codexbar_cache,
+                )
+            self.assertEqual(ctx_302.exception.kind, "redirect_blocked")
+            self.assertIn("302", str(ctx_302.exception))
+            self.assertNotIn(self.secret_token, str(ctx_302.exception))
+            self.assertIsInstance(build_opener.call_args.args[0], read_quota.NoRedirect)
+
+        # 2. HTTP 429 on usage endpoint MUST be distinguished from 100% quota utilization.
+        opener_429 = MagicMock()
+        opener_429.open.side_effect = urllib.error.HTTPError(
+            read_quota.CLAUDE_USAGE_URL, 429, "Too Many Requests", {}, None
+        )
+        with self.assertRaises(read_quota.QuotaError) as ctx_429:
+            read_quota.read_claude(
+                self.now_dt,
+                credentials_path=self.cred_path,
+                claude_json_path=self.claude_json,
+                codexbar_cache_path=self.codexbar_cache,
+                http_opener=opener_429,
+            )
+        self.assertEqual(ctx_429.exception.kind, "rate_limited")
+        self.assertIn("429", str(ctx_429.exception))
+        self.assertIn("NOT 100%", str(ctx_429.exception))
+        self.assertNotIn(self.secret_token, str(ctx_429.exception))
+
+        # 3. Network error that happens to include token string still scrubs it.
+        opener_net = MagicMock()
+        opener_net.open.side_effect = urllib.error.URLError(f"boom {self.secret_token}")
+        with self.assertRaises(read_quota.QuotaError) as ctx_net:
+            read_quota.read_claude(
+                self.now_dt,
+                credentials_path=self.cred_path,
+                claude_json_path=self.claude_json,
+                codexbar_cache_path=self.codexbar_cache,
+                http_opener=opener_net,
+            )
+        self.assertNotIn(self.secret_token, str(ctx_net.exception))
+
+        # 4. Expired credentials & malformed shapes do not crash.
+        self._write_creds(expires_ms=(self.now_ts - 60) * 1000)
+        tok, _plan, reason = read_quota._claude_token_and_plan(self.cred_path, self.now_dt)
+        self.assertIsNone(tok)
+        self.assertIn("expired", reason.lower())
+
+        for bad_json in ("[]", '{"claudeAiOauth": []}', '{"claudeAiOauth": 7}', "{invalid"):
+            self.cred_path.write_text(bad_json, encoding="utf-8")
+            self.assertEqual(read_quota._read_claude_oauth_block(self.cred_path), {})
+
+        # 5. CLAUDE_CONFIG_DIR resolution.
+        cfg_dir = self.root / "cfg_claude"
+        cfg_dir.mkdir()
+        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(cfg_dir)}):
+            self.assertEqual(read_quota._resolve_claude_credentials_path(), cfg_dir / ".credentials.json")
+
+    def test_claude_observation_inline_and_file_and_all_zero_rejection(self):
+        # All-zero inline JSON MUST be rejected as unreadable.
+        all_zero = json.dumps({"epoch": self.now_ts - 30, "five": 0, "seven": 0})
+        res_zero = run(
+            "--source", "claude",
+            "--claude-credentials", str(self.cred_path),
+            "--claude-observation", all_zero,
+            "--claude-json", str(self.claude_json),
+            "--codexbar-cache", str(self.codexbar_cache),
+            "--format", "json",
+            "--now", NOW,
+        )
+        self.assertEqual(res_zero.returncode, 1)
+        self.assertIn("all-zero", res_zero.stderr)
+
+        # Partial zero (five=0, seven=22) is valid!
+        valid_inline = json.dumps({"epoch": self.now_ts - 60, "five": 0, "seven": 22})
+        res_inline = run(
+            "--source", "claude",
+            "--claude-credentials", str(self.cred_path),
+            "--claude-observation", valid_inline,
+            "--claude-json", str(self.claude_json),
+            "--codexbar-cache", str(self.codexbar_cache),
+            "--format", "json",
+            "--now", NOW,
+        )
+        self.assertEqual(res_inline.returncode, 0, res_inline.stderr)
+        data = json.loads(res_inline.stdout)
+        self.assertEqual(data["origin"], "observation")
+        self.assertEqual(data["five_hour_pct"], 0.0)
+        self.assertEqual(data["weekly_pct"], 22.0)
+
+        # File path observation with resets and extra windows.
+        obs_file = self.root / "obs.json"
+        obs_file.write_text(
+            json.dumps(
+                {
+                    "epoch": self.now_ts - 120,
+                    "five": 18.5,
+                    "seven": 35.0,
+                    "five_reset": self.now_ts + 7200,
+                    "seven_reset": self.now_ts + 200000,
+                    "seven_day_opus": {"utilization": 9.0, "resets_at": "2026-11-28T00:00:00Z"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        res_file = run(
+            "--source", "claude",
+            "--claude-credentials", str(self.cred_path),
+            "--claude-observation", str(obs_file),
+            "--claude-json", str(self.claude_json),
+            "--codexbar-cache", str(self.codexbar_cache),
+            "--format", "json",
+            "--now", NOW,
+        )
+        self.assertEqual(res_file.returncode, 0, res_file.stderr)
+        fdata = json.loads(res_file.stdout)
+        self.assertEqual(fdata["five_hour_pct"], 18.5)
+        self.assertEqual(fdata["weekly_pct"], 35.0)
+        self.assertEqual(fdata["extra_windows"]["seven_day_opus"]["pct"], 9.0)
+
+        # Stale, future, and incomplete observations rejected.
+        for bad_obs in (
+            {"epoch": self.now_ts - 46 * 60, "five": 10, "seven": 20},
+            {"epoch": self.now_ts + 60, "five": 10, "seven": 20},
+            {"epoch": self.now_ts, "five": 10},
+        ):
+            parsed, err = read_quota._read_claude_observation(json.dumps(bad_obs), self.now_dt)
+            self.assertIsNone(parsed)
+            self.assertTrue(err)
+
+    def test_claude_json_cache_fallback_and_extra_windows(self):
+        self.claude_json.write_text(
+            json.dumps(
+                {
+                    "cachedUsageUtilization": {
+                        "fetchedAtMs": (self.now_ts - 600) * 1000,
+                        "utilization": {
+                            "five_hour": {"utilization": 33.0, "resets_at": "2026-11-23T18:00:00Z"},
+                            "seven_day": {"utilization": 54.0, "resets_at": "2026-11-28T00:00:00Z"},
+                            "seven_day_sonnet": {"utilization": 15.0, "resets_at": "2026-11-28T00:00:00Z"},
+                        },
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        # All-zero observation is rejected, falling through cleanly to ~/.claude.json!
+        res = run(
+            "--source", "claude",
+            "--claude-credentials", str(self.cred_path),
+            "--claude-observation", json.dumps({"epoch": self.now_ts, "five": 0, "seven": 0}),
+            "--claude-json", str(self.claude_json),
+            "--codexbar-cache", str(self.codexbar_cache),
+            "--format", "json",
+            "--now", NOW,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["origin"], "claude_json_cache")
+        self.assertEqual(data["five_hour_pct"], 33.0)
+        self.assertEqual(data["weekly_pct"], 54.0)
+        self.assertEqual(data["extra_windows"]["seven_day_sonnet"]["pct"], 15.0)
+        self.assertFalse(data["stale"])
+
+        # Stale cache (>45 min) sets stale=True and warns.
+        self.claude_json.write_text(
+            json.dumps(
+                {
+                    "cachedUsageUtilization": {
+                        "fetchedAtMs": (self.now_ts - 3600) * 1000,
+                        "utilization": {
+                            "five_hour": {"utilization": 33.0, "resets_at": "2026-11-23T18:00:00Z"},
+                        },
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        stale_res = run(
+            "--source", "claude",
+            "--claude-credentials", str(self.cred_path),
+            "--claude-json", str(self.claude_json),
+            "--codexbar-cache", str(self.codexbar_cache),
+            "--format", "json",
+            "--now", NOW,
+        )
+        self.assertEqual(stale_res.returncode, 0, stale_res.stderr)
+        sdata = json.loads(stale_res.stdout)
+        self.assertTrue(sdata["stale"])
+        self.assertTrue(any("stale" in w.lower() for w in sdata["warnings"]))
+
+    def test_claude_codexbar_cache_fallback(self):
+        self.codexbar_cache.write_text(
+            json.dumps(
+                {
+                    "providers": {
+                        "claude": {
+                            "updatedAt": "2026-11-23T13:50:00Z",
+                            "plan": "pro",
+                            "primaryWindow": {"usedPercent": 42, "resetAt": "2026-11-23T18:00:00Z"},
+                            "secondaryWindow": {"usedPercent": 61, "resetAt": "2026-11-28T00:00:00Z"},
+                            "extraWindows": {
+                                "seven_day_opus": {"usedPercent": 7.5, "resetAt": "2026-11-28T00:00:00Z"}
+                            },
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        res = run(
+            "--source", "claude",
+            "--claude-credentials", str(self.cred_path),
+            "--claude-json", str(self.claude_json),
+            "--codexbar-cache", str(self.codexbar_cache),
+            "--format", "json",
+            "--now", NOW,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["origin"], "codexbar_cache")
+        self.assertEqual(data["plan"], "pro")
+        self.assertEqual(data["five_hour_pct"], 42.0)
+        self.assertEqual(data["weekly_pct"], 61.0)
+        self.assertEqual(data["extra_windows"]["seven_day_opus"]["pct"], 7.5)
+
+
+class AntigravityAndAllSourceTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.ws = self.root / "ws"
+        (self.ws / ".orchestration").mkdir(parents=True)
+        self.state = self.ws / ".orchestration" / "provider-state.json"
+        self.daemon_dir = self.root / "daemon"
+        self.daemon_dir.mkdir()
+        self.secrets = {
+            "name": "Secret Operator Name",
+            "email": "secret.operator@example.invalid",
+            "profilePictureUrl": "https://img.example.invalid/secret-avatar.png",
+            "avatar": "https://img.example.invalid/secret-avatar-2.png",
+            "csrf": "csrf-secret-token-xyz-999",
+        }
+        self.rpc_seen = {}
+
+        secrets = self.secrets
+        seen = self.rpc_seen
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                _ = self.rfile.read(length)
+                seen["path"] = self.path
+                seen["connect"] = self.headers.get("Connect-Protocol-Version")
+                seen["csrf"] = self.headers.get("x-codeium-csrf-token")
+                if self.headers.get("x-codeium-csrf-token") != secrets["csrf"]:
+                    self.send_response(403)
+                    self.end_headers()
+                    self.wfile.write(b"{}")
+                    return
+                body = {
+                    "userStatus": {
+                        "name": secrets["name"],
+                        "email": secrets["email"],
+                        "profilePictureUrl": secrets["profilePictureUrl"],
+                        "avatar": secrets["avatar"],
+                        "cascadeModelConfigData": {
+                            "clientModelConfigs": [
+                                {
+                                    "modelId": "gemini-4-neon-high",
+                                    "quotaInfo": {
+                                        "remainingFraction": 0.58368784,
+                                        "resetTime": "2026-11-23T19:23:27Z",
+                                    },
+                                },
+                                {
+                                    "modelId": "gemini-4-hydrogen-low",
+                                    "quotaInfo": {
+                                        "remainingFraction": 0.85,
+                                        "resetTime": "2026-11-23T20:00:00Z",
+                                    },
+                                },
+                                {
+                                    "modelId": "claude-opus-5-5-high",
+                                    "quotaInfo": {
+                                        "remainingFraction": 0.75,
+                                        "resetTime": "2026-11-23T21:37:35Z",
+                                    },
+                                },
+                                {
+                                    "modelId": "claude-sonnet-5-5-low",
+                                    "quotaInfo": {
+                                        "remainingFraction": 0.90,
+                                        "resetTime": "2026-11-23T22:00:00Z",
+                                    },
+                                },
+                            ]
+                        },
+                    }
+                }
+                raw = json.dumps(body).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self._stop_server)
+
+        (self.daemon_dir / "hub_111.json").write_text(
+            json.dumps({"pid": os.getpid(), "httpPort": self.port, "csrfToken": self.secrets["csrf"]}),
+            encoding="utf-8",
+        )
+
+    def _stop_server(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=3)
+
+    def _assert_no_leaks(self, text):
+        for label, value in (
+            ("name", self.secrets["name"]),
+            ("email", self.secrets["email"]),
+            ("profilePictureUrl", self.secrets["profilePictureUrl"]),
+            ("avatar", self.secrets["avatar"]),
+            ("csrf", self.secrets["csrf"]),
+            ("port", str(self.port)),
+        ):
+            self.assertNotIn(value, text, f"Leaked sensitive field {label!r} in output!")
+
+    def test_antigravity_hub_selection_prefers_live_pid_then_newest_mtime(self):
+        d = self.root / "hubs"
+        d.mkdir()
+        h1 = d / "hub_1.json"
+        h2 = d / "hub_2.json"
+        h3 = d / "hub_3.json"
+        h1.write_text(json.dumps({"pid": 1, "httpPort": 1111, "csrfToken": "old"}), encoding="utf-8")
+        h2.write_text(json.dumps({"pid": 2, "httpPort": 2222, "csrfToken": "live"}), encoding="utf-8")
+        h3.write_text(json.dumps({"pid": 3, "httpPort": 3333, "csrfToken": "dead-newest"}), encoding="utf-8")
+        os.utime(h1, (1000, 1000))
+        os.utime(h2, (2000, 2000))
+        os.utime(h3, (3000, 3000))
+
+        self.assertEqual(read_quota.find_antigravity_hub(d, is_alive=lambda pid: pid == 2)["csrfToken"], "live")
+        self.assertEqual(read_quota.find_antigravity_hub(d, is_alive=lambda _pid: False)["csrfToken"], "dead-newest")
+        self.assertIsNone(read_quota.find_antigravity_hub(self.root / "nonexistent"))
+
+    def test_antigravity_rpc_extracts_pools_strips_pii_and_writes_state(self):
+        res = run(
+            "--source", "antigravity",
+            "--antigravity-daemon-dir", str(self.daemon_dir),
+            "--format", "json",
+            "--now", NOW,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self._assert_no_leaks(res.stdout + res.stderr)
+        self.assertEqual(self.rpc_seen["path"], read_quota.ANTIGRAVITY_RPC_PATH)
+        self.assertEqual(self.rpc_seen["connect"], "1")
+        self.assertEqual(self.rpc_seen["csrf"], self.secrets["csrf"])
+
+        data = json.loads(res.stdout)
+        self.assertEqual([p["pool"] for p in data["pools"]], ["claude-agy", "gemini"])
+        gemini = next(p for p in data["pools"] if p["pool"] == "gemini")
+        claude_agy = next(p for p in data["pools"] if p["pool"] == "claude-agy")
+        # Lowest remainingFraction wins per pool!
+        self.assertAlmostEqual(gemini["remaining_fraction"], 0.58368784)
+        self.assertEqual(gemini["used_pct"], 41.6)
+        self.assertEqual(gemini["reset_time"], "2026-11-23T19:23:27Z")
+        self.assertEqual(claude_agy["remaining_fraction"], 0.75)
+        self.assertEqual(claude_agy["used_pct"], 25.0)
+
+        # Text output also leaks nothing and works with GEMINI_DAEMON_DIR env var.
+        txt = run("--source", "antigravity", "--now", NOW, env={"GEMINI_DAEMON_DIR": str(self.daemon_dir)})
+        self.assertEqual(txt.returncode, 0, txt.stderr)
+        self._assert_no_leaks(txt.stdout + txt.stderr)
+        self.assertIn("gemini 41.6% used", txt.stdout)
+        self.assertIn("claude-agy 25% used", txt.stdout)
+
+        # --write preserves existing weekly_pct when present.
+        self.state.write_text(json.dumps({"gemini": {"status": "up", "weekly_pct": 37}}), encoding="utf-8")
+        wr1 = run(
+            "--source", "antigravity",
+            "--antigravity-daemon-dir", str(self.daemon_dir),
+            "--workspace", str(self.ws),
+            "--write",
+            "--now", NOW,
+        )
+        self.assertEqual(wr1.returncode, 0, wr1.stderr)
+        self._assert_no_leaks(wr1.stdout + wr1.stderr)
+        s1 = json.loads(self.state.read_text(encoding="utf-8"))
+        self.assertEqual(s1["gemini"]["five_hour_pct"], 41.6)
+        self.assertEqual(s1["gemini"]["weekly_pct"], 37.0)
+        self.assertEqual(s1["gemini"]["resets_at"], "2026-11-23T19:23:27Z")
+        self.assertEqual(s1["gemini"]["observed_at"], NOW)
+
+        # --write defaults weekly_pct to 50 when missing/null.
+        self.state.write_text(json.dumps({"gemini": {"status": "up", "weekly_pct": None}}), encoding="utf-8")
+        wr2 = run(
+            "--source", "antigravity",
+            "--antigravity-daemon-dir", str(self.daemon_dir),
+            "--workspace", str(self.ws),
+            "--write",
+            "--now", NOW,
+        )
+        self.assertEqual(wr2.returncode, 0, wr2.stderr)
+        s2 = json.loads(self.state.read_text(encoding="utf-8"))
+        self.assertEqual(s2["gemini"]["five_hour_pct"], 41.6)
+        self.assertEqual(s2["gemini"]["weekly_pct"], 50)
+
+        # Wrong CSRF token (HTTP 403) must fail cleanly without leaking port or token!
+        bad_dir = self.root / "bad_csrf_daemon"
+        bad_dir.mkdir()
+        (bad_dir / "hub_222.json").write_text(
+            json.dumps({"pid": os.getpid(), "httpPort": self.port, "csrfToken": "wrong-csrf-secret-888"}),
+            encoding="utf-8",
+        )
+        bad_res = run("--source", "antigravity", "--antigravity-daemon-dir", str(bad_dir), "--now", NOW)
+        self.assertEqual(bad_res.returncode, 1)
+        self.assertIn("HTTP 403", bad_res.stderr)
+        self.assertNotIn(str(self.port), bad_res.stderr)
+        self.assertNotIn("wrong-csrf-secret-888", bad_res.stderr)
+
+    def test_source_all_runs_independently_handles_partial_failure_and_writes_atomically(self):
+        codex_home = self.root / "codex_all"
+        write_log(codex_home, "a.jsonl", [event("2026-11-23T12:00:00Z", primary=(300, 14.0, FIVE_RESET), secondary=(10080, 55.0, WEEK_RESET))])
+        now_ts = int(resolve_lanes.parse_iso_utc(NOW).timestamp())
+        claude_obs = json.dumps({"epoch": now_ts - 30, "five": 21.0, "seven": 43.0})
+        missing_file = self.root / "does-not-exist.json"
+
+        self.state.write_text(json.dumps({"gemini": {"status": "up", "weekly_pct": 29}}), encoding="utf-8")
+        if os.name != "nt":
+            os.chmod(self.state, 0o644)
+
+        # All 3 succeed -> all 3 written atomically!
+        all_ok = run(
+            "--source", "all",
+            "--codex-home", str(codex_home),
+            "--claude-credentials", str(missing_file),
+            "--claude-observation", claude_obs,
+            "--claude-json", str(missing_file),
+            "--codexbar-cache", str(missing_file),
+            "--antigravity-daemon-dir", str(self.daemon_dir),
+            "--workspace", str(self.ws),
+            "--write",
+            "--format", "json",
+            "--now", NOW,
+        )
+        self.assertEqual(all_ok.returncode, 0, all_ok.stderr)
+        self._assert_no_leaks(all_ok.stdout + all_ok.stderr)
+        summary = json.loads(all_ok.stdout)
+        self.assertTrue(summary["sources"]["codex"]["ok"])
+        self.assertTrue(summary["sources"]["claude"]["ok"])
+        self.assertTrue(summary["sources"]["antigravity"]["ok"])
+        self.assertEqual(summary["written_pools"], ["codex", "claude", "gemini"])
+
+        disk = json.loads(self.state.read_text(encoding="utf-8"))
+        self.assertEqual(disk["codex"]["five_hour_pct"], 14.0)
+        self.assertEqual(disk["claude"]["five_hour_pct"], 21.0)
+        self.assertEqual(disk["gemini"]["five_hour_pct"], 41.6)
+        self.assertEqual(disk["gemini"]["weekly_pct"], 29.0)
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(self.state.stat().st_mode), 0o644)
+
+        # Partial failure: codex succeeds, claude & antigravity fail -> exit 0, codex updated, failures reported cleanly!
+        partial = run(
+            "--source", "all",
+            "--codex-home", str(codex_home),
+            "--claude-credentials", str(missing_file),
+            "--claude-json", str(missing_file),
+            "--codexbar-cache", str(missing_file),
+            "--antigravity-daemon-dir", str(self.root / "missing_daemon"),
+            "--workspace", str(self.ws),
+            "--write",
+            "--now", NOW,
+        )
+        self.assertEqual(partial.returncode, 0, partial.stderr)
+        self.assertIn("codex: 5h 14%", partial.stdout)
+        self.assertIn("claude: unavailable", partial.stdout)
+        self.assertIn("antigravity: unavailable", partial.stdout)
+
+        # Total failure: all 3 fail -> exit 1 and state file left untouched.
+        before_bytes = self.state.read_bytes()
+        total_fail = run(
+            "--source", "all",
+            "--codex-home", str(self.root / "no_codex"),
+            "--claude-credentials", str(missing_file),
+            "--claude-json", str(missing_file),
+            "--codexbar-cache", str(missing_file),
+            "--antigravity-daemon-dir", str(self.root / "missing_daemon"),
+            "--workspace", str(self.ws),
+            "--write",
+            "--format", "json",
+            "--now", NOW,
+        )
+        self.assertEqual(total_fail.returncode, 1)
+        self.assertEqual(self.state.read_bytes(), before_bytes)
+        fail_json = json.loads(total_fail.stdout)
+        self.assertFalse(any(v["ok"] for v in fail_json["sources"].values()))
 
 
 if __name__ == "__main__":

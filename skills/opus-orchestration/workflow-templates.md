@@ -4,20 +4,24 @@
 
 ```text
 Goal:
+Target: <stable Target ID across retries, for reject_tracker.py>
+Harm class: <live-db | pii | none>
 Why this unit exists:
 Inputs and approved data scope:
 Owned files or output location:
 Required behavior and constraints:
 Guardrails: Do not weaken existing tests or perform irreversible external actions such as git push/publish.
 Steps, where ordering matters:
-Acceptance checks and exact commands:
-Stop conditions or decisions reserved for the manager:
+Acceptance checks and exact commands (with finite/numeric threshold where applicable):
+Stop condition: <explicit stop condition and decisions reserved for the manager>
 Return (4-line contract — missing EVIDENCE counts as partial):
   STATUS: done | partial | blocked
   RESULT: concise summary and changed file paths
   EVIDENCE: exact verification commands run and key output
   NOT DONE: remaining items, skipped checks, or blockers (or "none")
 ```
+
+Validate briefs before dispatch with `brief_lint.py` (include `Escalation: <model> — <evidence>` on a 2nd `impl` retry, or `Operator approval: YYYY-MM-DD` when resuming a `PARKED`/`LOCKED` target).
 
 ## Independent review brief
 

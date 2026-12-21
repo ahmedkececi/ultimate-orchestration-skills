@@ -70,7 +70,7 @@ class BenchmarkProvenanceTests(unittest.TestCase):
         self.assertEqual(report["ranked"][1]["score"], 80.0)
 
     def test_single_live_cohort_does_not_compare_against_archived_scores(self):
-        archive = resolve_lanes.parse_historical_candidates(resolve_lanes.BUNDLED_MEASUREMENTS.read_text())
+        archive = resolve_lanes.parse_historical_candidates(resolve_lanes.BUNDLED_MEASUREMENTS.read_text(encoding="utf-8"))
         live = workspace_candidates(observation("sample-a", 35))
         report = rank_authorized(resolve_lanes.merge_candidates(archive, live))
         self.assertEqual(report["score_basis"], "workspace")
@@ -145,7 +145,7 @@ class BenchmarkProvenanceTests(unittest.TestCase):
         )
 
     def test_l1_unshared_source_outlier_does_not_wipe_out_matched_live_scores(self):
-        archive = resolve_lanes.parse_historical_candidates(resolve_lanes.BUNDLED_MEASUREMENTS.read_text())
+        archive = resolve_lanes.parse_historical_candidates(resolve_lanes.BUNDLED_MEASUREMENTS.read_text(encoding="utf-8"))
         live = workspace_candidates(
             observation("claude-opus-5-5", 99, cohort="aa-v6", source="aa"),
             observation("gpt-6.2-sol", 85, cohort="aa-v6", source="aa"),
@@ -219,7 +219,7 @@ class BenchmarkProvenanceTests(unittest.TestCase):
         self.assertIsNone(by_model["deepseek-v4.1-flash-1017"]["score"])
 
     def test_l2_single_live_same_family_reviewer_cannot_beat_cross_family_reviewers(self):
-        archive = resolve_lanes.parse_historical_candidates(resolve_lanes.BUNDLED_MEASUREMENTS.read_text())
+        archive = resolve_lanes.parse_historical_candidates(resolve_lanes.BUNDLED_MEASUREMENTS.read_text(encoding="utf-8"))
         live = workspace_candidates(
             observation("claude-opus-5-5", 30, metric="accuracy", cohort="live-1", source="aa"),
             observation("claude-opus-5-5", 30, metric="reasoning", cohort="live-1", source="aa"),
@@ -250,7 +250,7 @@ class BenchmarkProvenanceTests(unittest.TestCase):
         self.assertTrue(any("no measured cross-family reviewers" in w for w in explicit["warnings"]))
 
     def test_l10_excluded_lanes_use_active_live_cohort_scores_not_stale_history(self):
-        archive = resolve_lanes.parse_historical_candidates(resolve_lanes.BUNDLED_MEASUREMENTS.read_text())
+        archive = resolve_lanes.parse_historical_candidates(resolve_lanes.BUNDLED_MEASUREMENTS.read_text(encoding="utf-8"))
         live = workspace_candidates(
             observation("claude-opus-5-5", 91, cohort="live-v2", source="aa"),
             observation("gpt-6.2-sol", 98, cohort="live-v2", source="aa"),

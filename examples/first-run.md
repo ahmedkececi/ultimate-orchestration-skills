@@ -145,6 +145,16 @@ After installing a coordinator skill, open your client in the project root and s
    ```
    *(Replace `/` with `$` in Codex.)*
 
+### v2.0.0 companion tools
+
+Once your workspace is initialized, use these zero-dependency helpers and skills alongside your coordinator:
+
+- **Live multi-pool quota refresh:** `python3 -I -B skills/update-orchestration-skills/scripts/read_quota.py --source all --write` (reads Codex session logs, Claude OAuth/CodexBar fallback, and Antigravity local RPC).
+- **Compact dispatch summary:** `python3 -I -B skills/update-orchestration-skills/scripts/resolve_lanes.py --workspace . --role coding --unit-size m --compact` (concise `<= 12`-line go/no-go gate).
+- **Startup & context-budget audit:** `python3 -I -B skills/update-orchestration-skills/scripts/session_audit.py --workspace . --strict` (checks lock, quotas, `<= 45 KB` startup / `<= 8 KB` checkpoint budgets, `orchestration-lanes:v1`, archive links, tracked secrets, and `--autonomous-plan`).
+- **Pre-dispatch brief linter:** `python3 -I -B skills/update-orchestration-skills/scripts/brief_lint.py <brief.md> --runner <agy|codex|claude> --workspace .` (catches missing 4-line contracts, `PARKED`/`LOCKED` targets, and `agy` traps at zero token cost).
+- **Companion skills:** [`/autonomous-orchestration`](autonomous-and-hooks.md#english) for overnight backlog execution, [`/memory-audit`](../skills/memory-audit/SKILL.md) for approval-only memory & rule-budget maintenance, and [`/update-ultimate-orchestration-skills`](../skills/update-ultimate-orchestration-skills/SKILL.md) for safe in-chat upgrades with `install.sh --rollback` recovery.
+
 ## Türkçe kısa başlangıç
 
 > **Yönlendirmeyi ve kota tasarrufunu önce tarayıcıda denemek ister misin?** Kurulum gerektirmeyen [etkileşimli tarayıcı simülatörünü](https://ahmedkececi.github.io/ultimate-orchestration-skills/) aç. Hemen kurmaya hazırsan Claude Code’da `/plugin install ultimate-orchestration-skills --marketplace ahmedkececi/ultimate-orchestration-skills` komutunu veya [tek satırlık `install.sh` kurucusunu](../README.md#hızlı-kurulum) kullanabilirsin.
@@ -175,6 +185,16 @@ Koordinatör skill’ini kurduktan sonra istemcini proje dizininde açıp şu me
    /add-provider-orchestration-skills <SAĞLAYICI>
    ```
    *(Codex’te `/` yerine `$` kullan.)*
+
+### v2.0.0 yardımcı araçları
+
+Çalışma alanın kurulduktan sonra koordinatörünün yanında şu sıfır bağımlılıklı yardımcıları ve skill’leri kullanabilirsin:
+
+- **Canlı çoklu havuz kota yenileme:** `python3 -I -B skills/update-orchestration-skills/scripts/read_quota.py --source all --write` (Codex oturum günlüklerini, Claude OAuth/CodexBar yedeğini ve Antigravity yerel RPC’sini okur).
+- **Kompakt dağıtım özeti:** `python3 -I -B skills/update-orchestration-skills/scripts/resolve_lanes.py --workspace . --role coding --unit-size m --compact` (`<= 12` satırlık öz karar çıktısı).
+- **Açılış ve bağlam bütçesi denetimi:** `python3 -I -B skills/update-orchestration-skills/scripts/session_audit.py --workspace . --strict` (kilit, kotalar, `<= 45 KB` açılış / `<= 8 KB` checkpoint bütçeleri, `orchestration-lanes:v1`, arşiv bağlantıları, izlenen gizli dosyalar ve `--autonomous-plan` denetimi).
+- **İş öncesi brif denetleyicisi:** `python3 -I -B skills/update-orchestration-skills/scripts/brief_lint.py <brief.md> --runner <agy|codex|claude> --workspace .` (eksik 4 satırlık sözleşmeleri, `PARKED`/`LOCKED` hedefleri ve `agy` tuzaklarını sıfır token maliyetiyle yakalar).
+- **Yardımcı skill’ler:** Gece boyu otonom kuyruk yürütme için [`/autonomous-orchestration`](autonomous-and-hooks.md#türkçe), yalnızca onaylı bellek ve kural bütçesi bakımı için [`/memory-audit`](../skills/memory-audit/SKILL.md), sohbet içinden güvenli yükseltme ve `install.sh --rollback` geri dönüşü için [`/update-ultimate-orchestration-skills`](../skills/update-ultimate-orchestration-skills/SKILL.md).
 
 ### Çevrimdışı demo özeti
 

@@ -16,13 +16,17 @@ Rejection types:
 """
 
 import argparse
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 import json
 import os
 from pathlib import Path
 import re
 import sys
-import tempfile
+
+# Isolated mode (python3 -I) leaves the script directory off sys.path; add it for sibling imports.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from resolve_lanes import _write_json_atomic  # noqa: E402
 
 
 REJECTS_REL = Path(".orchestration") / "target-rejects.json"
@@ -31,6 +35,15 @@ VALID_STATUSES = ("open", "PARKED", "LOCKED")
 LOCKED_STATUSES = ("PARKED", "LOCKED")
 TARGET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _configure_stdio():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
 
 
 def local_today():
@@ -59,13 +72,22 @@ def is_locked_entry(entry):
     return isinstance(entry, dict) and entry.get("status") in LOCKED_STATUSES
 
 
+def _resolve_cycle_start(entry, rejects):
+    raw_cs = entry.get("cycle_start", 0)
+    if isinstance(raw_cs, bool) or not isinstance(raw_cs, int) or raw_cs < 0 or raw_cs > len(rejects):
+        return 0
+    return raw_cs
+
+
 def evaluate_entry(entry):
-    """Compute circuit-breaker state for a single target entry."""
+    """Compute circuit-breaker state for a single target entry over its active cycle."""
     if not isinstance(entry, dict):
         return {
             "status": "open",
             "counted_rejects": 0,
             "env_failures": 0,
+            "total_rejects": 0,
+            "cycle_start": 0,
             "escalation_allowed": False,
             "escalation_used": False,
             "park_required": False,
@@ -74,8 +96,10 @@ def evaluate_entry(entry):
         }
 
     rejects = entry.get("rejects") or []
-    counted = [r for r in rejects if isinstance(r, dict) and r.get("type") != "env"]
-    env_count = len(rejects) - len(counted)
+    cycle_start = _resolve_cycle_start(entry, rejects)
+    active_rejects = rejects[cycle_start:]
+    counted = [r for r in active_rejects if isinstance(r, dict) and r.get("type") != "env"]
+    env_count = len(active_rejects) - len(counted)
     last_counted = counted[-1] if counted else None
     locked = is_locked_entry(entry)
     escalation_obj = entry.get("escalation")
@@ -91,6 +115,8 @@ def evaluate_entry(entry):
         "status": entry.get("status", "open"),
         "counted_rejects": len(counted),
         "env_failures": env_count,
+        "total_rejects": len(rejects),
+        "cycle_start": cycle_start,
         "escalation_allowed": escalation_allowed,
         "escalation_used": isinstance(escalation_obj, dict),
         "park_required": park_required,
@@ -116,6 +142,10 @@ def _validate_registry(data):
         rejects = entry.get("rejects")
         if not isinstance(rejects, list):
             raise ValueError(f"rejects for target {target!r} must be a list.")
+        if "cycle_start" in entry:
+            cs = entry["cycle_start"]
+            if isinstance(cs, bool) or not isinstance(cs, int) or cs < 0 or cs > len(rejects):
+                raise ValueError(f"Invalid cycle_start for target {target!r}: {cs!r}")
         for rec in rejects:
             if not isinstance(rec, dict):
                 raise ValueError(f"Malformed reject record in target {target!r}.")
@@ -165,19 +195,7 @@ def save_registry(workspace, data):
     orch_dir.mkdir(parents=True, exist_ok=True)
     path = ws / REJECTS_REL
     _check_not_symlink(path)
-
-    payload = json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
-    fd, tmp_name = tempfile.mkstemp(prefix=".target-rejects.", suffix=".tmp", dir=str(orch_dir))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(payload)
-        os.replace(tmp_name, path)
-    except Exception:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
+    _write_json_atomic(path, data)
 
 
 def record_rejection(workspace, *, target, unit, reason, reject_type=None, evidence="", today=None):
@@ -217,6 +235,13 @@ def record_rejection(workspace, *, target, unit, reason, reject_type=None, evide
         },
     )
 
+    was_locked = is_locked_entry(entry)
+    if was_locked:
+        warnings.append(
+            f"Target {target!r} is already {entry['status']}; rejection recorded for audit history. "
+            "Do not dispatch further work without explicit operator approval and `reopen`."
+        )
+
     entry["rejects"].append(
         {
             "date": day,
@@ -226,10 +251,13 @@ def record_rejection(workspace, *, target, unit, reason, reject_type=None, evide
             "evidence": evidence_clean,
         }
     )
-    entry["operator_approval"] = None
+    if effective_type != "env":
+        entry["operator_approval"] = None
 
-    counted = [r for r in entry["rejects"] if r.get("type") != "env"]
-    env_count = len(entry["rejects"]) - len(counted)
+    cycle_start = _resolve_cycle_start(entry, entry["rejects"])
+    active_rejects = entry["rejects"][cycle_start:]
+    counted = [r for r in active_rejects if r.get("type") != "env"]
+    env_count = len(active_rejects) - len(counted)
 
     if effective_type == "env":
         if env_count >= 2:
@@ -315,6 +343,8 @@ def reopen_target(workspace, *, target, approval_date=None):
     entry = reg[target]
     if entry.get("operator_approval") is None:
         entry["operator_approval"] = day
+    entry["cycle_start"] = len(entry["rejects"])
+    entry["escalation"] = None
     entry["status"] = "open"
     entry["events"].append({"date": day, "type": "reopened"})
     save_registry(workspace, reg)
@@ -331,8 +361,9 @@ def format_status_text(reg, target=None):
         esc_txt = "used" if ev["escalation_used"] else "unused"
         appr = entry.get("operator_approval") or "none"
         lines.append(
-            f"- {name}: status={ev['status']} · counted={ev['counted_rejects']} · "
-            f"env={ev['env_failures']} · escalation={esc_txt} · approval={appr}"
+            f"- {name}: status={ev['status']} · counted={ev['counted_rejects']} "
+            f"(total={ev['total_rejects']}) · env={ev['env_failures']} · "
+            f"escalation={esc_txt} · approval={appr}"
         )
     return "\n".join(lines)
 
@@ -374,6 +405,7 @@ def build_parser():
 
 
 def main(argv=None):
+    _configure_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
     try:

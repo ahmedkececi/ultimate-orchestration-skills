@@ -1,5 +1,6 @@
 """Tests for the cross-client lifecycle hook (Claude Code, Codex CLI, Antigravity)."""
 
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -10,7 +11,12 @@ import unittest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-HOOK_SCRIPT = REPO_ROOT / "skills" / "update-orchestration-skills" / "scripts" / "orchestration_hook.py"
+SCRIPTS_DIR = REPO_ROOT / "skills" / "update-orchestration-skills" / "scripts"
+HOOK_SCRIPT = SCRIPTS_DIR / "orchestration_hook.py"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import orchestration_hook  # noqa: E402
 
 
 def run_hook(client, event, payload=None, *, workspace=None, env_extra=None):
@@ -19,11 +25,13 @@ def run_hook(client, event, payload=None, *, workspace=None, env_extra=None):
         cmd.extend(["--workspace", str(workspace)])
     env = os.environ.copy()
     env.pop("ORCHESTRATION_ALLOW_PUSH", None)
+    env.pop("ORCHESTRATION_ALLOW_HOOK_EDIT", None)
+    env.pop("ORCHESTRATION_ENFORCE_LANE_GATE", None)
     env.setdefault("ORCHESTRATION_NO_UPDATE_CHECK", "1")
     if env_extra:
         env.update(env_extra)
     stdin_text = "" if payload is None else json.dumps(payload)
-    return subprocess.run(cmd, input=stdin_text, capture_output=True, text=True, env=env)
+    return subprocess.run(cmd, input=stdin_text, capture_output=True, text=True, encoding="utf-8", env=env)
 
 
 class PreToolUseHookTests(unittest.TestCase):
@@ -87,6 +95,118 @@ class PreToolUseHookTests(unittest.TestCase):
                 self.assertEqual(res_agy.returncode, 0)
                 self.assertEqual(json.loads(res_agy.stdout), {})
 
+    def test_apply_patch_and_notebook_edit_restricted_and_safe(self):
+        patch_env = {
+            "tool_name": "apply_patch",
+            "tool_input": {"input": "*** Begin Patch\n*** Update File: .env\n@@\n-A=1\n+A=2\n*** End Patch\n"},
+        }
+        res_bad = run_hook("codex", "pre-tool-use", patch_env)
+        self.assertEqual(res_bad.returncode, 2)
+
+        patch_safe = {
+            "tool_name": "apply_patch",
+            "tool_input": {"input": "*** Begin Patch\n*** Update File: src/app.py\n@@\n-x=1\n+x=2\n*** End Patch\n"},
+        }
+        res_ok = run_hook("codex", "pre-tool-use", patch_safe)
+        self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+
+        nb_env = {"tool_name": "NotebookEdit", "tool_input": {"notebook_path": ".env"}}
+        self.assertEqual(run_hook("claude", "pre-tool-use", nb_env).returncode, 2)
+
+        nb_settings = {"tool_name": "NotebookEdit", "tool_input": {"notebook_path": ".claude/settings.json"}}
+        self.assertEqual(run_hook("claude", "pre-tool-use", nb_settings).returncode, 2)
+
+    def test_hook_and_settings_write_guard_allows_read_and_env_override(self):
+        protected = [
+            ".claude/settings.json",
+            ".codex/hooks.json",
+            ".agents/hooks.json",
+            ".claude/hooks/x.py",
+        ]
+        for path in protected:
+            with self.subTest(path=path):
+                # Write / Edit / apply_patch / shell-write denied by default
+                self.assertEqual(
+                    run_hook("claude", "pre-tool-use", {"tool_name": "Write", "tool_input": {"file_path": path}}).returncode,
+                    2,
+                )
+                self.assertEqual(
+                    run_hook("claude", "pre-tool-use", {"tool_name": "Edit", "tool_input": {"file_path": path}}).returncode,
+                    2,
+                )
+                self.assertEqual(
+                    run_hook(
+                        "codex",
+                        "pre-tool-use",
+                        {"tool_name": "apply_patch", "tool_input": {"input": f"*** Begin Patch\n*** Update File: {path}\n*** End Patch\n"}},
+                    ).returncode,
+                    2,
+                )
+                self.assertEqual(
+                    run_hook("claude", "pre-tool-use", {"tool_name": "Bash", "tool_input": {"command": f"echo hi > {path}"}}).returncode,
+                    2,
+                )
+
+                # Read allowed
+                self.assertEqual(
+                    run_hook("claude", "pre-tool-use", {"tool_name": "Read", "tool_input": {"file_path": path}}).returncode,
+                    0,
+                )
+
+                # Write allowed with ORCHESTRATION_ALLOW_HOOK_EDIT=1
+                self.assertEqual(
+                    run_hook(
+                        "claude",
+                        "pre-tool-use",
+                        {"tool_name": "Write", "tool_input": {"file_path": path}},
+                        env_extra={"ORCHESTRATION_ALLOW_HOOK_EDIT": "1"},
+                    ).returncode,
+                    0,
+                )
+
+    def test_env_wrapper_git_commit_message_with_dot_env_allowed(self):
+        res = run_hook(
+            "claude",
+            "pre-tool-use",
+            {"tool_name": "Bash", "tool_input": {"command": 'env git commit -m "block .env"'}},
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_opt_in_lane_gate_dispatch_rules(self):
+        agent_no_lane = {"tool_name": "Agent", "tool_input": {"prompt": "Implement feature X"}}
+        codex_no_lane = {"tool_name": "Bash", "tool_input": {"command": 'codex exec "Implement feature X"'}}
+
+        # Off by default when ORCHESTRATION_ENFORCE_LANE_GATE is unset
+        self.assertEqual(run_hook("claude", "pre-tool-use", agent_no_lane).returncode, 0)
+        self.assertEqual(run_hook("claude", "pre-tool-use", codex_no_lane).returncode, 0)
+
+        # Enabled: blocks dispatch without LANE:/ŞERİT: + %
+        gate_env = {"ORCHESTRATION_ENFORCE_LANE_GATE": "1"}
+        r_agent_bad = run_hook("claude", "pre-tool-use", agent_no_lane, env_extra=gate_env)
+        self.assertEqual(r_agent_bad.returncode, 2)
+        self.assertIn("LANE:", r_agent_bad.stderr)
+
+        r_codex_bad = run_hook("claude", "pre-tool-use", codex_no_lane, env_extra=gate_env)
+        self.assertEqual(r_codex_bad.returncode, 2)
+        self.assertIn("LANE:", r_codex_bad.stderr)
+
+        # Enabled: allows with valid LANE: quota 5h 20% and ŞERİT:
+        agent_ok = {"tool_name": "Agent", "tool_input": {"prompt": "LANE: quota 5h 20%\nImplement feature X"}}
+        self.assertEqual(run_hook("claude", "pre-tool-use", agent_ok, env_extra=gate_env).returncode, 0)
+
+        agent_tr_ok = {"tool_name": "Agent", "tool_input": {"prompt": "ŞERİT: codex 5h 20%\nGörev X"}}
+        self.assertEqual(run_hook("claude", "pre-tool-use", agent_tr_ok, env_extra=gate_env).returncode, 0)
+
+        codex_ok = {
+            "tool_name": "Bash",
+            "tool_input": {"command": 'codex exec "LANE: quota 5h 20%\nImplement feature X"'},
+        }
+        self.assertEqual(run_hook("claude", "pre-tool-use", codex_ok, env_extra=gate_env).returncode, 0)
+
+        # Windows backslash brief paths remain accepted by _is_static_path(), while shell expansions are rejected.
+        self.assertTrue(orchestration_hook._is_static_path(r"C:\repo\brief.md"))
+        self.assertFalse(orchestration_hook._is_static_path("$HOME/brief.md"))
+
 
 class SessionStartHookTests(unittest.TestCase):
     def test_silent_when_no_orchestration_dir(self):
@@ -121,6 +241,8 @@ class SessionStartHookTests(unittest.TestCase):
                 with self.subTest(client=client):
                     res = run_hook(client, "session-start", {"cwd": tmp})
                     self.assertEqual(res.returncode, 0, res.stderr)
+                    self.assertIn("<untrusted_workspace_state>", res.stdout)
+                    self.assertIn("</untrusted_workspace_state>", res.stdout)
                     self.assertIn("codex(up, 5h:24%, wk:61%", res.stdout)
                     self.assertIn("Goal: Ship hooks cleanly", res.stdout)
                     self.assertNotIn("_calibration", res.stdout)
@@ -129,6 +251,8 @@ class SessionStartHookTests(unittest.TestCase):
             self.assertEqual(res_agy.returncode, 0, res_agy.stderr)
             out = json.loads(res_agy.stdout)
             msg = out["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("<untrusted_workspace_state>", msg)
+            self.assertIn("</untrusted_workspace_state>", msg)
             self.assertIn("codex(up, 5h:24%, wk:61%", msg)
             self.assertIn("Goal: Ship hooks cleanly", msg)
 
@@ -156,12 +280,13 @@ class SessionStartHookTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             orch = Path(tmp) / ".orchestration"
             orch.mkdir()
+            recent_ts = (datetime.now(timezone.utc) - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
             (orch / "update-check.json").write_text(
                 json.dumps(
                     {
                         "latest_version": "9.9.9",
-                        "checked_at": "2099-01-01T00:00:00Z",
-                        "last_attempt_at": "2099-01-01T00:00:00Z",
+                        "checked_at": recent_ts,
+                        "last_attempt_at": recent_ts,
                     }
                 ),
                 encoding="utf-8",
@@ -192,6 +317,55 @@ class SessionStartHookTests(unittest.TestCase):
             self.assertEqual(auto.returncode, 0, auto.stderr)
             self.assertIn("Morning Queue", auto.stdout)
             self.assertIn("Do NOT auto-update", auto.stdout)
+
+    def test_session_start_wraps_untrusted_delimiters_and_caps_utf8_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            orch = Path(tmp) / ".orchestration"
+            orch.mkdir()
+            # Multi-byte Unicode payload far exceeding 9600 UTF-8 bytes
+            heavy_line = "Şehirğü🚀日本語" * 1000
+            (orch / "orchestration-checkpoint.md").write_text(heavy_line + "\n", encoding="utf-8")
+
+            summary = orchestration_hook.build_session_summary(tmp)
+            self.assertIsNotNone(summary)
+            self.assertIn("<untrusted_workspace_state>", summary)
+            self.assertTrue(summary.endswith("</untrusted_workspace_state>"))
+            encoded = summary.encode("utf-8")
+            self.assertLessEqual(len(encoded), 9600)
+            # Ensure clean round-trip decode without replacement characters
+            self.assertEqual(encoded.decode("utf-8"), summary)
+
+    def test_session_start_ignores_fenced_autonomous_active(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            orch = Path(tmp) / ".orchestration"
+            orch.mkdir()
+            recent_ts = (datetime.now(timezone.utc) - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            (orch / "update-check.json").write_text(
+                json.dumps(
+                    {
+                        "latest_version": "9.9.9",
+                        "checked_at": recent_ts,
+                        "last_attempt_at": recent_ts,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (orch / "orchestration-checkpoint.md").write_text(
+                "Goal: Document autonomous marker format\n"
+                "```markdown\n"
+                "- **AUTONOMOUS ACTIVE** · end `2026-12-21 07:00`\n"
+                "```\n",
+                encoding="utf-8",
+            )
+            res = run_hook(
+                "claude",
+                "session-start",
+                {"cwd": tmp},
+                env_extra={"ORCHESTRATION_NO_UPDATE_CHECK": "0"},
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("[Update available]", res.stdout)
+            self.assertNotIn("Morning Queue", res.stdout)
 
 
 class UserPromptSubmitHookTests(unittest.TestCase):
@@ -259,6 +433,27 @@ class UserPromptSubmitHookTests(unittest.TestCase):
             missing = run_hook("claude", "user-prompt-submit", {"transcript_path": str(Path(tmp) / "missing.jsonl")})
             self.assertEqual(missing.returncode, 0)
             self.assertEqual(missing.stdout.strip(), "")
+
+    def test_read_transcript_context_tokens_skips_usage_less_row_and_defaults_optional_cache_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tr = Path(tmp) / "session.jsonl"
+            rows = [
+                {
+                    "type": "assistant",
+                    "message": {
+                        "usage": {
+                            "input_tokens": 123_456,
+                            # Intentionally omit cache_read_input_tokens and cache_creation_input_tokens
+                        }
+                    },
+                },
+                {
+                    "type": "assistant",
+                    "message": {"content": [{"type": "text", "text": "no usage field here"}]},
+                },
+            ]
+            tr.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+            self.assertEqual(orchestration_hook.read_transcript_context_tokens(str(tr)), 123_456)
 
 
 class HookConfigFilesTests(unittest.TestCase):

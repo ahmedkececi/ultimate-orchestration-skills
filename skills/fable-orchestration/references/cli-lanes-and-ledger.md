@@ -123,6 +123,13 @@ still recording the live `after` percentage. Do not dispatch to any lane flagged
 `projected-overflow` (`projected >= 95%`); route to a healthy equivalent
 fallback or split the unit into smaller pieces.
 
+## Worker CLI field rules & multi-pool helpers
+
+- **Disable unnecessary MCP on workers:** Pass `codex exec -c mcp_servers={}` and `claude -p --strict-mcp-config --mcp-config '{"mcpServers":{}}'` so workers skip unused MCP startup overhead and tool-schema bloat. In `claude -p`, `--tools` restricts which built-in tools are available, whereas `--allowedTools` auto-approves specific tools without hiding the rest.
+- **Codex CLI 0.153+ & fleet notes:** `--approve-for-me` is mutually exclusive with `-s`/`--sandbox` (`--full-auto` removed); separate `-i <image>` from the prompt with `-- "<prompt>"`; stagger parallel spawns by 2–5 s; use separate `git worktree` checkouts + cherry-pick when parallel lanes touch adjacent areas; benchmark `service_tier=fast` on your plan before enabling it fleet-wide; for multi-seat `CODEX_HOME` setups, use `python3 -I -B <skills>/update-orchestration-skills/scripts/codex_pool.py status|select|run` (configured via `.orchestration/codex-pool.json`).
+- **Antigravity (`agy`) headless runner hygiene:** Invoke with `agy -p "<prompt>" --model <id> --mode accept-edits --output-format json --settings '{"permissions":{"allow":[...]}}' --add-dir <WORKSPACE>`; keep worker shell commands single-statement (no `;`, `&&`, `|`, or `>`); inspect `denied_actions` in JSON output **and** `git status` diffs (not just exit code); and stage any git-ignored read inputs outside `.claude/` before invoking `agy`.
+- **Compact gate & live multi-pool quota reader:** Pass `--compact` to `resolve_lanes.py` for a `<= 12`-line dispatch decision summary (`<= 10` lines on `--record-burn`), and run `python3 -I -B <skills>/update-orchestration-skills/scripts/read_quota.py --source all --write` (Codex session log + Claude OAuth/CodexBar + Antigravity local RPC; single-pool `--source codex|claude|antigravity|manual` also supported).
+
 ## Routing ledger
 
 Append one line per delegation to `.orchestration/orchestration-ledger.md`: date, task type,

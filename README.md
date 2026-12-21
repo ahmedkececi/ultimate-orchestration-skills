@@ -6,7 +6,7 @@
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776ab)](#refresh-model-data-on-demand)
 [![GitHub Stars](https://img.shields.io/github/stars/ahmedkececi/ultimate-orchestration-skills?style=social)](https://github.com/ahmedkececi/ultimate-orchestration-skills)
 
-[English](#english) · [Türkçe](#türkçe) · [Interactive simulator](https://ahmedkececi.github.io/ultimate-orchestration-skills/) · [Offline demo](examples/first-run.md) · [Hooks & `/goal` guide](examples/autonomous-and-hooks.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
+[English](#english) · [Türkçe](#türkçe) · [Interactive simulator](https://ahmedkececi.github.io/ultimate-orchestration-skills/) · [Offline demo](examples/first-run.md) · [Hooks & `/goal` guide](examples/autonomous-and-hooks.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
 
 ![Ultimate Orchestration Skills terminal demo](assets/demo.gif)
 
@@ -18,9 +18,9 @@
 - **Subscription quota balancing & handoffs:** Balances rolling 5-hour and weekly windows across Claude, ChatGPT/Codex, Gemini/Antigravity and optional DeepSeek API, resuming from `.orchestration/` checkpoints when a window closes.
 - **Independent cross-family review:** Verifies deliverables with a fresh reviewer from another model family — without exposing the author's reasoning — and adds an extra verification step whenever a fallback drops a tier.
 
-**What this is & prerequisites:** These are portable Markdown Agent Skills plus zero-dependency Python 3.9+ helper scripts for benchmark tracking — not an MCP server, proxy, or background daemon. You can start with 1–2 authorized model pools and add more subscriptions or APIs later; record your authorized lanes in `.orchestration/project-profile.md`, and any unconfigured lane is skipped in favor of your authorized pools.
+**What this is & prerequisites:** These are portable Markdown Agent Skills plus zero-dependency Python 3.9+ helper scripts for benchmark tracking and orchestration hygiene — not an MCP server, proxy, or background daemon. They ship with native support for Claude Code, Codex CLI, and Antigravity, and the portable Markdown skills also work with other Agent Skills clients (Cursor, Windsurf, OpenCode, OMP). You can start with 1–2 authorized model pools and add more subscriptions or APIs later; record your authorized lanes in `.orchestration/project-profile.md`, and any unconfigured lane is skipped in favor of your authorized pools.
 
-[Interactive simulator](https://ahmedkececi.github.io/ultimate-orchestration-skills/) · [Try the offline benchmark preview](examples/first-run.md#preview-model-data-offline) · [Resolve lanes offline](examples/first-run.md#resolve-lanes-deterministically-offline) · [See a quota handoff](examples/first-run.md#follow-a-quota-handoff)
+[Interactive simulator](https://ahmedkececi.github.io/ultimate-orchestration-skills/) · [Try the offline benchmark preview](examples/first-run.md#preview-model-data-offline) · [Resolve lanes offline](examples/first-run.md#resolve-lanes-deterministically-offline) · [See a quota handoff](examples/first-run.md#follow-a-quota-handoff) · [Security](SECURITY.md)
 
 ### Quick install
 
@@ -39,7 +39,7 @@ curl -fsSL https://raw.githubusercontent.com/ahmedkececi/ultimate-orchestration-
 # or: --client claude | --client antigravity | --preset sol --with-provider
 ```
 
-Re-running the installer never deletes anything: an existing skill folder is moved to `skill-backups/<skill>-<UTC timestamp>/` next to the skills directory (for example `.claude/skill-backups/`, outside `skills/` so it is not loaded as a duplicate skill) and files that are not part of upstream are listed; `--dry-run` prints this plan without moving anything.
+Re-running the installer never deletes anything: an existing skill folder is moved to `skill-backups/<skill>-<UTC timestamp>/` next to the skills directory (for example `.claude/skill-backups/`, outside `skills/` so it is not loaded as a duplicate skill) and files that are not part of upstream are listed; `--dry-run` prints this plan without moving anything, and `--rollback [skill]` restores the newest backup without deleting the current copy.
 
 **3. Skills CLI (`npx skills add`):**
 
@@ -47,12 +47,12 @@ Re-running the installer never deletes anything: an existing skill folder is mov
 # Codex
 npx skills add ahmedkececi/ultimate-orchestration-skills --agent codex --copy \
   --skill sol-orchestration --skill astra-orchestration --skill autonomous-orchestration \
-  --skill update-orchestration-skills --skill update-ultimate-orchestration-skills
+  --skill memory-audit --skill update-orchestration-skills --skill update-ultimate-orchestration-skills
 
 # Claude Code
 npx skills add ahmedkececi/ultimate-orchestration-skills --agent claude-code --copy \
   --skill opus-orchestration --skill fable-orchestration --skill autonomous-orchestration \
-  --skill update-orchestration-skills --skill update-ultimate-orchestration-skills
+  --skill memory-audit --skill update-orchestration-skills --skill update-ultimate-orchestration-skills
 ```
 
 To install a single coordinator with `npx skills add`, omit the other coordinator's `--skill` flag; add the optional provider onboarding skill with `--skill add-provider-orchestration-skills` (or `--with-provider` in `install.sh`). Each coordinator preset uses progressive disclosure (`SKILL.md` plus on-demand `references/` files to save context tokens), so keep the full folder including `references/` if copying manually.
@@ -62,7 +62,8 @@ To install a single coordinator with `npx skills add`, omit the other coordinato
 - **In chat (recommended):** Run `/update-ultimate-orchestration-skills` in Claude Code or Antigravity, or `$update-ultimate-orchestration-skills` in Codex. It detects your installed skill folders (or Claude Code plugin), previews what changed and which folders will be backed up to `skill-backups/` (`--dry-run`), asks for your approval, updates without touching `.orchestration/`, and verifies the helper scripts. *(Distinct from `update-orchestration-skills`, which refreshes model benchmarks.)*
 - **Automatic throttled update check:** `SessionStart` and `session_audit.py` run `check_updates.py` at most once every 24 hours (cached in `.orchestration/update-check.json`, fail-silent offline; override with `ORCHESTRATION_UPDATE_INTERVAL_HOURS` or disable with `ORCHESTRATION_NO_UPDATE_CHECK=1`). In normal sessions it notifies you and asks whether to update; in autonomous mode it **never** auto-updates and instead defers the decision to your **Morning Queue** / morning briefing.
 - **Claude Code native plugin:** Run `/plugin marketplace update ahmedkececi/ultimate-orchestration-skills` then `/plugin update ultimate-orchestration-skills`.
-- **Shell / CLI:** Re-run your `install.sh` or `npx skills add` command (existing skill folders are backed up automatically and `.orchestration/` stays untouched).
+- **Shell / CLI:** Re-run your `install.sh` or `npx skills add` command (existing skill folders are backed up automatically and `.orchestration/` stays untouched). To revert an update without deleting anything, run `sh install.sh --rollback --dir <skills-dir>`.
+- **Update-safe local overrides:** Keep project-specific skill customizations in `.orchestration/skill-local/<skill>.md` so they survive upstream updates untouched (`session_audit.py` detects and reports active overrides automatically).
 
 [Skills CLI options](https://github.com/vercel-labs/skills#usage) · [Inspect `install.sh`](install.sh)
 
@@ -101,6 +102,14 @@ flowchart LR
 | Refresh without waiting for a release | The updater verifies model releases and measurements from their sources and refreshes the current workspace. The next routing decision can use that data immediately. |
 | Deterministic routing & safety guardrails | Rank authorized models offline with `resolve_lanes.py` from live measurements and quota state, while enforcing `BLOCKER`/`NIT` review circuit breakers (max 2 rounds), hung-lane timeout and compaction recovery, test integrity, and an external action gate (`git push`/publish forbidden for workers). |
 | Self-calibrating pre-dispatch quota guard | Checks live usage right before dispatching each unit and right after it finishes, projects consumption with `resolve_lanes.py --unit-size <xs\|s\|m\|l\|xl>` (`current + est_burn × safety_margin`), blocks `projected-overflow` units (e.g. an ~11% `l` task at 89% five-hour) before they hit a cap mid-work, and adapts automatically to your exact plan (Pro / Plus / Max / Team) via EWMA (`--record-burn`). |
+
+#### v2.0.0 highlights
+
+- **Live multi-pool quota reader (`read_quota.py --source all`):** Reads live Codex session logs (`--codex-account`), Claude OAuth usage (`api.anthropic.com`, `NoRedirect`, tokens never logged) with `--claude-observation` / `~/.claude.json` / CodexBar cache fallbacks, and Antigravity local loopback RPC (`127.0.0.1`, PII/CSRF stripped) in one command alongside `--source manual`.
+- **Compact routing gate & multi-seat Codex pool (`resolve_lanes.py --compact`, `codex_pool.py`):** Outputs concise `<= 12`-line dispatch summaries via `--compact`, and manages multi-seat `CODEX_HOME` pools (`status` / `select` / `run`) with cross-platform PID locking and `business` > `personal` priority.
+- **Zero-token hygiene & commit guards (`brief_lint.py`, `json_query.py`, `records_commit_guard.py`):** Lints worker briefs before dispatch (`STATUS`/`RESULT`/`EVIDENCE`/`NOT DONE`, `PARKED`/`LOCKED` checks, `> 8 KB` bloat, `agy` traps), queries large JSON files with UTF-8 byte caps, and limits records-only commits per session via an optional Git pre-commit hook.
+- **Approval-only memory & rule maintenance ([`/memory-audit`](skills/memory-audit/SKILL.md)):** Runs offline secret-redacted transcript extraction (`extract_transcripts.py`) and proposes up to 20 rule, stale-fact, and open-work updates — zero auto-edits, strict untrusted-data framing.
+- **Update-safe local overrides & instant rollback (`.orchestration/skill-local/<skill>.md`, `install.sh --rollback`):** Keeps repo-local skill customizations safe across upgrades and restores any backed-up skill folder non-destructively from `skill-backups/`.
 
 ### Why this instead of a framework or proxy?
 
@@ -201,28 +210,39 @@ All runtime artifacts live under `.orchestration/`:
 | `.orchestration/target-rejects.json` | **Commit** | Target-scoped rejection classifier & circuit breaker (`reject_tracker.py`: `env` / `impl` / `scope`, `PARKED` / `LOCKED` states) |
 | `.orchestration/model-measurements.md` | **Commit** | Verified benchmark snapshot refreshed for this workspace |
 | `.orchestration/provider-catalogs.json` | **Commit** | Registered provider catalog sources added via `add-provider-orchestration-skills` |
+| `.orchestration/skill-local/` | **Commit** | Update-safe repo-local overrides (`.orchestration/skill-local/<skill>.md`) that survive upstream skill updates |
+| `.orchestration/archive/` | **Commit** | Lossless archive for completed checkpoint, backlog, and verification entries referenced by links |
 | `.orchestration/provider-state.json` | **Ignore** | Local account quota readings, reset windows, pending unit snapshots (`_pending`), and self-calibrating EWMA burn history (`_calibration`) |
 | `.orchestration/manager-lock.json` | **Ignore** | Local single-manager claim/lock (`manager_lock.py`) preventing concurrent coordinators on the same workspace |
 | `.orchestration/update-check.json` | **Ignore** | Local throttled upstream release check cache (`check_updates.py`, default 24h cooldown) |
+| `.orchestration/session-stamp.json` | **Ignore** | Local session `HEAD` stamp written by `session_audit.py` for `records_commit_guard.py` |
+| `.orchestration/autonomous-*.md` | **Ignore** | Local overnight autonomous plans and scratch notes |
+| `.orchestration/pending-backups/` | **Ignore** | Pre-prune `0o600` backups of `provider-state.json` created by `session_audit.py --prune-pending` |
+| `.orchestration/codex-pool.json` | **Ignore (local-optional)** | Multi-seat `CODEX_HOME` pool config for `codex_pool.py` (ignore when paths/expiry dates are machine-local; commit only if portable) |
 | `.orchestration/orchestration-checkpoint.md` | **Commit** (recommended: the handover history survives across clients; ignore only if you keep handovers local) | Active session handoff state; the coordinator commits it before a handover |
 | `.orchestration/orchestration-ledger.md` | **Commit** (recommended: the handover history survives across clients; ignore only if you keep handovers local) | Sanitized routing history |
 
-Add only the machine-local quota, manager-lock, and update-check cache files to your repository's `.gitignore`:
+Add the machine-local quota, lock, cache, autonomous-plan, and pre-prune backup paths to your repository's `.gitignore`:
 
 ```gitignore
-# Local account quota readings, single-manager lock, and update-check cache
+# Local account quota readings, single-manager lock, caches, autonomous plans, and prune backups
 .orchestration/provider-state.json
 .orchestration/manager-lock.json
 .orchestration/update-check.json
+.orchestration/session-stamp.json
+.orchestration/autonomous-*.md
+.orchestration/pending-backups/
+# Optional: ignore if codex-pool.json holds machine-local CODEX_HOME paths
+.orchestration/codex-pool.json
 ```
 
 **FAQ**
 
 - **Do I need all four model providers?** Start with 1–2 pools and record the permitted model, effort, pool and roles for each worker in `.orchestration/project-profile.md`. Without the authorization block, the offline resolver shows an advisory ranking and leaves its recommendation empty.
 - **Can I use metered API keys instead of subscriptions?** Yes. The default unified thresholds (**90% move / 95% stop** for both 5-hour and weekly windows) are tuned for rolling subscription pools, and you can record explicit API spending caps in `.orchestration/project-profile.md`.
-- **How does the self-calibrating pre-dispatch quota guard adapt to my plan (Pro / Plus / Max / Team)?** At session start, the coordinator claims single-manager ownership with `python3 -I skills/update-orchestration-skills/scripts/manager_lock.py status` and `claim --who <label>`, which prints a random per-session `token: <hex>` (recorded in the checkpoint's manager line and passed via `--token` to `heartbeat` and `release`; `--who` alone never matches an active claim, so a second session — even of the same model — is refused with exit code 2 until released or expired and never reuses another session's token). Before each unit, it refreshes live quota — Codex via `python3 -I skills/update-orchestration-skills/scripts/read_quota.py --write` (reads the newest Codex session log, no interactive `/status`; ChatGPT web usage shares the weekly pool and is not in that log), and Claude (`/usage`) or any other pool via `read_quota.py --source manual --provider <pool> --five-hour PCT --weekly PCT --write` — then runs `resolve_lanes.py --unit-size <xs|s|m|l|xl> --unit <id> [--candidate MODEL:EFFORT]` (`projected = current + est_burn × safety_margin`), gating the chosen lane without changing the ranking and printing `dispatch_ok: true|false` explicitly on its own line in Markdown (blocking `projected-overflow` >= 95% and refusing `deprioritized` / `projected-deprioritized` lanes). Passing `--unit <id>` saves a pending baseline snapshot in `_pending`; after the unit finishes, the coordinator refreshes live usage and runs `resolve_lanes.py --record-burn --unit <id>` to update `.orchestration/provider-state.json` (`_calibration` EWMA, skipping resets automatically) and clear `_pending`.
+- **How does the self-calibrating pre-dispatch quota guard adapt to my plan (Pro / Plus / Max / Team)?** At session start, the coordinator claims single-manager ownership with `python3 -I skills/update-orchestration-skills/scripts/manager_lock.py status` and `claim --who <label>`, which prints a random per-session `token: <hex>` (recorded in the checkpoint's manager line and passed via `--token` to `heartbeat` and `release`; `--who` alone never matches an active claim, so a second session — even of the same model — is refused with exit code 2 until released or expired and never reuses another session's token). Before each unit, it refreshes live quota — all configured pools at once via `python3 -I skills/update-orchestration-skills/scripts/read_quota.py --source all --write` (Codex session log, Claude OAuth/CodexBar fallback, and Antigravity local RPC; or `--source manual --provider <pool> --five-hour PCT --weekly PCT --write` for custom pools) — then runs `resolve_lanes.py --unit-size <xs|s|m|l|xl> --unit <id> [--candidate MODEL:EFFORT] [--compact]` (`projected = current + est_burn × safety_margin`), gating the chosen lane without changing the ranking and printing `dispatch_ok: true|false` explicitly on its own line in Markdown (blocking `projected-overflow` >= 95% and refusing `deprioritized` / `projected-deprioritized` lanes). Passing `--unit <id>` saves a pending baseline snapshot in `_pending`; after the unit finishes, the coordinator refreshes live usage and runs `resolve_lanes.py --record-burn --unit <id>` to update `.orchestration/provider-state.json` (`_calibration` EWMA, skipping resets automatically) and clear `_pending`.
 - **Why didn't my client detect the skill?** Verify the folder name was kept intact (`sol-orchestration`, `opus-orchestration`, etc.) inside `.claude/skills/` (Claude Code) or `.agents/skills/` (Codex / Antigravity), then start a fresh session.
-- **How do I add deterministic safety hooks, context-budget checks, or overnight autonomous mode?** Invoke `/autonomous-orchestration [HH:MM] [focus]` (or `$autonomous-orchestration` in Codex) inside an active orchestration session — if you omit `[focus]`, it automatically works through your configured `Task backlog` (`.orchestration/backlog.md` or an existing repo tracker such as `docs/TODO.md`), honoring `§0` WIP limits and `LOCKED`/`PARKED` targets. Run `session_audit.py --workspace . --strict` for one-command startup health, context budgets (`<= 45 KB` startup / `<= 8 KB` checkpoint), and `HEALTH-7D`, and `reject_tracker.py` for target-scoped `env`/`impl`/`scope` rejection tracking. See the [Lifecycle Hooks & Autonomous `/goal` Guide](examples/autonomous-and-hooks.md#english) — includes [`skills/autonomous-orchestration/SKILL.md`](skills/autonomous-orchestration/SKILL.md), bundled Claude Code plugin hooks ([`hooks/hooks.json`](hooks/hooks.json) with `PreToolUse`, `SessionStart`, and `UserPromptSubmit` context-threshold warnings), Codex/Antigravity hook templates, overnight `/goal` + `/loop`/`/schedule` + `caffeinate` workflows, and Claude Desktop (`/desktop`, Remote Control) tips.
+- **How do I add deterministic safety hooks, context-budget checks, or overnight autonomous mode?** Invoke `/autonomous-orchestration [HH:MM] [focus]` (or `$autonomous-orchestration` in Codex) inside an active orchestration session — if you omit `[focus]`, it automatically works through your configured `Task backlog` (`.orchestration/backlog.md` or an existing repo tracker such as `docs/TODO.md`), honoring `§0` WIP limits and `LOCKED`/`PARKED` targets. Run `session_audit.py --workspace . --strict` for one-command startup health, context budgets (`<= 45 KB` startup / `<= 8 KB` checkpoint), `orchestration-lanes:v1`, archive links, tracked-secret checks, and `HEALTH-7D`; `brief_lint.py` to validate worker briefs pre-dispatch; `json_query.py` for byte-capped JSON inspection; `codex_pool.py` for multi-seat Codex pools; `records_commit_guard.py` to cap records-only commits; `reject_tracker.py` for target-scoped `env`/`impl`/`scope` rejection tracking; and `/memory-audit` for approval-only rule and memory maintenance. See the [Lifecycle Hooks & Autonomous `/goal` Guide](examples/autonomous-and-hooks.md#english) — includes [`skills/autonomous-orchestration/SKILL.md`](skills/autonomous-orchestration/SKILL.md), bundled Claude Code plugin hooks ([`hooks/hooks.json`](hooks/hooks.json) with `PreToolUse` secret/push/hook-write guards and opt-in `LANE:` gate, `SessionStart` `<untrusted_workspace_state>` framing, and `UserPromptSubmit` context-threshold warnings), Codex/Antigravity hook templates, macOS `caffeinate` + Windows `keep_awake.ps1`, and Claude Desktop (`/desktop`, Remote Control) tips.
 
 Client docs [Claude Code](https://code.claude.com/docs/en/skills) · [Codex](https://learn.chatgpt.com/docs/build-skills) · [Antigravity](https://antigravity.google/docs/migration/workflows-to-skills/)
 
@@ -234,9 +254,9 @@ Client docs [Claude Code](https://code.claude.com/docs/en/skills) · [Codex](htt
 - **Abonelik kota dengeleme ve devir:** Claude, ChatGPT/Codex, Gemini/Antigravity ve isteğe bağlı DeepSeek API havuzlarındaki 5 saatlik ve haftalık pencereleri dengeler; pencere dolduğunda `.orchestration/` devir kayıtlarıyla kesintisiz devam eder.
 - **Farklı model ailesinden bağımsız doğrulama:** Çıktıyı yazarın gerekçesini göstermeden başka bir model ailesinden yeni bir inceleyiciye doğrulattırır; yedek modelde kademe düşerse otomatik ek doğrulama adımı uygular.
 
-**Bu nedir ve gereksinimler:** Bu depo, bir MCP sunucusu, vekil (proxy) veya arka plan servisi değil; taşınabilir Markdown Agent Skill’leri ile benchmark takibi için sıfır bağımlılıklı Python 3.9+ yardımcı betiklerinden oluşur. 1–2 yetkili model havuzuyla başlayıp daha sonra yeni abonelikler veya API’ler ekleyebilirsin; yetkili hatlarını `.orchestration/project-profile.md` dosyasına kaydettiğinde yapılandırılmamış her hat atlanarak yetkili havuzların kullanılır.
+**Bu nedir ve gereksinimler:** Bu depo, bir MCP sunucusu, vekil (proxy) veya arka plan servisi değil; taşınabilir Markdown Agent Skill’leri ile benchmark takibi ve orkestrasyon hijyeni için sıfır bağımlılıklı Python 3.9+ yardımcı betiklerinden oluşur. Claude Code, Codex CLI ve Antigravity için yerel destek sunar; taşınabilir Markdown skill’leri ayrıca diğer Agent Skills istemcilerinde de (Cursor, Windsurf, OpenCode, OMP) çalışır. 1–2 yetkili model havuzuyla başlayıp daha sonra yeni abonelikler veya API’ler ekleyebilirsin; yetkili hatlarını `.orchestration/project-profile.md` dosyasına kaydettiğinde yapılandırılmamış her hat atlanarak yetkili havuzların kullanılır.
 
-[Etkileşimli simülatör](https://ahmedkececi.github.io/ultimate-orchestration-skills/) · [API anahtarı gerektirmeyen demo](examples/first-run.md#türkçe-kısa-başlangıç) · [Çevrimdışı hat seçimi](examples/first-run.md#resolve-lanes-deterministically-offline) · [Kota devri örneği](examples/first-run.md#follow-a-quota-handoff)
+[Etkileşimli simülatör](https://ahmedkececi.github.io/ultimate-orchestration-skills/) · [API anahtarı gerektirmeyen demo](examples/first-run.md#türkçe-kısa-başlangıç) · [Çevrimdışı hat seçimi](examples/first-run.md#resolve-lanes-deterministically-offline) · [Kota devri örneği](examples/first-run.md#follow-a-quota-handoff) · [Güvenlik](SECURITY.md)
 
 ### Hızlı kurulum
 
@@ -255,7 +275,7 @@ curl -fsSL https://raw.githubusercontent.com/ahmedkececi/ultimate-orchestration-
 # veya: --client claude | --client antigravity | --preset sol --with-provider
 ```
 
-Kurulum betiğini yeniden çalıştırmak hiçbir şeyi silmez: mevcut bir skill klasörü skills dizininin yanındaki `skill-backups/<skill>-<UTC zaman damgası>/` klasörüne taşınır (örneğin `.claude/skill-backups/`; `skills/` dışında olduğu için yinelenen skill olarak yüklenmez) ve upstream'de olmayan dosyalar listelenir; `--dry-run` bu planı hiçbir şeyi taşımadan yazdırır.
+Kurulum betiğini yeniden çalıştırmak hiçbir şeyi silmez: mevcut bir skill klasörü skills dizininin yanındaki `skill-backups/<skill>-<UTC zaman damgası>/` klasörüne taşınır (örneğin `.claude/skill-backups/`; `skills/` dışında olduğu için yinelenen skill olarak yüklenmez) ve upstream'de olmayan dosyalar listelenir; `--dry-run` bu planı hiçbir şeyi taşımadan yazdırır, `--rollback [skill]` ise mevcut kopyayı silmeden en yeni yedeği geri yükler.
 
 **3. Skills CLI (`npx skills add`):**
 
@@ -263,12 +283,12 @@ Kurulum betiğini yeniden çalıştırmak hiçbir şeyi silmez: mevcut bir skill
 # Codex
 npx skills add ahmedkececi/ultimate-orchestration-skills --agent codex --copy \
   --skill sol-orchestration --skill astra-orchestration --skill autonomous-orchestration \
-  --skill update-orchestration-skills --skill update-ultimate-orchestration-skills
+  --skill memory-audit --skill update-orchestration-skills --skill update-ultimate-orchestration-skills
 
 # Claude Code
 npx skills add ahmedkececi/ultimate-orchestration-skills --agent claude-code --copy \
   --skill opus-orchestration --skill fable-orchestration --skill autonomous-orchestration \
-  --skill update-orchestration-skills --skill update-ultimate-orchestration-skills
+  --skill memory-audit --skill update-orchestration-skills --skill update-ultimate-orchestration-skills
 ```
 
 `npx skills add` ile tek bir koordinatör kurmak için diğer koordinatörün `--skill` seçeneğini kaldır; isteğe bağlı sağlayıcı ekleme skill’ini kurmak için `--skill add-provider-orchestration-skills` (veya `install.sh` içinde `--with-provider`) ekle. Her koordinatör profili aşamalı yükleme (`SKILL.md` ve bağlam token’larından tasarruf etmek için gerektiğinde yüklenen `references/` dosyaları) kullanır; bu nedenle elle kopyalarken `references/` dahil klasörün tamamını koru.
@@ -278,7 +298,8 @@ npx skills add ahmedkececi/ultimate-orchestration-skills --agent claude-code --c
 - **Sohbet içinden (önerilen):** Claude Code veya Antigravity’de `/update-ultimate-orchestration-skills`, Codex’te `$update-ultimate-orchestration-skills` yaz. Kurulu skill klasörlerini (veya Claude Code eklentisini) algılar, nelerin değiştiğini ve hangi klasörlerin `skill-backups/` altına yedekleneceğini önizler (`--dry-run`), onayını alıp `.orchestration/` dizinine dokunmadan günceller ve yardımcı betikleri doğrular. *(Model benchmark’larını yenileyen `update-orchestration-skills` komutundan ayrıdır.)*
 - **Aralıklı otomatik sürüm kontrolü:** `SessionStart` kancası ve `session_audit.py`, en fazla 24 saatte bir `check_updates.py` çalıştırır (`.orchestration/update-check.json` içine önbelleklenir, çevrimdışıyken sessizce geçer; `ORCHESTRATION_UPDATE_INTERVAL_HOURS` ile süre değiştirilebilir veya `ORCHESTRATION_NO_UPDATE_CHECK=1` ile kapatılabilir). Normal oturumda yeni sürüm varsa bildirip güncellemek isteyip istemediğini sorar; otonom modda ise **asla** kendi kendine güncellemez, kararı **Sabah Kuyruğu** ve sabah raporuna bırakır.
 - **Claude Code yerel eklentisi:** `/plugin marketplace update ahmedkececi/ultimate-orchestration-skills` ve ardından `/plugin update ultimate-orchestration-skills` çalıştır.
-- **Kabuk / CLI:** `install.sh` veya `npx skills add` komutunu yeniden çalıştır (mevcut skill klasörleri otomatik yedeklenir, `.orchestration/` dosyalarına dokunulmaz).
+- **Kabuk / CLI:** `install.sh` veya `npx skills add` komutunu yeniden çalıştır (mevcut skill klasörleri otomatik yedeklenir, `.orchestration/` dosyalarına dokunulmaz). Bir güncellemeyi hiçbir şeyi silmeden geri almak için `sh install.sh --rollback --dir <skills-dizini>` çalıştır.
+- **Güncellemeye dayanıklı yerel geçersiz kılmalar:** Projeye özel skill uyarlamalarını `.orchestration/skill-local/<skill>.md` altında sakla; upstream güncellemeleri bunlara dokunmaz (`session_audit.py` aktif yerel dosyaları otomatik raporlar).
 
 [Skills CLI seçenekleri](https://github.com/vercel-labs/skills#usage) · [`install.sh` betiğini incele](install.sh)
 
@@ -317,6 +338,14 @@ flowchart LR
 | Yeni sürüm beklemeden güncelleme | Yenileme skill’i yeni çıkan modelleri ve ölçümlerini kaynaklarından doğrular. Bir sonraki yönlendirme kararı, çalışma alanındaki güncel veriyi kullanabilir. |
 | Deterministik yönlendirme ve güvenlik kuralları | Canlı ölçümler ve kota durumundan `resolve_lanes.py` ile yetkili modelleri çevrimdışı sıralar; `BLOCKER`/`NIT` inceleme devre kesicisini (en fazla 2 tur), zaman aşımı ve sıkıştırma kurtarmasını, test bütünlüğünü ve harici işlem kapısını (ajanlar için `git push`/yayınlama yasak) uygular. |
 | Kendini kalibre eden iş öncesi kota koruması | Her iş birimini başlatmadan hemen önce ve bitince canlı kotayı okur, `resolve_lanes.py --unit-size <xs\|s\|m\|l\|xl>` ile öngörülen tüketimi (`mevcut + tahmini_tüketim × güvenlik_payı`) hesaplar, `projected-overflow` birimlerini (örn. 5 saatlik %89’dayken ~%11 harcayan bir `l` görevi) yarıda limite takılmadan engeller ve EWMA (`--record-burn`) ile aboneliğinin gerçek hızına (Pro / Plus / Max / Team) otomatik uyum sağlar. |
+
+#### v2.0.0 yenilikleri
+
+- **Canlı çoklu havuz kota okuyucusu (`read_quota.py --source all`):** Tek komutta Codex oturum günlüklerini (`--codex-account`), Claude OAuth kullanımını (`api.anthropic.com`, `NoRedirect`, token’lar asla loglanmaz; `--claude-observation` / `~/.claude.json` / CodexBar önbellek yedeğiyle) ve Antigravity yerel loopback RPC’sini (`127.0.0.1`, PII/CSRF arındırılmış) `--source manual` ile birlikte okur.
+- **Kompakt yönlendirme kapısı ve çoklu Codex havuzu (`resolve_lanes.py --compact`, `codex_pool.py`):** `--compact` ile `<= 12` satırlık öz karar çıktısı üretir; `codex_pool.py` (`status` / `select` / `run`) çoklu `CODEX_HOME` hesaplarını çapraz platform PID kilidi ve `business` > `personal` önceliğiyle yönetir.
+- **Sıfır token hijyen ve commit koruyucuları (`brief_lint.py`, `json_query.py`, `records_commit_guard.py`):** İşçi briflerini token harcamadan önce doğrular (`STATUS`/`RESULT`/`EVIDENCE`/`NOT DONE`, `PARKED`/`LOCKED` kontrolleri, `> 8 KB` şişkinlik, `agy` tuzakları), büyük JSON dosyalarını UTF-8 bayt sınırıyla sorgular ve isteğe bağlı Git pre-commit kancasıyla oturum başına yalnızca-kayıt commit’lerini sınırlar.
+- **Yalnızca onaylı bellek ve kural bakımı ([`/memory-audit`](skills/memory-audit/SKILL.md)):** Çevrimdışı ve gizli veri maskeli transkript çıkarımı (`extract_transcripts.py`) yapar; en fazla 20 kural, bayat bilgi ve açık iş önerisi sunar — sıfır otomatik düzenleme, katı güvenilmeyen-veri sınırı.
+- **Güncellemeye dayanıklı yerel geçersiz kılmalar ve anında geri alma (`.orchestration/skill-local/<skill>.md`, `install.sh --rollback`):** Projeye özel skill uyarlamalarını kurulu skill klasörlerinin dışında güvende tutar ve herhangi bir güncellemeyi `skill-backups/` içinden kayıpsız geri yükler.
 
 ### Neden bir framework veya proxy yerine bu?
 
@@ -417,28 +446,39 @@ Tüm çalışma zamanı dosyaları `.orchestration/` altında tutulur:
 | `.orchestration/target-rejects.json` | **Commit et** | Hedef bazlı RET sınıflandırıcı ve devre kesici (`reject_tracker.py`: `env` / `impl` / `scope`, `PARKED` / `LOCKED` durumları) |
 | `.orchestration/model-measurements.md` | **Commit et** | Bu çalışma alanı için yenilenmiş doğrulanmış benchmark özeti |
 | `.orchestration/provider-catalogs.json` | **Commit et** | `add-provider-orchestration-skills` ile kaydedilmiş sağlayıcı katalog kaynakları |
+| `.orchestration/skill-local/` | **Commit et** | Upstream skill güncellemelerinden etkilenmeyen yerel skill uyarlamaları (`.orchestration/skill-local/<skill>.md`) |
+| `.orchestration/archive/` | **Commit et** | Bağlantılarla referans verilen tamamlanmış checkpoint, backlog ve doğrulama kayıtları için kayıpsız arşiv |
 | `.orchestration/provider-state.json` | **Yoksay** | Yerel hesap kota okumaları, sıfırlanma pencereleri, bekleyen birim anlık görüntüleri (`_pending`) ve kendini kalibre eden EWMA tüketim geçmişi (`_calibration`) |
 | `.orchestration/manager-lock.json` | **Yoksay** | Aynı çalışma alanında eşzamanlı iki koordinatörün çakışmasını önleyen yerel tek yönetici kilidi (`manager_lock.py`) |
 | `.orchestration/update-check.json` | **Yoksay** | Yerel aralıklı sürüm kontrolü önbelleği (`check_updates.py`, varsayılan 24 saat bekleme) |
+| `.orchestration/session-stamp.json` | **Yoksay** | `session_audit.py` tarafından `records_commit_guard.py` için yazılan yerel oturum `HEAD` damgası |
+| `.orchestration/autonomous-*.md` | **Yoksay** | Yerel gece boyu otonom plan ve çalışma notları |
+| `.orchestration/pending-backups/` | **Yoksay** | `session_audit.py --prune-pending` öncesi alınan `0o600` `provider-state.json` yedekleri |
+| `.orchestration/codex-pool.json` | **Yoksay (yerel-isteğe bağlı)** | `codex_pool.py` için çoklu `CODEX_HOME` havuz yapılandırması (yollar/süreler makineye özelse yoksay; yalnızca taşınabilirse commit et) |
 | `.orchestration/orchestration-checkpoint.md` | **Commit et** (önerilir: devir geçmişi istemciler arasında korunur; yalnızca devirleri yerelde tutuyorsan yoksay) | Aktif oturum devir kaydı; koordinatör devirden önce commit eder |
 | `.orchestration/orchestration-ledger.md` | **Commit et** (önerilir: devir geçmişi istemciler arasında korunur; yalnızca devirleri yerelde tutuyorsan yoksay) | Temizlenmiş yönlendirme geçmişi |
 
-Yalnızca makineye özel kota, yönetici kilidi ve sürüm kontrolü önbellek dosyalarını deponun `.gitignore` dosyasına ekle:
+Makineye özel kota, yönetici kilidi, önbellek, otonom plan ve budama yedeği yollarını deponun `.gitignore` dosyasına ekle:
 
 ```gitignore
-# Yerel hesap kota okumaları, tek yönetici kilidi ve sürüm kontrolü önbelleği
+# Yerel hesap kota okumaları, tek yönetici kilidi, önbellekler, otonom planlar ve budama yedekleri
 .orchestration/provider-state.json
 .orchestration/manager-lock.json
 .orchestration/update-check.json
+.orchestration/session-stamp.json
+.orchestration/autonomous-*.md
+.orchestration/pending-backups/
+# İsteğe bağlı: codex-pool.json makineye özel CODEX_HOME yolları içeriyorsa yoksay
+.orchestration/codex-pool.json
 ```
 
 **SSS**
 
 - **Dört model sağlayıcısının hepsine ihtiyacım var mı?** 1–2 havuzla başlayabilir, her işçi için izin verdiğin model, efor, havuz ve rolleri `.orchestration/project-profile.md` dosyasına yazabilirsin. Yetki bloğu eksikse çevrimdışı yönlendirici bilgi amaçlı bir sıralama gösterir ve öneri alanını boş bırakır.
 - **Abonelik yerine ücretli API anahtarları kullanabilir miyim?** Evet. Varsayılan birleşik eşikler (hem 5 saatlik hem haftalık pencereler için **%90 taşıma / %95 durdurma**) yenilenen abonelik havuzlarına göre ayarlanmıştır; `.orchestration/project-profile.md` içine açık API harcama sınırları da yazabilirsin.
-- **Kendini kalibre eden iş öncesi kota koruması benim planıma (Pro / Plus / Max / Team) nasıl uyum sağlar?** Oturum başında koordinatör `python3 -I skills/update-orchestration-skills/scripts/manager_lock.py status` ve `claim --who <etiket>` ile tek yönetici kilidini alır; `claim` oturuma özgü rastgele bir `token: <hex>` yazdırır (devir kaydındaki yönetici satırına yazılır ve `heartbeat`/`release` komutlarına `--token` ile verilir; tek başına `--who` aktif kilitle eşleşmez, dolayısıyla aynı modelden ikinci bir oturum bile kilit bırakılana veya süresi dolana dek çıkış kodu 2 ile durur ve başka oturumun token’ını asla yeniden kullanmaz). Her iş biriminden önce canlı kotayı yeniler — Codex için `python3 -I skills/update-orchestration-skills/scripts/read_quota.py --write` (en yeni Codex oturum günlüğünü okur, etkileşimli `/status` gerekmez; ChatGPT web kullanımı aynı haftalık havuzu paylaşır ama günlükte yer almaz), Claude (`/usage`) veya diğer havuzlar için `read_quota.py --source manual --provider <havuz> --five-hour YÜZDE --weekly YÜZDE --write` — ardından `resolve_lanes.py --unit-size <xs|s|m|l|xl> --unit <id> [--candidate MODEL:EFFORT]` çalıştırır (`öngörülen = mevcut + tahmini_tüketim × güvenlik_payı`). `--candidate` seçilen hattı sıralamayı değiştirmeden denetler ve Markdown çıktısında `dispatch_ok: true|false` satırını açıkça yazar (`projected-overflow` >= %95 veya `deprioritized`/`projected-deprioritized` durumunda iş verilmez). `--unit <id>` bekleyen taban değerini `_pending` altına kaydeder; birim bitince canlı kota yenilenir ve `resolve_lanes.py --record-burn --unit <id>` ile `.orchestration/provider-state.json` (`_calibration` EWMA; pencere sıfırlanırsa EWMA atlanır) güncellenip `_pending` temizlenir.
+- **Kendini kalibre eden iş öncesi kota koruması benim planıma (Pro / Plus / Max / Team) nasıl uyum sağlar?** Oturum başında koordinatör `python3 -I skills/update-orchestration-skills/scripts/manager_lock.py status` ve `claim --who <etiket>` ile tek yönetici kilidini alır; `claim` oturuma özgü rastgele bir `token: <hex>` yazdırır (devir kaydındaki yönetici satırına yazılır ve `heartbeat`/`release` komutlarına `--token` ile verilir; tek başına `--who` aktif kilitle eşleşmez, dolayısıyla aynı modelden ikinci bir oturum bile kilit bırakılana veya süresi dolana dek çıkış kodu 2 ile durur ve başka oturumun token’ını asla yeniden kullanmaz). Her iş biriminden önce canlı kotayı yeniler — tüm yapılandırılmış havuzlar tek komutta `python3 -I skills/update-orchestration-skills/scripts/read_quota.py --source all --write` ile (Codex oturum günlüğü, Claude OAuth/CodexBar yedeği ve Antigravity yerel RPC; özel havuzlar için `--source manual --provider <havuz> --five-hour YÜZDE --weekly YÜZDE --write`) — ardından `resolve_lanes.py --unit-size <xs|s|m|l|xl> --unit <id> [--candidate MODEL:EFFORT] [--compact]` çalıştırır (`öngörülen = mevcut + tahmini_tüketim × güvenlik_payı`). `--candidate` seçilen hattı sıralamayı değiştirmeden denetler ve Markdown çıktısında `dispatch_ok: true|false` satırını açıkça yazar (`projected-overflow` >= %95 veya `deprioritized`/`projected-deprioritized` durumunda iş verilmez). `--unit <id>` bekleyen taban değerini `_pending` altına kaydeder; birim bitince canlı kota yenilenir ve `resolve_lanes.py --record-burn --unit <id>` ile `.orchestration/provider-state.json` (`_calibration` EWMA; pencere sıfırlanırsa EWMA atlanır) güncellenip `_pending` temizlenir.
 - **İstemcim skill’i neden görmüyor?** Klasör adının değiştirilmediğini (`sol-orchestration`, `opus-orchestration` vb.) ve Claude Code için `.claude/skills/`, Codex / Antigravity için `.agents/skills/` altında bulunduğunu doğrula, ardından yeni bir oturum başlat.
-- **Deterministik güvenlik kancaları, bağlam bütçesi denetimi veya gece boyu otonom modu nasıl kullanırım?** Açık orkestrasyon oturumu içinde `/autonomous-orchestration [HH:MM] [odak]` (Codex’te `$autonomous-orchestration`) çağır — `[odak]` yazmazsan `project-profile.md`’de tanımlı `Task backlog` dosyasından (varsayılan `.orchestration/backlog.md` veya mevcut `docs/TODO.md` gibi tek kaynak dosyan) `§0` WIP/kilit sınırlarına uyarak sırasıyla ilerler. Tek komutluk açılış sağlığı, bağlam bütçesi (`≤ 45 KB` açılış / `≤ 8 KB` checkpoint) ve `HEALTH-7D` için `session_audit.py --workspace . --strict`, hedef bazlı `env`/`impl`/`scope` RET devre kesici için `reject_tracker.py` kullan. [Yaşam Döngüsü Kancaları ve Otonom `/goal` Rehberi](examples/autonomous-and-hooks.md#türkçe) sayfasına bak — [`skills/autonomous-orchestration/SKILL.md`](skills/autonomous-orchestration/SKILL.md), Claude Code eklentisiyle otomatik gelen [`hooks/hooks.json`](hooks/hooks.json) (`PreToolUse`, `SessionStart` ve `UserPromptSubmit` bağlam eşiği uyarısı), Codex/Antigravity hook şablonları, gece boyu `/goal` + `/loop`/`/schedule` + `caffeinate` akışı ve Claude Desktop (`/desktop`, Remote Control) notlarını içerir.
+- **Deterministik güvenlik kancaları, bağlam bütçesi denetimi veya gece boyu otonom modu nasıl kullanırım?** Açık orkestrasyon oturumu içinde `/autonomous-orchestration [HH:MM] [odak]` (Codex’te `$autonomous-orchestration`) çağır — `[odak]` yazmazsan `project-profile.md`’de tanımlı `Task backlog` dosyasından (varsayılan `.orchestration/backlog.md` veya mevcut `docs/TODO.md` gibi tek kaynak dosyan) `§0` WIP/kilit sınırlarına uyarak sırasıyla ilerler. Tek komutluk açılış sağlığı, bağlam bütçesi (`≤ 45 KB` açılış / `≤ 8 KB` checkpoint), `orchestration-lanes:v1`, arşiv bağlantıları, izlenen gizli dosya kontrolü ve `HEALTH-7D` için `session_audit.py --workspace . --strict`; iş öncesi brif denetimi için `brief_lint.py`; bayt sınırlı JSON okuma için `json_query.py`; çoklu Codex havuzu için `codex_pool.py`; yalnızca-kayıt commit sınırı için `records_commit_guard.py`; hedef bazlı `env`/`impl`/`scope` RET devre kesici için `reject_tracker.py`; yalnızca onaylı bellek/kural bakımı için `/memory-audit` kullan. [Yaşam Döngüsü Kancaları ve Otonom `/goal` Rehberi](examples/autonomous-and-hooks.md#türkçe) sayfasına bak — [`skills/autonomous-orchestration/SKILL.md`](skills/autonomous-orchestration/SKILL.md), Claude Code eklentisiyle otomatik gelen [`hooks/hooks.json`](hooks/hooks.json) (`PreToolUse` gizli dosya/push/kanca yazma koruması ve isteğe bağlı `LANE:` kapısı, `SessionStart` `<untrusted_workspace_state>` sınırı ve `UserPromptSubmit` bağlam eşiği uyarısı), Codex/Antigravity hook şablonları, macOS `caffeinate` + Windows `keep_awake.ps1` ve Claude Desktop (`/desktop`, Remote Control) notlarını içerir.
 
 İstemci belgeleri [Claude Code](https://code.claude.com/docs/en/skills) · [Codex](https://learn.chatgpt.com/docs/build-skills) · [Antigravity](https://antigravity.google/docs/migration/workflows-to-skills/)
 

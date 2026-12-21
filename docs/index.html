@@ -1359,7 +1359,7 @@
       <a class="brand" href="#top">
         <img class="brand-icon" src="icon.png" width="32" height="32" alt="">
         <span>Ultimate Orchestration Skills</span>
-        <span class="version-pill">v1.5.0</span>
+        <span class="version-pill">v2.0.0</span>
       </a>
 
       <nav class="nav-links" aria-label="Primary">
@@ -1822,7 +1822,7 @@
       <div class="cta-banner">
         <div>
           <h3 style="margin:0 0 4px; font-size:1.12rem;" data-i18n="ctaTitle">Ready to run deterministic multi-agent orchestration in your repo?</h3>
-          <p style="margin:0; font-size:0.88rem; color:var(--text-dim);" data-i18n="ctaSub">Explore the full README, offline benchmark walkthrough, and 89 zero-dependency tests on GitHub.</p>
+          <p style="margin:0; font-size:0.88rem; color:var(--text-dim);" data-i18n="ctaSub">Explore the full README, offline benchmark walkthrough, and zero-dependency test suite (200+ tests) on GitHub.</p>
         </div>
         <div class="cta-actions">
           <a class="btn-primary" href="https://github.com/ahmedkececi/ultimate-orchestration-skills" target="_blank" rel="noopener noreferrer" data-i18n="ctaGithub">View on GitHub</a>
@@ -2242,7 +2242,7 @@
           instNpxDesc: "Install both coordinator options plus the live benchmark updater via Vercel Skills CLI.",
           instShDesc: "POSIX shell one-liner — no Node.js required. Copies coordinator + updater folders cleanly.",
           ctaTitle: "Ready to run deterministic multi-agent orchestration in your repo?",
-          ctaSub: "Explore the full README, offline benchmark walkthrough, and 89 zero-dependency tests on GitHub.",
+          ctaSub: "Explore the full README, offline benchmark walkthrough, and zero-dependency test suite (200+ tests) on GitHub.",
           ctaGithub: "View on GitHub",
           ctaDemo: "Offline Demo",
           footerLeft: "Bundled historical benchmark snapshot (Nov 15 & 19, 2026) attributed to Artificial Analysis · MIT License",
@@ -2459,7 +2459,7 @@
           instNpxDesc: "Vercel Skills CLI ile her iki koordinatör seçeneğini ve canlı benchmark güncelleyicisini kurun.",
           instShDesc: "Node.js gerektirmeyen POSIX shell tek satır kurulumu. Koordinatör ve güncelleyici klasörlerini temizce kopyalar.",
           ctaTitle: "Deponuzda deterministik çoklu ajan orkestrasyonuna hazır mısınız?",
-          ctaSub: "GitHub'da tam README'yi, çevrimdışı benchmark demosunu ve 89 sıfır-bağımlılıklı testi inceleyin.",
+          ctaSub: "GitHub'da tam README'yi, çevrimdışı benchmark demosunu ve sıfır-bağımlılıklı test paketi (200+ test) koleksiyonunu inceleyin.",
           ctaGithub: "GitHub'da İncele",
           ctaDemo: "Çevrimdışı Demo",
           footerLeft: "Paketli tarihsel benchmark özeti (15 & 19 Kasım 2026) Artificial Analysis kaynaklıdır · MIT Lisansı",
@@ -3954,8 +3954,8 @@
        * ===================================================================== */
       function renderInstallCommands() {
         const npxMap = {
-          codex: "npx skills add ahmedkececi/ultimate-orchestration-skills --agent codex --copy \\\n  --skill sol-orchestration --skill astra-orchestration --skill update-orchestration-skills",
-          claude: "npx skills add ahmedkececi/ultimate-orchestration-skills --agent claude-code --copy \\\n  --skill opus-orchestration --skill fable-orchestration --skill update-orchestration-skills"
+          codex: "npx skills add ahmedkececi/ultimate-orchestration-skills --agent codex --copy \\\n  --skill sol-orchestration --skill astra-orchestration --skill autonomous-orchestration \\\n  --skill memory-audit --skill update-orchestration-skills --skill update-ultimate-orchestration-skills",
+          claude: "npx skills add ahmedkececi/ultimate-orchestration-skills --agent claude-code --copy \\\n  --skill opus-orchestration --skill fable-orchestration --skill autonomous-orchestration \\\n  --skill memory-audit --skill update-orchestration-skills --skill update-ultimate-orchestration-skills"
         };
         const shMap = {
           codex: "curl -fsSL https://raw.githubusercontent.com/ahmedkececi/ultimate-orchestration-skills/main/install.sh | sh -s -- --client codex",

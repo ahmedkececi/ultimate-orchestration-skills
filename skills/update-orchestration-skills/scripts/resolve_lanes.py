@@ -3047,6 +3047,69 @@ def render_markdown(report):
     return "\n".join(lines) + "\n"
 
 
+COMPACT_ROUTING_MAX_LINES = 12
+COMPACT_RECORD_BURN_MAX_LINES = 10
+_COMPACT_DISPATCH_RE = re.compile(r"^(?:Candidate )?dispatch_ok:\s*(?:true|false)$")
+_COMPACT_DECISION_RE = re.compile(r"^(?:Recommended lane|Candidate lane|Pending burn snapshot|Dispatch):")
+_COMPACT_BURN_RE = re.compile(
+    r"^(?:# Burn calibration recorded\b|"
+    r"(?:Lane|Unit|Recorded at|Observed delta|Calibration updated|"
+    r"Updated estimate \(.+\)|Updated provider state \(.+\)):\s)"
+)
+_MD_HEADING_RE = re.compile(r"^#{1,6}\s")
+_MD_BULLET_RE = re.compile(r"^-\s+\S")
+
+
+def _configure_stdio():
+    """Ensure UTF-8 stdout/stderr on Windows consoles without crashing on custom streams."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
+def compact_markdown(markdown_text, *, record_burn=False):
+    """Distill full routing or --record-burn Markdown into a concise bounded summary."""
+    decisions = []
+    warnings = []
+    in_warnings = False
+
+    for raw_line in str(markdown_text).splitlines():
+        line = raw_line.strip()
+        if _MD_HEADING_RE.match(line):
+            in_warnings = line == "## Warnings"
+            if not (record_burn and line.startswith("# Burn calibration recorded")):
+                continue
+        field = re.sub(r"^-\s+", "", line).replace("**", "")
+        if in_warnings:
+            if _MD_BULLET_RE.match(line):
+                warnings.append(line)
+        elif record_burn:
+            if _COMPACT_BURN_RE.match(field):
+                decisions.append(line)
+        elif _COMPACT_DISPATCH_RE.match(field) or _COMPACT_DECISION_RE.match(field):
+            decisions.append(line)
+
+    combined = list(decisions)
+    if warnings:
+        combined.append("## Warnings")
+        combined.extend(warnings)
+    if not combined:
+        return ""
+
+    limit = COMPACT_RECORD_BURN_MAX_LINES if record_burn else COMPACT_ROUTING_MAX_LINES
+    if len(combined) > limit:
+        kept = combined[: limit - 1]
+        omitted = len(combined) - len(kept)
+        kept.append(f"- ... (+{omitted} additional lines omitted)")
+    else:
+        kept = combined
+    return "\n".join(kept) + "\n"
+
+
 def _parse_author_family_arg(raw):
     text = raw.strip() if isinstance(raw, str) else ""
     if not text or not POOL_ID.fullmatch(text):
@@ -3300,6 +3363,14 @@ def build_parser():
         default="markdown",
         help="Output format (default: markdown).",
     )
+    parser.add_argument(
+        "--compact",
+        action="store_true",
+        help=(
+            f"Render concise decision-only Markdown (<={COMPACT_ROUTING_MAX_LINES} lines for routing, "
+            f"<={COMPACT_RECORD_BURN_MAX_LINES} lines for --record-burn)."
+        ),
+    )
     return parser
 
 
@@ -3506,8 +3577,12 @@ def resolve_from_paths(
 
 
 def main(argv=None):
+    _configure_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.compact and args.format == "json":
+        parser.error("--compact cannot be used with --format json.")
 
     eval_now = None
     if args.now is not None:
@@ -3564,6 +3639,8 @@ def main(argv=None):
 
         if args.format == "json":
             print(json.dumps(summary, indent=2, ensure_ascii=True))
+        elif args.compact:
+            print(compact_markdown(render_record_burn_markdown(summary), record_burn=True), end="")
         else:
             print(render_record_burn_markdown(summary), end="")
         return 0
@@ -3606,6 +3683,8 @@ def main(argv=None):
 
     if args.format == "json":
         print(json.dumps(report, indent=2, ensure_ascii=True))
+    elif args.compact:
+        print(compact_markdown(render_markdown(report), record_burn=False), end="")
     else:
         print(render_markdown(report), end="")
     return 0

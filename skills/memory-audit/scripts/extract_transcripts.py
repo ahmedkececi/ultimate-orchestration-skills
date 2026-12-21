@@ -1,0 +1,718 @@
+#!/usr/bin/env python3
+"""Offline Claude Code transcript extractor for the memory-audit skill.
+
+Clean English/universal port of avenoxai/avenoxbeyin `extras/ruya/ozet.py`
+(MIT License, Copyright (c) 2026 Avenox). Zero external dependencies; stdlib
+only (Python 3.9+); safe under `python3 -I -B`.
+
+Reads only user messages and assistant text responses with timestamps from a
+single explicitly chosen Claude Code project directory
+(`~/.claude/projects/<project>/*.jsonl`). Skips tool output, hook chatter,
+system reminders, meta/skill messages (`isMeta`), compact summaries
+(`isCompactSummary`), sidechains (`isSidechain`), and subagent subdirectories.
+Makes zero network calls and invokes zero models or subprocesses.
+
+Security & hygiene invariants:
+- Strict project-name validation: no path separators, parent refs, globs, or
+  symlinks/Windows reparse points.
+- Regular-file-only `.jsonl` reading: symlinks and Windows reparse points are
+  skipped and counted.
+- Strips `<system-reminder>` and IDE/command XML tags, drops hook prefixes,
+  and redacts common secret patterns and 6+ digit numeric sequences.
+- Per-project cursor files (`<out-dir>/state/<short>-<sha256[:12]>.json`)
+  protected by cross-platform OS file locking (`fcntl.flock` on POSIX,
+  `msvcrt.locking` on Windows) and atomic temp-file replacement.
+- Cursors advance ONLY via `--close`; `--clean` aborts without advancing the
+  cursor while preserving the review note.
+- Temporary run directory is created `0o700` with a `.memory-audit-run` marker
+  recording `(st_dev, st_ino)` identity, verified before deleting only known
+  run files.
+
+Usage:
+  python3 -I -B extract_transcripts.py --list [--projects-dir <dir>]
+  python3 -I -B extract_transcripts.py --project=<name> --out-dir <dir>
+      [--since YYYY-MM-DD|ISO] [--projects-dir <dir>]
+      [--user-limit 600] [--assistant-limit 200]
+  python3 -I -B extract_transcripts.py --close <summary_path>
+  python3 -I -B extract_transcripts.py --clean <summary_path>
+"""
+
+import argparse
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import tempfile
+
+
+# Redact common API keys/tokens and long digit sequences (6+ digits).
+SECRET_RE = re.compile(
+    r"(sk-[A-Za-z0-9_-]{16,}"
+    r"|gh[pousr]_[A-Za-z0-9]{20,}"
+    r"|github_pat_[A-Za-z0-9_]{20,}"
+    r"|AIza[0-9A-Za-z_-]{30,}"
+    r"|AKIA[0-9A-Z]{16}"
+    r"|xox[abpr]-[A-Za-z0-9-]{10,}"
+    r"|\b\d{6,}\b)"
+)
+SYSTEM_REMINDER_RE = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
+TAG_RE = re.compile(r"<(ide_[a-z_]+|command-[a-z-]+|local-command-[a-z-]+)>.*?</\1>", re.S)
+HOOK_PREFIXES = (
+    "stop hook",
+    "pretooluse",
+    "posttooluse",
+    "userpromptsubmit",
+    "sessionstart",
+    "notification hook",
+)
+
+SUMMARY_FILE = "memory-audit-summary.md"
+MARKER_FILE = ".memory-audit-run"
+RUN_FILES = (SUMMARY_FILE, MARKER_FILE)  # MARKER_FILE is always deleted last.
+RUN_DIR_PREFIX = "memory-audit-"
+STATE_DIR = "state"
+DEFAULT_LOOKBACK = timedelta(days=7)
+
+
+class AuditError(SystemExit):
+    """User-facing error that terminates the CLI with exit status 1."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+
+
+def default_projects_root() -> Path:
+    base = os.environ.get("CLAUDE_CONFIG_DIR")
+    return Path(base) / "projects" if base else Path.home() / ".claude" / "projects"
+
+
+def extract_text(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(
+            block.get("text", "")
+            for block in content
+            if isinstance(block, dict) and block.get("type") == "text"
+        )
+    return ""
+
+
+def sanitize_text(text: str) -> str:
+    cleaned = SYSTEM_REMINDER_RE.sub("", text)
+    cleaned = TAG_RE.sub("", cleaned)
+    return SECRET_RE.sub("[REDACTED]", cleaned).strip()
+
+
+def _is_regular_file(path: Path) -> bool:
+    """Return True iff path is a regular file (never following symlinks/reparse points)."""
+    try:
+        st = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and not getattr(st, "st_reparse_tag", 0)
+
+
+def _is_real_dir(path: Path) -> bool:
+    """Return True iff path is an existing real directory (not a symlink/reparse point)."""
+    try:
+        st = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and not getattr(st, "st_reparse_tag", 0)
+
+
+def _is_symlink_or_reparse(path: Path) -> bool:
+    try:
+        st = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_reparse_tag", 0))
+
+
+def _open_regular_text(path: Path):
+    """Open a verified regular file without following symlinks on POSIX."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError as exc:
+        raise AuditError(f"Could not open transcript file {path}: {exc}")
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise AuditError(f"Transcript entry is not a regular file: {path}")
+    except BaseException:
+        os.close(fd)
+        raise
+    return os.fdopen(fd, "r", encoding="utf-8", errors="replace")
+
+
+def resolve_project_dir(project: str, root=None) -> Path:
+    """Resolve and validate a single project directory strictly by exact basename."""
+    projects_root = Path(root) if root else default_projects_root()
+    if (
+        not project
+        or project in (".", "..")
+        or "/" in project
+        or "\\" in project
+        or project != Path(project).name
+        or any(ch in project for ch in "*?[]")
+    ):
+        raise AuditError(
+            f"Invalid project name: {project!r}. Pass the exact folder name from --list."
+        )
+    project_dir = projects_root / project
+    try:
+        st = project_dir.lstat()
+    except OSError:
+        raise AuditError(
+            f"Project directory not found: {project_dir}. Use --list to inspect available projects."
+        )
+    if stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0):
+        raise AuditError(f"Refusing to read symlinked/reparse project directory: {project_dir}")
+    if not stat.S_ISDIR(st.st_mode):
+        raise AuditError(
+            f"Project path is not a directory: {project_dir}. Use --list to inspect available projects."
+        )
+    return project_dir
+
+
+def list_transcript_files(project_dir: Path):
+    """Return (regular_jsonl_files, skipped_non_regular_count) from direct children only."""
+    files = []
+    skipped = 0
+    for entry in sorted(project_dir.iterdir(), key=lambda p: p.name):
+        if entry.suffix != ".jsonl":
+            continue
+        if _is_regular_file(entry):
+            files.append(entry)
+        else:
+            skipped += 1
+    return files, skipped
+
+
+def list_projects(root=None):
+    """List project directories with session counts and last-modified UTC timestamps."""
+    projects_root = Path(root) if root else default_projects_root()
+    rows = []
+    if not _is_real_dir(projects_root):
+        return rows
+    for entry in sorted(projects_root.iterdir(), key=lambda p: p.name):
+        if not _is_real_dir(entry):
+            continue
+        sessions, _ = list_transcript_files(entry)
+        if not sessions:
+            continue
+        latest_mtime = max(f.lstat().st_mtime for f in sessions)
+        rows.append(
+            {
+                "project": entry.name,
+                "sessions": len(sessions),
+                "last_modified": datetime.fromtimestamp(
+                    latest_mtime, timezone.utc
+                ).isoformat(timespec="minutes"),
+            }
+        )
+    return rows
+
+
+def parse_iso_utc(ts_text: str) -> datetime:
+    """Parse an ISO-8601 date or timestamp into an aware UTC datetime (Python 3.9+)."""
+    raw = ts_text.strip()
+    if raw.endswith(("Z", "z")):
+        raw = raw[:-1] + "+00:00"
+    dt = datetime.fromisoformat(raw)
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def iter_messages(since: datetime, project: str, root=None, counters=None):
+    """Yield (jsonl_path, [(ts, role, clean_text), ...]) for messages strictly after `since`."""
+    files, skipped = list_transcript_files(resolve_project_dir(project, root))
+    if counters is not None:
+        counters["skipped_links"] = skipped
+
+    for file_path in sorted(files, key=lambda p: p.lstat().st_mtime):
+        try:
+            file_mtime = file_path.lstat().st_mtime
+        except OSError:
+            continue
+        if datetime.fromtimestamp(file_mtime, timezone.utc) < since:
+            continue
+        if not _is_regular_file(file_path):
+            if counters is not None:
+                counters["skipped_links"] = counters.get("skipped_links", 0) + 1
+            continue
+
+        chunks = []
+        has_user = False
+        with _open_regular_text(file_path) as stream:
+            for line in stream:
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                ts = record.get("timestamp")
+                msg_type = record.get("type")
+                if (
+                    not isinstance(ts, str)
+                    or not ts
+                    or msg_type not in ("user", "assistant")
+                    or record.get("isSidechain")
+                    or record.get("isMeta")
+                    or record.get("isCompactSummary")
+                ):
+                    continue
+                try:
+                    msg_dt = parse_iso_utc(ts)
+                except ValueError:
+                    continue
+                is_new = msg_dt > since
+                if not is_new and (msg_type == "assistant" or has_user):
+                    continue
+                message = record.get("message")
+                content = message.get("content") if isinstance(message, dict) else None
+                cleaned = sanitize_text(extract_text(content))
+                if not cleaned or cleaned.startswith("<") or cleaned.lower().startswith(HOOK_PREFIXES):
+                    continue
+                if msg_type == "user":
+                    has_user = True
+                if is_new:
+                    chunks.append((ts, "USER" if msg_type == "user" else "ASSISTANT", cleaned))
+
+        if has_user and chunks:
+            yield file_path, chunks
+
+
+# --- Per-project cursor state ---
+
+
+def short_name(project: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_-]", "-", project).strip("-")[-60:] or "project"
+
+
+def validate_out_dir(out_dir) -> Path:
+    """Validate the output directory without following a symlink at the target path."""
+    path = Path(out_dir).absolute()
+    if _is_symlink_or_reparse(path) or (path.exists() and not _is_real_dir(path)):
+        raise AuditError(f"Output directory is a symlink or not a directory: {path}")
+    return path
+
+
+def cursor_path(out_dir, project: str) -> Path:
+    """Return per-project cursor file path (`state/<short>-<sha256[:12]>.json`)."""
+    digest = hashlib.sha256(project.encode("utf-8")).hexdigest()[:12]
+    return Path(out_dir) / STATE_DIR / f"{short_name(project)[-40:]}-{digest}.json"
+
+
+def read_cursor(out_dir, project: str):
+    """Read and validate the project cursor, or return None if absent."""
+    path = cursor_path(out_dir, project)
+    if not (path.exists() or _is_symlink_or_reparse(path)):
+        return None
+    if not _is_regular_file(path):
+        raise AuditError(f"Cursor path is not a regular file; left untouched: {path}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = None
+    if (
+        not isinstance(data, dict)
+        or data.get("schema") != 1
+        or data.get("project") != project
+        or not isinstance(data.get("timestamp"), str)
+    ):
+        raise AuditError(
+            f"Cursor file is corrupted or belongs to another project; inspect manually: {path}"
+        )
+    return data
+
+
+def write_cursor(out_dir, project: str, data: dict) -> Path:
+    """Atomically write the per-project cursor file via a unique temporary file."""
+    state_dir = Path(out_dir) / STATE_DIR
+    if _is_symlink_or_reparse(state_dir) or (state_dir.exists() and not _is_real_dir(state_dir)):
+        raise AuditError(f"State directory is a symlink or not a directory: {state_dir}")
+    state_dir.mkdir(parents=True, exist_ok=True)
+    target = cursor_path(out_dir, project)
+    if _is_symlink_or_reparse(target) or (target.exists() and not _is_regular_file(target)):
+        raise AuditError(f"Cursor target is not a regular file; refused to overwrite: {target}")
+
+    payload = {"schema": 1, "project": project, **data}
+    fd, tmp_path = tempfile.mkstemp(prefix=".memory-audit-", suffix=".json", dir=str(state_dir))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, str(target))
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+    return target
+
+
+@contextmanager
+def cursor_lock(out_dir, project: str):
+    """Hold an OS-level exclusive lock while comparing and updating a project cursor."""
+    state_dir = validate_out_dir(out_dir) / STATE_DIR
+    if _is_symlink_or_reparse(state_dir) or (state_dir.exists() and not _is_real_dir(state_dir)):
+        raise AuditError(f"State directory is not a real directory: {state_dir}")
+    state_dir.mkdir(parents=True, exist_ok=True)
+    if not _is_real_dir(state_dir):
+        raise AuditError(f"State directory is not a real directory: {state_dir}")
+    lock_path = cursor_path(out_dir, project).with_suffix(".lock")
+    if _is_symlink_or_reparse(lock_path) or (lock_path.exists() and not _is_regular_file(lock_path)):
+        raise AuditError(f"Lock path is not a regular file: {lock_path}")
+
+    with lock_path.open("a+b") as lock_file:
+        if os.name == "nt":
+            import msvcrt
+
+            lock_file.seek(0)
+            msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                try:
+                    lock_file.seek(0)
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+        else:
+            import fcntl
+
+            fcntl.flock(lock_file, fcntl.LOCK_EX)
+            yield
+
+
+def resolve_since(out_dir, project: str, since_text):
+    """Determine start timestamp from explicit --since, existing cursor, or 7-day default."""
+    if since_text:
+        try:
+            return parse_iso_utc(since_text), "since"
+        except ValueError:
+            raise AuditError(
+                f"Invalid --since value: {since_text!r}. Expected ISO-8601 date or datetime."
+            )
+    cursor = read_cursor(out_dir, project)
+    if cursor:
+        try:
+            return parse_iso_utc(cursor["timestamp"]), "cursor"
+        except ValueError:
+            raise AuditError(
+                f"Invalid timestamp in cursor file for {project!r}: {cursor['timestamp']!r}"
+            )
+    return datetime.now(timezone.utc) - DEFAULT_LOOKBACK, "default"
+
+
+# --- Review notes ---
+
+
+def note_placeholder(day: str, project: str) -> str:
+    return (
+        f"# Memory Audit {day} — {project}\n\n"
+        "(The memory-audit agent will fill in this review note.)\n"
+    )
+
+
+def create_review_note(out_dir, project: str, today=None) -> Path:
+    """Create a new review note exclusively; same-day reruns append -2, -3, ..."""
+    target_dir = validate_out_dir(out_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    day = (today or datetime.now().astimezone().date()).isoformat()
+    slug = short_name(project)
+    for index in range(1, 100):
+        name = f"{day}-{slug}.md" if index == 1 else f"{day}-{slug}-{index}.md"
+        note_path = target_dir / name
+        try:
+            fd = os.open(str(note_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
+            continue
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(note_placeholder(day, project))
+        return note_path
+    raise AuditError(f"Already reached 99 review notes for {day} in {target_dir}; none created.")
+
+
+# --- Temporary run directory & safe cleanup ---
+
+
+def dir_identity(path: Path):
+    """Return [st_dev, st_ino] for directory verification, or None if unavailable."""
+    try:
+        st = Path(path).lstat()
+    except OSError:
+        return None
+    return [st.st_dev, st.st_ino] if st.st_ino else None
+
+
+def verify_run_dir(summary_path):
+    """Verify summary path, marker file ownership, and (dev, ino) directory identity."""
+    summary = Path(summary_path)
+    run_dir = summary.parent
+    marker_path = run_dir / MARKER_FILE
+    if (
+        summary.name != SUMMARY_FILE
+        or not run_dir.name.startswith(RUN_DIR_PREFIX)
+        or not _is_real_dir(run_dir)
+        or not _is_regular_file(marker_path)
+    ):
+        raise AuditError(f"Path is not a valid memory-audit summary; left untouched: {summary}")
+    if hasattr(os, "getuid"):
+        uid = os.getuid()
+        if marker_path.lstat().st_uid != uid or run_dir.lstat().st_uid != uid:
+            raise AuditError(f"Run directory is owned by another user; left untouched: {run_dir}")
+    try:
+        marker = json.loads(marker_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise AuditError(f"Could not read run marker; left untouched: {marker_path}")
+    actual_identity = dir_identity(run_dir)
+    if (
+        not isinstance(marker, dict)
+        or actual_identity is None
+        or marker.get("dir_identity") != actual_identity
+    ):
+        raise AuditError(f"Run marker identity mismatch; left untouched: {run_dir}")
+    return run_dir, marker
+
+
+def clean_run(summary_path, aborted: bool = False) -> dict:
+    """Delete only known temporary run files; preserve review notes and unknown files."""
+    run_dir, marker = verify_run_dir(summary_path)
+    deleted = []
+    errors = []
+    for filename in RUN_FILES:
+        file_path = run_dir / filename
+        if not (file_path.exists() or _is_symlink_or_reparse(file_path)):
+            continue
+        if not _is_regular_file(file_path):
+            errors.append(f"{filename}: not a regular file, refused to delete")
+            continue
+        try:
+            file_path.unlink()
+            deleted.append(filename)
+        except OSError as exc:
+            errors.append(f"{filename}: {exc.strerror or exc}")
+
+    remaining = sorted(p.name for p in run_dir.iterdir()) if run_dir.exists() else []
+    if not remaining and not errors:
+        try:
+            run_dir.rmdir()
+        except OSError as exc:
+            errors.append(f"{run_dir.name}: {exc.strerror or exc}")
+
+    result = {
+        "run_dir": str(run_dir),
+        "deleted": deleted,
+        "remaining": remaining,
+        "errors": errors,
+        "dir_removed": not run_dir.exists(),
+    }
+    if aborted and marker.get("review_note") and marker.get("out_dir"):
+        result["review_note"] = {
+            "path": str(Path(marker["out_dir"]) / marker["review_note"]),
+            "status": "preserved",
+        }
+    if remaining or errors:
+        result["warning"] = (
+            "Unexpected files or deletion errors found in run directory; directory was left intact."
+        )
+    return result
+
+
+def close_run(summary_path) -> dict:
+    """Advance the per-project cursor to the newest extracted message, then clean temp files."""
+    _, marker = verify_run_dir(summary_path)
+    candidate = marker.get("candidate")
+    out_dir = marker.get("out_dir")
+    project = marker.get("project")
+    cursor = None
+    if isinstance(candidate, dict) and candidate.get("timestamp") and out_dir and project:
+        with cursor_lock(out_dir, project):
+            previous = read_cursor(out_dir, project)
+            cursor = previous
+            if not previous or parse_iso_utc(candidate["timestamp"]) > parse_iso_utc(
+                previous["timestamp"]
+            ):
+                cursor = {
+                    "session": candidate.get("session"),
+                    "timestamp": candidate["timestamp"],
+                    "note": marker.get("review_note"),
+                    "closed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                }
+                write_cursor(out_dir, project, cursor)
+    return {"cursor": cursor, **clean_run(summary_path, aborted=False)}
+
+
+def extract_project(args) -> dict:
+    """Extract sanitized transcript summary, write marker, and open review note if needed."""
+    if args.user_limit < 0 or args.assistant_limit < 0:
+        raise AuditError("--user-limit and --assistant-limit must be >= 0")
+
+    projects_root = Path(args.projects_dir) if args.projects_dir else default_projects_root()
+    resolve_project_dir(args.project, projects_root)  # Validate before touching disk.
+    out_dir = validate_out_dir(args.out_dir)
+    since, source = resolve_since(out_dir, args.project, args.since)
+
+    counters = {}
+    sections = []
+    session_count = 0
+    candidate = None
+
+    for file_path, chunks in iter_messages(since, args.project, projects_root, counters):
+        lines = []
+        for ts, role, text in chunks:
+            if candidate is None or parse_iso_utc(ts) > parse_iso_utc(candidate["timestamp"]):
+                candidate = {"session": file_path.stem, "timestamp": ts}
+            if role == "USER":
+                truncated = " [...]" if len(text) > args.user_limit else ""
+                visible = text[: args.user_limit]
+                lines.append(f"[{ts[:16]}] USER: {visible}{truncated}")
+            elif args.assistant_limit > 0:
+                visible = text[: args.assistant_limit]
+                lines.append(f"[{ts[:16]}] ASSISTANT: {visible}")
+        session_count += 1
+        sections.append(f"\n## Session {file_path.stem[:8]}\n" + "\n".join(lines))
+
+    note_path = create_review_note(out_dir, args.project) if session_count else None
+    run_dir = Path(tempfile.mkdtemp(prefix=RUN_DIR_PREFIX))
+    if os.name != "nt":
+        os.chmod(str(run_dir), 0o700)
+
+    summary_path = run_dir / SUMMARY_FILE
+    marker = {
+        "project": args.project,
+        "projects_root": str(projects_root.resolve()),
+        "since": since.isoformat(),
+        "out_dir": str(out_dir),
+        "dir_identity": dir_identity(run_dir),
+        "review_note": note_path.name if note_path else None,
+        "candidate": candidate,
+        "skipped_links": counters.get("skipped_links", 0),
+    }
+
+    marker_fd = os.open(str(run_dir / MARKER_FILE), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(marker_fd, "w", encoding="utf-8") as handle:
+        json.dump(marker, handle, ensure_ascii=False)
+
+    header = (
+        f"# Transcript summary, project {args.project}, "
+        f"since {since.isoformat(timespec='minutes')} ({source}), {session_count} sessions\n"
+        f"Temporary file. Remove after review: "
+        f"python3 -I -B extract_transcripts.py --close {summary_path}\n"
+    )
+    summary_fd = os.open(str(summary_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(summary_fd, "w", encoding="utf-8") as handle:
+        handle.write(header + "\n".join(sections))
+
+    return {
+        "project": args.project,
+        "since": since.isoformat(timespec="minutes"),
+        "source": source,
+        "sessions": session_count,
+        "chars": sum(len(s) for s in sections),
+        "skipped_links": counters.get("skipped_links", 0),
+        "summary_path": str(summary_path),
+        "review_note": str(note_path) if note_path else None,
+        "close_cmd": f"python3 -I -B extract_transcripts.py --close {summary_path}",
+        "clean_cmd": f"python3 -I -B extract_transcripts.py --clean {summary_path}",
+    }
+
+
+def configure_stdio() -> None:
+    """Preserve terminal encoding on TTYs; force UTF-8 when redirected (Windows safety)."""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is None or not hasattr(stream, "reconfigure"):
+            continue
+        if stream.isatty():
+            stream.reconfigure(errors="backslashreplace")
+        else:
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Offline Claude Code transcript extractor for memory-audit (single project)."
+    )
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument(
+        "--list",
+        action="store_true",
+        help="List Claude Code project folders without reading transcript contents.",
+    )
+    action.add_argument(
+        "--project",
+        help="Exact project directory name to extract; pass as --project=<name>.",
+    )
+    action.add_argument(
+        "--close",
+        metavar="SUMMARY_PATH",
+        help="Advance the project cursor and delete temporary run files.",
+    )
+    action.add_argument(
+        "--clean",
+        metavar="SUMMARY_PATH",
+        help="Delete temporary run files without advancing the cursor (preserves review note).",
+    )
+    parser.add_argument(
+        "--out-dir",
+        help="Output directory for review notes and state/ cursors (required with --project).",
+    )
+    parser.add_argument(
+        "--since",
+        help="ISO-8601 date or timestamp; defaults to the project cursor or the last 7 days.",
+    )
+    parser.add_argument(
+        "--projects-dir",
+        help="Override projects root (default: $CLAUDE_CONFIG_DIR/projects or ~/.claude/projects).",
+    )
+    parser.add_argument(
+        "--user-limit",
+        type=int,
+        default=600,
+        help="Maximum characters kept per user message (default: 600).",
+    )
+    parser.add_argument(
+        "--assistant-limit",
+        type=int,
+        default=200,
+        help="Maximum characters kept per assistant message; 0 omits assistant text (default: 200).",
+    )
+    return parser
+
+
+def main(argv=None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.list:
+        result = list_projects(args.projects_dir)
+    elif args.close:
+        result = close_run(args.close)
+    elif args.clean:
+        result = clean_run(args.clean, aborted=True)
+    else:
+        if not args.out_dir:
+            parser.error("--out-dir is required with --project")
+        result = extract_project(args)
+
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    if isinstance(result, dict) and result.get("warning"):
+        raise SystemExit(1)
+    return 0
+
+
+if __name__ == "__main__":
+    configure_stdio()
+    main()

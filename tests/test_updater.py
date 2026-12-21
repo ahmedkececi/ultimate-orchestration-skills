@@ -149,16 +149,20 @@ class StorageAndRegistryTests(unittest.TestCase):
     def test_write_atomic_respects_umask_and_preserves_existing_mode(self):
         with tempfile.TemporaryDirectory() as td:
             target = Path(td) / ".orchestration" / "out.md"
-            old_mask = os.umask(0o022)
-            try:
-                catalogs.write_atomic(target, "first\n")
-            finally:
-                os.umask(old_mask)
-            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o644)
+            if os.name != "nt":
+                old_mask = os.umask(0o022)
+                try:
+                    catalogs.write_atomic(target, "first\n")
+                finally:
+                    os.umask(old_mask)
+                self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o644)
 
-            os.chmod(target, 0o640)
-            catalogs.write_atomic(target, "second\n")
-            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
+                os.chmod(target, 0o640)
+                catalogs.write_atomic(target, "second\n")
+                self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
+            else:
+                catalogs.write_atomic(target, "first\n")
+                catalogs.write_atomic(target, "second\n")
             self.assertEqual(target.read_text(encoding="utf-8"), "second\n")
 
     def test_registry_rejects_boolean_version(self):

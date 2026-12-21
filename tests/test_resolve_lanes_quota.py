@@ -4,8 +4,13 @@ import json
 import math
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
+
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
 
 from test_resolve_lanes import (
     REPO_ROOT,
@@ -16,6 +21,15 @@ from test_resolve_lanes import (
     resolve_lanes,
     run_script,
 )
+
+
+def _symlink_or_skip(test_case, link_path, target_path, *, is_dir=False):
+    try:
+        os.symlink(str(target_path), str(link_path), target_is_directory=is_dir)
+    except (OSError, NotImplementedError) as exc:
+        if sys.platform == "win32":
+            test_case.skipTest(f"Symlink creation unavailable on Windows runner: {exc}")
+        raise
 
 
 class QuotaFreshnessTests(unittest.TestCase):
@@ -825,7 +839,7 @@ class PreDispatchQuotaAndCalibrationTests(unittest.TestCase):
             real_file = base / "real-state.json"
             real_file.write_text('{"codex": {"status": "up"}}\n', encoding="utf-8")
             link_file = base / "state-link.json"
-            os.symlink(real_file, link_file)
+            _symlink_or_skip(self, link_file, real_file)
 
             with self.assertRaisesRegex(ValueError, "symlink"):
                 resolve_lanes.record_burn(
@@ -860,7 +874,7 @@ class PreDispatchQuotaAndCalibrationTests(unittest.TestCase):
             real_dir = base / "real-dir"
             real_dir.mkdir()
             link_dir = base / "link-dir"
-            os.symlink(real_dir, link_dir)
+            _symlink_or_skip(self, link_dir, real_dir, is_dir=True)
             with self.assertRaisesRegex(ValueError, "symlink"):
                 resolve_lanes.record_burn(
                     link_dir / "provider-state.json",
@@ -1326,3 +1340,173 @@ class CandidateAndPendingBurnTests(unittest.TestCase):
             blocked_data = json.loads(blocked.stdout)
             self.assertFalse(blocked_data["pending_unit"]["stored"])
             self.assertNotIn("_pending", json.loads(state_path.read_text(encoding="utf-8")))
+
+
+class CompactModeTests(unittest.TestCase):
+    def setUp(self):
+        self.now_iso = "2026-11-26T12:00:00Z"
+        self.obs_iso = "2026-11-26T11:58:00Z"
+
+    def _profile(self, tmp):
+        p = Path(tmp) / "project-profile.md"
+        p.write_text(
+            profile_text(
+                authorized_lane("gpt-6.2-sol", "high", "codex", roles=("coding",)),
+                authorized_lane("claude-opus-5-5", "medium", "claude", roles=("coding",)),
+            ),
+            encoding="utf-8",
+        )
+        return p
+
+    def test_compact_routing_healthy_deprioritized_candidate_and_pending(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prof = self._profile(tmp)
+            state_path = Path(tmp) / "provider-state.json"
+            state_path.write_text(
+                json.dumps(
+                    {
+                        "codex": fresh_state(now_iso=self.obs_iso, five_hour_pct=20, weekly_pct=20),
+                        "claude": fresh_state(now_iso=self.obs_iso, five_hour_pct=30, weekly_pct=35),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            healthy = run_script(
+                "resolve_lanes.py",
+                "--workspace", str(REPO_ROOT),
+                "--profile", str(prof),
+                "--state", str(state_path),
+                "--role", "coding",
+                "--unit-size", "m",
+                "--unit", "u-compact",
+                "--candidate", "claude-opus-5-5:medium",
+                "--now", self.now_iso,
+                "--compact",
+            )
+            self.assertEqual(healthy.returncode, 0, healthy.stderr)
+            lines = healthy.stdout.strip().splitlines()
+            self.assertLessEqual(len(lines), 12)
+            self.assertTrue(any("Recommended lane:" in line for line in lines))
+            self.assertIn("- dispatch_ok: true", lines)
+            self.assertTrue(any("Candidate lane:" in line for line in lines))
+            self.assertIn("- **Candidate** dispatch_ok: true", lines)
+            self.assertTrue(any("Pending burn snapshot:" in line for line in lines))
+            self.assertNotIn("## Ranked eligible lanes", healthy.stdout)
+            self.assertNotIn("| Rank |", healthy.stdout)
+
+            # Deprioritized pool includes Dispatch: explanation and dispatch_ok: false.
+            busy = fresh_state(now_iso=self.obs_iso, five_hour_pct=92, weekly_pct=92)
+            state_path.write_text(json.dumps({"codex": busy, "claude": busy}), encoding="utf-8")
+            dep = run_script(
+                "resolve_lanes.py",
+                "--workspace", str(REPO_ROOT),
+                "--profile", str(prof),
+                "--state", str(state_path),
+                "--role", "coding",
+                "--now", self.now_iso,
+                "--compact",
+            )
+            self.assertEqual(dep.returncode, 0, dep.stderr)
+            dep_lines = dep.stdout.strip().splitlines()
+            self.assertLessEqual(len(dep_lines), 12)
+            self.assertIn("- dispatch_ok: false", dep_lines)
+            self.assertTrue(any("**Dispatch:**" in line for line in dep_lines))
+
+    def test_compact_routing_caps_at_12_lines_with_overflow_notice(self):
+        base = "\n".join(
+            [
+                "# Lane resolution · coding",
+                "- **Recommended lane:** `gpt-6.2-sol` (`high`)",
+                "- dispatch_ok: true",
+                "- **Candidate lane:** `claude-opus-5-5` (`medium`)",
+                "- **Candidate** dispatch_ok: false",
+                "## Warnings",
+                *[f"- Warning item {i}" for i in range(1, 15)],
+                "## Ranked eligible lanes",
+                "- Should not appear",
+            ]
+        )
+        out = resolve_lanes.compact_markdown(base, record_burn=False)
+        lines = out.strip().splitlines()
+        self.assertEqual(len(lines), 12)
+        self.assertIn("## Warnings", lines)
+        self.assertNotIn("- Should not appear", lines)
+        # 4 decisions + 1 "## Warnings" + 14 warnings = 19 total -> 11 kept + 8 omitted.
+        self.assertEqual(lines[-1], "- ... (+8 additional lines omitted)")
+
+        # Exact boundary (12 lines) has no overflow line.
+        exact = "\n".join(
+            [
+                "- **Recommended lane:** `gpt-6.2-sol` (`high`)",
+                "- dispatch_ok: true",
+                "## Warnings",
+                *[f"- Warning item {i}" for i in range(1, 10)],
+            ]
+        )
+        exact_lines = resolve_lanes.compact_markdown(exact, record_burn=False).strip().splitlines()
+        self.assertEqual(len(exact_lines), 12)
+        self.assertNotIn("additional lines omitted", exact_lines[-1])
+
+    def test_compact_record_burn_cli_and_10_line_cap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = Path(tmp) / "provider-state.json"
+            state_path.write_text(
+                json.dumps({"codex": fresh_state(now_iso=self.obs_iso, five_hour_pct=10, weekly_pct=10)}),
+                encoding="utf-8",
+            )
+            proc = run_script(
+                "resolve_lanes.py",
+                "--state", str(state_path),
+                "--record-burn",
+                "--burn-provider", "codex",
+                "--burn-model", "gpt-6.2-sol",
+                "--burn-effort", "high",
+                "--unit-size", "m",
+                "--before-5h", "10",
+                "--after-5h", "16",
+                "--before-weekly", "10",
+                "--after-weekly", "12",
+                "--now", self.now_iso,
+                "--compact",
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            lines = proc.stdout.strip().splitlines()
+            self.assertLessEqual(len(lines), 10)
+            self.assertTrue(lines[0].startswith("# Burn calibration recorded"))
+            self.assertTrue(any("**Lane:**" in line for line in lines))
+            self.assertTrue(any("**Observed delta:**" in line for line in lines))
+            self.assertTrue(any("**Updated provider state" in line for line in lines))
+            self.assertFalse(any("**State file:**" in line for line in lines))
+
+        # Overflow cap on --record-burn (>10 lines -> capped to 10 lines with overflow footer).
+        burn_many_warnings = "\n".join(
+            [
+                "# Burn calibration recorded · `codex/gpt-6.2-sol/high`",
+                "- **State file:** `provider-state.json`",
+                "- **Lane:** `codex/gpt-6.2-sol/high` (unit size `m`)",
+                "- **Unit:** `u1` (pending snapshot cleared: `yes`)",
+                "- **Recorded at:** `2026-11-26T12:00:00Z`",
+                "- **Observed delta:** 5h `+2%`",
+                "- **Calibration updated:** `yes`",
+                "- **Updated estimate (`m`):** 5h `+2%`",
+                "- **Updated provider state (`codex`):** status `up`",
+                "## Warnings",
+                "- Warn 1",
+                "- Warn 2",
+                "- Warn 3",
+            ]
+        )
+        burn_out = resolve_lanes.compact_markdown(burn_many_warnings, record_burn=True)
+        burn_lines = burn_out.strip().splitlines()
+        self.assertEqual(len(burn_lines), 10)
+        # 8 burn lines + 1 "## Warnings" + 3 warnings = 12 total -> 9 kept + 3 omitted.
+        self.assertEqual(burn_lines[-1], "- ... (+3 additional lines omitted)")
+
+    def test_compact_rejects_json_format(self):
+        proc = run_script("resolve_lanes.py", "--workspace", str(REPO_ROOT), "--format", "json", "--compact")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("--compact", proc.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
