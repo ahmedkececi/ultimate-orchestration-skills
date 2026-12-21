@@ -153,6 +153,14 @@ class RecoveryTests(unittest.TestCase):
 
         state = self.state()
         self.assertNotIn("_pending", state)
+        self.assertEqual(state["_finished_units"], {"task-a": "completed", "task-b": "completed"})
+        for model, unit in ((SOL, "task-a"), (OPUS, "task-b")):
+            replay_open = self.run_script(
+                "resolve_lanes.py", resumed_at, "--candidate", f"{model}:high", "--unit-size", "m", "--unit", unit,
+            )
+            self.assertNotEqual(replay_open.returncode, 0)
+            self.assertIn("terminal status", replay_open.stderr)
+            self.assertEqual(self.state_path.read_bytes(), stable_state)
         self.assertEqual(state["codex"]["local"], {"keep": True})
         for pool, completion in (("codex", first_result), ("claude", second_result)):
             with self.subTest(pool=pool):

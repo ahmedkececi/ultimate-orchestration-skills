@@ -316,7 +316,10 @@ def read_home_quota(home, *, read_quota_override=None):
         if data.get("source_time") is not None:
             source_time = parse_iso_utc(data["source_time"], "source_time")
             age = datetime.now(timezone.utc) - source_time
-            stale = stale or not timedelta(0) <= age <= timedelta(minutes=DEFAULT_STALE_MINUTES)
+            # The bundled session reader already clears counters after a reset.
+            stale = stale or age < timedelta(0)
+            if data.get("origin") != "session_log":
+                stale = stale or age > timedelta(minutes=DEFAULT_STALE_MINUTES)
         return {
             "five_hour_pct": float(five) if five is not None else None,
             "weekly_pct": float(weekly) if weekly is not None else None,
@@ -483,40 +486,38 @@ def format_status_line(seat):
 def record_post_run_quota(home, workspace, *, read_quota_override=None):
     """Record post-run quota under codex-<name> in <workspace>/.orchestration/provider-state.json."""
     override = read_quota_override or os.environ.get("CODEX_POOL_READ_QUOTA")
-    cmd = [*_read_quota_cmd(override), "--write", "--workspace", str(workspace)]
     orch_dir = Path(workspace) / ".orchestration"
     if not orch_dir.is_dir():
         raise PoolError(f"{orch_dir} does not exist")
-    if not override:
-        proc = subprocess.run(
-            [*cmd, "--source", "codex", "--codex-home", home["path"], "--codex-pool", _account_key(home)],
-            capture_output=True, text=True, timeout=15,
-        )
-        if proc.returncode != 0:
-            raise PoolError((proc.stderr or "").strip() or f"read_quota exit {proc.returncode}")
-        return
+    writer = override
+    if override:
+        quota = read_home_quota(home, read_quota_override=override)
+        if quota.get("quota_error"):
+            raise PoolError(quota["quota_error"])
 
-    quota = read_home_quota(home, read_quota_override=override)
-    if quota.get("quota_error") or (quota["five_hour_pct"] is None and quota["weekly_pct"] is None):
-        raise PoolError(quota.get("quota_error") or "no readable quota percentages")
-
-    args = [*cmd, "--source", "manual", "--provider", _account_key(home)]
-    for flag, val in (
-        ("--five-hour", quota["five_hour_pct"]),
-        ("--weekly", quota["weekly_pct"]),
-        ("--five-hour-resets", quota["five_hour_resets_at"]),
-        ("--weekly-resets", quota["weekly_resets_at"]),
-    ):
-        if val is not None:
-            args.extend([flag, str(val)])
+        five, weekly = quota["five_hour_pct"], quota["weekly_pct"]
+        if five is None or weekly is None:
+            # Older overrides may only accept numeric manual percentages.
+            writer = None
+        flags = [
+            "--source", "manual", "--provider", _account_key(home),
+            "--five-hour", "unknown" if five is None else str(five),
+            "--weekly", "unknown" if weekly is None else str(weekly),
+        ]
+        for flag, value in (("--five-hour-resets", quota["five_hour_resets_at"]),
+                            ("--weekly-resets", quota["weekly_resets_at"])):
+            if value is not None:
+                flags.extend([flag, str(value)])
+    else:
+        flags = ["--source", "codex", "--codex-home", home["path"], "--codex-pool", _account_key(home)]
 
     # Legacy external writers may lack the bundled reader’s JSON transaction lock.
     mutex_path = orch_dir / STATE_MUTEX_FILENAME
-    with _file_mutex(mutex_path):
+    args = [*_read_quota_cmd(writer), "--write", "--workspace", str(workspace), *flags]
+    with _file_mutex(mutex_path) if override else nullcontext():
         proc = subprocess.run(args, capture_output=True, text=True, timeout=15)
-        if proc.returncode != 0:
-            err_msg = (proc.stderr or "").strip() or f"read_quota exit {proc.returncode}"
-            raise PoolError(err_msg)
+    if proc.returncode != 0:
+        raise PoolError((proc.stderr or "").strip() or f"read_quota exit {proc.returncode}")
 
 
 def _no_eligible_seat(statuses, *, as_json=False):
@@ -631,7 +632,7 @@ def run_with_candidates(
 
             try:
                 record_post_run_quota(seat, workspace, read_quota_override=read_quota_override)
-            except (PoolError, OSError) as err:
+            except (PoolError, OSError, subprocess.TimeoutExpired) as err:
                 print(
                     f"codex_pool: warning: failed to record quota for {seat['name']} ({err}).",
                     file=sys.stderr,

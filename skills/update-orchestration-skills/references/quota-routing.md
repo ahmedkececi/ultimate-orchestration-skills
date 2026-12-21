@@ -4,7 +4,7 @@
 
 Refresh quota before dispatch and after work finishes. A fresh reading of `0` is measured zero usage. A missing, reset, or stale required window blocks normal dispatch. Either a live percentage or a guarded projection at 90% moves new work to another lane. At 95%, the lane is stopped.
 
-`observed_at` records the read time. `source_time` and the per-window source metadata record the measurement's age and validity. Rereading a Claude cache preserves the original measurement time and validity. A manual update can include only the window that was measured. For example, `read_quota.py --source manual --provider claude --five-hour 11 --write` preserves the previous weekly percentage, reset and observation time.
+`observed_at` records the read time. `source_time` and the per-window source metadata record the measurement's age and validity. A recent read of a Codex session log can use a counter from an idle session while its quota period is active. Rereading a Claude cache preserves the original measurement time and validity. A manual update can include only the window that was measured. For example, `read_quota.py --source manual --provider claude --five-hour 11 --write` preserves the previous weekly percentage, reset and observation time.
 
 Antigravity's local reader declares `supported_windows: ["five_hour"]` and uses the measured five-hour window for routing. An unsupported weekly window produces no quota projection. A legacy weekly value may remain on disk with its original timestamp. Declare single-window support only when it matches the provider's actual quota policy.
 

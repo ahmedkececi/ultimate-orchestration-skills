@@ -22,13 +22,13 @@ class SeatQuotaTests(unittest.TestCase):
             "observed_at": datetime.now(timezone.utc).isoformat(),
         }}), encoding="utf-8")
 
-    def write_codex_log(self, home_name, *, reset):
+    def write_codex_log(self, home_name, *, reset, age_minutes=2):
         sessions = self.root / "homes" / home_name / "sessions"
         sessions.mkdir()
         now = datetime.now(timezone.utc).replace(microsecond=0)
         reset_time = now + timedelta(minutes=-1 if reset else 10)
         window = {"used_percent": 0, "resets_at": int(reset_time.timestamp())}
-        source_time = (now - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        source_time = (now - timedelta(minutes=age_minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
         event = {
             "timestamp": source_time,
             "type": "event_msg",
@@ -64,6 +64,23 @@ class SeatQuotaTests(unittest.TestCase):
         self.assertIn("5h quota unknown", proc.stderr)
         self.assertIn("weekly quota unknown", proc.stderr)
 
+    def test_idle_codex_log_before_reset_is_eligible(self):
+        self._setup_pool([{"name": "idle"}])
+        self.write_codex_log("idle", reset=False, age_minutes=10)
+        selected = self._run("select", "--json", env={"CODEX_POOL_READ_QUOTA": ""})
+        self.assertEqual(selected.returncode, 0, selected.stderr)
+        self.assertEqual(json.loads(selected.stdout)["account"], "codex-idle")
+        proc = self._run("run", "--home", "idle", "--", "exec", "job", env={"CODEX_POOL_READ_QUOTA": ""})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_future_dated_codex_log_blocks_normal_execution(self):
+        self._setup_pool([{"name": "future"}])
+        self.write_codex_log("future", reset=False, age_minutes=-2)
+        proc = self._run("run", "--home", "future", "--", "exec", "job", env={"CODEX_POOL_READ_QUOTA": ""})
+        self.assertEqual(proc.returncode, 5, proc.stderr)
+        self.assertEqual(proc.stdout, "")
+        self.assertIn("quota stale", proc.stderr)
+
     def test_probe_is_fixed_and_cannot_run_arbitrary_work(self):
         self._setup_pool([{"name": "new"}, {"name": "busy-quota", "quota": (99, None)}])
         blocked = self._run("run", "--home", "new", "--", "exec", "job")
@@ -83,17 +100,20 @@ class SeatQuotaTests(unittest.TestCase):
         self.assertEqual(full.stdout, "")
 
     def test_bundled_quota_write_preserves_named_seat_and_source_time(self):
-        self._setup_pool([{"name": "Named"}])
+        self._setup_pool([{"name": "Named.1"}])
         self.write_shared_quota(10, 10)
         shared = json.loads(self.state_file.read_text(encoding="utf-8"))["codex"]
-        source_time = self.write_codex_log("Named", reset=False)
-        proc = self._run("run", "--home", "Named", "--", "exec", "job", env={"CODEX_POOL_READ_QUOTA": ""})
+        source_time = self.write_codex_log("Named.1", reset=False)
+        selected = self._run("select", "--json", env={"CODEX_POOL_READ_QUOTA": ""})
+        self.assertEqual(selected.returncode, 0, selected.stderr)
+        self.assertEqual(json.loads(selected.stdout)["account"], "codex-named.1")
+        proc = self._run("run", "--home", "Named.1", "--", "exec", "job", env={"CODEX_POOL_READ_QUOTA": ""})
         self.assertEqual(proc.returncode, 0, proc.stderr)
         state = json.loads(self.state_file.read_text(encoding="utf-8"))
         self.assertEqual(state["codex"], shared)
-        self.assertEqual(state["codex-named"]["account"], "synthetic-account")
-        self.assertEqual(state["codex-named"]["source_time"], source_time)
-        self.assertEqual(state["codex-named"]["five_hour_pct"], 0)
+        self.assertEqual(state["codex-named.1"]["account"], "synthetic-account")
+        self.assertEqual(state["codex-named.1"]["source_time"], source_time)
+        self.assertEqual(state["codex-named.1"]["five_hour_pct"], 0)
 
     def test_shared_capacity_and_named_home_have_separate_limits(self):
         self._setup_pool([

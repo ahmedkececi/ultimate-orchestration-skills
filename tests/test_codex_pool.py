@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
@@ -542,6 +543,55 @@ class CodexPoolTests(unittest.TestCase):
         self.assertEqual(code, 127)
         self.assertIn("definitely-missing-codex-bin", err_buf.getvalue())
         self.assertFalse((self.root / "homes" / "work1" / codex_pool.BUSY_FILENAME).exists())
+
+    def test_timed_out_quota_write_preserves_worker_exit_and_releases_lock(self):
+        self._setup_pool([{"name": "work1", "quota": (3, 10)}])
+        config = codex_pool.load_config(self.config_file)
+        home, = config["homes"]
+        original_run = subprocess.run
+
+        def timeout_write(command, *args, **kwargs):
+            if "--write" in command:
+                raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+            return original_run(command, *args, **kwargs)
+
+        for expected in (0, 7):
+            with self.subTest(worker_exit=expected):
+                stderr = io.StringIO()
+                with patch.object(codex_pool.subprocess, "run", side_effect=timeout_write), redirect_stderr(stderr):
+                    code = codex_pool.run_with_candidates(
+                        [{**home, "reasons": []}], config["thresholds"], sys.executable,
+                        ["-c", f"raise SystemExit({expected})"], self.ws,
+                        read_quota_override=str(self.fake_rq),
+                    )
+                self.assertEqual(code, expected)
+                self.assertIn("warning: failed to record quota for work1", stderr.getvalue())
+                self.assertIn("timed out", stderr.getvalue())
+                self.assertFalse((Path(home["path"]) / codex_pool.BUSY_FILENAME).exists())
+                self.assertEqual(json.loads(self.state_file.read_text(encoding="utf-8")), {})
+
+    def test_external_quota_with_unknown_window_clears_previous_value(self):
+        bundled = SCRIPTS_DIR / "read_quota.py"
+        # Older overrides may only accept numbers on their manual write path.
+        self.fake_rq.write_text(
+            "import subprocess\nimport sys\n"
+            "if '--write' in sys.argv:\n"
+            "    if 'unknown' in sys.argv:\n"
+            "        raise SystemExit('unsupported manual quota value')\n"
+            f"    raise SystemExit(subprocess.call([sys.executable, '-I', '-B', {str(bundled)!r}, *sys.argv[1:]]))\n"
+            + FAKE_READ_QUOTA_PY,
+            encoding="utf-8",
+        )
+        for five, weekly in ((None, 35), (15, None), (None, None)):
+            with self.subTest(five=five, weekly=weekly):
+                self._setup_pool([{"name": "work1", "quota": (five, weekly)}])
+                stored = {"five_hour_pct": 10, "weekly_pct": 30, "seat_label": "retained"}
+                self.state_file.write_text(json.dumps({"codex-work1": stored}), encoding="utf-8")
+                home, = codex_pool.load_config(self.config_file)["homes"]
+                codex_pool.record_post_run_quota(home, self.ws, read_quota_override=str(self.fake_rq))
+                updated = json.loads(self.state_file.read_text(encoding="utf-8"))["codex-work1"]
+                self.assertEqual((updated["five_hour_pct"], updated["weekly_pct"]), (five, weekly))
+                self.assertEqual(updated["seat_label"], "retained")
 
     @unittest.skipIf(os.name == "nt", "POSIX signal forwarding test")
     def test_run_forwards_sigterm_to_child_and_releases_lock(self):

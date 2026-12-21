@@ -78,7 +78,9 @@ class PendingAgeTests(unittest.TestCase):
         self.assertEqual(later["stale"], ["boundary", "later", "task"])
         self.assertEqual(later["pruned"], 3)
         self.assertEqual((self.workspace / later["backup"]).read_bytes(), original)
-        self.assertNotIn("_pending", json.loads(self.path.read_bytes()))
+        after = json.loads(self.path.read_bytes())
+        self.assertNotIn("_pending", after)
+        self.assertEqual(after["_finished_units"], {"boundary": "expired", "later": "expired", "task": "expired"})
 
     def test_missing_invalid_and_future_task_times_are_preserved(self):
         original = self.write_pending({

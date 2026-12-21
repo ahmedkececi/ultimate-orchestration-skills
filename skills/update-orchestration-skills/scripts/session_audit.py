@@ -12,6 +12,7 @@ Zero-dependency Python 3.9+ helper (`python3 -I -B`) combining:
 
 import argparse
 from datetime import date, datetime, timedelta, timezone
+import hashlib
 import json
 import math
 import os
@@ -34,6 +35,7 @@ from resolve_lanes import (  # noqa: E402
     _write_json_atomic,
     format_iso_utc,
     parse_iso_utc,
+    record_unit_status,
 )
 
 
@@ -72,16 +74,18 @@ CHECKPOINT_DATE_LINE_RE = re.compile(
 )
 ISO_DATE_PREFIX_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\b")
 GIT_SHA_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
+SESSION_ID_RE = re.compile(r"[0-9a-f]{64}")
 
 TRACKED_LOCAL_EXACT = frozenset(
     {
         ".claude/settings.local.json",
-        ".orchestration/provider-state.json",
-        ".orchestration/manager-lock.json",
+        WORKSPACE_STATE.as_posix(),
+        manager_lock.WORKSPACE_LOCK.as_posix(),
         ".orchestration/update-check.json",
-        ".orchestration/session-stamp.json",
+        SESSION_STAMP_REL.as_posix(),
     }
 )
+TRACKED_LOCAL_PREFIXES = (PENDING_BACKUPS_REL.as_posix() + "/",)
 ALLOWED_ENV_SUFFIXES = (".example", ".sample", ".template")
 
 
@@ -499,8 +503,10 @@ def _inspect_pending_file(workspace, state_path, now, age_delta, *, apply, dry_r
 
     pools = {}
     for key, val in data.items():
-        if key.startswith("_") or not isinstance(val, dict):
+        if key.startswith("_"):
             continue
+        if not isinstance(val, dict):
+            return {**empty, "exists": True, "error": f"Quota pool {key!r} must be a JSON object."}
         pools[key] = {
             "status": val.get("status", "unknown"),
             "five_hour_pct": val.get("five_hour_pct"),
@@ -534,6 +540,7 @@ def _inspect_pending_file(workspace, state_path, now, age_delta, *, apply, dry_r
         backup_rel = backup_path.relative_to(Path(workspace)).as_posix()
 
         for unit_id in stale:
+            record_unit_status(data, unit_id, "expired")
             pending.pop(unit_id, None)
         if not pending:
             data.pop("_pending", None)
@@ -575,7 +582,7 @@ def _is_tracked_local_or_secret(rel_path):
     while norm.startswith("./"):
         norm = norm[2:]
     norm = norm.lstrip("/")
-    if norm in TRACKED_LOCAL_EXACT:
+    if norm in TRACKED_LOCAL_EXACT or norm.startswith(TRACKED_LOCAL_PREFIXES):
         return True
     if norm.startswith(".orchestration/autonomous-") and norm.endswith(".md"):
         if "/" not in norm[len(".orchestration/") :]:
@@ -726,27 +733,81 @@ def compute_health_window(workspace, backlog_rel, verify_rel, rejects_reg, *, da
     }
 
 
+def read_session_stamp(workspace):
+    """Read the commit boundary, accepting pre-identity session stamps."""
+    path = Path(workspace) / SESSION_STAMP_REL
+    if path.is_symlink() or path.parent.is_symlink():
+        raise ValueError(f"Refusing symlinked session stamp: {path}")
+    try:
+        stamp = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    head = stamp.get("head") if isinstance(stamp, dict) else None
+    if not isinstance(head, str) or not GIT_SHA_RE.fullmatch(head):
+        raise ValueError(f"Invalid head SHA in session stamp: {path}")
+    for field in ("stamped_at", "last_checked_at"):
+        if field in stamp:
+            parse_iso_utc(stamp[field], field)
+    session_id = stamp.get("manager_session_id")
+    if session_id is not None and (not isinstance(session_id, str) or not SESSION_ID_RE.fullmatch(session_id)):
+        raise ValueError(f"Invalid manager session ID in session stamp: {path}")
+    return stamp
+
+
+def manager_session(workspace):
+    """Identify a manager claim without recording its lock token in the stamp."""
+    lock = manager_lock._load_lock(manager_lock.lock_path_for(workspace))
+    if lock is None or lock["_token"] is None:
+        return None, None
+    return hashlib.sha256(lock["_token"].encode("utf-8")).hexdigest(), parse_iso_utc(lock["claimed_at"])
+
+
 def write_session_stamp(workspace, now):
-    """Atomically write `.orchestration/session-stamp.json` if `.orchestration/` exists and git HEAD is valid."""
+    """Keep the original commit boundary until a new manager claim is established."""
     ws = Path(workspace)
-    orch_dir = ws / ".orchestration"
-    if not orch_dir.is_dir() or orch_dir.is_symlink():
+    stamp_path = ws / SESSION_STAMP_REL
+    if not stamp_path.parent.is_dir() or stamp_path.parent.is_symlink():
         return {"status": "skipped", "reason": ".orchestration missing or symlink"}
 
-    head_out = _run_git(ws, ["rev-parse", "--verify", "HEAD"])
-    if not head_out:
-        return {"status": "unavailable", "reason": "git HEAD unavailable"}
-    head = head_out.strip()
-    if not GIT_SHA_RE.match(head):
-        return {"status": "unavailable", "reason": "invalid git HEAD sha"}
-
-    stamped_at = format_iso_utc(now)
-    payload = {"head": head, "stamped_at": stamped_at}
     try:
-        _write_json_atomic(ws / SESSION_STAMP_REL, payload)
-    except (OSError, ValueError) as exc:
+        with state_lock(manager_lock.lock_path_for(ws)):
+            previous = read_session_stamp(ws)
+            session_id, claimed_at = manager_session(ws)
+            new_session = previous is None
+            if previous is not None and session_id is not None:
+                previous_id = previous.get("manager_session_id")
+                previous_start = previous.get("stamped_at")
+                if previous_id is not None:
+                    new_session = previous_id != session_id
+                elif previous_start is not None:
+                    # Preserve a legacy boundary unless it predates the new claim.
+                    new_session = parse_iso_utc(previous_start) < claimed_at
+
+            if new_session:
+                head_out = _run_git(ws, ["rev-parse", "--verify", "HEAD"])
+                if not head_out:
+                    return {"status": "unavailable", "reason": "git HEAD unavailable"}
+                head = head_out.strip()
+                if not GIT_SHA_RE.fullmatch(head):
+                    return {"status": "unavailable", "reason": "invalid git HEAD SHA"}
+                payload = {"head": head, "stamped_at": format_iso_utc(now)}
+            else:
+                payload = previous
+
+            if session_id is not None:
+                payload["manager_session_id"] = session_id
+            last_checked = payload.get("last_checked_at") or payload.get("stamped_at")
+            latest = max(now, parse_iso_utc(last_checked)) if last_checked else now
+            payload["last_checked_at"] = format_iso_utc(latest)
+            _write_json_atomic(stamp_path, payload)
+    except (manager_lock.LockError, OSError, ValueError, RecursionError) as exc:
         return {"status": "error", "error": str(exc)}
-    return {"status": "written", "head": head, "stamped_at": stamped_at}
+    return {
+        "status": "written",
+        "head": payload["head"],
+        "stamped_at": payload.get("stamped_at"),
+        "last_checked_at": payload["last_checked_at"],
+    }
 
 
 def _extract_plan_fields(lines, labels):
@@ -778,7 +839,7 @@ def validate_autonomous_plan(workspace, plan_file):
 
     try:
         text = plan_path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         return {"valid": False, "error": f"Could not read autonomous plan: {exc}"}
 
     lines = strip_fenced_code_blocks(text).splitlines()
@@ -857,6 +918,13 @@ def run_audit(
     pending = inspect_or_prune_pending(
         ws, max_age_hours=max_age_hours, prune=prune_pending, dry_run=dry_run, now=now
     )
+    if pending.get("error"):
+        readiness = {"ready": False, "status": "invalid", "reason": pending["error"]}
+    elif not pending["pools"]:
+        reason = "provider-state.json has no quota pools." if pending["exists"] else "provider-state.json is missing."
+        readiness = {"ready": False, "status": "setup_required", "reason": reason}
+    else:
+        readiness = {"ready": True, "status": "ready", "reason": None}
     if pending["stale"] and not (prune_pending and not dry_run):
         budget["warnings"].append(
             f"provider-state.json has {len(pending['stale'])} stale _pending entry(s) "
@@ -906,6 +974,7 @@ def run_audit(
         },
         "lock": lock_report,
         "quota": pending,
+        "readiness": readiness,
         "targets": {
             "tracked": len(rejects_reg),
             "locked_or_parked": locked_targets,
@@ -929,7 +998,9 @@ def format_text(report):
         lock_line += f" (holder={who}, expires={exp})"
 
     pools = report["quota"].get("pools") or {}
-    if pools:
+    if report["quota"].get("error"):
+        quota_line = f"Quota state error: {report['quota']['error']}"
+    elif pools:
         pool_parts = []
         for name, info in sorted(pools.items()):
             fh = "?" if info["five_hour_pct"] is None else f"{info['five_hour_pct']:g}%"
@@ -937,7 +1008,7 @@ def format_text(report):
             pool_parts.append(f"{name}={info['status']}(5h:{fh},wk:{wk})")
         quota_line = "Quota pools: " + " · ".join(pool_parts)
     else:
-        quota_line = "Quota pools: none (.orchestration/provider-state.json missing or empty)"
+        quota_line = f"Quota setup required: {report['readiness']['reason']}"
 
     docs = report["configured_docs"]
     docs_line = f"Docs: backlog={docs['backlog']}" + (
@@ -971,6 +1042,12 @@ def format_text(report):
     )
 
     lines = [lock_line, quota_line, docs_line, git_line, budget_line, targets_line, health_line]
+    if "plan" in report:
+        plan = report["plan"]
+        if plan["valid"]:
+            lines.append(f"Autonomous plan valid (target={plan['target']}).")
+        else:
+            lines.append(f"Autonomous plan error: {plan['error']}")
     overrides = report.get("skill_overrides") or []
     if overrides:
         lines.append("Skill overrides: " + ", ".join(overrides))
@@ -998,13 +1075,18 @@ def build_parser():
     )
     parser.add_argument("--workspace", default=".", help="Repository workspace root (default: .)")
     parser.add_argument("--strict", action="store_true", help="Exit 1 when any context budget or structural check is OVER.")
+    parser.add_argument(
+        "--require-ready",
+        action="store_true",
+        help="Exit 1 when quota state is unreadable, invalid, missing, or has no pools (implied by --autonomous).",
+    )
     parser.add_argument("--prune-pending", action="store_true", help="Remove stale _pending entries from provider-state.json.")
     parser.add_argument("--dry-run", action="store_true", help="Preview --prune-pending without modifying files (skips session stamp).")
     parser.add_argument("--no-stamp", action="store_true", help="Do not write .orchestration/session-stamp.json.")
     parser.add_argument(
         "--autonomous-plan",
         default=None,
-        help="Validate a single-target autonomous overnight plan file and exit 0 (valid) or 1 (violation).",
+        help="Validate a single-target overnight plan. Combine with --autonomous or --require-ready for the full audit.",
     )
     parser.add_argument(
         "--max-age-hours",
@@ -1014,7 +1096,10 @@ def build_parser():
     )
     parser.add_argument("--health-days", type=int, default=7, help="Lookback window in days for HEALTH signal (default: 7).")
     parser.add_argument("--no-update-check", action="store_true", help="Read cached update status only; do not query GitHub.")
-    parser.add_argument("--autonomous", action="store_true", help="Format any update notice for autonomous Morning Queue deferral.")
+    parser.add_argument(
+        "--autonomous", action="store_true",
+        help="Require quota readiness and format any update notice for autonomous Morning Queue deferral.",
+    )
     parser.add_argument("--format", choices=("text", "json"), default="text", help="Output format.")
     return parser
 
@@ -1024,15 +1109,19 @@ def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    require_ready = args.require_ready or args.autonomous
+    plan = None
     if args.autonomous_plan is not None:
         res = validate_autonomous_plan(args.workspace, args.autonomous_plan)
-        if args.format == "json":
-            print(json.dumps(res, indent=2, ensure_ascii=False))
-        elif res["valid"]:
-            print(f"Autonomous plan valid (target={res['target']}).")
-        else:
-            print(f"ERROR: {res['error']}", file=sys.stderr)
-        return 0 if res["valid"] else 1
+        if not require_ready:
+            if args.format == "json":
+                print(json.dumps(res, indent=2, ensure_ascii=False))
+            elif res["valid"]:
+                print(f"Autonomous plan valid (target={res['target']}).")
+            else:
+                print(f"ERROR: {res['error']}", file=sys.stderr)
+            return 0 if res["valid"] else 1
+        plan = res
 
     try:
         _validate_max_age_hours(args.max_age_hours)
@@ -1058,12 +1147,19 @@ def main(argv=None):
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
+    if plan is not None:
+        report["plan"] = plan
+
     if args.format == "json":
         print(json.dumps(report, indent=2, ensure_ascii=False))
     else:
         print(format_text(report))
 
     if args.strict and report["context_budget"]["over"]:
+        return 1
+    if require_ready and not report["readiness"]["ready"]:
+        return 1
+    if plan is not None and not plan["valid"]:
         return 1
     return 0
 
