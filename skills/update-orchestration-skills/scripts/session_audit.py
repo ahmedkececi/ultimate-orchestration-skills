@@ -28,6 +28,7 @@ import manager_lock  # noqa: E402
 import reject_tracker  # noqa: E402
 from state_lock import state_lock  # noqa: E402
 from resolve_lanes import (  # noqa: E402
+    PENDING_TTL,
     PROFILE_MARKER,
     WORKSPACE_STATE,
     _write_json_atomic,
@@ -42,6 +43,7 @@ LEDGER_REL = Path(".orchestration") / "orchestration-ledger.md"
 DEFAULT_BACKLOG_REL = Path(".orchestration") / "backlog.md"
 SESSION_STAMP_REL = Path(".orchestration") / "session-stamp.json"
 PENDING_BACKUPS_REL = Path(".orchestration") / "pending-backups"
+DEFAULT_PENDING_MAX_AGE_HOURS = PENDING_TTL.total_seconds() / 3600
 SKILL_LOCAL_REL = Path(".orchestration") / "skill-local"
 
 # Unified context budgets (bytes, optional max lines).
@@ -469,39 +471,31 @@ def _write_pending_backup(workspace, original_bytes, now):
     raise OSError(f"Could not allocate unique pending backup filename in {backup_dir}")
 
 
-def inspect_or_prune_pending(workspace, *, max_age_hours=48.0, prune=False, dry_run=False, now=None):
-    """Inspect (and optionally prune) stale `_pending` entries in `.orchestration/provider-state.json`."""
+def inspect_or_prune_pending(workspace, *, max_age_hours=DEFAULT_PENDING_MAX_AGE_HOURS, prune=False, dry_run=False, now=None):
+    """Inspect pending attempts and prune those whose creation age reaches the threshold."""
     _, age_delta = _validate_max_age_hours(max_age_hours)
     now = now or datetime.now(timezone.utc)
     state_path = Path(workspace) / WORKSPACE_STATE
-    if not state_path.exists():
-        return {"exists": False, "stale": [], "kept": [], "pruned": 0, "backup": None, "pools": {}}
+    if prune and not dry_run and state_path.is_file() and not state_path.is_symlink():
+        with state_lock(state_path):
+            return _inspect_pending_file(workspace, state_path, now, age_delta, apply=True, dry_run=False)
+    return _inspect_pending_file(workspace, state_path, now, age_delta, apply=False, dry_run=dry_run)
+
+
+def _inspect_pending_file(workspace, state_path, now, age_delta, *, apply, dry_run):
+    empty = {"stale": [], "kept": [], "unknown_age": [], "pruned": 0, "backup": None, "pools": {}}
     if state_path.is_symlink():
-        return {
-            "exists": True,
-            "error": "provider-state.json is a symlink",
-            "stale": [],
-            "kept": [],
-            "pruned": 0,
-            "backup": None,
-            "pools": {},
-        }
+        return {**empty, "exists": True, "error": "provider-state.json is a symlink"}
+    if not state_path.exists():
+        return {**empty, "exists": False}
 
     try:
         original_bytes = state_path.read_bytes()
         data = json.loads(original_bytes.decode("utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
-        return {"exists": True, "error": str(exc), "stale": [], "kept": [], "pruned": 0, "backup": None, "pools": {}}
+        return {**empty, "exists": True, "error": str(exc)}
     if not isinstance(data, dict):
-        return {
-            "exists": True,
-            "error": "provider-state.json must be a JSON object",
-            "stale": [],
-            "kept": [],
-            "pruned": 0,
-            "backup": None,
-            "pools": {},
-        }
+        return {**empty, "exists": True, "error": "provider-state.json must be a JSON object"}
 
     pools = {}
     for key, val in data.items():
@@ -517,24 +511,25 @@ def inspect_or_prune_pending(workspace, *, max_age_hours=48.0, prune=False, dry_
     pending = data.get("_pending")
     stale = []
     kept = []
-    cutoff = now - age_delta
+    unknown_age = []
     if isinstance(pending, dict):
         for unit_id, entry in pending.items():
-            raw_ts = (entry.get("observed_at") or entry.get("recorded_at")) if isinstance(entry, dict) else None
-            parsed_ts = None
-            if isinstance(raw_ts, str):
-                try:
-                    parsed_ts = parse_iso_utc(raw_ts)
-                except ValueError:
-                    parsed_ts = None
-            if parsed_ts is None or parsed_ts < cutoff:
+            created_at = entry.get("created_at") if isinstance(entry, dict) else None
+            try:
+                age = now - parse_iso_utc(created_at, "created_at")
+            except ValueError:
+                age = None
+            if age is None or age < timedelta(0):
+                unknown_age.append(unit_id)
+                kept.append(unit_id)
+            elif age >= age_delta:
                 stale.append(unit_id)
             else:
                 kept.append(unit_id)
 
     pruned_count = 0
     backup_rel = None
-    if prune and stale and not dry_run and isinstance(pending, dict):
+    if apply and stale:
         backup_path = _write_pending_backup(workspace, original_bytes, now)
         backup_rel = backup_path.relative_to(Path(workspace)).as_posix()
 
@@ -543,20 +538,14 @@ def inspect_or_prune_pending(workspace, *, max_age_hours=48.0, prune=False, dry_
         if not pending:
             data.pop("_pending", None)
 
-        # Compare and replace under the same mutex used for quota and burn writes.
-        with state_lock(state_path):
-            if state_path.is_symlink() or not state_path.is_file():
-                raise ValueError("provider-state.json is no longer a regular file.")
-            if state_path.read_bytes() != original_bytes:
-                raise ValueError("provider-state.json changed concurrently during --prune-pending; rerun.")
-
-            _write_json_atomic(state_path, data)
+        _write_json_atomic(state_path, data)
         pruned_count = len(stale)
 
     return {
         "exists": True,
         "stale": sorted(stale),
         "kept": sorted(kept),
+        "unknown_age": sorted(unknown_age),
         "pruned": pruned_count,
         "dry_run": dry_run,
         "backup": backup_rel,
@@ -832,7 +821,7 @@ def validate_autonomous_plan(workspace, plan_file):
 def run_audit(
     workspace,
     *,
-    max_age_hours=48.0,
+    max_age_hours=DEFAULT_PENDING_MAX_AGE_HOURS,
     prune_pending=False,
     dry_run=False,
     health_days=7,
@@ -871,7 +860,12 @@ def run_audit(
     if pending["stale"] and not (prune_pending and not dry_run):
         budget["warnings"].append(
             f"provider-state.json has {len(pending['stale'])} stale _pending entry(s) "
-            f"(>{max_age_hours:g}h): {', '.join(pending['stale'])}"
+            f"(>={max_age_hours:g}h): {', '.join(pending['stale'])}"
+        )
+    if pending["unknown_age"]:
+        budget["warnings"].append(
+            "provider-state.json pending entries with unknown creation age: "
+            + ", ".join(pending["unknown_age"])
         )
 
     try:
@@ -1012,7 +1006,12 @@ def build_parser():
         default=None,
         help="Validate a single-target autonomous overnight plan file and exit 0 (valid) or 1 (violation).",
     )
-    parser.add_argument("--max-age-hours", type=float, default=48.0, help="Age threshold for stale _pending entries (default: 48).")
+    parser.add_argument(
+        "--max-age-hours",
+        type=float,
+        default=DEFAULT_PENDING_MAX_AGE_HOURS,
+        help="Minimum creation age for pending cleanup in hours (default: %(default)g).",
+    )
     parser.add_argument("--health-days", type=int, default=7, help="Lookback window in days for HEALTH signal (default: 7).")
     parser.add_argument("--no-update-check", action="store_true", help="Read cached update status only; do not query GitHub.")
     parser.add_argument("--autonomous", action="store_true", help="Format any update notice for autonomous Morning Queue deferral.")

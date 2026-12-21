@@ -152,8 +152,8 @@ class SessionAuditTests(unittest.TestCase):
                     {
                         "codex": {"status": "up", "five_hour_pct": 12, "weekly_pct": 30, "observed_at": fresh_ts},
                         "_pending": {
-                            "stale-unit": {"recorded_at": "2020-01-01T00:00:00Z", "provider": "codex"},
-                            "fresh-unit": {"recorded_at": fresh_ts, "provider": "codex"},
+                            "stale-unit": {"created_at": "2020-01-01T00:00:00Z", "provider": "codex"},
+                            "fresh-unit": {"created_at": fresh_ts, "provider": "codex"},
                         },
                     }
                 ),
@@ -206,6 +206,7 @@ class SessionAuditTests(unittest.TestCase):
                                 "five_hour_pct": 10,
                                 "weekly_pct": 20,
                                 "observed_at": "2020-01-01T00:00:00Z",
+                                "created_at": "2020-01-01T00:04:00Z",
                             }
                         },
                     },
@@ -548,7 +549,7 @@ class SessionAuditTests(unittest.TestCase):
                 json.dumps(
                     {
                         "_pending": {
-                            "bad-ts": {"observed_at": "not-a-timestamp", "pool": "codex"},
+                            "bad-ts": {"created_at": "not-a-timestamp", "pool": "codex"},
                         }
                     }
                 ),
@@ -558,7 +559,8 @@ class SessionAuditTests(unittest.TestCase):
             res = run_cli(ws, "--format", "json")
             self.assertEqual(res.returncode, 0, res.stderr)
             report = json.loads(res.stdout)
-            self.assertEqual(report["quota"]["stale"], ["bad-ts"])
+            self.assertEqual(report["quota"]["stale"], [])
+            self.assertEqual(report["quota"]["unknown_age"], ["bad-ts"])
 
             for bad_age in ("inf", "nan", "-1"):
                 with self.subTest(max_age=bad_age):

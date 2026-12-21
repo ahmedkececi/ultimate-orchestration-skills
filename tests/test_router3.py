@@ -1,0 +1,196 @@
+"""Pending identity, observation provenance, and quota reservations."""
+
+from datetime import timedelta
+import json
+import multiprocessing
+from pathlib import Path
+import tempfile
+import unittest
+
+from test_resolve_lanes import authorized_lane, profile_text, resolve_lanes as lanes, run_script
+
+
+NOW = lanes.parse_iso_utc("2026-12-20T12:00:00Z")
+MODEL = "gpt-6.2-sol"
+
+
+def stamp(seconds=0):
+    return lanes.format_iso_utc(NOW + timedelta(seconds=seconds))
+
+
+def route(workspace, unit, *, seconds=0, size="m", **kwargs):
+    return lanes.resolve_from_paths(
+        workspace=workspace, now=NOW + timedelta(seconds=seconds),
+        candidate=f"{MODEL}:high", unit_size=size, unit=unit, **kwargs,
+    )
+
+
+def request_worker(workspace, name, barrier, output):
+    barrier.wait(15)
+    report = route(workspace, name)
+    output.put((name, report["pending_unit"]["stored"]))
+
+
+class ResolverPhaseThreeTests(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.workspace = Path(root.name)
+        self.path = self.workspace / lanes.WORKSPACE_STATE
+        self.path.parent.mkdir()
+        (self.workspace / lanes.WORKSPACE_PROFILE).write_text(
+            profile_text(authorized_lane(MODEL, "high", "codex")), encoding="utf-8"
+        )
+        self.put({"codex": self.reading(10, 10, seconds=-240)})
+
+    def state(self):
+        return json.loads(self.path.read_text(encoding="utf-8"))
+
+    def put(self, state):
+        self.path.write_text(json.dumps(state), encoding="utf-8")
+
+    @staticmethod
+    def reading(five, weekly, *, seconds=0, **extra):
+        return {"five_hour_pct": five, "weekly_pct": weekly, "observed_at": stamp(seconds), **extra}
+
+    def update(self, five, weekly, *, seconds, **extra):
+        state = self.state()
+        state["codex"] = self.reading(five, weekly, seconds=seconds, **extra)
+        self.put(state)
+
+    def test_09_reread_of_same_measurement_leaves_pending_and_calibration_unchanged(self):
+        self.update(10, 10, seconds=0, source_time=stamp())
+        self.assertTrue(route(self.workspace, "task")["pending_unit"]["stored"])
+        self.update(10, 10, seconds=7200, source_time=stamp())
+        before = self.path.read_bytes()
+        burn = lanes.record_burn(self.path, unit="task", now=stamp(7200))
+        self.assertFalse(burn["calibration_updated"])
+        self.assertFalse(burn["pending_cleared"])
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_09_single_unchanged_fresh_percentage_cannot_erase_cold_start(self):
+        route(self.workspace, "task")
+        self.update(10, 10, seconds=120)
+        burn = lanes.record_burn(self.path, unit="task", now=stamp(120))
+        self.assertEqual(burn["deltas"]["five_hour_pct"], 0)
+        self.assertEqual(burn["estimated_burn"]["five_hour_pct"], 5)
+
+    def test_10_burn_rejects_identity_mismatch_without_changing_state(self):
+        route(self.workspace, "task")
+        before = self.path.read_bytes()
+        for mismatch in ({"provider": "claude"}, {"model": "other-model"},
+                         {"effort": "xhigh"}, {"unit_size": "xl"}):
+            with self.subTest(mismatch=mismatch):
+                with self.assertRaisesRegex(ValueError, "identity"):
+                    lanes.record_burn(self.path, unit="task", before_5h=10, after_5h=45,
+                                      now=stamp(60), **mismatch)
+                self.assertEqual(self.path.read_bytes(), before)
+
+    def test_11_same_request_replays_and_conflicting_size_cannot_replace_baseline(self):
+        original = route(self.workspace, "task")["pending_unit"]
+        self.update(15, 15, seconds=60)
+        before = self.path.read_bytes()
+        replay = route(self.workspace, "task", seconds=60)
+        self.assertTrue(replay["pending_unit"]["reused"])
+        self.assertEqual(original["snapshot"], replay["pending_unit"]["snapshot"])
+        self.assertFalse(replay["candidate"]["dispatch_ok"])
+        with self.assertRaisesRegex(ValueError, "identity conflict"):
+            route(self.workspace, "task", seconds=60, size="xl")
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_11_completed_and_cancelled_ids_cannot_be_reopened(self):
+        route(self.workspace, "complete")
+        self.update(12, 12, seconds=60)
+        lanes.record_burn(self.path, unit="complete", now=stamp(60))
+        route(self.workspace, "cancel", seconds=60)
+        self.assertTrue(lanes.cancel_unit(self.path, unit="cancel", now=NOW)["cancelled"])
+        before = self.path.read_bytes()
+        for unit in ("complete", "cancel"):
+            with self.subTest(unit=unit):
+                with self.assertRaisesRegex(ValueError, "terminal status"):
+                    route(self.workspace, unit, seconds=60)
+        with self.assertRaisesRegex(ValueError, "No pending burn snapshot"):
+            lanes.record_burn(self.path, unit="complete", now=stamp(60))
+        self.assertTrue(lanes.cancel_unit(self.path, unit="cancel", now=NOW)["reused"])
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_12_new_attempt_keeps_task_time_separate_and_retains_unknown_fields(self):
+        route(self.workspace, "first")
+        state = self.state()
+        snapshot = state["_pending"]["first"]
+        self.assertEqual(snapshot["created_at"], stamp())
+        self.assertEqual(snapshot["observed_at"], stamp(-240))
+        snapshot["operator_metadata"] = {"reference": "kept"}
+        self.put(state)
+        route(self.workspace, "second", seconds=60)
+        self.assertEqual(self.state()["_pending"]["first"]["created_at"], stamp())
+        self.assertEqual(self.state()["_pending"]["first"]["operator_metadata"], {"reference": "kept"})
+
+    def test_13_overlap_is_learned_once_and_only_at_pool_level(self):
+        route(self.workspace, "first")
+        route(self.workspace, "second")
+        self.update(15, 15, seconds=60)
+        first = lanes.record_burn(self.path, unit="first", now=stamp(60))
+        self.assertFalse(first["calibration_updated"])
+        self.update(18, 18, seconds=120)
+        second = lanes.record_burn(self.path, unit="second", now=stamp(120))
+        self.assertEqual(second["deltas"]["five_hour_pct"], 8)
+        self.assertEqual(second["pool_calibration"]["samples"], 1)
+        self.assertNotIn(f"codex/{MODEL}/high", self.state()["_calibration"]["lanes"])
+
+    def test_14_two_processes_contend_for_the_same_quota_and_cancel_releases_it(self):
+        self.update(82, 10, seconds=0)
+        ctx = multiprocessing.get_context("spawn")
+        barrier = ctx.Barrier(2)
+        output = ctx.Queue()
+        workers = [ctx.Process(target=request_worker, args=(self.workspace, name, barrier, output))
+                   for name in ("left", "right")]
+        try:
+            for worker in workers:
+                worker.start()
+            results = dict(output.get(timeout=20) for _ in workers)
+            for worker in workers:
+                worker.join(10)
+                self.assertEqual(worker.exitcode, 0)
+            held, = self.state()["_pending"]
+            rejected, = (name for name, stored in results.items() if not stored)
+            cancelled = run_script("resolve_lanes.py", "--state", str(self.path),
+                                   "--cancel-unit", held, "--format", "json")
+            self.assertEqual(cancelled.returncode, 0, cancelled.stderr)
+            self.assertTrue(json.loads(cancelled.stdout)["cancelled"])
+            self.assertTrue(route(self.workspace, rejected)["pending_unit"]["stored"])
+        finally:
+            for worker in workers:
+                if worker.is_alive():
+                    worker.terminate()
+                worker.join()
+            output.close()
+
+    def test_14_observed_use_reduces_the_outstanding_reservation_only_once(self):
+        self.update(74, 10, seconds=0)
+        route(self.workspace, "first")
+        route(self.workspace, "second")
+        self.update(79, 10, seconds=60)
+        report = route(self.workspace, "third", seconds=60)
+        self.assertFalse(report["pending_unit"]["stored"])
+        self.assertEqual(report["candidate"]["projected_five_hour_pct"], 95)
+
+    def test_14_reservation_expires_at_48_hours_without_a_prune(self):
+        self.update(82, 10, seconds=0)
+        route(self.workspace, "expires")
+        threshold = 48 * 3600
+        self.update(82, 10, seconds=threshold - 1)
+        self.assertFalse(route(self.workspace, "too-soon", seconds=threshold - 1)["pending_unit"]["stored"])
+        self.update(82, 10, seconds=threshold)
+        self.assertTrue(route(self.workspace, "next", seconds=threshold)["pending_unit"]["stored"])
+        with self.assertRaisesRegex(ValueError, "has expired"):
+            route(self.workspace, "expires", seconds=threshold)
+
+    def test_15_reset_excludes_only_the_changed_window_from_calibration(self):
+        self.update(10, 10, seconds=0, five_hour_resets_at=stamp(60), weekly_resets_at=stamp(600))
+        route(self.workspace, "task")
+        self.update(14, 12, seconds=120, five_hour_resets_at=stamp(18000), weekly_resets_at=stamp(600))
+        burn = lanes.record_burn(self.path, unit="task", now=stamp(120))
+        self.assertEqual(burn["skipped_windows"], ["five_hour_pct"])
+        self.assertIsNone(burn["deltas"]["five_hour_pct"])
+        self.assertEqual(burn["deltas"]["weekly_pct"], 2)

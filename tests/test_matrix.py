@@ -1,0 +1,137 @@
+"""Offline checks for the published simulator and five example profiles."""
+
+from itertools import product
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+from test_resolve_lanes import resolve_lanes as lanes
+
+
+ROOT = Path(__file__).resolve().parents[1]
+NOW_ISO = "2026-12-20T12:00:00Z"
+NOW = lanes.parse_iso_utc(NOW_ISO)
+EXAMPLE_FAMILIES = {
+    "sol": "openai",
+    "astra": "openai",
+    "fable": "claude",
+    "opus": "claude",
+    "neon": "google",
+}
+ROLES = ("coding", "reasoning", "accuracy", "knowledge", "review")
+NODE = shutil.which("node")
+
+SIMULATOR_ESTIMATES = r"""
+const fs = require('node:fs');
+const vm = require('node:vm');
+const html = fs.readFileSync(process.argv[1], 'utf8');
+const inputs = JSON.parse(fs.readFileSync(0, 'utf8'));
+const script = Array.from(html.matchAll(/<script>([\s\S]*?)<\/script>/g), match => match[1])
+  .find(body => body.includes('function estimateUnitBurn('));
+if (!script) throw new Error('Simulator estimate function was not found');
+// Invoke the page's actual function in its lexical scope before DOM setup.
+const marker = /^(\s*function computeProjection\()/m;
+if (!marker.test(script)) throw new Error('Simulator estimate entry point was not found');
+const instrumented = script.replace(marker,
+  '\nreport(inputs.map(args => estimateUnitBurn(...args, null, null)));\nreturn;\n$1');
+vm.runInNewContext(instrumented, { inputs, report: result => console.log(JSON.stringify(result)) });
+"""
+
+
+def example_profile(name):
+    return ROOT / "skills" / f"{name}-orchestration" / "project-profile.example.md"
+
+
+class ExampleProfileTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.workspace = Path(directory.name)
+        self.state = self.workspace / lanes.WORKSPACE_STATE
+        self.state.parent.mkdir()
+        quotas = {"five_hour_pct": 10, "weekly_pct": 20, "observed_at": NOW_ISO}
+        self.providers = {pool: dict(quotas) for pool in ("codex", "claude", "gemini")}
+
+    def resolve(self, profile, **options):
+        self.state.write_text(json.dumps(self.providers), encoding="utf-8")
+        return lanes.resolve_from_paths(workspace=self.workspace, profile_path=example_profile(profile),
+                                        now=NOW, unit_size="m", **options)
+
+    def test_five_roles_in_five_example_profiles(self):
+        for profile, role in product(EXAMPLE_FAMILIES, ROLES):
+            with self.subTest(profile=profile, role=role):
+                text = example_profile(profile).read_text(encoding="utf-8")
+                raw_lanes = json.loads(re.search(r"```json\s*(\[.*?\])\s*```", text, re.S).group(1))
+                expected = {(row["model"], row["effort"], row["pool"]) for row in raw_lanes if role in row["roles"]}
+                author = EXAMPLE_FAMILIES[profile] if role == "review" else None
+                report = self.resolve(profile, role=role, author_family=author)
+                self.assertTrue(report["dispatch_ok"], report["warnings"])
+                recommended = report["recommended"]
+                model, effort, pool = (recommended[field] for field in ("model", "effort", "pool"))
+                self.assertIn((model, effort, pool), expected)
+                selected = self.resolve(profile, role=role, author_family=author,
+                                        candidate=f"{model}:{effort}", candidate_pool=pool, unit="fresh-unit")
+                self.assertTrue(selected["candidate"]["dispatch_ok"], selected["candidate"]["reasons"])
+                self.assertTrue(selected["pending_unit"]["stored"], selected["pending_unit"])
+
+    def test_sol_restricted_profile_limits_coding_to_claude(self):
+        report = self.resolve("sol", role="coding", restricted_data=True)
+        self.assertTrue(report["dispatch_ok"])
+        self.assertEqual({row["pool"] for row in report["ranked"]}, {"claude"})
+        blocked = self.resolve("sol", role="coding", restricted_data=True,
+                               candidate="gpt-6.2-sol:high", unit="restricted")
+        self.assertFalse(blocked["candidate"]["dispatch_ok"])
+        self.assertFalse(blocked["pending_unit"]["stored"])
+
+    def test_sol_active_gemini_outage_blocks_accuracy_dispatch(self):
+        self.providers["gemini"].update(status="down", down_until="2026-12-20T12:30:00Z")
+        report = self.resolve("sol", role="accuracy", candidate="gemini-4-neon:high", unit="outage")
+        self.assertEqual(report["providers"]["gemini"]["effective_state"], "down")
+        self.assertFalse(report["dispatch_ok"])
+        self.assertFalse(report["candidate"]["dispatch_ok"])
+        self.assertFalse(report["pending_unit"]["stored"])
+
+    def test_sol_review_distinguishes_independent_and_same_family(self):
+        independent = self.resolve("sol", role="review", author_family="openai")
+        self.assertTrue(independent["dispatch_ok"])
+        self.assertTrue(independent["recommended"]["cross_family"])
+        self.assertFalse(independent["recommended"]["same_family"])
+        self.assertEqual(independent["recommended"]["family"], "google")
+
+        fallback = self.resolve("sol", role="review", author_family="openai", allowed_providers=["codex"])
+        self.assertTrue(fallback["recommended"]["same_family"])
+        self.assertFalse(fallback["recommended"]["cross_family"])
+        self.assertTrue(any("No cross-family reviewer" in warning for warning in fallback["warnings"]))
+
+
+class BrowserSimulatorTests(unittest.TestCase):
+    @unittest.skipUnless(NODE, "Node.js is needed to execute the published simulator JavaScript")
+    def test_cold_start_burn_estimates_match_python(self):
+        models = (
+            ("codex", "gpt-6.2-sol"),
+            ("codex", "gpt-6.3-astra"),
+            ("claude", "claude-opus-5-5"),
+            ("claude", "claude-sonnet-5-5"),
+            ("gemini", "gemini-4-neon"),
+            ("gemini", "gemini-4-hydrogen"),
+            ("deepseek", "deepseek-v4.1-flash-1017"),
+        )
+        cases = [(pool, model, effort, size) for (pool, model), effort, size in product(
+            models, ("medium", "high", "xhigh"), ("xs", "s", "m", "l", "xl")
+        )]
+        proc = subprocess.run([NODE, "-e", SIMULATOR_ESTIMATES, str(ROOT / "docs/index.html")],
+                              input=json.dumps(cases), capture_output=True, text=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        simulated = json.loads(proc.stdout)
+        self.assertEqual(len(simulated), 105)
+        for case, actual in zip(cases, simulated):
+            with self.subTest(case=case):
+                self.assertEqual(actual, lanes.estimate_burn(*case))
+
+
+if __name__ == "__main__":
+    unittest.main()
