@@ -100,8 +100,12 @@ HISTORICAL_MODEL_IDS = {
     "fable-5.2": "claude-fable-5-2",
     "opus 5.5": "claude-opus-5-5",
     "opus-5.5": "claude-opus-5-5",
+    "opus 5.6": "claude-opus-5-6",
+    "opus-5.6": "claude-opus-5-6",
     "sonnet 5.5": "claude-sonnet-5-5",
     "sonnet-5.5": "claude-sonnet-5-5",
+    "sonnet 5.6": "claude-sonnet-5-6",
+    "sonnet-5.6": "claude-sonnet-5-6",
     "haiku 5.5": "claude-haiku-5-5",
     "haiku-5.5": "claude-haiku-5-5",
     "neon": "gemini-4-neon",
@@ -1551,7 +1555,7 @@ def _validate_unit_id(unit_id):
 def parse_candidate_spec(raw):
     """Parse MODEL:EFFORT candidate specification (splitting on the last ':')."""
     if not isinstance(raw, str) or not raw.strip():
-        raise ValueError("--candidate must use MODEL:EFFORT format (e.g. claude-opus-5-5:medium).")
+        raise ValueError("--candidate must use MODEL:EFFORT format (e.g. claude-opus-5-6:medium).")
     text = raw.strip()
     if ":" not in text or any(ord(ch) < 32 or ord(ch) == 127 or ch == "|" for ch in text):
         raise ValueError(f"Invalid --candidate {raw!r}; expected MODEL:EFFORT.")
@@ -4042,7 +4046,7 @@ def build_parser():
         "--burn-model",
         default=None,
         metavar="MODEL",
-        help="Model ID for --record-burn (e.g. gpt-6.2-sol, claude-opus-5-5; optional when --unit is set).",
+        help="Model ID for --record-burn (e.g. gpt-6.2-sol, claude-opus-5-6; optional when --unit is set).",
     )
     parser.add_argument(
         "--burn-effort",

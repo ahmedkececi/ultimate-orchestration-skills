@@ -147,13 +147,13 @@ class BenchmarkProvenanceTests(unittest.TestCase):
     def test_l1_unshared_source_outlier_does_not_wipe_out_matched_live_scores(self):
         archive = resolve_lanes.parse_historical_candidates(resolve_lanes.BUNDLED_MEASUREMENTS.read_text(encoding="utf-8"))
         live = workspace_candidates(
-            observation("claude-opus-5-5", 99, cohort="aa-v6", source="aa"),
+            observation("claude-opus-5-6", 99, cohort="aa-v6", source="aa"),
             observation("gpt-6.2-sol", 85, cohort="aa-v6", source="aa"),
             observation("deepseek-v4.1-flash-1017", 60, cohort="aa-v6", source="vendor-blog"),
         )
         merged = resolve_lanes.merge_candidates(archive, live)
         lanes = resolve_lanes.parse_authorized_lanes(profile_text(
-            authorized_lane("claude-opus-5-5", "high", "claude", roles=("coding",)),
+            authorized_lane("claude-opus-5-6", "high", "claude", roles=("coding",)),
             authorized_lane("gpt-6.2-sol", "high", "codex", roles=("coding",)),
             authorized_lane("deepseek-v4.1-flash-1017", "high", "deepseek", roles=("coding",)),
         ))
@@ -163,9 +163,9 @@ class BenchmarkProvenanceTests(unittest.TestCase):
                 report = resolve_lanes.resolve_lanes(merged, {}, role="coding", cohort=cohort, authorized_lanes=lanes)
                 self.assertEqual(report["score_basis"], "workspace")
                 self.assertEqual(report["score_cohort"], "aa-v6")
-                self.assertEqual(report["recommended"]["model"], "claude-opus-5-5")
+                self.assertEqual(report["recommended"]["model"], "claude-opus-5-6")
                 by_model = {r["model"]: r for r in report["ranked"]}
-                self.assertEqual(by_model["claude-opus-5-5"]["score"], 99.0)
+                self.assertEqual(by_model["claude-opus-5-6"]["score"], 99.0)
                 self.assertEqual(by_model["gpt-6.2-sol"]["score"], 85.0)
                 self.assertIsNone(by_model["deepseek-v4.1-flash-1017"]["score"])
                 self.assertEqual(by_model["deepseek-v4.1-flash-1017"]["tier"], "unmeasured")
@@ -221,12 +221,12 @@ class BenchmarkProvenanceTests(unittest.TestCase):
     def test_l2_single_live_same_family_reviewer_cannot_beat_cross_family_reviewers(self):
         archive = resolve_lanes.parse_historical_candidates(resolve_lanes.BUNDLED_MEASUREMENTS.read_text(encoding="utf-8"))
         live = workspace_candidates(
-            observation("claude-opus-5-5", 30, metric="accuracy", cohort="live-1", source="aa"),
-            observation("claude-opus-5-5", 30, metric="reasoning", cohort="live-1", source="aa"),
+            observation("claude-opus-5-6", 30, metric="accuracy", cohort="live-1", source="aa"),
+            observation("claude-opus-5-6", 30, metric="reasoning", cohort="live-1", source="aa"),
         )
         merged = resolve_lanes.merge_candidates(archive, live)
         lanes = resolve_lanes.parse_authorized_lanes(profile_text(
-            authorized_lane("claude-opus-5-5", "high", "claude", roles=("review",)),
+            authorized_lane("claude-opus-5-6", "high", "claude", roles=("review",)),
             authorized_lane("gpt-6.2-sol", "high", "codex", roles=("review",)),
         ))
 
@@ -246,13 +246,13 @@ class BenchmarkProvenanceTests(unittest.TestCase):
         self.assertEqual(explicit["score_basis"], "workspace")
         self.assertIsNone(explicit["recommended"])
         self.assertEqual(explicit["ranked"][0]["model"], "gpt-6.2-sol")
-        self.assertEqual(explicit["ranked"][1]["model"], "claude-opus-5-5")
+        self.assertEqual(explicit["ranked"][1]["model"], "claude-opus-5-6")
         self.assertTrue(any("no measured cross-family reviewers" in w for w in explicit["warnings"]))
 
     def test_l10_excluded_lanes_use_active_live_cohort_scores_not_stale_history(self):
         archive = resolve_lanes.parse_historical_candidates(resolve_lanes.BUNDLED_MEASUREMENTS.read_text(encoding="utf-8"))
         live = workspace_candidates(
-            observation("claude-opus-5-5", 91, cohort="live-v2", source="aa"),
+            observation("claude-opus-5-6", 91, cohort="live-v2", source="aa"),
             observation("gpt-6.2-sol", 98, cohort="live-v2", source="aa"),
             observation("brand-new-model", 99, cohort="live-v2", source="aa"),
         )
@@ -267,7 +267,7 @@ class BenchmarkProvenanceTests(unittest.TestCase):
             5,
         )
         lanes = resolve_lanes.parse_authorized_lanes(profile_text(
-            authorized_lane("claude-opus-5-5", "high", "claude", roles=("coding",)),
+            authorized_lane("claude-opus-5-6", "high", "claude", roles=("coding",)),
             authorized_lane("gpt-6.2-sol", "high", "codex", roles=("coding",)),
         ))
         report = resolve_lanes.resolve_lanes(

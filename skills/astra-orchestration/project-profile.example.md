@@ -13,7 +13,7 @@ Read `.orchestration/project-profile.md` before delegating or switching pools.
 | --- | --- |
 | Project instruction files | `AGENTS.md`, `CONTRIBUTING.md` |
 | Manager | `gpt-6.3-astra` at `medium` effort via Codex (`codex -m gpt-6.3-astra -c model_reasoning_effort=medium`) |
-| Authorized workers | 1) **Claude pool (`claude-sub`)**: `Claude Opus 5.5` (`medium`/`high`) and `Claude Sonnet 5.5` (`high`, confirm exact IDs in client) via `claude -p`, read/write code, restricted data allowed.<br>2) **Codex pool (`codex-sub`)**: `gpt-6.2-sol` (`high`/`xhigh`) via `codex exec`, read/write code, internal data allowed.<br>3) **Antigravity/Gemini pool (`agy-sub`)**: `gemini-4-neon` (`high`) and `gemini-4-hydrogen` (`high`) via `agy` for PDFs, media, screenshots, wide reading, factual checks and cross-family review. *(Add metered DeepSeek API lanes here only if authorized.)* |
+| Authorized workers | 1) **Claude pool (`claude-sub`)**: `Claude Opus 5.6` (`medium`/`high`) and `Claude Sonnet 5.6` (`high`, confirm exact IDs in client) via `claude -p`, read/write code, restricted data allowed.<br>2) **Codex pool (`codex-sub`)**: `gpt-6.2-sol` (`high`/`xhigh`) via `codex exec`, read/write code, internal data allowed.<br>3) **Antigravity/Gemini pool (`agy-sub`)**: `gemini-4-neon` (`high`) and `gemini-4-hydrogen` (`high`) via `agy` for PDFs, media, screenshots, wide reading, factual checks and cross-family review. *(Add metered DeepSeek API lanes here only if authorized.)* |
 | Default execution | Claude Opus (`medium` via `claude -p`) first to preserve Codex headroom, then Codex `gpt-6.2-sol` (`high` via `codex exec`) as overflow/fallback, and Gemini (`agy`) for PDF/media and factual/cross-family checks |
 | Measurement data | `.orchestration/model-measurements.md` (refresh via `$update-orchestration-skills`). Override: require verified coding scores on the same cohort before swapping primary implementation lane. |
 | Independent review | Fresh worker from a different model family than the author (e.g., Codex `gpt-6.2-sol` or Gemini `gemini-4-neon` reviews Claude edits; Claude Opus `high` or Gemini `gemini-4-neon` reviews Codex edits). Same-family fallback allowed only with explicit `same-family review` label. |
@@ -52,9 +52,9 @@ authorizes zero workers.
 <!-- orchestration-lanes:v1 -->
 ```json
 [
-  {"model": "claude-opus-5-5", "effort": "medium", "pool": "claude", "runner": "claude -p", "roles": ["coding"], "restricted_data": true},
-  {"model": "claude-opus-5-5", "effort": "high", "pool": "claude", "runner": "claude -p", "roles": ["coding", "reasoning", "review"], "restricted_data": true},
-  {"model": "claude-sonnet-5-5", "effort": "high", "pool": "claude", "runner": "claude -p", "roles": ["coding"], "restricted_data": true},
+  {"model": "claude-opus-5-6", "effort": "medium", "pool": "claude", "runner": "claude -p", "roles": ["coding"], "restricted_data": true},
+  {"model": "claude-opus-5-6", "effort": "high", "pool": "claude", "runner": "claude -p", "roles": ["coding", "reasoning", "review"], "restricted_data": true},
+  {"model": "claude-sonnet-5-6", "effort": "high", "pool": "claude", "runner": "claude -p", "roles": ["coding"], "restricted_data": true},
   {"model": "gpt-6.2-sol", "effort": "high", "pool": "codex", "runner": "codex exec", "roles": ["coding", "review"]},
   {"model": "gpt-6.2-sol", "effort": "xhigh", "pool": "codex", "runner": "codex exec", "roles": ["reasoning"]},
   {"model": "gemini-4-neon", "effort": "high", "pool": "gemini", "runner": "agy", "roles": ["knowledge", "accuracy", "review"]},

@@ -146,8 +146,8 @@ thinking, directing, reviewing or record-keeping? If not, it is a brief.
      needs CLI isolation, limited tool permissions, or a separate worktree.
    - **Claude lanes (`Opus` `medium`/`high`, `Sonnet` `high`, `Haiku` `high`):**
      Run headless Claude Code CLI (`claude -p`) after the [subscription preflight](references/cli-lanes-and-ledger.md#claude-code-subscription-preflight).
-     Use an authorized fallback when the subscription cannot be confirmed. **Antigravity's built-in Claude models (`claude-opus-5-5-*`,
-     `claude-sonnet-5-5-*`) are NOT a fallback lane** (reserved for configured short jobs).
+     Use an authorized fallback when the subscription cannot be confirmed. **Antigravity's built-in Claude models (`claude-opus-5-6-*`,
+     `claude-sonnet-5-6-*`) are NOT a fallback lane** (reserved for configured short jobs).
 4. **Cross-family review and second opinion invert around Google.**
    - **GPT- or Claude-authored work** → a fresh, isolated **`gemini-4-neon`
      `high`** delegate (Swarm worker or the configured Gemini runner, without the author's

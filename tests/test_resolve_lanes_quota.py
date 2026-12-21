@@ -374,7 +374,7 @@ class PreDispatchQuotaAndCalibrationTests(unittest.TestCase):
             profile_path.write_text(
                 profile_text(
                     authorized_lane("gpt-6.2-sol", "high", "codex", roles=("coding",)),
-                    authorized_lane("claude-opus-5-5", "high", "claude", roles=("coding",)),
+                    authorized_lane("claude-opus-5-6", "high", "claude", roles=("coding",)),
                 ),
                 encoding="utf-8",
             )
@@ -400,7 +400,7 @@ class PreDispatchQuotaAndCalibrationTests(unittest.TestCase):
             self.assertEqual(proc_json.returncode, 0, proc_json.stderr)
             report = json.loads(proc_json.stdout)
             self.assertEqual(report["unit_size"], "l")
-            self.assertEqual(report["recommended"]["model"], "claude-opus-5-5")
+            self.assertEqual(report["recommended"]["model"], "claude-opus-5-6")
             self.assertFalse(report["recommended"]["projected_overflow"])
 
             excluded_codex = [
@@ -439,7 +439,7 @@ class PreDispatchQuotaAndCalibrationTests(unittest.TestCase):
             )
             self.assertEqual(proc_md.returncode, 0, proc_md.stderr)
             self.assertIn("Unit size:** `l`", proc_md.stdout)
-            self.assertIn("`claude-opus-5-5`", proc_md.stdout)
+            self.assertIn("`claude-opus-5-6`", proc_md.stdout)
             self.assertIn("projected five_hour_pct 102.2% >= 95% stop", proc_md.stdout)
 
     def test_projected_deprioritized_ranks_healthy_equivalent_lane_ahead(self):
@@ -921,7 +921,7 @@ class PreDispatchQuotaAndCalibrationTests(unittest.TestCase):
             profile_path.write_text(
                 profile_text(
                     authorized_lane("gpt-6.2-sol", "high", "codex", roles=("coding",)),
-                    authorized_lane("claude-opus-5-5", "high", "claude", roles=("coding",)),
+                    authorized_lane("claude-opus-5-6", "high", "claude", roles=("coding",)),
                 ),
                 encoding="utf-8",
             )
@@ -951,7 +951,7 @@ class PreDispatchQuotaAndCalibrationTests(unittest.TestCase):
             report = json.loads(proc.stdout)
             self.assertIsNone(report["unit_size"])
             self.assertNotIn("_calibration", report["providers"])
-            self.assertEqual(report["recommended"]["model"], "claude-opus-5-5")
+            self.assertEqual(report["recommended"]["model"], "claude-opus-5-6")
             self.assertIsNone(report["recommended"]["estimated_burn"])
             self.assertFalse(report["recommended"]["projected_overflow"])
             self.assertEqual(report["warnings"], [])
@@ -1036,7 +1036,7 @@ class CandidateAndPendingBurnTests(unittest.TestCase):
         p.write_text(
             profile_text(
                 authorized_lane("gpt-6.2-sol", "high", "codex", roles=("coding",)),
-                authorized_lane("claude-opus-5-5", "medium", "claude", roles=("coding",), restricted_data=True),
+                authorized_lane("claude-opus-5-6", "medium", "claude", roles=("coding",), restricted_data=True),
                 authorized_lane("gemini-4-neon", "high", "gemini", roles=("review",)),
             ),
             encoding="utf-8",
@@ -1069,7 +1069,7 @@ class CandidateAndPendingBurnTests(unittest.TestCase):
                     "--format", "json",
                 ).stdout
             )
-            # Candidate is non-top-ranked claude-opus-5-5:medium (eligible & healthy)
+            # Candidate is non-top-ranked claude-opus-5-6:medium (eligible & healthy)
             cand_res = run_script(
                 "resolve_lanes.py",
                 "--workspace", str(REPO_ROOT),
@@ -1077,7 +1077,7 @@ class CandidateAndPendingBurnTests(unittest.TestCase):
                 "--state", str(state_path),
                 "--role", "coding",
                 "--unit-size", "m",
-                "--candidate", "claude-opus-5-5:medium",
+                "--candidate", "claude-opus-5-6:medium",
                 "--now", self.now_iso,
                 "--format", "json",
             )
@@ -1102,11 +1102,11 @@ class CandidateAndPendingBurnTests(unittest.TestCase):
                 "--state", str(state_path),
                 "--role", "coding",
                 "--unit-size", "m",
-                "--candidate", "claude-opus-5-5:medium",
+                "--candidate", "claude-opus-5-6:medium",
                 "--now", self.now_iso,
             )
             self.assertEqual(md_res.returncode, 0, md_res.stderr)
-            self.assertIn("- **Candidate lane:** `claude-opus-5-5` (`medium`)", md_res.stdout)
+            self.assertIn("- **Candidate lane:** `claude-opus-5-6` (`medium`)", md_res.stdout)
             self.assertIn("- **Candidate** dispatch_ok: true", md_res.stdout.splitlines())
 
             # Ineligible candidate (role mismatch: gemini-4-neon:high only authorized for review)
@@ -1144,7 +1144,7 @@ class CandidateAndPendingBurnTests(unittest.TestCase):
                 "--profile", str(prof),
                 "--state", str(state_path),
                 "--role", "coding",
-                "--candidate", "claude-opus-5-5:medium",
+                "--candidate", "claude-opus-5-6:medium",
                 "--now", self.now_iso,
             )
             self.assertEqual(dep_md.returncode, 0, dep_md.stderr)
@@ -1157,7 +1157,7 @@ class CandidateAndPendingBurnTests(unittest.TestCase):
                     "--profile", str(prof),
                     "--state", str(state_path),
                     "--role", "coding",
-                    "--candidate", "claude-opus-5-5:medium",
+                    "--candidate", "claude-opus-5-6:medium",
                     "--now", self.now_iso,
                     "--format", "json",
                 ).stdout
@@ -1190,7 +1190,7 @@ class CandidateAndPendingBurnTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # 1. Pre-dispatch with --unit-size m --unit u1 --candidate claude-opus-5-5:medium stores _pending
+            # 1. Pre-dispatch with --unit-size m --unit u1 --candidate claude-opus-5-6:medium stores _pending
             pre = run_script(
                 "resolve_lanes.py",
                 "--workspace", str(REPO_ROOT),
@@ -1199,7 +1199,7 @@ class CandidateAndPendingBurnTests(unittest.TestCase):
                 "--role", "coding",
                 "--unit-size", "m",
                 "--unit", "u1",
-                "--candidate", "claude-opus-5-5:medium",
+                "--candidate", "claude-opus-5-6:medium",
                 "--now", self.now_iso,
                 "--format", "json",
             )
@@ -1238,7 +1238,7 @@ class CandidateAndPendingBurnTests(unittest.TestCase):
             self.assertTrue(post_data["pending_cleared"])
             self.assertTrue(post_data["calibration_updated"])
             self.assertEqual(post_data["provider"], "claude")
-            self.assertEqual(post_data["model"], "claude-opus-5-5")
+            self.assertEqual(post_data["model"], "claude-opus-5-6")
             self.assertEqual(post_data["effort"], "medium")
             self.assertEqual(post_data["deltas"]["five_hour_pct"], 34.0)
             self.assertEqual(post_data["deltas"]["weekly_pct"], 5.0)
@@ -1334,7 +1334,7 @@ class CandidateAndPendingBurnTests(unittest.TestCase):
                 "--role", "coding",
                 "--unit-size", "m",
                 "--unit", "u3",
-                "--candidate", "claude-opus-5-5:medium",
+                "--candidate", "claude-opus-5-6:medium",
                 "--now", self.after_iso,
                 "--format", "json",
             )
@@ -1354,7 +1354,7 @@ class CompactModeTests(unittest.TestCase):
         p.write_text(
             profile_text(
                 authorized_lane("gpt-6.2-sol", "high", "codex", roles=("coding",)),
-                authorized_lane("claude-opus-5-5", "medium", "claude", roles=("coding",)),
+                authorized_lane("claude-opus-5-6", "medium", "claude", roles=("coding",)),
             ),
             encoding="utf-8",
         )
@@ -1381,7 +1381,7 @@ class CompactModeTests(unittest.TestCase):
                 "--role", "coding",
                 "--unit-size", "m",
                 "--unit", "u-compact",
-                "--candidate", "claude-opus-5-5:medium",
+                "--candidate", "claude-opus-5-6:medium",
                 "--now", self.now_iso,
                 "--compact",
             )
@@ -1420,7 +1420,7 @@ class CompactModeTests(unittest.TestCase):
                 "# Lane resolution · coding",
                 "- **Recommended lane:** `gpt-6.2-sol` (`high`)",
                 "- dispatch_ok: true",
-                "- **Candidate lane:** `claude-opus-5-5` (`medium`)",
+                "- **Candidate lane:** `claude-opus-5-6` (`medium`)",
                 "- **Candidate** dispatch_ok: false",
                 "## Warnings",
                 *[f"- Warning item {i}" for i in range(1, 15)],

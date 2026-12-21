@@ -140,9 +140,9 @@ The Fable entries describe Fable only. This snapshot has no independently measur
 
 | Model / effort | Coding | Reasoning | Accuracy | Knowledge work |
 | --- | ---: | ---: | ---: | ---: |
-| opus-5.5/high | 81.00 (n=3, 81.00–81.00, 0.00) | 72.00 (n=4, 72.00–72.00, 0.00) | 55.00 (n=4, 55.00–55.00, 0.00) | 85.00 (n=5, 85.00–85.00, 0.00) |
-| opus-5.5/medium | 76.00 (n=1, 76.00–76.00, 0.00, AA only) | 65.00 (n=1, 65.00–65.00, 0.00, AA only) | 53.00 (n=1, 53.00–53.00, 0.00, AA only) | 78.00 (n=1, 78.00–78.00, 0.00, AA only) |
-| sonnet-5.5/high | 72.89 (n=3, 64.00–82.88, +8.89) | 61.77 (n=2, 52.00–71.53, +9.77) | 46.17 (n=3, 35.42–55.09, −1.83) | 77.79 (n=4, 62.98–85.86, −0.21) |
+| opus-5.6/high | 81.00 (n=3, 81.00–81.00, 0.00) | 72.00 (n=4, 72.00–72.00, 0.00) | 55.00 (n=4, 55.00–55.00, 0.00) | 85.00 (n=5, 85.00–85.00, 0.00) |
+| opus-5.6/medium | 76.00 (n=1, 76.00–76.00, 0.00, AA only) | 65.00 (n=1, 65.00–65.00, 0.00, AA only) | 53.00 (n=1, 53.00–53.00, 0.00, AA only) | 78.00 (n=1, 78.00–78.00, 0.00, AA only) |
+| sonnet-5.6/high | 72.89 (n=3, 64.00–82.88, +8.89) | 61.77 (n=2, 52.00–71.53, +9.77) | 46.17 (n=3, 35.42–55.09, −1.83) | 77.79 (n=4, 62.98–85.86, −0.21) |
 | haiku-5.5/high | 57.37 (n=2, 41.00–73.75, +16.37) | 49.67 (n=2, 35.00–64.35, +14.67) | 52.12 (n=2, 50.24–54.00, −1.88) | 53.00 (n=1, 53.00–53.00, 0.00, AA only) |
 | gpt-6.3-astra/high | 95.00 (n=1, 95.00–95.00, 0.00, AA only) | 92.00 (n=1, 92.00–92.00, 0.00, AA only) | 60.00 (n=1, 60.00–60.00, 0.00, AA only) | 83.00 (n=1, 83.00–83.00, 0.00, AA only) |
 | gpt-6.3-astra/medium | 89.23 (n=2, 85.46–93.00, −3.77) | 78.77 (n=2, 71.53–86.00, −7.23) | 61.00 (n=1, 61.00–61.00, 0.00, AA only) | 82.61 (n=3, 73.00–89.02, +9.61) |
@@ -160,6 +160,8 @@ The Fable entries describe Fable only. This snapshot has no independently measur
 
 > Note: The `gpt-6.3-astra/high` and `gpt-6.3-astra/medium` rows above carry over `gpt-6.2-astra` measurements as a proxy so the router can match the updated model ID; no verified `gpt-6.3-astra` sub-component breakdown exists yet. On a different cohort, [Artificial Analysis](https://artificialanalysis.ai) Intelligence Index v5.0.2 reports High 61 / Medium 57 / Max 64.
 
+> Note: The `opus-5.6/high`, `opus-5.6/medium`, and `sonnet-5.6/high` rows carry over the corresponding Claude 5.5 measurements as proxies. Anthropic released both models on December 21, 2026. A full 10-component v5.0.1 breakdown remains unverified. The Artificial Analysis Intelligence Index v5.1 reports Opus 5.6 at Max 65 / Xhigh 62 and Sonnet 5.6 at 59. [Anthropic release](https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6) · [Artificial Analysis Intelligence Index](https://artificialanalysis.ai/models/creators/anthropic)
+
 ## Historical routing reference
 
 This is the compact reference behind the original failover ladders. It mixes
@@ -171,9 +173,9 @@ use matching model variants, effort, task profiles and benchmark cohorts.
 | Model (effort) | Provider / client | Index | Coding | Reasoning | Accuracy | Knowledge work | s/task |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Fable 5.2 `medium` | Anthropic / Claude | 56.4 | 85 | 77 | 65 | 84 | 447 |
-| Opus 5.5 `medium` | Anthropic / Claude | 48.2 | 76 | 65 | 53 | 78 | 414 |
-| Opus 5.5 `high` | Anthropic / Claude | 51.8 | 81 | 72 | 55 | 85 | 566 |
-| Sonnet 5.5 `high` | Anthropic / Claude | 41.5 | 73 | 62 | 46 | 78 | 405 |
+| Opus 5.6 `medium` | Anthropic / Claude | 48.2 | 76 | 65 | 53 | 78 | 414 |
+| Opus 5.6 `high` | Anthropic / Claude | 51.8 | 81 | 72 | 55 | 85 | 566 |
+| Sonnet 5.6 `high` | Anthropic / Claude | 41.5 | 73 | 62 | 46 | 78 | 405 |
 | Haiku 5.5 `high` | Anthropic / Claude | 29.9 | 57 | 50 | 52 | 53 | 392 |
 | gpt-6.3-astra `high` | OpenAI / Codex | 60.1 | 95 | 92 | 60 | 83 | ~357 |
 | gpt-6.3-astra `medium` | OpenAI / Codex | 57.0 | 89 | 79 | 61 | 83 | 264 |
@@ -192,3 +194,5 @@ use matching model variants, effort, task profiles and benchmark cohorts.
 | deepseek-flash (V4.1 Flash, highest effort; scored as "1017") | DeepSeek | 32.6 | 58 | 28 | 38 | 71 | 832 |
 
 > Note: The `gpt-6.3-astra` rows above reuse `gpt-6.2-astra` measurements as a proxy so the router can resolve the updated model ID; no verified `gpt-6.3-astra` sub-component breakdown exists yet. On a different cohort, [Artificial Analysis](https://artificialanalysis.ai) Intelligence Index v5.0.2 reports High 61 / Medium 57 / Max 64.
+
+> Note: The Opus 5.6 and Sonnet 5.6 rows carry over the corresponding Claude 5.5 scores and task times as proxies. Anthropic released both models on December 21, 2026. A full 10-component v5.0.1 breakdown remains unverified. The Artificial Analysis Intelligence Index v5.1 reports Opus 5.6 at Max 65 / Xhigh 62 and Sonnet 5.6 at 59. [Anthropic release](https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6) · [Artificial Analysis Intelligence Index](https://artificialanalysis.ai/models/creators/anthropic)

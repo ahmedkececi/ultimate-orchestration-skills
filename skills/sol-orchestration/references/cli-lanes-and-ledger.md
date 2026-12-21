@@ -105,7 +105,7 @@ python3 -I skills/update-orchestration-skills/scripts/read_quota.py \
 # 1. Pre-dispatch gate with projected overflow guard (90% move / 95% stop),
 #    optional --candidate MODEL:EFFORT check, and pending baseline snapshot (--unit)
 python3 -I skills/update-orchestration-skills/scripts/resolve_lanes.py \
-  --workspace . --role coding --unit-size l --unit u1 --candidate claude-opus-5-5:medium \
+  --workspace . --role coding --unit-size l --unit u1 --candidate claude-opus-5-6:medium \
   --state .orchestration/provider-state.json
 
 # 2. Mark worker exit, then refresh usage
