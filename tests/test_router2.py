@@ -14,7 +14,7 @@ import refresh
 
 NOW = lanes.parse_iso_utc("2026-12-20T12:00:00Z")
 SOL = "gpt-6.2-sol"
-OPUS = "claude-opus-5-5"
+OPUS = "claude-opus-5-6"
 NEON = "gemini-4-neon"
 
 

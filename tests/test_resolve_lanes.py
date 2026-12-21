@@ -107,6 +107,20 @@ class NormalizationAndParsingTests(unittest.TestCase):
         self.assertEqual(resolve_lanes.normalize_family("claude"), "claude")
         self.assertEqual(resolve_lanes.normalize_family("deepseek"), "deepseek")
 
+    def test_canonical_model_id_preserves_claude_alias_versions(self):
+        for alias, canonical in (
+            ("Opus 5.5", "claude-opus-5-5"),
+            ("opus-5.5", "claude-opus-5-5"),
+            ("Sonnet 5.5", "claude-sonnet-5-5"),
+            ("sonnet-5.5", "claude-sonnet-5-5"),
+            ("Opus 5.6", "claude-opus-5-6"),
+            ("opus-5.6", "claude-opus-5-6"),
+            ("Sonnet 5.6", "claude-sonnet-5-6"),
+            ("sonnet-5.6", "claude-sonnet-5-6"),
+        ):
+            with self.subTest(alias=alias):
+                self.assertEqual(resolve_lanes.canonical_model_id(alias), canonical)
+
     def test_parse_iso_utc_supports_z_suffix_and_offsets_on_python_39(self):
         dt_z = resolve_lanes.parse_iso_utc("2026-11-21T16:00:00Z")
         self.assertEqual(dt_z, datetime(2026, 11, 21, 16, 0, 0, tzinfo=timezone.utc))
@@ -133,6 +147,17 @@ class NormalizationAndParsingTests(unittest.TestCase):
         self.assertEqual(astra_high["profiles"]["coding"], 95.0)
         self.assertEqual(astra_high["latency_s"], 357.0)
 
+        for model, effort, coding, latency in (
+            ("Opus 5.6", "medium", 76.0, 414.0),
+            ("Opus 5.6", "high", 81.0, 566.0),
+            ("Sonnet 5.6", "high", 73.0, 405.0),
+        ):
+            with self.subTest(model=model, effort=effort):
+                candidate = by_key[(model, effort)]
+                self.assertEqual(candidate["pool"], "claude")
+                self.assertEqual(candidate["profiles"]["coding"], coding)
+                self.assertEqual(candidate["latency_s"], latency)
+
         # En-dash missing accuracy must parse cleanly as None.
         neon_med = by_key[("gemini-4-neon", "medium")]
         self.assertIsNone(neon_med["profiles"]["accuracy"])
@@ -151,11 +176,12 @@ class NormalizationAndParsingTests(unittest.TestCase):
 
 | Model / effort | Coding | Reasoning | Accuracy | Knowledge work |
 | --- | ---: | ---: | ---: | ---: |
-| opus-5.5/high | 81.00 (n=3, 81.00–81.00, 0.00) | 72.00 (n=4) | 55.00 (n=4) | 85.00 (n=5) |
+| opus-5.6/high | 81.00 (n=3, 81.00–81.00, 0.00) | 72.00 (n=4) | 55.00 (n=4) | 85.00 (n=5) |
 | neon/medium | 84.00 (n=1, AA only) | 78.00 (n=1) | — (n=0) | 84.00 (n=1) |
 """
         candidates = resolve_lanes.parse_historical_candidates(md)
         self.assertEqual(len(candidates), 2)
+        self.assertEqual(candidates[0]["model"], "opus-5.6")
         self.assertEqual(candidates[0]["pool"], "claude")
         self.assertEqual(candidates[0]["profiles"]["coding"], 81.0)
         self.assertEqual(candidates[1]["pool"], "gemini")
@@ -358,7 +384,7 @@ class EquivalenceAndRankingTests(unittest.TestCase):
     def test_restricted_data_and_providers_allowlist_and_model_specific_limit(self):
         candidates = [
             make_candidate("Fable 5.2", effort="medium", pool="claude", family="claude", coding=85),
-            make_candidate("Opus 5.5", effort="high", pool="claude", family="claude", coding=81),
+            make_candidate("Opus 5.6", effort="high", pool="claude", family="claude", coding=81),
             make_candidate("gpt-6.3-astra", effort="high", pool="codex", family="openai", coding=95),
         ]
         raw_state = {
@@ -369,13 +395,13 @@ class EquivalenceAndRankingTests(unittest.TestCase):
         states, _ = resolve_lanes.parse_provider_state(raw_state, self.now, 45)
         lanes = resolve_lanes.parse_authorized_lanes(profile_text(
             authorized_lane("claude-fable-5-2", "medium", "claude", restricted_data=True),
-            authorized_lane("claude-opus-5-5", "high", "claude", restricted_data=True),
+            authorized_lane("claude-opus-5-6", "high", "claude", restricted_data=True),
             authorized_lane("gpt-6.3-astra", "high", "codex"),
         ))
         res = resolve_lanes.resolve_lanes(
             candidates, states, role="coding", authorized_lanes=lanes, restricted_data=True, state_loaded=True
         )
-        self.assertEqual([r["model"] for r in res["ranked"]], ["claude-opus-5-5"])
+        self.assertEqual([r["model"] for r in res["ranked"]], ["claude-opus-5-6"])
         excluded_models = {r["model"] for r in res["excluded"]}
         self.assertEqual(excluded_models, {"claude-fable-5-2", "gpt-6.3-astra"})
 
@@ -391,35 +417,35 @@ class EquivalenceAndRankingTests(unittest.TestCase):
     def test_model_specific_state_key_with_spaces_matches_bundled_model_names(self):
         candidates = [
             make_candidate("Fable 5.2", effort="medium", pool="claude", family="claude", coding=85),
-            make_candidate("Opus 5.5", effort="high", pool="claude", family="claude", coding=81),
-            make_candidate("Sonnet 5.5", effort="high", pool="claude", family="claude", coding=80),
+            make_candidate("Opus 5.6", effort="high", pool="claude", family="claude", coding=81),
+            make_candidate("Sonnet 5.6", effort="high", pool="claude", family="claude", coding=80),
         ]
         raw_state = {
             "claude": fresh_state(weekly_pct=30, five_hour_pct=20),
             "Fable 5.2": fresh_state(status="down", down_until="2026-11-21T18:00:00Z", limit="model cap"),
-            "Opus 5.5": fresh_state(weekly_pct=91, five_hour_pct=20),
+            "Opus 5.6": fresh_state(weekly_pct=91, five_hour_pct=20),
         }
         states, _ = resolve_lanes.parse_provider_state(raw_state, self.now, 45)
         res = resolve_lanes.resolve_lanes(candidates, states, role="coding", state_loaded=True)
         self.assertEqual([r["model"] for r in res["excluded"]], ["Fable 5.2"])
-        # Sonnet 5.5 (80, healthy) is within 3 pts of Opus 5.5 (81, deprioritized) and wins #1.
-        self.assertEqual([r["model"] for r in res["ranked"]], ["Sonnet 5.5", "Opus 5.5"])
+        # Sonnet 5.6 (80, healthy) is within 3 pts of Opus 5.6 (81, deprioritized) and wins #1.
+        self.assertEqual([r["model"] for r in res["ranked"]], ["Sonnet 5.6", "Opus 5.6"])
         self.assertIn("deprioritized", res["ranked"][1]["flags"])
 
     def test_catalog_model_id_blocks_the_same_bundled_display_name(self):
         candidates = [
-            make_candidate("Opus 5.5", effort="high", coding=81),
-            make_candidate("Opus 5.5", effort="medium", coding=76),
-            make_candidate("Sonnet 5.5", coding=73),
+            make_candidate("Opus 5.6", effort="high", coding=81),
+            make_candidate("Opus 5.6", effort="medium", coding=76),
+            make_candidate("Sonnet 5.6", coding=73),
         ]
         states, _ = resolve_lanes.parse_provider_state(
-            {"claude-opus-5-5": fresh_state(status="down", down_until="2026-11-21T18:00:00Z")},
+            {"claude-opus-5-6": fresh_state(status="down", down_until="2026-11-21T18:00:00Z")},
             self.now,
             5,
         )
         res = resolve_lanes.resolve_lanes(candidates, states, state_loaded=True)
-        self.assertEqual([r["model"] for r in res["ranked"]], ["Sonnet 5.5"])
-        self.assertEqual([r["model"] for r in res["excluded"]], ["Opus 5.5", "Opus 5.5"])
+        self.assertEqual([r["model"] for r in res["ranked"]], ["Sonnet 5.6"])
+        self.assertEqual([r["model"] for r in res["excluded"]], ["Opus 5.6", "Opus 5.6"])
 
     def test_model_outage_for_namespaced_id_does_not_apply_to_sibling_id(self):
         candidates = [
@@ -700,10 +726,10 @@ class CliIntegrationTests(unittest.TestCase):
     def test_cli_reports_exact_authorized_variant_and_filters_roles(self):
         self.profile.write_text(profile_text(
             authorized_lane("gpt-6.2-sol", "high", "codex", roles=("coding",)),
-            authorized_lane("claude-opus-5-5", "medium", "claude", roles=("review",)),
+            authorized_lane("claude-opus-5-6", "medium", "claude", roles=("review",)),
         ), encoding="utf-8")
         for role, expected in (("coding", ("gpt-6.2-sol", "high", "codex runner")),
-                               ("review", ("claude-opus-5-5", "medium", "claude runner"))):
+                               ("review", ("claude-opus-5-6", "medium", "claude runner"))):
             with self.subTest(role=role):
                 proc = run_script(
                     "resolve_lanes.py", "--workspace", str(REPO_ROOT), "--profile", str(self.profile),
@@ -787,11 +813,11 @@ class CliIntegrationTests(unittest.TestCase):
 
     def test_python_api_normalizes_allowed_providers_and_parses_edge_cases(self):
         candidates = [
-            make_candidate("claude-opus-5-5", effort="high", pool="claude", family="claude", coding=81),
+            make_candidate("claude-opus-5-6", effort="high", pool="claude", family="claude", coding=81),
             make_candidate("gpt-6.2-sol", effort="high", pool="codex", family="openai", coding=85),
         ]
         res = resolve_lanes.resolve_lanes(candidates, {}, allowed_providers=["anthropic"])
-        self.assertEqual([r["model"] for r in res["ranked"]], ["claude-opus-5-5"])
+        self.assertEqual([r["model"] for r in res["ranked"]], ["claude-opus-5-6"])
 
         report = resolve_lanes.resolve_from_paths(
             workspace=REPO_ROOT,

@@ -11,6 +11,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `codex_pool.py run` accepts `--unit <id>` and `--unit-size <size>` and can automatically match an active, unstarted pending unit. Under the seat lock it projects home and shared `codex` quota, charging the launching unit once. A seat at the projected threshold is ineligible, and the command exits `5` if no seat qualifies. Standalone runs without a matching unit or size use raw thresholds.
 - Record worker exit with `resolve_lanes.py --finish-unit <id>` (`mark_unit_finished`) before collecting quota. `codex_pool.py run` records `finished_at` for the matched unit before the post-run read.
 
+### Changed
+
+- Update Claude Opus and Sonnet reference models to 5.6, label Claude 5.5 routing scores and runtimes as proxies, and retain the 5.5 model aliases.
+
 ### Fixed
 
 - Prefer verified matching Codex `account_id` readings to newer unlabelled readings. Conflicting explicit evidence blocks unlabelled fallback. Legacy single-account homes with only unlabelled logs remain supported.

@@ -153,7 +153,7 @@ class ReaderStateTests(unittest.TestCase):
             self.assertTrue(pool["source_stale"])
             self.assertEqual(pool["weekly_source_time"], "2026-11-23T13:00:00Z")
             self.assertTrue(pool["weekly_source_stale"])
-            self.assertFalse(self.candidate("claude-opus-5-5", "claude", now=timestamp)["dispatch_ok"])
+            self.assertFalse(self.candidate("claude-opus-5-6", "claude", now=timestamp)["dispatch_ok"])
         patch_time = read_quota.format_iso_utc(now + timedelta(minutes=1))
         partial = run("--source", "manual", "--provider", "claude", "--five-hour", "10",
                       "--write", "--workspace", str(self.ws), "--now", patch_time)
@@ -187,7 +187,7 @@ class ReaderStateTests(unittest.TestCase):
                     self.assertIs(summary["sources"]["claude"]["write_ok"], True)
                     self.assertEqual(summary["written_pools"], [])
                 self.assertEqual(self.state.read_bytes(), original)
-                self.assertFalse(self.candidate("claude-opus-5-5", "claude")["dispatch_ok"])
+                self.assertFalse(self.candidate("claude-opus-5-6", "claude")["dispatch_ok"])
 
     def test_out_of_order_writes_compare_each_window_and_allow_newer_updates(self):
         now = resolve_lanes.parse_iso_utc(NOW)

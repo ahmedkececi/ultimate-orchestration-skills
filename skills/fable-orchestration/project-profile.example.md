@@ -13,7 +13,7 @@ Read `.orchestration/project-profile.md` before delegating or switching pools.
 | --- | --- |
 | Project instruction files | `CLAUDE.md`, `CONTRIBUTING.md` |
 | Manager | Claude Mythos or Fable (`<exact-mythos-or-fable-model-id>`, confirm supported effort and runner in Claude Code; record per-model limits under its exact ID in `.orchestration/provider-state.json`) |
-| Authorized workers | 1) **Codex pool (`codex-sub`)**: `gpt-6.2-sol` (`high`/`xhigh`) via `codex exec`, read/write code, internal data allowed.<br>2) **Claude pool (`claude-sub`)**: `Claude Sonnet 5.5` (`high`) and `Claude Opus 5.5` (`medium`, confirm exact IDs in client) via `claude -p` or Claude Agent tool, read/write code, restricted data allowed.<br>3) **Antigravity/Gemini pool (`agy-sub`)**: `gemini-4-neon` (`high`) and `gemini-4-hydrogen` (`high`) via `agy` for PDFs, media, screenshots, wide reading, factual checks and cross-family review. *(Add metered DeepSeek API lanes here only if authorized.)* |
+| Authorized workers | 1) **Codex pool (`codex-sub`)**: `gpt-6.2-sol` (`high`/`xhigh`) via `codex exec`, read/write code, internal data allowed.<br>2) **Claude pool (`claude-sub`)**: `Claude Sonnet 5.6` (`high`) and `Claude Opus 5.6` (`medium`, confirm exact IDs in client) via `claude -p` or Claude Agent tool, read/write code, restricted data allowed.<br>3) **Antigravity/Gemini pool (`agy-sub`)**: `gemini-4-neon` (`high`) and `gemini-4-hydrogen` (`high`) via `agy` for PDFs, media, screenshots, wide reading, factual checks and cross-family review. *(Add metered DeepSeek API lanes here only if authorized.)* |
 | Default execution | Codex `gpt-6.2-sol` (`high` via `codex exec`) first to conserve scarce Mythos/Fable allowance, then Claude Sonnet (`high`) or Opus (`medium`) for restricted data and fallback, and Gemini (`agy`) for PDF/media and factual/cross-family checks |
 | Measurement data | `.orchestration/model-measurements.md` (refresh via `/update-orchestration-skills`). Never transfer benchmark scores between Mythos and Fable. |
 | Independent review | Fresh worker from a different model family than the author (e.g., Codex `gpt-6.2-sol` or Gemini `gemini-4-neon` reviews Claude edits; Claude Opus/Sonnet or Gemini `gemini-4-neon` reviews Codex edits). Note: Opus is same-family with Mythos/Fable. |
@@ -54,8 +54,8 @@ authorizes zero workers.
 [
   {"model": "gpt-6.2-sol", "effort": "high", "pool": "codex", "runner": "codex exec", "roles": ["coding", "review"]},
   {"model": "gpt-6.2-sol", "effort": "xhigh", "pool": "codex", "runner": "codex exec", "roles": ["reasoning"]},
-  {"model": "claude-sonnet-5-5", "effort": "high", "pool": "claude", "runner": "claude -p", "roles": ["coding", "review"], "restricted_data": true},
-  {"model": "claude-opus-5-5", "effort": "medium", "pool": "claude", "runner": "claude -p", "roles": ["coding", "reasoning", "review"], "restricted_data": true},
+  {"model": "claude-sonnet-5-6", "effort": "high", "pool": "claude", "runner": "claude -p", "roles": ["coding", "review"], "restricted_data": true},
+  {"model": "claude-opus-5-6", "effort": "medium", "pool": "claude", "runner": "claude -p", "roles": ["coding", "reasoning", "review"], "restricted_data": true},
   {"model": "gemini-4-neon", "effort": "high", "pool": "gemini", "runner": "agy", "roles": ["knowledge", "accuracy", "review"]},
   {"model": "gemini-4-hydrogen", "effort": "high", "pool": "gemini", "runner": "agy", "roles": ["knowledge", "accuracy"]}
 ]
