@@ -600,9 +600,14 @@ def _prepare_pending_prune(data, pending, stale, kept, unknown_age, now):
     except ValueError as exc:
         # Older audit-only files can contain dated provider markers with no dispatch snapshot.
         # Preserve their pruning behavior while keeping the remaining markers invalid for readiness.
+        dispatch_snapshot_keys = {"pool", "model", "effort", "unit_size"}
         if unknown_age or not all(
-            isinstance(entry, dict) and entry.keys() == {"provider", "created_at"}
-            and isinstance(entry["provider"], str) and entry["provider"].strip()
+            isinstance(entry, dict)
+            and dispatch_snapshot_keys.isdisjoint(entry)
+            and (
+                "provider" not in entry
+                or (isinstance(entry["provider"], str) and entry["provider"].strip())
+            )
             for entry in pending.values()
         ):
             raise
