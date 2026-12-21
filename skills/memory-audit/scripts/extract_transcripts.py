@@ -77,6 +77,7 @@ RUN_FILES = (SUMMARY_FILE, MARKER_FILE)  # MARKER_FILE is always deleted last.
 RUN_DIR_PREFIX = "memory-audit-"
 STATE_DIR = "state"
 DEFAULT_LOOKBACK = timedelta(days=7)
+MAX_SEEN_IDS = 2000  # Bounded message-identity memory kept in the cursor.
 
 
 class AuditError(SystemExit):
@@ -133,6 +134,23 @@ def _is_symlink_or_reparse(path: Path) -> bool:
     except OSError:
         return False
     return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_reparse_tag", 0))
+
+
+def _open_regular_binary(path: Path):
+    """Open a verified regular file in binary mode without following symlinks on POSIX."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError as exc:
+        raise AuditError(f"Could not open transcript file {path}: {exc}")
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise AuditError(f"Transcript entry is not a regular file: {path}")
+    except BaseException:
+        os.close(fd)
+        raise
+    return os.fdopen(fd, "rb")
 
 
 def _open_regular_text(path: Path):
@@ -232,30 +250,144 @@ def parse_iso_utc(ts_text: str) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
-def iter_messages(since: datetime, project: str, root=None, counters=None):
-    """Yield (jsonl_path, [(ts, role, clean_text), ...]) for messages strictly after `since`."""
+def message_id(record: dict, file_name: str, msg_type: str, ts: str, cleaned: str) -> str:
+    """Return a stable unique identity for a transcript message.
+
+    Prefers the transcript's own `uuid` / `id` / `message.id`; otherwise a SHA-256
+    fingerprint of (file, type, timestamp, sanitized text) so two distinct messages
+    in the same second differ while re-reading the same message is idempotent.
+    """
+    message = record.get("message")
+    for value in (
+        record.get("uuid"),
+        record.get("id"),
+        message.get("id") if isinstance(message, dict) else None,
+    ):
+        if isinstance(value, str) and value:
+            return "id:" + value
+    digest = hashlib.sha256(
+        "\x1f".join((file_name, msg_type, ts, cleaned)).encode("utf-8", errors="replace")
+    ).hexdigest()
+    return "fp:" + digest[:32]
+
+
+ANCHOR_BYTES = 256
+
+
+def _file_state(st) -> dict:
+    return {"size": st.st_size, "mtime": st.st_mtime, "ino": st.st_ino or None}
+
+
+def _anchor(stream, offset: int):
+    """Return the legacy hash of up to ANCHOR_BYTES immediately before `offset`."""
+    start = max(0, offset - ANCHOR_BYTES)
+    stream.seek(start)
+    data = stream.read(offset - start)
+    if len(data) != offset - start:
+        return None
+    return hashlib.sha256(data).hexdigest()[:32]
+
+
+def _verified_prefix(stream, prior: dict):
+    """Hash the saved prefix in chunks and return its digest state if it still matches."""
+    offset = prior["offset"]
+    expected = prior.get("prefix_sha256")
+    legacy_anchor = prior.get("anchor")
+    if not isinstance(expected, str) and isinstance(legacy_anchor, str):
+        if _anchor(stream, offset) != legacy_anchor:
+            return None
+
+    stream.seek(0)
+    digest = hashlib.sha256()
+    remaining = offset
+    while remaining:
+        data = stream.read(min(remaining, 64 * 1024))
+        if not data:
+            return None
+        digest.update(data)
+        remaining -= len(data)
+    if isinstance(expected, str) and digest.hexdigest() != expected:
+        return None
+    return digest
+
+
+def iter_messages(since: datetime, project: str, root=None, counters=None, state=None, pending=None):
+    """Yield (jsonl_path, [(ts, role, clean_text), ...]) for new messages.
+
+    Without `state` (or with a legacy cursor lacking `files`), a message is new when
+    its timestamp is strictly after `since` (original behaviour). With incremental
+    `state` ({"files": {...}, "seen_ids": [...]}) from a cursor:
+      - tracked files resume from their saved byte offset (reset to 0 if the file
+        shrank, was replaced, or its saved prefix changed), regardless of timestamp;
+      - untracked (late-arriving) files are scanned from byte 0;
+      - any message whose identity is already in `seen_ids` or was yielded this run is skipped.
+    `pending` (dict) receives "files" (per-file end offsets) and "ids" (identities of
+    yielded messages) to be committed by `close_run()`.
+    """
     files, skipped = list_transcript_files(resolve_project_dir(project, root))
     if counters is not None:
         counters["skipped_links"] = skipped
+    incremental = isinstance(state, dict) and isinstance(state.get("files"), dict)
+    tracked = state.get("files", {}) if incremental else {}
+    seen = set(state.get("seen_ids") or ()) if isinstance(state, dict) else set()
+    if pending is not None:
+        pending.setdefault("files", {})
+        pending.setdefault("ids", [])
 
     for file_path in sorted(files, key=lambda p: p.lstat().st_mtime):
         try:
-            file_mtime = file_path.lstat().st_mtime
+            st = file_path.lstat()
         except OSError:
             continue
-        if datetime.fromtimestamp(file_mtime, timezone.utc) < since:
-            continue
+        name = file_path.name
+        prior = tracked.get(name) if isinstance(tracked.get(name), dict) else None
         if not _is_regular_file(file_path):
             if counters is not None:
                 counters["skipped_links"] = counters.get("skipped_links", 0) + 1
             continue
 
         chunks = []
+        ids = []
         has_user = False
-        with _open_regular_text(file_path) as stream:
-            for line in stream:
+        start = 0
+        saved_offset = 0
+        prefix = None
+        with _open_regular_binary(file_path) as stream:
+            if prior is not None:
+                prior_offset = prior.get("offset")
+                if (
+                    isinstance(prior_offset, int)
+                    and 0 <= prior_offset <= st.st_size
+                    and prior.get("ino") in (None, st.st_ino or None)
+                ):
+                    prefix = _verified_prefix(stream, prior)
+                    if prefix is not None:
+                        if prior_offset == st.st_size:
+                            if pending is not None and not isinstance(prior.get("prefix_sha256"), str):
+                                pending["files"][name] = {**prior, "prefix_sha256": prefix.hexdigest()}
+                            continue
+                        # Recover user history from the prefix if the old cursor did not record it.
+                        has_user = bool(prior.get("has_user"))
+                        saved_offset = prior_offset
+                        if has_user:
+                            start = prior_offset
+
+            if start == 0:
+                prefix = hashlib.sha256()
+            offset = start
+            stream.seek(start)
+            for raw in stream:
+                if not raw.endswith(b"\n"):
+                    # Possibly a partially flushed final line: only consume it if complete JSON.
+                    try:
+                        json.loads(raw.decode("utf-8", errors="replace"))
+                    except ValueError:
+                        break
+                line_start = offset
+                offset += len(raw)
+                prefix.update(raw)
                 try:
-                    record = json.loads(line)
+                    record = json.loads(raw.decode("utf-8", errors="replace"))
                 except ValueError:
                     continue
                 if not isinstance(record, dict):
@@ -275,7 +407,7 @@ def iter_messages(since: datetime, project: str, root=None, counters=None):
                     msg_dt = parse_iso_utc(ts)
                 except ValueError:
                     continue
-                is_new = msg_dt > since
+                is_new = line_start >= saved_offset and (incremental or msg_dt > since)
                 if not is_new and (msg_type == "assistant" or has_user):
                     continue
                 message = record.get("message")
@@ -285,11 +417,32 @@ def iter_messages(since: datetime, project: str, root=None, counters=None):
                     continue
                 if msg_type == "user":
                     has_user = True
-                if is_new:
-                    chunks.append((ts, "USER" if msg_type == "user" else "ASSISTANT", cleaned))
+                if not is_new:
+                    continue
+                ident = message_id(record, name, msg_type, ts, cleaned)
+                if ident in seen:
+                    continue
+                seen.add(ident)
+                ids.append(ident)
+                chunks.append((ts, "USER" if msg_type == "user" else "ASSISTANT", cleaned))
+            anchor = _anchor(stream, offset)
 
+        if pending is not None and (has_user or not chunks):
+            # Files with only assistant text keep their old position so that text is not
+            # lost once a user message arrives.
+            pending["files"][name] = {
+                **_file_state(st),
+                "offset": offset,
+                "has_user": has_user,
+                "anchor": anchor,
+                "prefix_sha256": prefix.hexdigest(),
+            }
         if has_user and chunks:
+            if pending is not None:
+                pending["ids"].extend(ids)
             yield file_path, chunks
+        elif ids:
+            seen.difference_update(ids)  # Assistant-only files never yielded these messages.
 
 
 # --- Per-project cursor state ---
@@ -532,27 +685,102 @@ def clean_run(summary_path, aborted: bool = False) -> dict:
     return result
 
 
+def cursor_state(cursor):
+    """Return sanitized incremental state from a cursor ({} for legacy schema-1 cursors)."""
+    if not isinstance(cursor, dict):
+        return {}
+    files = cursor.get("files")
+    seen = cursor.get("seen_ids")
+    state = {}
+    if isinstance(files, dict):
+        state["files"] = {
+            k: v
+            for k, v in files.items()
+            if isinstance(k, str) and isinstance(v, dict) and isinstance(v.get("offset"), int)
+        }
+    state["seen_ids"] = [s for s in seen if isinstance(s, str)] if isinstance(seen, list) else []
+    return state
+
+
+def merge_cursor_files(previous: dict, pending: dict) -> dict:
+    """Merge per-file positions; an older observation never overwrites a newer one."""
+    merged = dict(previous)
+    for name, entry in pending.items():
+        if not isinstance(name, str) or not isinstance(entry, dict) or not isinstance(entry.get("offset"), int):
+            continue
+        old = merged.get(name)
+        old_mtime = old.get("mtime") if isinstance(old, dict) else None
+        new_mtime = entry.get("mtime")
+        if (
+            isinstance(old_mtime, (int, float))
+            and isinstance(new_mtime, (int, float))
+            and old.get("ino") == entry.get("ino")
+            and isinstance(old.get("offset"), int)
+        ):
+            old_position = (old_mtime, old["offset"], bool(old.get("prefix_sha256")), bool(old.get("anchor")))
+            new_position = (new_mtime, entry["offset"], bool(entry.get("prefix_sha256")), bool(entry.get("anchor")))
+            if old_position > new_position:
+                continue  # An out-of-order close must preserve the newer or richer file position.
+        merged[name] = entry
+    return merged
+
+
 def close_run(summary_path) -> dict:
-    """Advance the per-project cursor to the newest extracted message, then clean temp files."""
+    """Commit per-file positions + seen message IDs and advance the cursor, then clean temp files."""
     _, marker = verify_run_dir(summary_path)
     candidate = marker.get("candidate")
     out_dir = marker.get("out_dir")
     project = marker.get("project")
+    pending_files = marker.get("pending_files")
+    pending_ids = marker.get("pending_ids")
+    pending_files = pending_files if isinstance(pending_files, dict) else {}
+    pending_ids = [s for s in pending_ids if isinstance(s, str)] if isinstance(pending_ids, list) else []
+    has_candidate = isinstance(candidate, dict) and bool(candidate.get("timestamp"))
     cursor = None
-    if isinstance(candidate, dict) and candidate.get("timestamp") and out_dir and project:
+    if out_dir and project and (has_candidate or pending_files):
         with cursor_lock(out_dir, project):
             previous = read_cursor(out_dir, project)
             cursor = previous
-            if not previous or parse_iso_utc(candidate["timestamp"]) > parse_iso_utc(
-                previous["timestamp"]
+            state = cursor_state(previous)
+            preserve_legacy_floor = False
+            if previous and marker.get("has_explicit_since") and (
+                not has_candidate
+                or "files" in state
+                or parse_iso_utc(marker["since"]) > parse_iso_utc(previous["timestamp"])
             ):
+                # A timestamp override can pass over unread bytes. Keep the saved scan position.
+                pending_files = {}
+                preserve_legacy_floor = "files" not in state
+            if has_candidate or (previous and pending_files):
+                if has_candidate and not preserve_legacy_floor and (
+                    not previous
+                    or parse_iso_utc(candidate["timestamp"]) > parse_iso_utc(previous["timestamp"])
+                ):
+                    session, timestamp = candidate.get("session"), candidate["timestamp"]
+                else:
+                    session, timestamp = previous.get("session"), previous["timestamp"]
+                seen = []
+                seen_set = set()
+                for ident in state.get("seen_ids", []) + pending_ids:
+                    if ident not in seen_set:
+                        seen_set.add(ident)
+                        seen.append(ident)
                 cursor = {
-                    "session": candidate.get("session"),
-                    "timestamp": candidate["timestamp"],
-                    "note": marker.get("review_note"),
+                    "session": session,
+                    "timestamp": timestamp,
+                    "note": marker.get("review_note") if has_candidate else previous.get("note"),
                     "closed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    "seen_ids": seen[-MAX_SEEN_IDS:],
                 }
+                if not preserve_legacy_floor:
+                    cursor["files"] = merge_cursor_files(state.get("files", {}), pending_files)
                 write_cursor(out_dir, project, cursor)
+    if isinstance(cursor, dict):
+        # Keep CLI output compact: report counts instead of the full incremental state.
+        summary = {k: v for k, v in cursor.items() if k not in ("files", "seen_ids")}
+        summary["tracked_files"] = len(cursor.get("files") or {})
+        summary["seen_ids"] = len(cursor.get("seen_ids") or [])
+        cursor = summary
     return {"cursor": cursor, **clean_run(summary_path, aborted=False)}
 
 
@@ -565,13 +793,19 @@ def extract_project(args) -> dict:
     resolve_project_dir(args.project, projects_root)  # Validate before touching disk.
     out_dir = validate_out_dir(args.out_dir)
     since, source = resolve_since(out_dir, args.project, args.since)
+    # Incremental per-file/seen-ID state applies only when continuing from a saved cursor;
+    # an explicit --since keeps plain timestamp semantics as the lower bound.
+    state = cursor_state(read_cursor(out_dir, args.project)) if source == "cursor" else None
 
     counters = {}
+    pending = {}
     sections = []
     session_count = 0
     candidate = None
 
-    for file_path, chunks in iter_messages(since, args.project, projects_root, counters):
+    for file_path, chunks in iter_messages(
+        since, args.project, projects_root, counters, state=state, pending=pending
+    ):
         lines = []
         for ts, role, text in chunks:
             if candidate is None or parse_iso_utc(ts) > parse_iso_utc(candidate["timestamp"]):
@@ -596,10 +830,13 @@ def extract_project(args) -> dict:
         "project": args.project,
         "projects_root": str(projects_root.resolve()),
         "since": since.isoformat(),
+        "has_explicit_since": source == "since",
         "out_dir": str(out_dir),
         "dir_identity": dir_identity(run_dir),
         "review_note": note_path.name if note_path else None,
         "candidate": candidate,
+        "pending_files": pending.get("files", {}),
+        "pending_ids": pending.get("ids", []),
         "skipped_links": counters.get("skipped_links", 0),
     }
 

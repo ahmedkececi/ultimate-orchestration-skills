@@ -1,6 +1,7 @@
 """Tests for the cross-client lifecycle hook (Claude Code, Codex CLI, Antigravity)."""
 
 from datetime import datetime, timedelta, timezone
+import errno
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -454,6 +456,92 @@ class UserPromptSubmitHookTests(unittest.TestCase):
             ]
             tr.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
             self.assertEqual(orchestration_hook.read_transcript_context_tokens(str(tr)), 123_456)
+
+    def test_transcript_preflight_errors_emit_one_line_uncertainty_warning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            transcript = Path(tmp) / "session.jsonl"
+            self._write_transcript(transcript, 20_000)
+            cases = (
+                ("is_file", Path(tmp) / ("x" * 1025), OSError(errno.ENAMETOOLONG, "name too long")),
+                ("is_symlink", transcript, PermissionError(errno.EACCES, "permission denied")),
+            )
+            for check, path, error in cases:
+                with self.subTest(check=check), mock.patch.object(Path, check, side_effect=error):
+                    reason = f"transcript unreadable ({type(error).__name__})"
+                    self.assertEqual(orchestration_hook.read_transcript_context_status(str(path)), (None, reason))
+                    warning = orchestration_hook.build_context_warning({"transcript_path": str(path)})
+                    self.assertEqual(warning.splitlines(), [
+                        f"[Orchestration Context] measurement unavailable: {reason}; check context size manually."
+                    ])
+
+    def test_transcript_preflight_preserves_errors_suppressed_by_is_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / ("x" * 1025)
+            error = OSError(errno.ENAMETOOLONG, "name too long")
+            with mock.patch.object(Path, "is_file", return_value=False), mock.patch.object(
+                Path, "lstat", side_effect=error
+            ):
+                self.assertEqual(
+                    orchestration_hook.read_transcript_context_status(str(path)),
+                    (None, "transcript unreadable (OSError)"),
+                )
+
+    @staticmethod
+    def _assistant_row(input_tokens, padding=""):
+        row = {"type": "assistant", "message": {"usage": {"input_tokens": input_tokens}}}
+        if padding:
+            row["message"]["content"] = [{"type": "text", "text": padding}]
+        return json.dumps(row)
+
+    def test_oversized_final_assistant_line_is_still_measured(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tr = Path(tmp) / "session.jsonl"
+            small = json.dumps({"type": "user", "message": {"content": "hi"}})
+            big = self._assistant_row(400_000, padding="x" * (350 * 1024))
+            self.assertGreater(len(big.encode("utf-8")), 262_144)
+            tr.write_text(small + "\n" + big + "\n", encoding="utf-8")
+            self.assertEqual(orchestration_hook.read_transcript_context_tokens(str(tr)), 400_000)
+            warning = orchestration_hook.build_context_warning({"transcript_path": str(tr)})
+            self.assertIsNotNone(warning)
+            self.assertIn("400k tokens", warning)
+            self.assertIn("handover threshold", warning)
+
+    def test_truncated_final_line_falls_back_to_latest_complete_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tr = Path(tmp) / "session.jsonl"
+            valid = self._assistant_row(210_000)
+            partial = self._assistant_row(999_999, padding="y" * 2000)[: 1500]
+            tr.write_text(valid + "\n" + partial, encoding="utf-8")
+            self.assertEqual(orchestration_hook.read_transcript_context_tokens(str(tr)), 210_000)
+
+            # Partially flushed final line larger than the initial 256 KiB tail window.
+            big_partial = self._assistant_row(999_999, padding="w" * (300 * 1024))[:-20]
+            tr.write_text(valid + "\n" + big_partial, encoding="utf-8")
+            self.assertEqual(orchestration_hook.read_transcript_context_tokens(str(tr)), 210_000)
+
+    def test_line_beyond_max_cap_emits_measurement_unavailable_warning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tr = Path(tmp) / "session.jsonl"
+            big = self._assistant_row(400_000, padding="z" * 20_000)
+            tr.write_text(big + "\n", encoding="utf-8")
+            saved = (orchestration_hook.TRANSCRIPT_TAIL_BYTES, orchestration_hook.MAX_TRANSCRIPT_TAIL_BYTES)
+            orchestration_hook.TRANSCRIPT_TAIL_BYTES = 1024
+            orchestration_hook.MAX_TRANSCRIPT_TAIL_BYTES = 4096
+            try:
+                self.assertIsNone(orchestration_hook.read_transcript_context_tokens(str(tr)))
+                warning = orchestration_hook.build_context_warning({"transcript_path": str(tr)})
+            finally:
+                orchestration_hook.TRANSCRIPT_TAIL_BYTES, orchestration_hook.MAX_TRANSCRIPT_TAIL_BYTES = saved
+            self.assertIsNotNone(warning)
+            self.assertIn("[Orchestration Context] measurement unavailable", warning)
+            self.assertEqual(len(warning.splitlines()), 1)
+
+    def test_small_transcript_without_assistant_rows_stays_silent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tr = Path(tmp) / "session.jsonl"
+            tr.write_text(json.dumps({"type": "user", "message": {"content": "hi"}}) + "\n", encoding="utf-8")
+            self.assertIsNone(orchestration_hook.read_transcript_context_tokens(str(tr)))
+            self.assertIsNone(orchestration_hook.build_context_warning({"transcript_path": str(tr)}))
 
 
 class HookConfigFilesTests(unittest.TestCase):

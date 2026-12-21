@@ -2,6 +2,7 @@
 
 Persists rejection history in `.orchestration/target-rejects.json` keyed by a stable
 target identifier so changing models or unit IDs never resets a target's circuit breaker.
+Use the same event ID to retry a record command and a fresh event ID for a new rejection.
 
 Rejection types:
 - `env`: environment / tooling / brief / quota / timeout glitch. Never counts against the
@@ -27,6 +28,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from resolve_lanes import _write_json_atomic  # noqa: E402
+from state_lock import serialized_write  # noqa: E402
 
 
 REJECTS_REL = Path(".orchestration") / "target-rejects.json"
@@ -198,12 +200,24 @@ def save_registry(workspace, data):
     _write_json_atomic(path, data)
 
 
-def record_rejection(workspace, *, target, unit, reason, reject_type=None, evidence="", today=None):
+def _registry_path(workspace, **kwargs):
+    return Path(workspace) / REJECTS_REL
+
+
+@serialized_write(_registry_path)
+def record_rejection(
+    workspace, *, target, unit, reason, reject_type=None, evidence="", today=None,
+    event_id=None, attempt=None,
+):
+    """Record a rejection or return the current target state for a matching replay."""
     validate_target_name(target)
     if not unit or not unit.strip():
         raise ValueError("--unit must be non-empty.")
     if not reason or not reason.strip():
         raise ValueError("--reason must be non-empty.")
+    for flag, value in (("--event-id", event_id), ("--attempt", attempt)):
+        if value is not None and (not isinstance(value, str) or not value.strip() or not value.isprintable()):
+            raise ValueError(f"{flag} must be a non-empty printable identifier.")
 
     day = today or local_today()
     if not is_valid_date(day):
@@ -235,6 +249,42 @@ def record_rejection(workspace, *, target, unit, reason, reject_type=None, evide
         },
     )
 
+    record = {
+        "date": day,
+        "unit": unit.strip(),
+        "type": effective_type,
+        "reason": reason.strip(),
+        "evidence": evidence_clean,
+    }
+    if event_id is not None or attempt is not None:
+        for prior in entry["rejects"]:
+            if prior.get("event_id") != event_id:
+                continue
+            if (
+                prior.get("attempt") == attempt
+                and prior.get("raw_type", prior["type"]) == reject_type
+                and all(prior.get(key) == value for key, value in record.items())
+            ):
+                return {
+                    "target": target,
+                    "entry": entry,
+                    "summary": evaluate_entry(entry),
+                    "warnings": warnings,
+                    "duplicate": True,
+                }
+            if event_id is not None:
+                raise ValueError(
+                    f"Rejection event ID {event_id!r} identity conflict for target {target!r}. "
+                    "Use a new event ID for a different rejection."
+                )
+        # Preserve the requested type when classification changed it.
+        if reject_type != effective_type:
+            record["raw_type"] = reject_type
+        if event_id is not None:
+            record["event_id"] = event_id
+        if attempt is not None:
+            record["attempt"] = attempt
+
     was_locked = is_locked_entry(entry)
     if was_locked:
         warnings.append(
@@ -242,15 +292,7 @@ def record_rejection(workspace, *, target, unit, reason, reject_type=None, evide
             "Do not dispatch further work without explicit operator approval and `reopen`."
         )
 
-    entry["rejects"].append(
-        {
-            "date": day,
-            "unit": unit.strip(),
-            "type": effective_type,
-            "reason": reason.strip(),
-            "evidence": evidence_clean,
-        }
-    )
+    entry["rejects"].append(record)
     if effective_type != "env":
         entry["operator_approval"] = None
 
@@ -285,9 +327,11 @@ def record_rejection(workspace, *, target, unit, reason, reject_type=None, evide
         "entry": entry,
         "summary": evaluate_entry(entry),
         "warnings": warnings,
+        "duplicate": False,
     }
 
 
+@serialized_write(_registry_path)
 def set_lock_status(workspace, *, target, status, reason="", today=None):
     validate_target_name(target)
     if status not in LOCKED_STATUSES:
@@ -317,6 +361,7 @@ def set_lock_status(workspace, *, target, status, reason="", today=None):
     return {"target": target, "entry": entry, "summary": evaluate_entry(entry)}
 
 
+@serialized_write(_registry_path)
 def approve_target(workspace, *, target, approval_date=None):
     validate_target_name(target)
     day = approval_date or local_today()
@@ -332,6 +377,7 @@ def approve_target(workspace, *, target, approval_date=None):
     return {"target": target, "entry": entry, "summary": evaluate_entry(entry)}
 
 
+@serialized_write(_registry_path)
 def reopen_target(workspace, *, target, approval_date=None):
     validate_target_name(target)
     day = approval_date or local_today()
@@ -386,6 +432,12 @@ def build_parser():
     p_rec.add_argument("--type", dest="reject_type", choices=VALID_TYPES, default=None, help="env | impl | scope")
     p_rec.add_argument("--evidence", default="", help="Concrete failing test/build/log evidence.")
     p_rec.add_argument("--date", default=None, help="Override date YYYY-MM-DD (default: local today).")
+    p_rec.add_argument(
+        "--event-id", help="Target-scoped event ID. Reuse it with the same payload on retry.",
+    )
+    p_rec.add_argument(
+        "--attempt", help="Attempt ID. Without an event ID, repeats of the same rejection on that attempt are ignored.",
+    )
 
     p_lock = sub.add_parser("lock", help="Explicitly mark a target PARKED or LOCKED.")
     p_lock.add_argument("--target", required=True)
@@ -436,13 +488,19 @@ def main(argv=None):
                 reject_type=args.reject_type,
                 evidence=args.evidence,
                 today=args.date,
+                event_id=args.event_id,
+                attempt=args.attempt,
             )
             if args.format == "json":
                 print(json.dumps(res, indent=2, ensure_ascii=False))
             else:
                 s = res["summary"]
+                message = (
+                    "Already recorded rejection" if res["duplicate"]
+                    else f"Recorded {res['entry']['rejects'][-1]['type']} rejection"
+                )
                 print(
-                    f"Recorded {res['entry']['rejects'][-1]['type']} rejection for {args.target}: "
+                    f"{message} for {args.target}: "
                     f"status={s['status']} counted={s['counted_rejects']} env={s['env_failures']}"
                 )
                 for warn in res["warnings"]:
@@ -465,7 +523,7 @@ def main(argv=None):
         else:
             print(f"{args.target}: status={res['summary']['status']} approval={res['entry'].get('operator_approval') or 'none'}")
         return 0
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 

@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
@@ -49,7 +50,11 @@ if "--trap-signal" in args:
     signal.signal(signal.SIGTERM, _on_sig)
     signal.signal(signal.SIGINT, _on_sig)
 
-print(json.dumps({"home": str(home), "args": args}), flush=True)
+result = {"home": str(home), "args": args}
+if args and args[-1] == "Reply with exactly OK.":
+    result["probe_stdin"] = sys.stdin.read()
+    result["cwd"] = str(Path.cwd())
+print(json.dumps(result), flush=True)
 print("fake codex stderr", file=sys.stderr, flush=True)
 
 if "--wait-stdin" in args or "--echo-stdin" in args:
@@ -63,6 +68,7 @@ for arg in args:
 """
 
 FAKE_READ_QUOTA_PY = r"""from contextlib import redirect_stderr
+from datetime import datetime, timezone
 import io
 import json
 import os
@@ -98,6 +104,14 @@ if "--write" in args:
     sys.exit(0)
 
 home = Path(flag_val("--codex-home"))
+shared_to_fill = os.environ.get("POOL_TEST_FILL_SHARED_AFTER_HOME_LOCK")
+if shared_to_fill and (home / ".orchestration-busy.json").exists():
+    Path(shared_to_fill).write_text(json.dumps({"codex": {
+        "status": "up",
+        "five_hour_pct": 10,
+        "weekly_pct": 99,
+        "observed_at": datetime.now(timezone.utc).isoformat(),
+    }}), encoding="utf-8")
 quota_file = home / "quota.json"
 if not quota_file.exists():
     print(f"read_quota: No Codex sessions directory at {home / 'sessions'}.", file=sys.stderr)
@@ -302,7 +316,7 @@ class CodexPoolTests(unittest.TestCase):
         self.assertTrue(any("5h at/above" in r for r in by_name["five_full"]["reasons"]))
         self.assertTrue(any("weekly at/above" in r for r in by_name["week_full"]["reasons"]))
 
-        # Brand-new home with no quota logs yet shows unknown and sorts as 0%.
+        # A brand-new home stays visible, and the measured seat receives normal work.
         self._setup_pool(
             [
                 {"name": "used", "tier": "business", "quota": (5, 10)},
@@ -311,8 +325,9 @@ class CodexPoolTests(unittest.TestCase):
         )
         sel_fresh = self._run("select", "--json")
         self.assertEqual(sel_fresh.returncode, 0, sel_fresh.stderr)
-        fresh = json.loads(sel_fresh.stdout)
-        self.assertEqual(fresh["name"], "fresh")
+        self.assertEqual(json.loads(sel_fresh.stdout)["name"], "used")
+        status = self._run("status", "--json")
+        fresh = next(seat for seat in json.loads(status.stdout) if seat["name"] == "fresh")
         self.assertIsNone(fresh["five_hour_pct"])
         self.assertIsNone(fresh["weekly_pct"])
         st_text = self._run("status")
@@ -500,7 +515,7 @@ class CodexPoolTests(unittest.TestCase):
         self.assertEqual(sorted(state.keys()), ["codex-work1", "codex-work2"])
 
     def test_lock_released_on_missing_binary_and_on_quota_write_error(self):
-        self._setup_pool([{"name": "work1", "quota": (3, None)}])
+        self._setup_pool([{"name": "work1", "quota": (3, 0)}])
         # Quota write error warns on stderr but preserves child exit code and removes lock.
         res = self._run("run", "--", "exec", "--exit=12", env={"POOL_TEST_FAIL_WRITE": "1"})
         self.assertEqual(res.returncode, 12, res.stderr)
@@ -528,6 +543,55 @@ class CodexPoolTests(unittest.TestCase):
         self.assertEqual(code, 127)
         self.assertIn("definitely-missing-codex-bin", err_buf.getvalue())
         self.assertFalse((self.root / "homes" / "work1" / codex_pool.BUSY_FILENAME).exists())
+
+    def test_timed_out_quota_write_preserves_worker_exit_and_releases_lock(self):
+        self._setup_pool([{"name": "work1", "quota": (3, 10)}])
+        config = codex_pool.load_config(self.config_file)
+        home, = config["homes"]
+        original_run = subprocess.run
+
+        def timeout_write(command, *args, **kwargs):
+            if "--write" in command:
+                raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+            return original_run(command, *args, **kwargs)
+
+        for expected in (0, 7):
+            with self.subTest(worker_exit=expected):
+                stderr = io.StringIO()
+                with patch.object(codex_pool.subprocess, "run", side_effect=timeout_write), redirect_stderr(stderr):
+                    code = codex_pool.run_with_candidates(
+                        [{**home, "reasons": []}], config["thresholds"], sys.executable,
+                        ["-c", f"raise SystemExit({expected})"], self.ws,
+                        read_quota_override=str(self.fake_rq),
+                    )
+                self.assertEqual(code, expected)
+                self.assertIn("warning: failed to record quota for work1", stderr.getvalue())
+                self.assertIn("timed out", stderr.getvalue())
+                self.assertFalse((Path(home["path"]) / codex_pool.BUSY_FILENAME).exists())
+                self.assertEqual(json.loads(self.state_file.read_text(encoding="utf-8")), {})
+
+    def test_external_quota_with_unknown_window_clears_previous_value(self):
+        bundled = SCRIPTS_DIR / "read_quota.py"
+        # Older overrides may only accept numbers on their manual write path.
+        self.fake_rq.write_text(
+            "import subprocess\nimport sys\n"
+            "if '--write' in sys.argv:\n"
+            "    if 'unknown' in sys.argv:\n"
+            "        raise SystemExit('unsupported manual quota value')\n"
+            f"    raise SystemExit(subprocess.call([sys.executable, '-I', '-B', {str(bundled)!r}, *sys.argv[1:]]))\n"
+            + FAKE_READ_QUOTA_PY,
+            encoding="utf-8",
+        )
+        for five, weekly in ((None, 35), (15, None), (None, None)):
+            with self.subTest(five=five, weekly=weekly):
+                self._setup_pool([{"name": "work1", "quota": (five, weekly)}])
+                stored = {"five_hour_pct": 10, "weekly_pct": 30, "seat_label": "retained"}
+                self.state_file.write_text(json.dumps({"codex-work1": stored}), encoding="utf-8")
+                home, = codex_pool.load_config(self.config_file)["homes"]
+                codex_pool.record_post_run_quota(home, self.ws, read_quota_override=str(self.fake_rq))
+                updated = json.loads(self.state_file.read_text(encoding="utf-8"))["codex-work1"]
+                self.assertEqual((updated["five_hour_pct"], updated["weekly_pct"]), (five, weekly))
+                self.assertEqual(updated["seat_label"], "retained")
 
     @unittest.skipIf(os.name == "nt", "POSIX signal forwarding test")
     def test_run_forwards_sigterm_to_child_and_releases_lock(self):

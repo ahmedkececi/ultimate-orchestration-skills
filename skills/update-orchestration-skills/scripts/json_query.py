@@ -3,11 +3,12 @@
 Python 3.9+ stdlib CLI (`python3 -I -B`) for inspecting large JSON files without
 flooding agent context windows:
 - Traverse dot-separated keys and list indices (`--path a.b.0.c`).
+- Traverse literal segments (`--key a --key b.c`) or a JSON Pointer (`--pointer /a/b.c`).
 - Filter objects/arrays by an ID field (`--id <val> [--id-field id]`).
 - Project selected keys (`--fields a,b`), inspect shape (`--keys`, `--count`), or
   bound list length (`--first N`).
-- Guarantee UTF-8 codepoint-safe byte truncation (`--max-bytes N`) ending with
-  `…[truncated: N bytes]`.
+- Guarantee UTF-8 codepoint-safe byte truncation (`--max-bytes N`), with a
+  truncation marker when the budget allows it.
 """
 
 import argparse
@@ -18,6 +19,8 @@ import sys
 
 
 INT_RE = re.compile(r"^\d+$")
+POINTER_INDEX_RE = re.compile(r"(?:0|[1-9][0-9]*)\Z")
+INVALID_POINTER_ESCAPE_RE = re.compile(r"~(?![01])")
 
 
 class QueryError(Exception):
@@ -59,27 +62,52 @@ def load_json_file(file_path):
         raise QueryError(f"Invalid JSON in {file_path}: {exc}") from exc
 
 
+def _resolve_segments(root, segments, index_pattern=INT_RE):
+    current = root
+    for segment in segments:
+        if isinstance(current, dict) and segment in current:
+            current = current[segment]
+        elif isinstance(current, list) and index_pattern.match(segment):
+            try:
+                current = current[int(segment)]
+            except (IndexError, ValueError) as exc:
+                raise QueryError(f"Path not found at segment: {segment!r}") from exc
+        else:
+            raise QueryError(f"Path not found at segment: {segment!r}")
+    return current
+
+
+def resolve_segments(root, segments):
+    """Resolve literal object keys and array indices from string segments."""
+    return _resolve_segments(root, segments)
+
+
 def resolve_path(root, dot_path):
     if dot_path is None:
         return root
     if dot_path == "":
         raise QueryError("Path cannot be empty.")
-    current = root
-    for segment in dot_path.split("."):
-        if isinstance(current, dict):
-            if segment not in current:
-                raise QueryError(f"Path not found: {dot_path}")
-            current = current[segment]
-        elif isinstance(current, list):
-            if not INT_RE.match(segment):
-                raise QueryError(f"Path not found: {dot_path}")
-            idx = int(segment)
-            if idx < 0 or idx >= len(current):
-                raise QueryError(f"Path not found: {dot_path}")
-            current = current[idx]
-        else:
-            raise QueryError(f"Path not found: {dot_path}")
-    return current
+    try:
+        return resolve_segments(root, dot_path.split("."))
+    except QueryError as exc:
+        raise QueryError(f"Path not found: {dot_path}") from exc
+
+
+def resolve_pointer(root, pointer):
+    """Resolve an RFC 6901 JSON Pointer from its string representation."""
+    if pointer == "":
+        return root
+    if not isinstance(pointer, str) or not pointer.startswith("/"):
+        raise QueryError("Invalid JSON Pointer: expected a leading '/' or an empty string.")
+    if INVALID_POINTER_ESCAPE_RE.search(pointer):
+        raise QueryError("Invalid JSON Pointer: '~' must be followed by '0' or '1'.")
+    segments = (segment.replace("~1", "/").replace("~0", "~") for segment in pointer[1:].split("/"))
+    return _resolve_segments(root, segments, POINTER_INDEX_RE)
+
+
+def _validate_path_selectors(path, pointer, segments):
+    if sum(selector is not None for selector in (path, pointer, segments)) > 1:
+        raise QueryError("Use only one of --path, --pointer, and --key.")
 
 
 def filter_by_id(target, field_name, wanted):
@@ -108,6 +136,8 @@ def query_value(
     root,
     *,
     path=None,
+    segments=None,
+    pointer=None,
     id_val=None,
     id_field=None,
     fields=None,
@@ -115,7 +145,13 @@ def query_value(
     count=False,
     first=5,
 ):
-    target = resolve_path(root, path)
+    _validate_path_selectors(path, pointer, segments)
+    if pointer is not None:
+        target = resolve_pointer(root, pointer)
+    elif segments is not None:
+        target = resolve_segments(root, segments)
+    else:
+        target = resolve_path(root, path)
     if id_val is not None:
         target = filter_by_id(target, id_field or "id", id_val)
 
@@ -145,17 +181,22 @@ def query_value(
 
 def format_single_line(value, max_bytes=4000):
     """Serialize value as compact UTF-8 JSON with codepoint-safe byte truncation."""
+    if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or max_bytes < 1:
+        raise ValueError("max_bytes must be an integer >= 1.")
+
     raw = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(raw) <= max_bytes:
         return raw.decode("utf-8")
 
-    marker = f"…[truncated: {len(raw)} bytes]"
-    marker_bytes = marker.encode("utf-8")
-    limit = max(0, max_bytes - len(marker_bytes))
+    marker = f"…[truncated: {len(raw)} bytes]".encode("utf-8")
+    if len(marker) > max_bytes:
+        ellipsis = "…".encode("utf-8")
+        marker = ellipsis if len(ellipsis) <= max_bytes else b""
+    limit = max_bytes - len(marker)
     # Never slice inside a UTF-8 multi-byte sequence (continuation bytes match 10xxxxxx).
     while limit > 0 and (raw[limit] & 0xC0) == 0x80:
         limit -= 1
-    return raw[:limit].decode("utf-8") + marker
+    return (raw[:limit] + marker).decode("utf-8")
 
 
 def _parse_int(raw, flag_name, minimum):
@@ -173,13 +214,15 @@ def build_parser():
     )
     parser.add_argument("file", help="Path to JSON file.")
     parser.add_argument("--path", default=None, help="Dot-separated path into JSON (e.g., a.b.0.c).")
+    parser.add_argument("--key", dest="segments", action="append", help="Literal path segment (repeatable).")
+    parser.add_argument("--pointer", help="RFC 6901 JSON Pointer (e.g., /a/b/0/c).")
     parser.add_argument("--id", dest="id_val", default=None, help="Filter list/object entries matching this ID.")
     parser.add_argument("--id-field", default=None, help="Field name for --id matching (default: id).")
     parser.add_argument("--fields", default=None, help="Comma-separated keys to keep from matched object(s).")
     parser.add_argument("--keys", action="store_true", help="Return object keys (or array length + first element keys).")
     parser.add_argument("--count", action="store_true", help="Return element/key count (takes precedence over --keys).")
     parser.add_argument("--first", default="5", help="Max array elements to return (default: 5).")
-    parser.add_argument("--max-bytes", default="4000", help="Max UTF-8 output bytes before truncation (default: 4000).")
+    parser.add_argument("--max-bytes", default="4000", help="Max UTF-8 output bytes excluding the newline (default: 4000).")
     return parser
 
 
@@ -188,6 +231,7 @@ def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        _validate_path_selectors(args.path, args.pointer, args.segments)
         if args.id_field is not None and args.id_val is None:
             raise QueryError("--id-field requires --id.")
         first = _parse_int(args.first, "--first", 0)
@@ -196,6 +240,8 @@ def main(argv=None):
         result = query_value(
             data,
             path=args.path,
+            segments=args.segments,
+            pointer=args.pointer,
             id_val=args.id_val,
             id_field=args.id_field,
             fields=args.fields,

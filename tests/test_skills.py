@@ -752,21 +752,27 @@ class SkillIntegrityTests(unittest.TestCase):
             self.assertNotIn("Backed up", first.stdout)
             planted = skills / "opus-orchestration" / "project-local-notes.md"
             planted.write_text("keep me", encoding="utf-8")
+            backup_root = skills.parent / "skill-backups" / "by-target" / skills.name
+            before_preview = set(backup_root.rglob("*"))
 
             dry = subprocess.run(args + ["--dry-run"], capture_output=True, text=True)
             self.assertEqual(dry.returncode, 0, dry.stderr)
             self.assertIn("Would back up", dry.stdout)
             self.assertIn("project-local-notes.md", dry.stdout)
             self.assertTrue(planted.is_file(), "--dry-run must not move anything")
-            self.assertFalse((Path(tmp) / "proj" / ".claude" / "skill-backups").exists())
+            self.assertEqual(set(backup_root.rglob("*")), before_preview)
 
             real = subprocess.run(args, capture_output=True, text=True)
             self.assertEqual(real.returncode, 0, real.stderr)
             self.assertIn("Backed up", real.stdout)
             self.assertIn("project-local file not in upstream: project-local-notes.md", real.stdout)
-            backups = sorted((Path(tmp) / "proj" / ".claude" / "skill-backups").glob("opus-orchestration-*"))
+            backups = sorted(backup_root.glob("*/opus-orchestration"))
             self.assertEqual(len(backups), 1)
             self.assertEqual((backups[0] / "project-local-notes.md").read_text(encoding="utf-8"), "keep me")
+            manifest = (backups[0].parent / "manifest").read_text(encoding="utf-8").splitlines()
+            self.assertIn(f"target={skills.resolve()}", manifest)
+            self.assertIn(f"source={REPO_ROOT.resolve()}", manifest)
+            self.assertTrue(any(line.startswith("version=") and line != "version=" for line in manifest))
             self.assertFalse((skills / "opus-orchestration" / "project-local-notes.md").exists())
             self.assertTrue((skills / "opus-orchestration" / "SKILL.md").is_file())
             self.assertFalse(
@@ -779,7 +785,7 @@ class SkillIntegrityTests(unittest.TestCase):
         install_sh = REPO_ROOT / "install.sh"
         with tempfile.TemporaryDirectory() as tmp:
             skills = Path(tmp) / "proj" / ".claude" / "skills"
-            backup_root = Path(tmp) / "proj" / ".claude" / "skill-backups"
+            backup_root = skills.parent / "skill-backups" / "by-target" / skills.name
             install_args = [
                 "sh",
                 str(install_sh),
@@ -841,7 +847,7 @@ class SkillIntegrityTests(unittest.TestCase):
             self.assertTrue((skills / "opus-orchestration" / "SKILL.md").is_file())
             self.assertFalse((skills / "opus-orchestration" / "v2-current.md").exists())
 
-            pre_rollbacks = sorted(backup_root.glob("opus-orchestration-pre-rollback-*"))
+            pre_rollbacks = sorted(backup_root.glob("pre-rollback-*/opus-orchestration"))
             self.assertEqual(
                 len(pre_rollbacks),
                 1,

@@ -32,13 +32,17 @@ Options:
   --preset <name>     Install a single coordinator preset:
                         sol | astra | opus | fable | neon
   --skills <list>     Install or update an explicit space- or comma-separated
-                        list of skill folder names (overrides --client/--preset)
+                        list of skill folder names (overrides --client and --preset).
+                        Without --dir, the highest-priority selected coordinator
+                        sets the destination. In order: sol, astra, neon
+                        (.agents/skills), then opus and fable (.claude/skills).
+                        Helper-only installs use .agents/skills.
   --with-provider     Also install add-provider-orchestration-skills
-  --rollback [skill]  Restore the newest backup(s) from skill-backups/ for
-                        the given skill (or all backed-up skills); moves any
-                        current folder to skill-backups/<skill>-pre-rollback-<UTC>/
-                        instead of deleting it (supports --dir, --client, --dry-run)
+  --rollback [skill]  Restore the newest backup(s) scoped to the destination.
+                        Moves current folders into a pre-rollback backup.
+                        Supports --dir, --client and --dry-run.
   --dir <path>        Override destination skills directory
+  --target <path>     Alias for --dir
   --ref <branch|tag>  Git branch or tag to install (default: main)
   --source <path>     Copy from a local clone instead of cloning from GitHub
   --dry-run           Print what would be installed or rolled back without writing files
@@ -52,10 +56,10 @@ Examples:
   sh install.sh --rollback --dir .claude/skills
   sh install.sh --rollback opus-orchestration --dir .claude/skills
 
-Existing skill folders are never deleted: each one is moved to
-<parent of the skills dir>/skill-backups/<skill>-<UTC timestamp>/ (outside the
-skills dir, so clients do not load it as a duplicate skill) before the upstream
-copy is installed, and files that are not part of upstream are listed.
+Backups live beside the destination under
+skill-backups/by-target/<destination name>/<UTC timestamp>-<sequence>/.
+The installer stages all sources before activation and restores the previous
+folders if activation fails. Unscoped legacy backups require manual inspection.
 EOF
 }
 
@@ -85,8 +89,8 @@ while [ "$#" -gt 0 ]; do
       WITH_PROVIDER=1
       shift
       ;;
-    --dir)
-      [ "$#" -ge 2 ] || fail "--dir requires a value"
+    --dir|--target)
+      [ "$#" -ge 2 ] || fail "$1 requires a value"
       TARGET_DIR="$2"
       TARGET_DIR_EXPLICIT=1
       shift 2
@@ -144,7 +148,6 @@ case "$REF" in
 esac
 
 SKILLS=""
-STARTER_CMD=""
 
 if [ -n "$CUSTOM_SKILLS" ]; then
   case "$CUSTOM_SKILLS" in
@@ -168,46 +171,22 @@ if [ -n "$CUSTOM_SKILLS" ]; then
   done
   set +f
   [ -n "$SKILLS" ] || fail "--skills must include at least one valid skill name"
-  case " $SKILLS " in
-    *" opus-orchestration "*|*" fable-orchestration "*)
-      [ -n "$TARGET_DIR" ] || TARGET_DIR=".claude/skills"
-      STARTER_CMD="/opus-orchestration"
-      ;;
-    *" neon-orchestration "*)
-      [ -n "$TARGET_DIR" ] || TARGET_DIR=".agents/skills"
-      STARTER_CMD="/neon-orchestration"
-      ;;
-    *)
-      [ -n "$TARGET_DIR" ] || TARGET_DIR=".agents/skills"
-      STARTER_CMD="\$sol-orchestration"
-      ;;
-  esac
 elif [ -n "$PRESET" ]; then
   case "$PRESET" in
     sol|sol-orchestration)
       SKILLS="sol-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit"
-      [ -n "$TARGET_DIR" ] || TARGET_DIR=".agents/skills"
-      STARTER_CMD="\$sol-orchestration"
       ;;
     astra|astra-orchestration)
       SKILLS="astra-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit"
-      [ -n "$TARGET_DIR" ] || TARGET_DIR=".agents/skills"
-      STARTER_CMD="\$astra-orchestration"
       ;;
     neon|neon-orchestration)
       SKILLS="neon-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit"
-      [ -n "$TARGET_DIR" ] || TARGET_DIR=".agents/skills"
-      STARTER_CMD="/neon-orchestration"
       ;;
     opus|opus-orchestration)
       SKILLS="opus-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit"
-      [ -n "$TARGET_DIR" ] || TARGET_DIR=".claude/skills"
-      STARTER_CMD="/opus-orchestration"
       ;;
     fable|fable-orchestration)
       SKILLS="fable-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit"
-      [ -n "$TARGET_DIR" ] || TARGET_DIR=".claude/skills"
-      STARTER_CMD="/fable-orchestration"
       ;;
     *)
       fail "unsupported --preset: $PRESET (expected: sol, astra, opus, fable, or neon)"
@@ -218,18 +197,12 @@ else
   case "$EFFECTIVE_CLIENT" in
     codex)
       SKILLS="sol-orchestration astra-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit"
-      [ -n "$TARGET_DIR" ] || TARGET_DIR=".agents/skills"
-      STARTER_CMD="\$sol-orchestration"
       ;;
     claude|claude-code)
       SKILLS="opus-orchestration fable-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit"
-      [ -n "$TARGET_DIR" ] || TARGET_DIR=".claude/skills"
-      STARTER_CMD="/opus-orchestration"
       ;;
     antigravity|agy)
       SKILLS="neon-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit"
-      [ -n "$TARGET_DIR" ] || TARGET_DIR=".agents/skills"
-      STARTER_CMD="/neon-orchestration"
       ;;
     *)
       fail "unsupported --client: $EFFECTIVE_CLIENT (expected: codex, claude, or antigravity)"
@@ -244,243 +217,395 @@ if [ "$WITH_PROVIDER" -eq 1 ]; then
   esac
 fi
 
-# Trim trailing slashes so dirname behaves the same for "dir" and "dir/".
-TARGET_DIR_TRIMMED=$TARGET_DIR
-while :; do
-  case "$TARGET_DIR_TRIMMED" in
-    ?*/) TARGET_DIR_TRIMMED=${TARGET_DIR_TRIMMED%/} ;;
-    *) break ;;
-  esac
-done
-BACKUP_ROOT="$(dirname -- "$TARGET_DIR_TRIMMED")/skill-backups"
-STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+STARTER_CMD=""
+DEFAULT_TARGET_DIR=".agents/skills"
+case " $SKILLS " in
+  *" sol-orchestration "*) STARTER_CMD='$sol-orchestration' ;;
+  *" astra-orchestration "*) STARTER_CMD='$astra-orchestration' ;;
+  *" neon-orchestration "*) STARTER_CMD='/neon-orchestration' ;;
+  *" opus-orchestration "*)
+    STARTER_CMD='/opus-orchestration'
+    DEFAULT_TARGET_DIR=".claude/skills"
+    ;;
+  *" fable-orchestration "*)
+    STARTER_CMD='/fable-orchestration'
+    DEFAULT_TARGET_DIR=".claude/skills"
+    ;;
+esac
+TARGET_DIR=${TARGET_DIR:-$DEFAULT_TARGET_DIR}
 
-# Print files that exist in the old folder ($1) but not in the upstream copy ($2).
-warn_project_local() {
-  old="$1"
-  new="$2"
+# Resolve existing parent directories and symlinks before deriving the backup namespace.
+physical_path() (
+  item=$1
+  case "$item" in
+    /*) ;;
+    [A-Za-z]:/* | [A-Za-z]:\\*)
+      # Use forward slashes for dirname and keep any trailing newlines intact.
+      item=$(printf '%s.' "$item" | tr '\\' /)
+      item=${item%.}
+      ;;
+    *) item="$PWD/$item" ;;
+  esac
+  while [ "${item%/}" != "$item" ]; do
+    case "$item" in / | [A-Za-z]:/) break ;; esac
+    item=${item%/}
+  done
+  if [ -d "$item" ]; then
+    cd -P -- "$item" && pwd -P
+  elif [ -e "$item" ] || [ -L "$item" ]; then
+    return 1
+  else
+    case "$item" in [A-Za-z]:/) return 1 ;; esac
+    parent=$(dirname -- "$item") || return 1
+    # dirname can return a bare drive letter for a child of a drive root.
+    case "$parent" in [A-Za-z]:) parent="$parent/" ;; esac
+    parent=$(physical_path "$parent") || return 1
+    case "$(basename -- "$item")" in
+      .) printf '%s\n' "$parent" ;;
+      ..)
+        case "$parent" in
+          [A-Za-z]:/*)
+            parent=${parent%/*}
+            case "$parent" in [A-Za-z]:) parent="$parent/" ;; esac
+            printf '%s\n' "$parent"
+            ;;
+          *) dirname -- "$parent" ;;
+        esac
+        ;;
+      *) printf '%s/%s\n' "${parent%/}" "$(basename -- "$item")" ;;
+    esac
+  fi
+)
+
+if [ "$ROLLBACK" -eq 1 ] && [ -n "$ROLLBACK_SKILL" ]; then
+  case "$ROLLBACK_SKILL" in
+    -*|*[!a-z0-9-]*) fail "invalid skill name for --rollback: $ROLLBACK_SKILL" ;;
+  esac
+  if [ "$TARGET_DIR_EXPLICIT" -eq 0 ] && [ -z "$CLIENT" ] && [ -z "$PRESET" ]; then
+    case "$ROLLBACK_SKILL" in opus-orchestration|fable-orchestration) TARGET_DIR=".claude/skills" ;; esac
+  fi
+fi
+
+TARGET_PATH=$(physical_path "$TARGET_DIR") || fail "invalid destination: $TARGET_DIR"
+[ "$TARGET_PATH" != / ] || fail "the filesystem root cannot be a skills directory"
+case "$TARGET_PATH" in
+  *'
+'*) fail "the skills path cannot contain a newline" ;;
+esac
+TARGET_PARENT=$(dirname -- "$TARGET_PATH")
+BACKUP_PARENT="${TARGET_PARENT%/}/skill-backups"
+[ "$TARGET_PATH" != "$BACKUP_PARENT" ] || fail "skill-backups is reserved beside the destination"
+BACKUP_ROOT="$BACKUP_PARENT/by-target/$(basename -- "$TARGET_PATH")"
+LOCK_DIR="$BACKUP_ROOT/.lock"
+TXN="$BACKUP_ROOT/.transaction"
+STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+TMP_DIR=""
+LOCK_HELD=0
+
+exists() { [ -e "$1" ] || [ -L "$1" ]; }
+
+validate_sources() {
+  [ -d "$REPO_ROOT/skills" ] || fail "skills directory not found under $REPO_ROOT"
+  for selected in $SKILLS; do
+    [ -f "$REPO_ROOT/skills/$selected/SKILL.md" ] ||
+      fail "missing skill source: $REPO_ROOT/skills/$selected/SKILL.md"
+  done
+}
+
+# Print local files before moving an existing folder to the scoped backup.
+warn_project_local() (
+  old=$1
+  new=$2
   [ -d "$new" ] || return 0
   find "$old" \( -type f -o -type l \) -print | while IFS= read -r path; do
     rel=${path#"$old"/}
-    if [ ! -e "$new/$rel" ] && [ ! -L "$new/$rel" ]; then
+    if ! exists "$new/$rel"; then
       printf '  warning: project-local file not in upstream: %s\n' "$rel"
     fi
   done
-}
+)
 
-# Pick a backup folder name that does not exist yet.
-backup_path_for() {
-  base="$BACKUP_ROOT/$1-$STAMP"
-  candidate="$base"
-  n=1
-  while [ -e "$candidate" ] || [ -L "$candidate" ]; do
-    n=$((n + 1))
-    candidate="$base-$n"
-  done
-  printf '%s\n' "$candidate"
-}
-
-# Find the newest timestamped backup folder for a skill (ignores *-pre-rollback-*).
-latest_backup_for() {
-  target_skill="$1"
-  best_path=""
-  best_d=0
-  best_t=0
-  best_seq=0
-  for entry in "$BACKUP_ROOT/$target_skill-"*; do
-    [ -e "$entry" ] || [ -L "$entry" ] || continue
-    [ -d "$entry" ] && [ ! -L "$entry" ] || continue
-    base=$(basename -- "$entry")
-    rest=${base#"$target_skill"-}
-    case "$rest" in
-      pre-rollback-*)
-        continue
-        ;;
-      [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z)
-        ts="$rest"
-        seq=1
-        ;;
-      [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z-[0-9]*)
-        ts=${rest%-*}
-        seq=${rest##*-}
-        case "$seq" in
-          ""|*[!0-9]*) continue ;;
-        esac
-        ;;
-      *)
-        continue
-        ;;
-    esac
-    d="1${ts%%T*}"
-    t_part=${ts#*T}
-    t="1${t_part%Z}"
-    if [ -z "$best_path" ] \
-      || [ "$d" -gt "$best_d" ] \
-      || { [ "$d" -eq "$best_d" ] && [ "$t" -gt "$best_t" ]; } \
-      || { [ "$d" -eq "$best_d" ] && [ "$t" -eq "$best_t" ] && [ "$seq" -gt "$best_seq" ]; }; then
-      best_path="$entry"
-      best_d="$d"
-      best_t="$t"
-      best_seq="$seq"
+backup_group() (
+  seq=1
+  while :; do
+    group=$(printf '%s%s-%06d' "$1" "$STAMP" "$seq")
+    if ! exists "$BACKUP_ROOT/$group"; then
+      printf '%s\n' "$BACKUP_ROOT/$group"
+      return
     fi
+    seq=$((seq + 1))
   done
-  printf '%s\n' "$best_path"
-}
+)
 
-# Discover all unique skill names that have timestamped backups in BACKUP_ROOT.
-discover_backed_up_skills() {
+restorable_group() (
+  [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/manifest" ] || return 1
+  IFS= read -r destination < "$1/manifest" || return 1
+  [ "$destination" = "target=$TARGET_PATH" ]
+)
+
+latest_backup_for() (
+  best=""
+  # Backup names have a UTC timestamp and a fixed-width sequence for the same second.
+  LC_ALL=C
+  export LC_ALL
+  for group in "$BACKUP_ROOT"/????????T??????Z-*; do
+    restorable_group "$group" || continue
+    [ -d "$group/$1" ] && [ ! -L "$group/$1" ] || continue
+    best="$group/$1"
+  done
+  printf '%s\n' "$best"
+)
+
+discover_backed_up_skills() (
   found=""
-  for entry in "$BACKUP_ROOT"/*; do
-    [ -d "$entry" ] && [ ! -L "$entry" ] || continue
-    base=$(basename -- "$entry")
-    case "$base" in
-      *-pre-rollback-*)
-        continue
-        ;;
-      *-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z)
-        cand=${base%-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z}
-        ;;
-      *-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z-[0-9]*)
-        tail_seq=${base##*-}
-        case "$tail_seq" in
-          ""|*[!0-9]*) continue ;;
-        esac
-        no_seq=${base%-*}
-        cand=${no_seq%-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z}
-        ;;
-      *)
-        continue
-        ;;
-    esac
-    case "$cand" in
-      ""|-*|*[!a-z0-9-]*) continue ;;
-    esac
-    case " $found " in
-      *" $cand "*) ;;
-      *) found="${found:+$found }$cand" ;;
-    esac
+  for group in "$BACKUP_ROOT"/????????T??????Z-*; do
+    restorable_group "$group" || continue
+    for folder in "$group"/*; do
+      [ -d "$folder" ] && [ ! -L "$folder" ] || continue
+      name=$(basename -- "$folder")
+      case "$name" in ""|-*|*[!a-z0-9-]*) continue ;; esac
+      case " $found " in
+        *" $name "*) ;;
+        *) found="${found:+$found }$name" ;;
+      esac
+    done
   done
   printf '%s\n' "$found"
-}
+)
 
-if [ "$ROLLBACK" -eq 1 ]; then
-  if [ -n "$ROLLBACK_SKILL" ]; then
-    case "$ROLLBACK_SKILL" in
-      ""|-*|*[!a-z0-9-]*)
-        fail "invalid skill name for --rollback: $ROLLBACK_SKILL"
-        ;;
-    esac
-    # If caller omitted --dir/--client/--preset, infer Claude skills dir for opus/fable.
-    if [ "$TARGET_DIR_EXPLICIT" -eq 0 ] && [ -z "$CLIENT" ] && [ -z "$PRESET" ]; then
-      case "$ROLLBACK_SKILL" in
-        opus-orchestration|fable-orchestration)
-          TARGET_DIR=".claude/skills"
-          TARGET_DIR_TRIMMED="$TARGET_DIR"
-          BACKUP_ROOT="$(dirname -- "$TARGET_DIR_TRIMMED")/skill-backups"
-          ;;
-      esac
+# The old directory is the journal's commit marker. It is renamed only once
+# all active folders are ready. Before that rename, undo moves in the journal.
+recover_transaction() (
+  [ -d "$TXN" ] || return 0
+  [ ! -L "$TXN" ] || return 1
+  if [ -f "$TXN/activating" ]; then
+    IFS= read -r committed < "$TXN/commit" || return 1
+    case "$committed" in "$BACKUP_ROOT/"*) ;; *) return 1 ;; esac
+    if [ ! -d "$committed" ]; then
+      IFS= read -r items < "$TXN/skills" || return 1
+      for item in $items; do
+        to="$TARGET_PATH/$item"
+        prior="$TXN/old/$item"
+        from="$TXN/new/$item"
+        if [ -f "$TXN/restore/$item" ]; then
+          IFS= read -r from < "$TXN/restore/$item" || return 1
+          case "$from" in "$BACKUP_ROOT/"*) ;; *) return 1 ;; esac
+        fi
+        if ! exists "$from" && exists "$to"; then
+          mv -- "$to" "$from" || return 1
+        fi
+        if exists "$prior"; then
+          mv -- "$prior" "$to" || return 1
+        fi
+      done
     fi
   fi
-  [ -d "$BACKUP_ROOT" ] || fail "no backup directory found: $BACKUP_ROOT"
+  rm -rf -- "$TXN"
+)
 
-  ROLLBACK_TARGETS=""
-  if [ -n "$ROLLBACK_SKILL" ]; then
-    ROLLBACK_TARGETS="$ROLLBACK_SKILL"
-  elif [ -n "$CUSTOM_SKILLS" ]; then
-    ROLLBACK_TARGETS="$SKILLS"
-  else
-    ROLLBACK_TARGETS=$(discover_backed_up_skills)
-  fi
-  [ -n "$ROLLBACK_TARGETS" ] || fail "no restorable skill backups found in $BACKUP_ROOT"
-
-  if [ "$DRY_RUN" -eq 1 ]; then
-    printf 'Dry run — no files written.\n'
-    printf 'Rollback target: %s\n' "$TARGET_DIR"
-    printf 'Backup root: %s\n' "$BACKUP_ROOT"
-  else
-    mkdir -p -- "$TARGET_DIR"
-  fi
-
-  for skill in $ROLLBACK_TARGETS; do
-    backup=$(latest_backup_for "$skill")
-    [ -n "$backup" ] || fail "no backup found for skill '$skill' in $BACKUP_ROOT"
-    dst="$TARGET_DIR/$skill"
-    if [ "$DRY_RUN" -eq 1 ]; then
-      if [ -e "$dst" ] || [ -L "$dst" ]; then
-        printf 'Would move current %s -> %s\n' "$dst" "$(backup_path_for "$skill-pre-rollback")"
-      fi
-      printf 'Would restore %s -> %s\n' "$backup" "$dst"
-    else
-      if [ -e "$dst" ] || [ -L "$dst" ]; then
-        pre_backup=$(backup_path_for "$skill-pre-rollback")
-        mv -- "$dst" "$pre_backup"
-        printf 'Moved current %s -> %s\n' "$dst" "$pre_backup"
-      fi
-      mv -- "$backup" "$dst"
-      printf 'Restored %s -> %s\n' "$backup" "$dst"
-    fi
-  done
-  exit 0
-fi
-
-if [ "$DRY_RUN" -eq 1 ]; then
-  printf 'Dry run — no files written.\n'
-  printf 'Destination: %s\n' "$TARGET_DIR"
-  printf 'Ref: %s\n' "$REF"
-  printf 'Skills:\n'
-  for skill in $SKILLS; do
-    printf '  - %s\n' "$skill"
-  done
-  for skill in $SKILLS; do
-    dst="$TARGET_DIR/$skill"
-    if [ -e "$dst" ] || [ -L "$dst" ]; then
-      printf 'Would back up %s -> %s\n' "$dst" "$(backup_path_for "$skill")"
-      if [ -n "$SOURCE_DIR" ]; then
-        warn_project_local "$dst" "$SOURCE_DIR/skills/$skill"
-      else
-        printf '  (project-local file check needs the upstream copy; it runs during a real install)\n'
-      fi
-    fi
-  done
-  exit 0
-fi
-
-TMP_DIR=""
 cleanup() {
+  exit_status=$?
+  trap '' HUP INT TERM
+  if [ "$LOCK_HELD" -eq 1 ]; then
+    if recover_transaction; then
+      rm -f -- "$LOCK_DIR/pid"
+      rmdir -- "$LOCK_DIR"
+    else
+      printf 'error: recovery is needed in %s\n' "$TXN" >&2
+      exit_status=1
+    fi
+  fi
   if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then
     rm -rf -- "$TMP_DIR"
   fi
+  exit "$exit_status"
 }
-trap cleanup 0 INT TERM
+trap cleanup 0
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-if [ -n "$SOURCE_DIR" ]; then
-  REPO_ROOT="$SOURCE_DIR"
-else
-  command -v git >/dev/null 2>&1 || fail "git is required to install from GitHub"
-  TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/ultimate-orchestration-skills.XXXXXXXX")
-  git clone --depth 1 --branch "$REF" "$REPO_URL" "$TMP_DIR/repo" >/dev/null 2>&1 \
-    || fail "failed to clone $REPO_URL (ref: $REF)"
-  REPO_ROOT="$TMP_DIR/repo"
+claim_lock() {
+  for directory in "$BACKUP_PARENT" "$BACKUP_PARENT/by-target" "$BACKUP_ROOT"; do
+    [ ! -L "$directory" ] || fail "backup directory cannot be a symlink: $directory"
+  done
+  mkdir -p -- "$BACKUP_ROOT"
+  if ! mkdir -- "$LOCK_DIR" 2>/dev/null; then
+    # Serialize reclaiming a dead owner's lock with other recovery attempts.
+    reclaim="$BACKUP_ROOT/.recovery"
+    mkdir -- "$reclaim" 2>/dev/null || fail "another installer is recovering $TARGET_PATH"
+    if (
+      IFS= read -r owner < "$LOCK_DIR/pid" || exit 1
+      case "$owner" in ""|0|*[!0-9]*) exit 1 ;; esac
+      ! kill -0 "$owner" 2>/dev/null || exit 1
+      recover_transaction || exit 1
+      rm -- "$LOCK_DIR/pid" && rmdir -- "$LOCK_DIR"
+    ); then
+      rmdir -- "$reclaim"
+      mkdir -- "$LOCK_DIR" 2>/dev/null || fail "another installer is using $TARGET_PATH"
+    else
+      rmdir -- "$reclaim"
+      fail "destination is locked or recovery is needed: $TARGET_PATH"
+    fi
+  fi
+  LOCK_HELD=1
+  printf '%s\n' "$$" > "$LOCK_DIR/pid"
+}
+
+filesystem_device() {
+  if stat -c '%d' -- "$1" 2>/dev/null; then
+    return
+  fi
+  stat -f '%d' -- "$1"
+}
+
+rollback_plan() {
+  if [ -n "$ROLLBACK_SKILL" ]; then
+    SELECTED="$ROLLBACK_SKILL"
+  elif [ -n "$CUSTOM_SKILLS" ]; then
+    SELECTED="$SKILLS"
+  else
+    SELECTED=$(discover_backed_up_skills)
+  fi
+  [ -n "$SELECTED" ] ||
+    fail "no restorable backups for $TARGET_PATH; verify any legacy backups in $BACKUP_PARENT manually"
+  for skill in $SELECTED; do
+    backup=$(latest_backup_for "$skill")
+    [ -n "$backup" ] ||
+      fail "no scoped backup for '$skill' in $BACKUP_ROOT; verify any legacy backups manually"
+    if [ "$DRY_RUN" -eq 1 ]; then
+      if exists "$TARGET_PATH/$skill"; then
+        printf 'Would move current %s/%s into a pre-rollback backup in %s\n' "$TARGET_PATH" "$skill" "$BACKUP_ROOT"
+      fi
+      printf 'Would restore %s -> %s/%s\n' "$backup" "$TARGET_PATH" "$skill"
+    else
+      printf '%s\n' "$backup" > "$TXN/restore/$skill"
+    fi
+  done
+}
+
+if [ "$ROLLBACK" -eq 1 ] && [ "$DRY_RUN" -eq 1 ]; then
+  printf 'Dry run — no files written.\nRollback target: %s\nBackup root: %s\n' "$TARGET_PATH" "$BACKUP_ROOT"
+  rollback_plan
+  exit 0
 fi
 
-[ -d "$REPO_ROOT/skills" ] || fail "skills directory not found under $REPO_ROOT"
-
-mkdir -p -- "$TARGET_DIR"
-
-for skill in $SKILLS; do
-  src="$REPO_ROOT/skills/$skill"
-  dst="$TARGET_DIR/$skill"
-  [ -d "$src" ] || fail "missing skill directory: $src"
-  if [ -e "$dst" ] || [ -L "$dst" ]; then
-    backup=$(backup_path_for "$skill")
-    mkdir -p -- "$BACKUP_ROOT"
-    mv -- "$dst" "$backup"
-    printf 'Backed up %s -> %s\n' "$dst" "$backup"
-    warn_project_local "$backup" "$src"
+if [ "$ROLLBACK" -eq 0 ]; then
+  if [ "$DRY_RUN" -eq 1 ]; then
+    printf 'Dry run — no files written.\n'
   fi
-  cp -R -- "$src" "$dst"
-  printf 'Installed %s -> %s\n' "$skill" "$dst"
-done
+  printf 'Destination: %s\n' "$TARGET_PATH"
+  if [ -n "$CUSTOM_SKILLS" ] && [ -n "$CLIENT" ]; then
+    printf '%s\n' "--skills overrides --client $CLIENT"
+  fi
+  if [ -n "$SOURCE_DIR" ]; then
+    REPO_ROOT=$(physical_path "$SOURCE_DIR") || fail "invalid source: $SOURCE_DIR"
+    validate_sources
+  elif [ "$DRY_RUN" -eq 0 ]; then
+    command -v git >/dev/null 2>&1 || fail "git is required to install from GitHub"
+    TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/ultimate-orchestration-skills.XXXXXXXX")
+    git clone --depth 1 --branch "$REF" "$REPO_URL" "$TMP_DIR/repo" >/dev/null 2>&1 \
+      || fail "failed to clone $REPO_URL (ref: $REF)"
+    REPO_ROOT="$TMP_DIR/repo"
+    validate_sources
+  fi
+  if [ "$DRY_RUN" -eq 1 ]; then
+    printf 'Ref: %s\nSkills:\n' "$REF"
+    if [ -n "$SOURCE_DIR" ]; then
+      printf 'Validated local SKILL.md files in %s\n' "$REPO_ROOT"
+    else
+      printf 'Remote source files will be validated after fetching the ref during installation.\n'
+    fi
+    for skill in $SKILLS; do
+      printf '  - %s\n' "$skill"
+      if exists "$TARGET_PATH/$skill"; then
+        printf 'Would back up %s/%s under %s\n' "$TARGET_PATH" "$skill" "$BACKUP_ROOT"
+        if [ -n "$SOURCE_DIR" ]; then
+          warn_project_local "$TARGET_PATH/$skill" "$REPO_ROOT/skills/$skill"
+        fi
+      fi
+    done
+    exit 0
+  fi
+fi
 
-printf '\nDone! Open your client in this project root and paste:\n'
-printf '  %s Check my installed CLIs (claude, codex, agy) and sign-in status, guide me through installing or signing in to the ones I want to use, set up .orchestration/ if missing, and wait for me to give you a task to delegate.\n' "$STARTER_CMD"
+claim_lock
+mkdir -- "$TXN"
+mkdir -- "$TXN/old" "$TXN/new" "$TXN/restore"
+if [ "$ROLLBACK" -eq 1 ]; then
+  rollback_plan
+  commit=$(backup_group "pre-rollback-")
+  source_path=$BACKUP_ROOT
+  source_version=rollback
+else
+  SELECTED=$SKILLS
+  commit=$(backup_group "")
+  source_path=${SOURCE_DIR:+$REPO_ROOT}
+  source_path=${source_path:-$REPO_URL}
+  source_version=$REF
+  if [ -e "$REPO_ROOT/.git" ] && command -v git >/dev/null 2>&1; then
+    source_version=$(git -C "$REPO_ROOT" rev-parse --verify HEAD 2>/dev/null) || source_version=$REF
+  fi
+  for skill in $SELECTED; do
+    cp -R -- "$REPO_ROOT/skills/$skill" "$TXN/new/$skill" ||
+      fail "could not stage skill '$skill'"
+    [ -f "$TXN/new/$skill/SKILL.md" ] || fail "incomplete staged skill '$skill'"
+    if [ -d "$TARGET_PATH/$skill" ]; then
+      warn_project_local "$TARGET_PATH/$skill" "$TXN/new/$skill"
+    fi
+  done
+fi
+
+printf 'target=%s\nsource=%s\nversion=%s\n' "$TARGET_PATH" "$source_path" "$source_version" > "$TXN/old/manifest"
+printf '%s\n' "$commit" > "$TXN/commit"
+printf '%s\n' "$SELECTED" > "$TXN/skills"
+mkdir -p -- "$TARGET_PATH"
+target_device=$(filesystem_device "$TARGET_PATH") || fail "cannot identify the destination filesystem"
+backup_device=$(filesystem_device "$BACKUP_ROOT") || fail "cannot identify the backup filesystem"
+[ "$target_device" = "$backup_device" ] || fail "destination and backup directory must share a filesystem"
+: > "$TXN/activating"
+for skill in $SELECTED; do
+  dst="$TARGET_PATH/$skill"
+  from="$TXN/new/$skill"
+  if [ "$ROLLBACK" -eq 1 ]; then
+    IFS= read -r from < "$TXN/restore/$skill"
+  fi
+  if exists "$dst"; then
+    mv -- "$dst" "$TXN/old/$skill" || fail "could not preserve '$skill'"
+  fi
+  mv -- "$from" "$dst" || fail "could not activate '$skill'"
+done
+mv -- "$TXN/old" "$commit" || fail "could not publish backup"
+
+for skill in $SELECTED; do
+  if exists "$commit/$skill"; then
+    if [ "$ROLLBACK" -eq 1 ]; then action="Moved current"; else action="Backed up"; fi
+    printf '%s %s/%s -> %s/%s\n' "$action" "$TARGET_PATH" "$skill" "$commit" "$skill"
+  fi
+  if [ "$ROLLBACK" -eq 1 ]; then
+    IFS= read -r backup < "$TXN/restore/$skill"
+    printf 'Restored %s -> %s/%s\n' "$backup" "$TARGET_PATH" "$skill"
+  else
+    printf 'Installed %s -> %s/%s\n' "$skill" "$TARGET_PATH" "$skill"
+  fi
+done
+if [ "$ROLLBACK" -eq 0 ] && [ -n "$STARTER_CMD" ]; then
+  printf '\nDone! Open your client in this project root and paste:\n'
+  printf '  %s Check my installed CLIs (claude, codex, agy) and sign-in status, guide me through installing or signing in to the ones I want to use, set up .orchestration/ if missing, and wait for me to give you a task to delegate.\n' "$STARTER_CMD"
+elif [ "$ROLLBACK" -eq 0 ]; then
+  printf '\nDone! Usage for the installed skills:\n'
+  for skill in $SKILLS; do
+    case "$skill" in
+      memory-audit) example="scripts/extract_transcripts.py" ;;
+      update-orchestration-skills) example="scripts/refresh.py" ;;
+      *) example="" ;;
+    esac
+    skill_dir="$TARGET_PATH/$skill"
+    if [ -n "$example" ] && [ -f "$skill_dir/$example" ]; then
+      quoted_script=$(printf '%s' "$skill_dir/$example" | sed "s/'/'\\\\''/g")
+      printf "  python3 -I -B '%s' --help\n" "$quoted_script"
+    else
+      printf '  Read %s/SKILL.md for usage instructions.\n' "$skill_dir"
+    fi
+  done
+fi

@@ -1,5 +1,6 @@
 """Unit tests for token-safe JSON query helper (json_query.py)."""
 
+import importlib.util
 import json
 from pathlib import Path
 import subprocess
@@ -10,6 +11,9 @@ import unittest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "skills" / "update-orchestration-skills" / "scripts" / "json_query.py"
+SPEC = importlib.util.spec_from_file_location("json_query", SCRIPT)
+json_query = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(json_query)
 
 
 def run_cli(*args):
@@ -107,6 +111,145 @@ class JsonQueryTests(unittest.TestCase):
                     self.assertLessEqual(len(encoded), max_b)
                     # Round-trip UTF-8 decode must be lossless (no split codepoint).
                     self.assertEqual(encoded.decode("utf-8"), out)
+
+    def test_api_output_stays_within_every_small_byte_budget(self):
+        for value in ("ö" * 100, "a" * 100, "😀" * 50):
+            for budget in range(1, 65):
+                with self.subTest(character=value[0], max_bytes=budget):
+                    out = json_query.format_single_line(value, max_bytes=budget)
+                    self.assertLessEqual(len(out.encode("utf-8")), budget)
+
+    def test_cli_output_stays_within_every_small_byte_budget(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fp = Path(tmp) / "data.json"
+            for value in ("ö" * 100, "a" * 100, "😀" * 50):
+                fp.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+                for budget in range(1, 65):
+                    with self.subTest(character=value[0], max_bytes=budget):
+                        res = run_cli(str(fp), "--max-bytes", str(budget))
+                        self.assertEqual(res.returncode, 0, res.stderr)
+                        self.assertTrue(res.stdout.endswith("\n"))
+                        out = res.stdout.removesuffix("\n")
+                        self.assertLessEqual(len(out.encode("utf-8")), budget)
+
+    def test_truncation_marker_and_prefix_fit_the_byte_budget(self):
+        value = "ö" * 100
+        marker = "…[truncated: 202 bytes]"
+        marker_size = len(marker.encode("utf-8"))
+        for budget, expected in (
+            (1, '"'),
+            (2, '"'),
+            (3, "…"),
+            (5, '"…'),
+            (6, '"ö…'),
+            (marker_size, marker),
+            (marker_size + 3, '"ö' + marker),
+            (202, json.dumps(value, ensure_ascii=False)),
+        ):
+            with self.subTest(max_bytes=budget):
+                self.assertEqual(json_query.format_single_line(value, max_bytes=budget), expected)
+
+    def test_invalid_api_byte_budgets_raise_value_error(self):
+        for budget in (0, -1, True, False, 1.5, 2.0, "4", "", None):
+            with self.subTest(max_bytes=budget):
+                with self.assertRaises(ValueError):
+                    json_query.format_single_line("value", max_bytes=budget)
+
+    def test_invalid_cli_byte_budgets_report_flag_and_requirement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fp = Path(tmp) / "data.json"
+            fp.write_text('"value"', encoding="utf-8")
+            for budget in ("0", "-5", "1.5", "abc", ""):
+                with self.subTest(max_bytes=budget):
+                    res = run_cli(str(fp), "--max-bytes", budget)
+                    self.assertEqual(res.returncode, 2)
+                    self.assertIn("ERROR: --max-bytes requires an integer >= 1", res.stderr)
+
+    def test_literal_keys_and_pointer_query_calibration_lanes(self):
+        calibration = {
+            "_calibration": {
+                "lanes": {"codex/gpt-6.2-sol/high": {"samples": 3, "five_hour_per_m": 4.2}}
+            }
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            fp = Path(tmp) / "calibration.json"
+            fp.write_text(json.dumps(calibration), encoding="utf-8")
+
+            by_key = run_cli(str(fp), "--key", "_calibration", "--key", "lanes",
+                             "--key", "codex/gpt-6.2-sol/high", "--key", "samples")
+            self.assertEqual(by_key.returncode, 0, by_key.stderr)
+            self.assertEqual(json.loads(by_key.stdout), 3)
+
+            by_pointer = run_cli(str(fp), "--pointer",
+                                 "/_calibration/lanes/codex~1gpt-6.2-sol~1high/five_hour_per_m")
+            self.assertEqual(by_pointer.returncode, 0, by_pointer.stderr)
+            self.assertEqual(json.loads(by_pointer.stdout), 4.2)
+
+    def test_pointer_escapes_and_literal_paths_in_cli(self):
+        data = {"": "empty key", "~": "tilde", "~1": "tilde one", "/": "slash", "a": [17, 29]}
+        with tempfile.TemporaryDirectory() as tmp:
+            fp = Path(tmp) / "data.json"
+            fp.write_text(json.dumps(data), encoding="utf-8")
+            for args, expected in (
+                (("--pointer", ""), data),
+                (("--pointer", "/"), "empty key"),
+                (("--pointer", "/~0"), "tilde"),
+                (("--pointer", "/~01"), "tilde one"),
+                (("--pointer", "/~1"), "slash"),
+                (("--pointer", "/a/1"), 29),
+                (("--key", "a", "--key", "1"), 29),
+                (("--key", "a", "--key", "01"), 29),
+                (("--path", "a.1"), 29),
+                (("--path", "a.01"), 29),
+            ):
+                with self.subTest(args=args):
+                    res = run_cli(str(fp), *args)
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    self.assertEqual(json.loads(res.stdout), expected)
+
+    def test_invalid_pointer_syntax_reports_a_query_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fp = Path(tmp) / "data.json"
+            fp.write_text('{"no-leading-slash":1,"bad~2":2,"bad~":3}', encoding="utf-8")
+            for pointer in ("no-leading-slash", "/bad~2", "/bad~"):
+                with self.subTest(pointer=pointer):
+                    res = run_cli(str(fp), "--pointer", pointer)
+                    self.assertEqual(res.returncode, 2)
+                    self.assertIn("ERROR: Invalid JSON Pointer", res.stderr)
+
+    def test_cli_path_selectors_are_mutually_exclusive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fp = Path(tmp) / "data.json"
+            fp.write_text('{"a":1}', encoding="utf-8")
+            for args in (
+                ("--path", "a", "--pointer", ""),
+                ("--path", "a", "--key", "a"),
+                ("--key", "a", "--pointer", "/a"),
+            ):
+                with self.subTest(args=args):
+                    res = run_cli(str(fp), *args)
+                    self.assertEqual(res.returncode, 2)
+                    self.assertIn("ERROR: Use only one of --path, --pointer, and --key.", res.stderr)
+
+    def test_query_api_resolves_literal_segments_and_pointers(self):
+        data = {"a.b/c": [{"~1": 17}]}
+        segments = ["a.b/c", "0", "~1"]
+        pointer = "/a.b~1c/0/~01"
+        self.assertEqual(json_query.resolve_segments(data, segments), 17)
+        self.assertEqual(json_query.resolve_pointer(data, pointer), 17)
+        self.assertIs(json_query.resolve_pointer(data, ""), data)
+        self.assertEqual(json_query.query_value(data, segments=segments), 17)
+        self.assertEqual(json_query.query_value(data, pointer=pointer), 17)
+        with self.assertRaises(json_query.QueryError):
+            json_query.query_value(data, segments=segments, pointer="")
+
+    def test_pointer_requires_canonical_array_indices(self):
+        data = {"a": [17, 29], "01": "object key"}
+        self.assertEqual(json_query.resolve_pointer(data, "/01"), "object key")
+        for index in ("01", "-1", "+1", "١", "-", "2", "1\n"):
+            with self.subTest(index=index):
+                with self.assertRaises(json_query.QueryError):
+                    json_query.resolve_pointer(data, f"/a/{index}")
 
     def test_exit_code_2_on_missing_file_bad_json_missing_path_and_bad_args(self):
         with tempfile.TemporaryDirectory() as tmp:

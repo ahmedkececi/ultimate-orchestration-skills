@@ -35,6 +35,8 @@ WEEKLY_STOP_PCT = 95.0
 FIVE_HOUR_MOVE_PCT = 90.0
 FIVE_HOUR_STOP_PCT = 95.0
 DEFAULT_STALE_MINUTES = 5
+QUOTA_WINDOWS = ("five_hour", "weekly")
+PENDING_TTL = timedelta(hours=48)
 
 UNIT_SIZES = ("xs", "s", "m", "l", "xl")
 UNIT_SIZE_MULTIPLIERS = {
@@ -54,7 +56,8 @@ FALLBACK_BURN_PER_M = {"five_hour_pct": 5.0, "weekly_pct": 2.0}
 
 CALIBRATION_KEY = "_calibration"
 PENDING_KEY = "_pending"
-RESERVED_STATE_KEYS = (CALIBRATION_KEY, PENDING_KEY)
+FINISHED_UNITS_KEY = "_finished_units"
+RESERVED_STATE_KEYS = (CALIBRATION_KEY, PENDING_KEY, FINISHED_UNITS_KEY)
 CALIBRATION_VERSION = 1
 CALIBRATION_ALPHA = 0.35
 SAFETY_MARGIN_COLD = 1.40
@@ -155,6 +158,7 @@ PROFILE_MARKER = "<!-- orchestration-lanes:v1 -->"
 PROFILE_LANES_RE = re.compile(r"^[ \t]*```json[ \t]*\r?\n(.*?)\r?\n[ \t]*```[ \t]*(?:\r?\n|$)", re.DOTALL)
 LANE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,127}")
 POOL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+CODEX_SEAT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 UNIT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
 REQUIRED_LANE_FIELDS = {"model", "effort", "pool", "runner", "roles"}
 MAX_LIMIT_LEN = 160
@@ -232,7 +236,7 @@ def parse_authorized_lanes(profile):
         if (
             not isinstance(row, dict)
             or not REQUIRED_LANE_FIELDS.issubset(row)
-            or row.keys() - REQUIRED_LANE_FIELDS - {"restricted_data"}
+            or row.keys() - REQUIRED_LANE_FIELDS - {"restricted_data", "family"}
         ):
             raise ValueError(f"Authorized lane {index} requires model, effort, pool, runner and roles.")
         for field in ("model", "effort", "pool"):
@@ -253,6 +257,8 @@ def parse_authorized_lanes(profile):
         restricted = row.get("restricted_data", False)
         if type(restricted) is not bool:
             raise ValueError(f"Authorized lane {index} requires a boolean restricted_data permission.")
+        if "family" in row:
+            _validate_family(row["family"])
         key = lane_key(row["model"], row["effort"], normalize_pool(row["pool"]))
         if key in lanes:
             raise ValueError(f"Duplicate authorized lane for {row['model']} at {row['effort']} in {row['pool']}.")
@@ -262,7 +268,7 @@ def parse_authorized_lanes(profile):
 
 def infer_provider_from_model(model_name):
     """Best-effort provider inference when a historical table omits the Provider column."""
-    low = model_name.strip().lower()
+    low = canonical_model_id(model_name).lower()
     if _ANTHROPIC_RE.search(low):
         return "anthropic"
     if _OPENAI_RE.search(low):
@@ -276,6 +282,17 @@ def infer_provider_from_model(model_name):
     if _ALIBABA_RE.search(low):
         return "alibaba"
     return "unknown"
+
+
+def _infer_model_family(model):
+    # A namespace can describe a host other than the model's origin.
+    return normalize_family(infer_provider_from_model(model.rsplit("/", 1)[-1]))
+
+
+def _validate_family(raw):
+    if not isinstance(raw, str) or not POOL_ID.fullmatch(raw) or normalize_family(raw) == "unknown":
+        raise ValueError(f"Invalid model family {raw!r}; expected a family ID such as claude or openai.")
+    return normalize_family(raw)
 
 
 def parse_iso_utc(raw, field_name="timestamp"):
@@ -428,6 +445,7 @@ def _table_candidates(headers, rows):
             break
 
     knowledge_idx = col.get("knowledge work", col.get("knowledge"))
+    family_idx = col.get("family")
     latency_idx = col.get("s/task", col.get("seconds/task"))
     index_idx = col.get("index", col.get("ii"))
 
@@ -439,7 +457,8 @@ def _table_candidates(headers, rows):
             continue
         raw_provider = cells[provider_idx] if provider_idx is not None else infer_provider_from_model(model)
         pool = normalize_pool(raw_provider)
-        family = normalize_family(raw_provider)
+        raw_family = cells[family_idx] if family_idx is not None else ""
+        family = _validate_family(raw_family) if raw_family else _infer_model_family(model)
 
         profiles = {
             "coding": parse_number(cells[col["coding"]]),
@@ -457,6 +476,7 @@ def _table_candidates(headers, rows):
                 "effort": effort,
                 "pool": pool,
                 "family": family,
+                "family_explicit": bool(raw_family),
                 "provider_label": raw_provider,
                 "profiles": profiles,
                 "review_override": None,
@@ -528,11 +548,11 @@ def parse_workspace_observations(markdown_text):
     except (TypeError, OverflowError) as err:
         raise ValueError(f"Invalid workspace observations: {err}") from err
     display_models = {}
-    model_providers = {}
+    model_metadata = {}
     for row in data["models"]:
         mkey = row["model"].lower()
         display_models.setdefault(mkey, row["model"])
-        model_providers[mkey] = row["provider"]
+        model_metadata[mkey] = row
     variants = set()
     for row in data["benchmark_checks"]:
         mkey = row["model"].lower()
@@ -565,17 +585,21 @@ def parse_workspace_observations(markdown_text):
             sources[source_key] = row
 
     represented_models = {mkey for mkey, _ in variants}
-    variants.update((mkey, "unspecified") for mkey in model_providers.keys() - represented_models)
+    variants.update((mkey, "unspecified") for mkey in model_metadata.keys() - represented_models)
     candidates = []
     for mkey, effort in sorted(variants, key=lambda pair: (display_models[pair[0]], pair[1])):
         model = display_models[mkey]
-        raw_provider = model_providers.get(mkey) or infer_provider_from_model(model)
+        inferred_provider = infer_provider_from_model(model)
+        metadata = model_metadata.get(mkey, {})
+        raw_provider = metadata.get("provider", inferred_provider)
+        raw_family = metadata.get("family")
         candidates.append(
             {
                 "model": model,
                 "effort": effort,
                 "pool": normalize_pool(raw_provider),
-                "family": normalize_family(raw_provider),
+                "family": _validate_family(raw_family) if raw_family else _infer_model_family(model),
+                "family_explicit": raw_family is not None,
                 "provider_label": raw_provider or "unknown",
                 "profiles": dict.fromkeys(ROLES[:-1]),
                 "review_override": None,
@@ -618,6 +642,9 @@ def merge_candidates(historical, workspace):
         if existing is None:
             merged[key] = _copy_candidate(item)
             continue
+        if item.get("family_explicit"):
+            existing["family"] = item["family"]
+            existing["family_explicit"] = True
         observations = existing.setdefault("observations", {})
         for metric, groups in item.get("observations", {}).items():
             for (cohort, unit), sources in groups.items():
@@ -825,8 +852,8 @@ def _score_candidates(eligible, role, requested_cohort, warnings, norm_author=No
         return _score_candidates_from_history(eligible, candidates, role)
 
     same_family_flags = (
-        [item["same_family"] for item in eligible]
-        if role == "review" and norm_author and any(not item["same_family"] for item in eligible)
+        [not item["cross_family"] for item in eligible]
+        if role == "review" and norm_author and any(item["cross_family"] for item in eligible)
         else None
     )
     metrics, evidence, comparable, matched, outliers = _shared_role_evidence(
@@ -841,11 +868,11 @@ def _score_candidates(eligible, role, requested_cohort, warnings, norm_author=No
     comparable_set = set(comparable)
 
     if role == "review" and norm_author and comparable_set:
-        has_cross_family = any(not item["same_family"] for item in eligible)
-        has_measured_cross = any(not eligible[idx]["same_family"] for idx in comparable_set)
+        has_cross_family = any(item["cross_family"] for item in eligible)
+        has_measured_cross = any(eligible[idx]["cross_family"] for idx in comparable_set)
         if has_cross_family and not has_measured_cross:
             if requested_cohort is None and any(
-                not item["same_family"] and role_score(cand, role) is not None
+                item["cross_family"] and role_score(cand, role) is not None
                 for item, cand in zip(eligible, candidates)
             ):
                 warnings.append(
@@ -952,6 +979,8 @@ def _score_excluded(excluded, role, score_basis, score_cohort, score_meta):
 
 
 def _effective_headroom(item):
+    if item.get("quota_unknown"):
+        return None
     if item.get("unit_size") is not None:
         return item.get("projected_headroom_pct")
     return item.get("headroom")
@@ -962,9 +991,10 @@ def _shared_latencies(eligible):
     tied = defaultdict(list)
     for item in eligible:
         key = (
-            item.get("same_family", False),
+            item.get("cross_family", False),
             item.get("deprioritized", False),
             item.get("stale", False),
+            item.get("quota_unknown", False),
             _effective_headroom(item),
             item["score"],
         )
@@ -1533,12 +1563,84 @@ def parse_candidate_spec(raw):
     return model_clean, effort_clean
 
 
+def _parse_pool_id(raw, field):
+    if not isinstance(raw, str) or not POOL_ID.fullmatch(raw) or normalize_pool(raw) == "unknown":
+        raise ValueError(f"Invalid {field} {raw!r}; expected a pool ID.")
+    return normalize_pool(raw)
+
+
+def _parse_account(raw):
+    account = raw.lower() if isinstance(raw, str) else ""
+    if not _is_codex_account(account):
+        raise ValueError("--account must use the codex-<name> account ID from codex_pool.py.")
+    return account
+
+
+def _is_codex_account(pool):
+    return pool.startswith("codex-") and CODEX_SEAT_ID.fullmatch(pool[len("codex-"):]) is not None
+
+
+def preserve_window_metadata(entry, window):
+    """Keep legacy observation metadata before a writer touches shared fields."""
+    entry.setdefault(f"{window}_observed_at", entry.get("observed_at"))
+    entry.setdefault(f"{window}_source_time", entry.get("source_time", entry.get("observed_at")))
+    entry.setdefault(f"{window}_source_stale", entry.get("source_stale", False))
+    entry.setdefault(f"{window}_origin", entry.get("origin"))
+    entry.setdefault(f"{window}_resets_at", entry.get("resets_at"))
+
+
+def _quota_observation(entry, window):
+    observed_at = entry.get(f"{window}_observed_at", entry.get("observed_at"))
+    if f"{window}_observed_at" in entry:
+        source_time = entry.get(f"{window}_source_time", observed_at)
+    else:
+        source_time = entry.get(f"{window}_source_time", entry.get("source_time", observed_at))
+    return {
+        "pct": _optional_pct(entry, f"{window}_pct"),
+        "source_time": source_time,
+        "resets_at": entry.get(f"{window}_resets_at", entry.get("resets_at")),
+    }
+
+
+def _quota_time(value):
+    try:
+        return parse_iso_utc(value)
+    except ValueError:
+        return None
+
+
+def _window_reset(start, end):
+    start_time = _quota_time(start.get("source_time"))
+    end_time = _quota_time(end.get("source_time"))
+    start_reset = _quota_time(start.get("resets_at"))
+    end_reset = _quota_time(end.get("resets_at"))
+    return bool(start_reset and (
+        (end_reset is not None and end_reset != start_reset)
+        or (start_time is not None and end_time is not None and start_time < start_reset <= end_time)
+    ))
+
+
+def _finished_units(state):
+    finished = state.get(FINISHED_UNITS_KEY, {})
+    if not isinstance(finished, dict):
+        raise ValueError(f"{FINISHED_UNITS_KEY} must be a JSON object keyed by unit ID.")
+    return finished
+
+
+def record_unit_status(state, unit_id, status):
+    """Keep the terminal ID without retaining the released attempt snapshot."""
+    finished = _finished_units(state)
+    finished.setdefault(_validate_unit_id(unit_id), status)
+    state[FINISHED_UNITS_KEY] = finished
+
+
 def parse_pending(raw_state):
     """Extract and validate optional '_pending' unit snapshots from raw provider-state dict."""
     if raw_state is None:
         return {}
     if not isinstance(raw_state, dict):
         raise ValueError("provider-state.json must contain a JSON object.")
+    _finished_units(raw_state)
     raw_pending = raw_state.get(PENDING_KEY)
     if raw_pending is None:
         return {}
@@ -1554,7 +1656,7 @@ def parse_pending(raw_state):
         if not isinstance(raw_pool, str) or not raw_pool.strip():
             raise ValueError(f"Pending snapshot for unit '{uid}' is missing 'pool'.")
         pool = normalize_pool(raw_pool)
-        if pool == "unknown" or not POOL_ID.fullmatch(pool):
+        if pool == "unknown" or not (POOL_ID.fullmatch(pool) or _is_codex_account(pool)):
             raise ValueError(f"Pending snapshot for unit '{uid}' has invalid pool {raw_pool!r}.")
         raw_model = entry.get("model")
         if not isinstance(raw_model, str) or not raw_model.strip() or any(
@@ -1567,32 +1669,252 @@ def parse_pending(raw_state):
         ):
             raise ValueError(f"Pending snapshot for unit '{uid}' has invalid effort {raw_effort!r}.")
         norm_size = _validate_unit_size(entry.get("unit_size"))
-        five_pct = (
-            _validate_pct_value(entry["five_hour_pct"], f"{PENDING_KEY}[{uid}].five_hour_pct")
-            if entry.get("five_hour_pct") is not None
-            else None
-        )
-        wk_pct = (
-            _validate_pct_value(entry["weekly_pct"], f"{PENDING_KEY}[{uid}].weekly_pct")
-            if entry.get("weekly_pct") is not None
-            else None
-        )
         obs_raw = entry.get("observed_at")
         obs_iso = (
             format_iso_utc(parse_iso_utc(obs_raw, f"{PENDING_KEY}[{uid}].observed_at"))
             if obs_raw is not None
             else None
         )
+        if entry.get("created_at") is not None:
+            parse_iso_utc(entry["created_at"], f"{PENDING_KEY}[{uid}].created_at")
+        for field in ("observations", "reservations", "request", "overlap", "window_status"):
+            if field in entry and not isinstance(entry[field], dict):
+                raise ValueError(f"{PENDING_KEY}[{uid}].{field} must be a JSON object.")
+        for scope, windows in entry.get("reservations", {}).items():
+            if not isinstance(windows, dict):
+                raise ValueError(f"Reservation scope {scope!r} for unit '{uid}' must be an object.")
+            for window in QUOTA_WINDOWS:
+                if window not in windows:
+                    continue
+                observation = windows[window]
+                if not isinstance(observation, dict):
+                    raise ValueError(f"Reservation for '{uid}' in {scope!r}/{window} must be an object.")
+                _validate_pct_value(observation.get("pct"), "reserved observation")
+                _validate_nonneg_float(observation.get("remaining"), "reservation remaining")
+                if "baseline" in observation:
+                    baseline = observation["baseline"]
+                    if not isinstance(baseline, dict):
+                        raise ValueError(f"Reservation baseline for '{uid}' in {scope!r}/{window} must be an object.")
+                    _validate_pct_value(baseline.get("pct"), "reservation baseline")
+                credits = observation.get("auto_credits", {})
+                if not isinstance(credits, dict):
+                    raise ValueError(f"Reservation credits for '{uid}' in {scope!r}/{window} must be an object.")
+                for source_time, amount in credits.items():
+                    parse_iso_utc(source_time, "reservation credit source time")
+                    _validate_nonneg_float(amount, "reservation credit amount")
+        percentages = {}
+        for window in QUOTA_WINDOWS:
+            observation = entry.get("observations", {}).get(window, {})
+            if not isinstance(observation, dict):
+                raise ValueError(f"Pending observation {window} for unit '{uid}' must be an object.")
+            field = f"{window}_pct"
+            baseline = entry.get(field, observation.get("pct"))
+            percentages[field] = (
+                _validate_pct_value(baseline, f"{PENDING_KEY}[{uid}].{field}") if baseline is not None else None
+            )
+            if entry.get("window_status", {}).get(window, "pending") not in (
+                "pending", "learned", "skipped", "unmeasurable",
+            ):
+                raise ValueError(f"Invalid calibration status for unit '{uid}' in {window}.")
+        overlap = entry.get("overlap")
+        if overlap is not None and (
+            not isinstance(overlap.get("id"), str)
+            or not isinstance(overlap.get("observations"), dict)
+            or _validate_nonneg_float(overlap.get("weight"), "overlap weight") <= 0.0
+        ):
+            raise ValueError(f"Invalid overlap group for unit '{uid}'.")
         out[uid] = {
+            **entry,
             "pool": pool,
             "model": raw_model.strip(),
             "effort": raw_effort.strip().lower(),
             "unit_size": norm_size,
-            "five_hour_pct": five_pct,
-            "weekly_pct": wk_pct,
+            **percentages,
             "observed_at": obs_iso,
         }
     return out
+
+
+def _burn_window_status(snapshot):
+    status = snapshot.get("window_status", {})
+    return {
+        window: "unmeasurable" if snapshot[f"{window}_pct"] is None else status.get(window, "pending")
+        for window in QUOTA_WINDOWS
+    }
+
+
+def _expired_pending(snapshot, now):
+    created = _quota_time(snapshot.get("created_at"))
+    return created is not None and now - created >= PENDING_TTL
+
+
+def _apply_reservation_credit(item, amount, source_time=None):
+    reflected = min(amount, item["remaining"])
+    item["remaining"] = round(item["remaining"] - reflected, 4)
+    if reflected and source_time is not None:
+        credits = item.setdefault("auto_credits", {})
+        credits[source_time] = round(credits.get(source_time, 0.0) + reflected, 4)
+    return reflected
+
+
+def _during_reservation(observed, start, created):
+    return start is not None and start < observed and (created is None or created <= observed)
+
+
+def _consume_auto_credit(credits, time, amount):
+    balance = round(credits[time] - amount, 4)
+    if balance:
+        credits[time] = balance
+    else:
+        del credits[time]
+
+
+def _claim_reservation_credit(item, siblings, start, created, latest, amount):
+    """Settle a confirmed burn against quota use already reflected in the pool."""
+    def eligible(source_time):
+        observed = parse_iso_utc(source_time)
+        return observed <= latest and _during_reservation(observed, start, created)
+
+    left = amount
+    own_credits = item.get("auto_credits", {})
+    for time, used in list(own_credits.items()):
+        if left and eligible(time):
+            attributed = min(used, left)
+            _consume_auto_credit(own_credits, time, attributed)
+            left = round(left - attributed, 4)
+    for sibling in siblings:
+        credits = sibling.get("auto_credits", {})
+        for time, used in list(credits.items()):
+            if not left or not item["remaining"]:
+                return left
+            if eligible(time):
+                restored = _apply_reservation_credit(item, min(used, left))
+                sibling["remaining"] = round(sibling["remaining"] + restored, 4)
+                left = round(left - restored, 4)
+                _consume_auto_credit(credits, time, restored)
+    return left
+
+
+def _reconcile_reservations(
+    pending, provider_states, now, *, priority_unit=None, confirmed_windows=(), before_by_window=None,
+    reset_windows=(), cancelled_unit=None,
+):
+    """Apply each newly observed increase once and return the outstanding quota."""
+    groups = defaultdict(list)
+    updated = {}
+    for uid, snap in pending.items():
+        if _expired_pending(snap, now):
+            continue
+        reservations = {}
+        for pool, windows in snap.get("reservations", {}).items():
+            reservations[pool] = {}
+            for window, reading in windows.items():
+                if window not in QUOTA_WINDOWS:
+                    reservations[pool][window] = reading
+                    continue
+                item = dict(reading)
+                if "auto_credits" in item:
+                    item["auto_credits"] = dict(item["auto_credits"])
+                reservations[pool][window] = item
+                groups[(pool, window)].append((uid, item))
+        if reservations:
+            updated[uid] = {**snap, "reservations": reservations}
+
+    totals = defaultdict(dict)
+    for (pool, window), items in groups.items():
+        current = provider_states.get(pool, {}).get("observations", {}).get(window)
+        # All active reservations share the last reconciled quota observation.
+        prior = items[-1][1]
+        prior_time = _quota_time(prior.get("source_time"))
+        current_time = _quota_time(current.get("source_time")) if current and current["pct"] is not None else None
+        active = {uid: item for uid, item in items if uid != cancelled_unit}
+        advanced = current_time is not None and current_time <= now and (prior_time is None or current_time > prior_time)
+        used = 0.0
+        if advanced and prior_time is not None:
+            if window in reset_windows or _window_reset(prior, current):
+                for _, item in items:
+                    item.pop("auto_credits", None)
+            else:
+                used = max(0.0, round(current["pct"] - prior["pct"], 4))
+
+        # A unit can only claim a reading taken after its baseline and during its attempt.
+        # Preserve its original baseline when advancing the shared watermark.
+        starts = {}
+        for uid, item in active.items():
+            baseline = item.get("baseline", item)
+            start = _quota_time(baseline.get("source_time"))
+            created = _quota_time(pending[uid].get("created_at"))
+            starts[uid] = (start, created)
+            if advanced and "baseline" not in item:
+                item["baseline"] = {key: item.get(key) for key in ("pct", "source_time", "resets_at")}
+
+        finishing = priority_unit if window in confirmed_windows else None
+
+        def distribute(amount, source_time):
+            observed = parse_iso_utc(source_time)
+            for uid, item in active.items():
+                if uid != finishing and amount > 0.0 and _during_reservation(observed, *starts[uid]):
+                    amount = round(amount - _apply_reservation_credit(item, amount, source_time), 4)
+
+        if cancelled_unit is not None:
+            cancelled = dict(items).get(cancelled_unit, {})
+            for time, amount in cancelled.get("auto_credits", {}).items():
+                distribute(amount, time)
+
+        priority = active.get(finishing)
+        if (
+            priority is not None and window not in reset_windows and current_time is not None and current_time <= now
+            and _during_reservation(current_time, *starts[finishing])
+            and (prior_time is None or prior_time <= current_time)
+        ):
+            baseline = priority.get("baseline", priority)
+            if not _window_reset(baseline, current):
+                before = baseline["pct"]
+                if pool == pending[finishing]["pool"]:
+                    before = (before_by_window or {}).get(window, before)
+                amount = max(0.0, round(current["pct"] - before, 4))
+                siblings = [item for uid, item in active.items() if uid != finishing]
+                start, created = starts[finishing]
+                left = _claim_reservation_credit(priority, siblings, start, created, current_time, amount)
+                used = round(used - _apply_reservation_credit(priority, min(used, left)), 4)
+                for time, amount in priority.pop("auto_credits", {}).items():
+                    distribute(amount, time)
+
+        if advanced:
+            if used:
+                distribute(used, current_time.isoformat())
+            for item in active.values():
+                item.update(current)
+        totals[pool][window] = sum(item["remaining"] for item in active.values())
+    return {**pending, **updated}, totals
+
+
+def _burn_reconcile_stale_minutes(raw_state, now):
+    # Burn recording accepts older post-unit observations. Keep the parser's
+    # source-stale, future, reset and supported-window checks in effect.
+    minutes = DEFAULT_STALE_MINUTES
+    for entry in raw_state.values():
+        for window in QUOTA_WINDOWS:
+            origin = entry.get(f"{window}_origin", entry.get("origin"))
+            stamp = _quota_observation(entry, window)["source_time"]
+            if origin == "session_log":
+                stamp = entry.get(f"{window}_observed_at", entry.get("observed_at"))
+            observed = _quota_time(stamp)
+            if observed is not None:
+                minutes = max(minutes, math.ceil((now - observed).total_seconds() / 60))
+    return minutes
+
+
+def _update_burn_estimate(entry, field, observation, alpha):
+    previous = entry.get(field)
+    if previous is not None or observation > 0.0:
+        entry[field] = round(observation if previous is None else alpha * observation + (1.0 - alpha) * previous, 4)
+
+
+def _update_max_ratio(entry, actual, expected):
+    if expected is not None and expected > 0.0:
+        ratio = min(MAX_RATIO_MAX, actual / expected)
+        entry["max_ratio"] = round(max(entry.get("max_ratio", 1.0), ratio, MAX_RATIO_MIN), 4)
 
 
 @serialized_write(lambda state_path, **kwargs: state_path)
@@ -1646,12 +1968,13 @@ def record_burn(
         raw_state = {}
 
     pending_map = parse_pending(raw_state)
-    pending_warnings = []
     snap = None
     if unit_id is not None:
         snap = pending_map.get(unit_id)
         if snap is None:
-            raise ValueError(f"No pending burn snapshot found for unit '{unit_id}' in {s_path}.")
+            status = _finished_units(raw_state).get(unit_id)
+            detail = f" Terminal status: {status}." if status is not None else ""
+            raise ValueError(f"No pending burn snapshot found for unit '{unit_id}' in {s_path}.{detail}")
         eff_provider = provider if provider is not None else snap["pool"]
         eff_model = model if model is not None else snap["model"]
         eff_effort = effort if effort is not None else snap["effort"]
@@ -1665,7 +1988,7 @@ def record_burn(
     if not isinstance(eff_provider, str) or not eff_provider.strip():
         raise ValueError("provider must be a non-empty string.")
     pool = normalize_pool(eff_provider)
-    if pool == "unknown" or not POOL_ID.fullmatch(pool):
+    if pool == "unknown" or not (POOL_ID.fullmatch(pool) or _is_codex_account(pool)):
         raise ValueError(f"Invalid provider ID: {eff_provider!r}.")
 
     if not isinstance(eff_model, str) or not eff_model.strip() or any(
@@ -1681,16 +2004,31 @@ def record_burn(
     norm_effort = eff_effort.strip().lower()
 
     norm_size = _validate_unit_size(eff_unit_size)
+    if snap is not None and (
+        pool, canonical_model_id(clean_model).lower(), norm_effort, norm_size
+    ) != (
+        snap["pool"], canonical_model_id(snap["model"]).lower(), snap["effort"], snap["unit_size"]
+    ):
+        raise ValueError(f"Unit '{unit_id}' identity mismatch for burn recording.")
+    if snap is not None and _expired_pending(snap, eval_now):
+        raise ValueError(f"Unit '{unit_id}' has expired.")
+    if snap is not None:
+        created = _quota_time(snap.get("created_at"))
+        if created is not None and eval_now < created:
+            raise ValueError(f"Burn recording time precedes creation of unit '{unit_id}'.")
 
-    # Validate existing provider keys for alias collisions and find matching live entry key.
+    # Validate provider keys and find the entries relevant to this burn.
+    reservation_scopes = snap.get("reservations", {}) if snap is not None else {}
     seen_keys = {}
     target_provider_key = None
     for raw_key, entry in raw_state.items():
         if raw_key in RESERVED_STATE_KEYS:
             continue
-        if not isinstance(raw_key, str) or not raw_key.strip() or not isinstance(entry, dict):
+        if not isinstance(raw_key, str) or not raw_key.strip():
             raise ValueError(f"Invalid provider-state entry for key {raw_key!r}.")
         norm_key = normalize_state_key(raw_key)
+        if not isinstance(entry, dict) and (snap is None or norm_key == pool or norm_key in reservation_scopes):
+            raise ValueError(f"Invalid provider-state entry for key {raw_key!r}.")
         if norm_key in seen_keys:
             raise ValueError(
                 f"Conflicting provider-state entries for '{norm_key}': "
@@ -1700,56 +2038,14 @@ def record_burn(
         if norm_key == pool:
             target_provider_key = raw_key
 
-    if snap is not None:
-        cur_entry = raw_state[target_provider_key] if target_provider_key is not None else {}
-        live_5h = _optional_pct(cur_entry, "five_hour_pct") if cur_entry else None
-        live_wk = _optional_pct(cur_entry, "weekly_pct") if cur_entry else None
-
-        def _resolve_pair(explicit_before, explicit_after, snap_val, live_val, label):
-            if explicit_before is not None and explicit_after is not None:
-                return explicit_before, explicit_after
-            if explicit_before is not None and explicit_after is None:
-                if live_val is not None:
-                    return explicit_before, live_val
-                raise ValueError(
-                    f"before_{label} was provided without after_{label} and no live {label} reading exists for '{pool}'."
-                )
-            if explicit_before is None and explicit_after is not None:
-                if snap_val is not None:
-                    return snap_val, explicit_after
-                raise ValueError(
-                    f"after_{label} was provided without before_{label} and pending snapshot for '{unit_id}' has no {label} baseline."
-                )
-            if snap_val is not None and live_val is not None:
-                return snap_val, live_val
-            if snap_val is not None and live_val is None:
-                pending_warnings.append(
-                    f"Pending snapshot '{unit_id}' had {label}={_fmt_num(snap_val)}%, "
-                    f"but current provider state for '{pool}' has no live {label} reading."
-                )
-            return None, None
-
-        eff_b5, eff_a5 = _resolve_pair(before_5h, after_5h, snap.get("five_hour_pct"), live_5h, "five_hour_pct")
-        eff_bw, eff_aw = _resolve_pair(before_weekly, after_weekly, snap.get("weekly_pct"), live_wk, "weekly_pct")
-        if eff_b5 is None and eff_bw is None:
-            raise ValueError(
-                f"Could not determine before/after percentages for unit '{unit_id}': "
-                f"refresh live usage in {s_path} or pass --before-*/--after-*."
-            )
-    else:
+    cur_entry = raw_state[target_provider_key] if target_provider_key is not None else {}
+    if snap is None:
         if (before_5h is None) != (after_5h is None):
             raise ValueError("Both before_5h and after_5h must be provided together.")
         if (before_weekly is None) != (after_weekly is None):
             raise ValueError("Both before_weekly and after_weekly must be provided together.")
         if before_5h is None and before_weekly is None:
             raise ValueError("At least one metric pair (before_5h/after_5h or before_weekly/after_weekly) is required.")
-        eff_b5, eff_a5 = before_5h, after_5h
-        eff_bw, eff_aw = before_weekly, after_weekly
-
-    b5 = _validate_pct_value(eff_b5, "before_5h") if eff_b5 is not None else None
-    a5 = _validate_pct_value(eff_a5, "after_5h") if eff_a5 is not None else None
-    bw = _validate_pct_value(eff_bw, "before_weekly") if eff_bw is not None else None
-    aw = _validate_pct_value(eff_aw, "after_weekly") if eff_aw is not None else None
 
     had_calibration = CALIBRATION_KEY in raw_state and raw_state[CALIBRATION_KEY] is not None
     cal = parse_calibration(raw_state)
@@ -1781,23 +2077,108 @@ def record_burn(
         else:
             prev_pool_est[pct_field] = defaults[pct_field] * weight * mult
 
-    warnings = list(pending_warnings)
+    warnings = []
     skipped_windows = []
     valid_deltas = {}
     deltas_report = {"five_hour_pct": None, "weekly_pct": None}
+    confirmed_windows = set()
+    manual_readings = {}
+    window_status = _burn_window_status(snap) if snap is not None else {}
+    prior_learned = "learned" in window_status.values()
+    overlap = snap.get("overlap") if snap is not None else None
+    overlap_peers = {}
+    if overlap is not None:
+        expired_weight = 0.0
+        for uid, entry in pending_map.items():
+            if uid == unit_id or entry.get("overlap", {}).get("id") != overlap["id"]:
+                continue
+            if _expired_pending(entry, eval_now):
+                expired_weight += _attempt_weight(entry)
+            else:
+                overlap_peers[uid] = entry
+        if expired_weight:
+            # Keep the stored weight unchanged while expired snapshots still exist.
+            overlap = _reduce_overlap_weight(overlap, expired_weight, mult * weight, solo=not overlap_peers)
+    overlap_pending = {
+        window for entry in overlap_peers.values()
+        for window, status in _burn_window_status(entry).items() if status == "pending"
+    }
+    prior_lane = cal["lanes"].get(lkey, {})
 
-    for pct_field, before_val, after_val in (
-        ("five_hour_pct", b5, a5),
-        ("weekly_pct", bw, aw),
-    ):
+    readings = (
+        ("five_hour", "5h", before_5h, after_5h),
+        ("weekly", "weekly", before_weekly, after_weekly),
+    )
+    first_manual_pair = not prior_learned and "skipped" not in window_status.values() and any(
+        window_status.get(window) == "pending" and before is not None and after is not None
+        for window, _, before, after in readings
+    )
+    for window, option, explicit_before, explicit_after in readings:
+        pct_field = f"{window}_pct"
+        before_val, after_val = explicit_before, explicit_after
+        if snap is not None:
+            if window_status[window] != "pending":
+                continue
+            if before_val is None:
+                before_val = snap[pct_field]
+            if after_val is None:
+                after_val = _optional_pct(cur_entry, pct_field)
+            if after_val is None:
+                if explicit_before is not None:
+                    raise ValueError(
+                        f"before_{pct_field} was provided without after_{pct_field} "
+                        f"and no live {pct_field} reading exists for '{pool}'."
+                    )
+                warnings.append(
+                    f"Pending snapshot '{unit_id}' had {pct_field}={_fmt_num(before_val)}%, "
+                    f"but current provider state for '{pool}' has no live {pct_field} reading."
+                )
+                continue
         if before_val is None:
             continue
-        if reset_occurred:
+        before_val = _validate_pct_value(before_val, f"before_{option}")
+        after_val = _validate_pct_value(after_val, f"after_{option}")
+        start = {}
+        end = _quota_observation(cur_entry, window)
+        if explicit_after is not None:
+            end["source_time"] = now_iso
+            manual_readings[window] = after_val
+        if snap is not None:
+            start = snap.get("observations", {}).get(window) or _quota_observation(snap, window)
+            if explicit_after is None:
+                start_time = _quota_time(start.get("source_time"))
+                end_time = _quota_time(end.get("source_time"))
+                created = _quota_time(snap.get("created_at"))
+                source_stale = cur_entry.get(f"{window}_source_stale", cur_entry.get("source_stale", False))
+                if (
+                    end_time is None or start_time is None or not start_time < end_time <= eval_now
+                    or (created is not None and end_time < created) or source_stale is not False
+                ):
+                    # Preserve completion when a fully explicit first burn leaves a prior manual reading alone.
+                    origin = cur_entry.get(f"{window}_origin", cur_entry.get("origin"))
+                    if (
+                        first_manual_pair and explicit_before is None and origin == "manual"
+                        and start_time is not None and end_time == start_time
+                        and after_val == before_val and source_stale is False
+                    ):
+                        window_status[window] = "skipped"
+                    else:
+                        warnings.append(f"Awaiting a new observation for {pct_field}.")
+                    continue
+        confirmed_windows.add(window)
+        if snap is not None:
+            window_status[window] = "skipped"
+        if overlap is not None and window not in overlap_pending:
+            start = overlap["observations"].get(window, start)
+            before_val = start.get("pct")
+        if reset_occurred or (start and _window_reset(start, end)):
             skipped_windows.append(pct_field)
             warnings.append(
-                f"reset_occurred set; skipped calibration update for {pct_field} "
-                f"(live state updated to {_fmt_num(after_val)}%)."
+                f"{'reset_occurred set' if reset_occurred else 'window reset detected'}; "
+                f"skipped calibration update for {pct_field}."
             )
+            continue
+        if before_val is None or window in overlap_pending:
             continue
         if after_val < before_val:
             skipped_windows.append(pct_field)
@@ -1809,85 +2190,43 @@ def record_burn(
         delta = round(after_val - before_val, 4)
         if delta == 0.0:
             delta = 0.0
-        valid_deltas[pct_field] = delta
         deltas_report[pct_field] = delta
+        per_m_field = f"{window}_per_m"
+        prior = (prev_pool_entry or {}) if overlap is not None else prior_lane
+        if delta > 0.0 or prior.get(per_m_field) is not None:
+            valid_deltas[pct_field] = delta
+            if snap is not None:
+                window_status[window] = "learned"
+
+    if overlap_pending & confirmed_windows:
+        warnings.append("Consumption overlaps another unit with an unresolved window. Model calibration was skipped.")
 
     if valid_deltas:
-        lane = cal["lanes"].get(lkey)
-        if lane is None:
-            lane = {
-                "samples": 0,
-                "five_hour_per_m": None,
-                "weekly_per_m": None,
-                "max_ratio": 1.0,
-                "by_size": {},
-                "updated_at": now_iso,
-            }
-        lane["samples"] += 1
-        lane["updated_at"] = now_iso
-        size_bucket = lane["by_size"].get(norm_size)
-        if size_bucket is None:
-            size_bucket = {"samples": 0, "five_hour_pct": None, "weekly_pct": None}
-            lane["by_size"][norm_size] = size_bucket
-        size_bucket["samples"] += 1
-
-        pool_cal = cal["pools"].get(pool)
-        if pool_cal is None:
-            pool_cal = {
-                "samples": 0,
-                "five_hour_per_m": None,
-                "weekly_per_m": None,
-                "max_ratio": 1.0,
-                "updated_at": now_iso,
-            }
-        pool_cal["samples"] += 1
+        pool_cal = cal["pools"].setdefault(pool, {
+            "samples": 0, "five_hour_per_m": None, "weekly_per_m": None, "max_ratio": 1.0,
+        })
+        if not prior_learned and not (overlap and overlap.get("sample_recorded")):
+            pool_cal["samples"] += 1
         pool_cal["updated_at"] = now_iso
-
-        for pct_field, per_m_field in (
-            ("five_hour_pct", "five_hour_per_m"),
-            ("weekly_pct", "weekly_per_m"),
-        ):
-            if pct_field not in valid_deltas:
-                continue
-            delta = valid_deltas[pct_field]
-
-            obs_lane_per_m = delta / mult
-            prev_lane_per_m = lane.get(per_m_field)
-            new_lane_per_m = (
-                obs_lane_per_m
-                if prev_lane_per_m is None
-                else eff_alpha * obs_lane_per_m + (1.0 - eff_alpha) * prev_lane_per_m
-            )
-            new_lane_per_m = round(new_lane_per_m, 4)
-            lane[per_m_field] = 0.0 if new_lane_per_m == 0.0 else new_lane_per_m
-
-            prev_bs = size_bucket.get(pct_field)
-            new_bs = delta if prev_bs is None else eff_alpha * delta + (1.0 - eff_alpha) * prev_bs
-            new_bs = round(new_bs, 4)
-            size_bucket[pct_field] = 0.0 if new_bs == 0.0 else new_bs
-
-            prev_est_val = prev_lane_est.get(pct_field)
-            if prev_est_val is not None and prev_est_val > 0.0:
-                ratio = min(MAX_RATIO_MAX, max(MAX_RATIO_MIN, delta / prev_est_val))
-                lane["max_ratio"] = round(max(float(lane.get("max_ratio", 1.0)), ratio), 4)
-
-            obs_pool_per_m = delta / (mult * weight)
-            prev_pool_per_m = pool_cal.get(per_m_field)
-            new_pool_per_m = (
-                obs_pool_per_m
-                if prev_pool_per_m is None
-                else eff_alpha * obs_pool_per_m + (1.0 - eff_alpha) * prev_pool_per_m
-            )
-            new_pool_per_m = round(new_pool_per_m, 4)
-            pool_cal[per_m_field] = 0.0 if new_pool_per_m == 0.0 else new_pool_per_m
-
-            prev_pool_est_val = prev_pool_est.get(pct_field)
-            if prev_pool_est_val is not None and prev_pool_est_val > 0.0:
-                pool_ratio = min(MAX_RATIO_MAX, max(MAX_RATIO_MIN, delta / prev_pool_est_val))
-                pool_cal["max_ratio"] = round(max(float(pool_cal.get("max_ratio", 1.0)), pool_ratio), 4)
-
-        cal["lanes"][lkey] = lane
-        cal["pools"][pool] = pool_cal
+        pool_weight = overlap["weight"] if overlap is not None else mult * weight
+        for pct_field, delta in valid_deltas.items():
+            per_m_field = pct_field.replace("_pct", "_per_m")
+            _update_burn_estimate(pool_cal, per_m_field, delta / pool_weight, eff_alpha)
+            _update_max_ratio(pool_cal, delta, prev_pool_est[pct_field] * pool_weight / (mult * weight))
+        if overlap is None:
+            lane = cal["lanes"].setdefault(lkey, {
+                "samples": 0, "five_hour_per_m": None, "weekly_per_m": None, "max_ratio": 1.0, "by_size": {},
+            })
+            if not prior_learned:
+                lane["samples"] += 1
+            lane["updated_at"] = now_iso
+            size_bucket = lane["by_size"].setdefault(norm_size, {"samples": 0, "five_hour_pct": None, "weekly_pct": None})
+            if not prior_learned:
+                size_bucket["samples"] += 1
+            for pct_field, delta in valid_deltas.items():
+                _update_burn_estimate(lane, pct_field.replace("_pct", "_per_m"), delta / mult, eff_alpha)
+                _update_burn_estimate(size_bucket, pct_field, delta, eff_alpha)
+                _update_max_ratio(lane, delta, prev_lane_est[pct_field])
 
     updated_state = dict(raw_state)
     if target_provider_key is None:
@@ -1904,27 +2243,68 @@ def record_burn(
     else:
         live_entry = dict(raw_state[target_provider_key])
 
-    if a5 is not None:
-        live_entry["five_hour_pct"] = a5
-    if aw is not None:
-        live_entry["weekly_pct"] = aw
-    live_entry["observed_at"] = now_iso
+    for window in QUOTA_WINDOWS:
+        preserve_window_metadata(live_entry, window)
+        if window in manual_readings:
+            live_entry[f"{window}_pct"] = manual_readings[window]
+            live_entry[f"{window}_observed_at"] = now_iso
+            live_entry[f"{window}_source_time"] = now_iso
+            live_entry[f"{window}_source_stale"] = False
+            live_entry[f"{window}_origin"] = "manual"
+    observation_written = bool(manual_readings)
+    if observation_written:
+        live_entry["observed_at"] = now_iso
+    else:
+        live_entry = cur_entry
     updated_state[target_provider_key] = live_entry
 
     if valid_deltas or had_calibration:
         updated_state[CALIBRATION_KEY] = cal
 
-    pending_cleared = False
-    if unit_id is not None and unit_id in pending_map:
-        remaining_pending = dict(pending_map)
-        del remaining_pending[unit_id]
+    pending_windows = [window for window, status in window_status.items() if status == "pending"]
+    pending_cleared = snap is not None and not pending_windows
+    pending_changed = snap is not None and (bool(confirmed_windows) or pending_cleared)
+    if pending_changed:
+        reconcile_raw = {target_provider_key: live_entry}
+        for scope in reservation_scopes:
+            if scope in seen_keys:
+                raw_key = seen_keys[scope]
+                reconcile_raw[raw_key] = updated_state[raw_key]
+        stale_minutes = _burn_reconcile_stale_minutes(reconcile_raw, eval_now)
+        parsed, _ = parse_provider_state(reconcile_raw, eval_now, stale_minutes)
+        before_by_window = {window: before for window, _, before, _ in readings if before is not None}
+        remaining_pending, _ = _reconcile_reservations(
+            pending_map, parsed, eval_now, priority_unit=unit_id,
+            confirmed_windows=confirmed_windows, before_by_window=before_by_window,
+            reset_windows=confirmed_windows if reset_occurred else (),
+        )
+        if pending_cleared:
+            del remaining_pending[unit_id]
+            record_unit_status(updated_state, unit_id, "completed")
+        else:
+            recorded = remaining_pending[unit_id]
+            recorded["window_status"] = {**recorded.get("window_status", {}), **window_status}
+            # Each resolved window releases the attempt's capacity across all scopes.
+            for windows in recorded.get("reservations", {}).values():
+                for window, status in window_status.items():
+                    if status != "pending" and window in windows:
+                        windows[window]["remaining"] = 0.0
+                        windows[window].pop("auto_credits", None)
+        # Another member can finish a late window for the same pool sample.
+        if overlap is not None and valid_deltas and not overlap.get("sample_recorded"):
+            for uid in (unit_id, *overlap_peers):
+                if uid in remaining_pending:
+                    recorded = remaining_pending[uid]
+                    remaining_pending[uid] = {
+                        **recorded, "overlap": {**recorded["overlap"], "sample_recorded": True},
+                    }
         if remaining_pending:
             updated_state[PENDING_KEY] = remaining_pending
         else:
             updated_state.pop(PENDING_KEY, None)
-        pending_cleared = True
 
-    _write_json_atomic(s_path, updated_state)
+    if observation_written or pending_changed:
+        _write_json_atomic(s_path, updated_state)
 
     updated_est = estimate_burn(pool, clean_model, norm_effort, norm_size, calibration=cal)
     summary = {
@@ -1948,6 +2328,10 @@ def record_burn(
     if unit_id is not None:
         summary["unit"] = unit_id
         summary["pending_cleared"] = pending_cleared
+        summary["window_status"] = window_status
+        summary["pending_windows"] = pending_windows
+        summary["confirmed_windows"] = sorted(confirmed_windows)
+        summary["pool_only"] = overlap is not None
     return summary
 
 
@@ -1961,7 +2345,7 @@ def render_record_burn_markdown(summary):
         delta_parts.append(f"5h `+{_fmt_num(deltas['five_hour_pct'])}%`")
     if deltas["weekly_pct"] is not None:
         delta_parts.append(f"weekly `+{_fmt_num(deltas['weekly_pct'])}%`")
-    delta_str = ", ".join(delta_parts) if delta_parts else "none (calibration skipped due to window reset)"
+    delta_str = ", ".join(delta_parts) if delta_parts else "none"
 
     lines = [
         f"# Burn calibration recorded · `{_md_cell(summary['lane_key'])}`",
@@ -2001,6 +2385,47 @@ def render_record_burn_markdown(summary):
     return "\n".join(lines) + "\n"
 
 
+def _evaluate_window(entry, observation, pool, window, now, stale_delta, active_outage):
+    label = f"{pool}.{window}"
+    observed_at = entry.get(f"{window}_observed_at", entry.get("observed_at"))
+    origin = entry.get(f"{window}_origin", entry.get("origin"))
+    if origin == "session_log":
+        # Codex reads current availability from the latest local event and
+        # separately rejects counters whose quota period has already reset.
+        stamp = observed_at
+    else:
+        stamp = observation["source_time"]
+    resets_at = observation["resets_at"]
+    source_stale = entry.get(f"{window}_source_stale", entry.get("source_stale", False))
+    try:
+        when = parse_iso_utc(stamp, f"{label}.observed_at")
+    except ValueError as err:
+        return None, None if active_outage else str(err)
+
+    delta = now - when
+    age = round(delta.total_seconds() / 60.0, 1)
+    if active_outage:
+        return age, None
+    if origin == "session_log":
+        source_time = _quota_time(observation["source_time"])
+        if source_time is not None and source_time > now:
+            return age, "source_time is in the future"
+    if source_stale is not False:
+        return age, "source marked stale"
+    if delta < timedelta(0):
+        return age, "observed_at is in the future"
+    if delta > stale_delta:
+        return age, f"observed {age:.1f} min ago; TTL {stale_delta.total_seconds() / 60:g} min"
+    if resets_at is not None and not (isinstance(resets_at, str) and not resets_at.strip()):
+        try:
+            reset = parse_iso_utc(resets_at, f"{label}.resets_at")
+        except ValueError as err:
+            return age, f"invalid resets_at: {err}"
+        if when < reset <= now:
+            return age, "quota reset after observed_at"
+    return age, None
+
+
 def parse_provider_state(raw_state, now, stale_minutes):
     """Normalize and evaluate provider-state.json entries against now and stale TTL."""
     _validate_stale_minutes(stale_minutes)
@@ -2009,6 +2434,8 @@ def parse_provider_state(raw_state, now, stale_minutes):
 
     if CALIBRATION_KEY in raw_state:
         parse_calibration(raw_state)
+    if FINISHED_UNITS_KEY in raw_state:
+        _finished_units(raw_state)
     if PENDING_KEY in raw_state:
         parse_pending(raw_state)
 
@@ -2040,8 +2467,16 @@ def parse_provider_state(raw_state, now, stale_minutes):
         if status not in ("up", "down"):
             raise ValueError(f"Provider '{pool}' has unsupported status {status!r}; expected 'up' or 'down'.")
 
-        five_hour_pct = _optional_pct(entry, "five_hour_pct")
-        weekly_pct = _optional_pct(entry, "weekly_pct")
+        observations = {window: _quota_observation(entry, window) for window in QUOTA_WINDOWS}
+        percentages = {window: observation["pct"] for window, observation in observations.items()}
+        supported = entry.get("supported_windows", list(QUOTA_WINDOWS))
+        if (
+            not isinstance(supported, list)
+            or not supported
+            or any(window not in QUOTA_WINDOWS for window in supported)
+            or len(set(supported)) != len(supported)
+        ):
+            raise ValueError(f"Pool '{pool}' requires a non-empty list of unique supported_windows.")
         limit_note = _optional_limit(entry, pool)
         resets_at_raw = entry.get("resets_at")
         if isinstance(resets_at_raw, str) and not resets_at_raw.strip():
@@ -2063,63 +2498,54 @@ def parse_provider_state(raw_state, now, stale_minutes):
             except ValueError:
                 down_until_error = True
 
-        # Quota percentages are usable only for a current, pre-reset observation.
-        stale = False
-        observed_dt = None
-        observed_at_iso = None
-        age_minutes = None
-        if observed_at_raw is None or (isinstance(observed_at_raw, str) and not observed_at_raw.strip()):
-            if not active_outage:
-                stale = True
-                warnings.append(f"Pool '{pool}' state is stale (missing observed_at).")
-        else:
-            try:
-                observed_dt = parse_iso_utc(observed_at_raw, f"{pool}.observed_at")
-                observed_at_iso = format_iso_utc(observed_dt)
-                delta = now - observed_dt
-                age_minutes = round(delta.total_seconds() / 60.0, 1)
-                if not active_outage:
-                    if delta < timedelta(0):
-                        stale = True
-                        warnings.append(f"Pool '{pool}' state is stale (observed_at is in the future).")
-                    elif delta > stale_delta:
-                        stale = True
-                        warnings.append(
-                            f"Pool '{pool}' state is stale (observed {age_minutes:.1f} min ago; TTL {stale_minutes} min)."
-                        )
-            except ValueError as err:
-                if not active_outage:
-                    stale = True
-                    warnings.append(f"Pool '{pool}' state is stale ({err}).")
+        try:
+            observed_at = format_iso_utc(parse_iso_utc(observed_at_raw, f"{pool}.observed_at"))
+        except ValueError:
+            observed_at = observed_at_raw
 
-        if not stale and not active_outage and resets_at_raw is not None:
-            try:
-                resets_at = parse_iso_utc(resets_at_raw, f"{pool}.resets_at")
-            except ValueError as err:
-                stale = True
-                warnings.append(f"Pool '{pool}' state is stale (invalid resets_at: {err}).")
-            else:
-                if observed_dt < resets_at <= now:
-                    # A single resets_at cannot identify which of two counters reset.
-                    stale = True
-                    warnings.append(f"Pool '{pool}' state is stale (quota reset after observed_at).")
+        # A stale or unsupported window cannot erase a stop from another window.
+        usable = dict.fromkeys(QUOTA_WINDOWS)
+        window_ages = []
+        stale_reasons = []
+        unknown_windows = []
+        for window in supported:
+            age, stale_reason = _evaluate_window(entry, observations[window], pool, window, now, stale_delta,
+                                                 active_outage)
+            if age is not None:
+                window_ages.append(age)
+            if stale_reason is not None:
+                reason = f"{window} state is stale ({stale_reason})"
+                stale_reasons.append(reason)
+            elif not active_outage:
+                usable[window] = percentages[window]
+            if percentages[window] is None:
+                unknown_windows.append(window)
+        stale = bool(stale_reasons)
+        if stale:
+            warnings.append(f"Pool '{pool}' " + ", ".join(stale_reasons) + ".")
+        quota_unknown = bool(unknown_windows)
+        unknown_reason = (
+            f"Quota is unknown for {', '.join(unknown_windows)}. Collect a small quota measurement before routing."
+            if quota_unknown
+            else None
+        )
 
         windows = tuple(
             (field, pct, move, stop)
             for field, pct, move, stop in (
-                ("weekly_pct", weekly_pct, WEEKLY_MOVE_PCT, WEEKLY_STOP_PCT),
-                ("five_hour_pct", five_hour_pct, FIVE_HOUR_MOVE_PCT, FIVE_HOUR_STOP_PCT),
+                ("weekly_pct", usable["weekly"], WEEKLY_MOVE_PCT, WEEKLY_STOP_PCT),
+                ("five_hour_pct", usable["five_hour"], FIVE_HOUR_MOVE_PCT, FIVE_HOUR_STOP_PCT),
             )
-            if not stale and pct is not None
+            if pct is not None
         )
-        headroom = round(min(100.0 - pct for _, pct, _, _ in windows), 2) if windows else None
+        headroom = min((round(100.0 - pct, 2) for _, pct, _, _ in windows), default=None)
 
         # Evaluate exclusion (down / stopped) and deprioritization (move threshold).
         excluded = False
         deprioritized = False
         probe_due = False
         reasons = []
-        effective_state = "stale" if stale else "up"
+        effective_state = "stale" if stale else "quota-unknown" if quota_unknown else "up"
 
         if status == "down":
             excluded = True
@@ -2157,22 +2583,32 @@ def parse_provider_state(raw_state, now, stale_minutes):
                 deprioritized = True
                 effective_state = "deprioritized"
                 reasons.append("past move threshold (" + ", ".join(move_reasons) + ")")
+            reasons.extend(stale_reasons)
+            if unknown_reason is not None:
+                reasons.append(unknown_reason)
 
         evaluated[pool] = {
+            "scope": pool,
             "status": status,
             "effective_state": effective_state,
             "excluded": excluded,
             "deprioritized": deprioritized,
             "probe_due": probe_due,
             "stale": stale,
-            "age_minutes": age_minutes,
-            "headroom": headroom,
-            "five_hour_pct": five_hour_pct,
-            "weekly_pct": weekly_pct,
+            "quota_unknown": quota_unknown,
+            "age_minutes": max(window_ages, default=None),
+            "headroom": None if stale or quota_unknown else headroom,
+            "five_hour_pct": percentages["five_hour"],
+            "weekly_pct": percentages["weekly"],
+            "five_hour_usable_pct": usable["five_hour"],
+            "weekly_usable_pct": usable["weekly"],
+            "supported_windows": supported,
+            "observations": {window: observation for window, observation in observations.items()
+                             if usable[window] is not None},
             "down_until": down_until_raw,
             "resets_at": resets_at_raw,
             "limit": limit_note,
-            "observed_at": observed_at_iso or observed_at_raw,
+            "observed_at": observed_at,
             "reasons": reasons,
         }
 
@@ -2218,13 +2654,22 @@ def _is_unconfigured_placeholder(state):
     )
 
 
-def _evaluate_candidate(candidate_spec, eligible, excluded, provider_states, *, authorized):
+def _evaluate_candidate(candidate_spec, candidate_pool, eligible, excluded, *, authorized):
     """Inspect a specific MODEL:EFFORT lane without altering the overall ranking."""
     req_model, req_effort = parse_candidate_spec(candidate_spec)
     target_model_key = canonical_model_id(req_model).lower()
 
-    for row in eligible:
-        if canonical_model_id(row["model"]).lower() == target_model_key and row["effort"].lower() == req_effort:
+    def matches(row):
+        return (
+            canonical_model_id(row["model"]).lower() == target_model_key
+            and row["effort"].lower() == req_effort
+            and (candidate_pool is None or row["pool"] == candidate_pool)
+        )
+
+    pools = sorted({row["pool"] for row in eligible + excluded if matches(row)})
+    ambiguous = len(pools) > 1
+    for row in eligible if not ambiguous else ():
+        if matches(row):
             reasons = list(row["state_reasons"])
             if not authorized:
                 reasons.append("advisory ranking only: no explicit authorized lanes")
@@ -2233,11 +2678,13 @@ def _evaluate_candidate(candidate_spec, eligible, excluded, provider_states, *, 
             return {
                 "requested": candidate_spec,
                 "found": True,
-                "eligible": True,
+                "eligible": not row["quota_unknown"],
                 "model": row["model"],
                 "effort": row["effort"],
                 "pool": row["pool"],
+                "account": row["account"],
                 "family": row["family"],
+                "cross_family": row["cross_family"],
                 "runner": row.get("runner"),
                 "rank": row["rank"],
                 "score": row["score"],
@@ -2247,27 +2694,29 @@ def _evaluate_candidate(candidate_spec, eligible, excluded, provider_states, *, 
                 "projected_deprioritized": bool(row["projected_deprioritized"]),
                 "projected_overflow": bool(row["projected_overflow"]),
                 "stale": bool(row["stale"]),
+                "quota_unknown": row["quota_unknown"],
                 "headroom": row["headroom"],
                 "projected_five_hour_pct": row["projected_five_hour_pct"],
                 "projected_weekly_pct": row["projected_weekly_pct"],
                 "projected_headroom_pct": row["projected_headroom_pct"],
                 "estimated_burn": row["estimated_burn"],
+                "reservation_budgets": row["reservation_budgets"],
                 "flags": list(row["flags"]),
                 "reasons": reasons,
                 "dispatch_ok": dispatch_ok(row, authorized=authorized),
             }
 
-    for row in excluded:
-        if canonical_model_id(row["model"]).lower() == target_model_key and row["effort"].lower() == req_effort:
-            pstate = provider_states.get(row["pool"])
-            pool_state = row.get("pool_state") or (pstate["effective_state"] if pstate else "unknown")
+    for row in excluded if not ambiguous else ():
+        if matches(row):
             flags = ["excluded"]
             if row.get("projected_overflow"):
                 flags.append("projected-overflow")
-            if pstate and pstate.get("deprioritized"):
+            if row["deprioritized"]:
                 flags.append("deprioritized")
-            if pstate and pstate.get("stale"):
+            if row["stale"]:
                 flags.append("stale")
+            if row["quota_unknown"]:
+                flags.append("quota-unknown")
             return {
                 "requested": candidate_spec,
                 "found": True,
@@ -2275,17 +2724,20 @@ def _evaluate_candidate(candidate_spec, eligible, excluded, provider_states, *, 
                 "model": row["model"],
                 "effort": row["effort"],
                 "pool": row["pool"],
+                "account": row["account"],
                 "family": row["family"],
+                "cross_family": row["cross_family"],
                 "runner": None,
                 "rank": None,
                 "score": row["score"],
                 "tier": None,
-                "pool_state": pool_state,
-                "deprioritized": bool(pstate["deprioritized"]) if pstate else False,
+                "pool_state": row["pool_state"],
+                "deprioritized": row["deprioritized"],
                 "projected_deprioritized": bool(row.get("projected_deprioritized", False)),
                 "projected_overflow": bool(row.get("projected_overflow", False)),
-                "stale": bool(pstate["stale"]) if pstate else False,
-                "headroom": pstate["headroom"] if pstate else None,
+                "stale": row["stale"],
+                "quota_unknown": row["quota_unknown"],
+                "headroom": row["headroom"],
                 "projected_five_hour_pct": row.get("projected_five_hour_pct"),
                 "projected_weekly_pct": row.get("projected_weekly_pct"),
                 "projected_headroom_pct": row.get("projected_headroom_pct"),
@@ -2301,8 +2753,10 @@ def _evaluate_candidate(candidate_spec, eligible, excluded, provider_states, *, 
         "eligible": False,
         "model": req_model,
         "effort": req_effort,
-        "pool": None,
+        "pool": candidate_pool,
+        "account": None,
         "family": None,
+        "cross_family": False,
         "runner": None,
         "rank": None,
         "score": None,
@@ -2312,15 +2766,34 @@ def _evaluate_candidate(candidate_spec, eligible, excluded, provider_states, *, 
         "projected_deprioritized": False,
         "projected_overflow": False,
         "stale": False,
+        "quota_unknown": False,
         "headroom": None,
         "projected_five_hour_pct": None,
         "projected_weekly_pct": None,
         "projected_headroom_pct": None,
         "estimated_burn": None,
-        "flags": ["not-found"],
-        "reasons": [f"candidate '{candidate_spec}' not found in measurements"],
+        "flags": ["ambiguous" if ambiguous else "not-found"],
+        "reasons": [
+            f"candidate '{candidate_spec}' matches pools {', '.join(pools)}; specify --candidate-pool"
+            if ambiguous
+            else f"candidate '{candidate_spec}' not found in measurements"
+        ],
         "dispatch_ok": False,
     }
+
+
+def _project_window(quota_estimates, window, reservations):
+    projected = []
+    for state, estimate in quota_estimates:
+        current = state[f"{window}_usable_pct"]
+        if current is None:
+            continue
+        burn = estimate[f"{window}_pct"]
+        margin = estimate["safety_margin"]
+        outstanding = reservations.get(state["scope"], {}).get(window, 0)
+        total = round(current + outstanding + burn * margin, 2)
+        projected.append((total, current + outstanding, burn, margin))
+    return max(projected, default=(None, None, None, None))
 
 
 def resolve_lanes(
@@ -2339,14 +2812,24 @@ def resolve_lanes(
     safety_margin=None,
     calibration=None,
     candidate=None,
+    candidate_pool=None,
+    account=None,
+    reservations=None,
 ):
     """Filter, score, classify (±3-pt equivalence), and deterministically rank lanes."""
     warnings = list(state_warnings or [])
     eligible = []
     excluded = []
+    reservations = reservations or {}
 
     if candidate is not None:
         parse_candidate_spec(candidate)
+    if candidate_pool is not None:
+        if candidate is None:
+            raise ValueError("--candidate-pool requires --candidate.")
+        candidate_pool = _parse_pool_id(candidate_pool, "--candidate-pool")
+    if account is not None:
+        account = _parse_account(account)
 
     norm_unit_size = _validate_unit_size(unit_size) if unit_size is not None else None
     norm_safety_margin = _validate_safety_margin(safety_margin) if safety_margin is not None else None
@@ -2367,17 +2850,21 @@ def resolve_lanes(
 
     for cand in candidates:
         pool = cand["pool"]
-        family = cand["family"]
         score = role_score(cand, role)
         key = lane_key(cand["model"], cand["effort"], pool)
         lane = authorized_lanes.get(key) if authorized_lanes is not None else None
         if lane is not None:
             matched_authorized_keys.add(key)
+        family = _validate_family(lane["family"]) if lane and "family" in lane else cand["family"]
+        review_check = role == "review" and norm_author is not None
+        same_family = review_check and family == norm_author
+        cross_family = review_check and family not in (norm_author, "unknown")
+        lane_account = account if pool == "codex" else None
 
         model_name = lane["model"] if lane else cand["model"]
         est = (
             estimate_burn(
-                pool,
+                lane_account or pool,
                 model_name,
                 cand["effort"],
                 norm_unit_size,
@@ -2386,6 +2873,18 @@ def resolve_lanes(
             )
             if norm_unit_size is not None
             else None
+        )
+        shared_est = (
+            estimate_burn(
+                pool,
+                model_name,
+                cand["effort"],
+                norm_unit_size,
+                calibration=cal,
+                safety_margin=norm_safety_margin,
+            )
+            if lane_account is not None and est is not None and pool in provider_states
+            else est
         )
 
         exclusion_reasons = []
@@ -2397,13 +2896,45 @@ def resolve_lanes(
             exclusion_reasons.append("not in --providers allowlist")
 
         pstate = provider_states.get(pool)
+        primary_state = pstate if lane_account is None else provider_states.get(lane_account)
         model_state_key = normalize_state_key(cand["model"])
-        mstate = provider_states.get(model_state_key) if model_state_key != pool else None
+        mstate = provider_states.get(model_state_key) if model_state_key not in (pool, lane_account) else None
+        if primary_state and not primary_state["stale"] and mstate and _is_unconfigured_placeholder(mstate):
+            mstate = None
 
-        if pstate is not None and pstate["excluded"]:
-            exclusion_reasons.extend(pstate["reasons"])
-        if mstate is not None and mstate["excluded"]:
-            exclusion_reasons.extend(f"model {r}" for r in mstate["reasons"])
+        constraints = [(pstate, ""), (mstate, "model ")]
+        if lane_account is not None:
+            constraints.insert(0, (primary_state, f"account '{lane_account}' "))
+        constraints = [(state, prefix) for state, prefix in constraints if state is not None]
+
+        stale = (primary_state is None and state_loaded) or any(st["stale"] for st, _ in constraints)
+        quota_unknown = primary_state is None or any(st.get("quota_unknown", False) for st, _ in constraints)
+        deprioritized = any(st["deprioritized"] for st, _ in constraints)
+        state_reasons = [f"{prefix}{reason}" for st, prefix in constraints for reason in st["reasons"]]
+        if primary_state is None:
+            state_reasons.append(f"Quota for '{lane_account or pool}' is missing from provider-state.json.")
+        effective_state = primary_state["effective_state"] if primary_state is not None else "untracked"
+        blocking_state = next((st for st, _ in constraints if st["excluded"]), None)
+        if blocking_state is not None:
+            effective_state = blocking_state["effective_state"]
+            exclusion_reasons.extend(state_reasons)
+        elif deprioritized:
+            effective_state = "deprioritized"
+        elif effective_state != "untracked":
+            effective_state = "stale" if stale else "quota-unknown" if quota_unknown else "up"
+        headroom = (
+            min((st["headroom"] for st, _ in constraints if st["headroom"] is not None), default=None)
+            if not stale and not quota_unknown
+            else None
+        )
+        quota_fields = {
+            "account": lane_account,
+            "pool_state": effective_state,
+            "deprioritized": deprioritized,
+            "headroom": headroom,
+            "stale": stale,
+            "quota_unknown": quota_unknown,
+        }
 
         if exclusion_reasons:
             excluded.append(
@@ -2411,7 +2942,9 @@ def resolve_lanes(
                     "model": model_name,
                     "effort": cand["effort"],
                     "pool": pool,
+                    **quota_fields,
                     "family": family,
+                    "cross_family": cross_family,
                     "score": score,
                     "source": cand["source"],
                     "unit_size": norm_unit_size,
@@ -2427,77 +2960,32 @@ def resolve_lanes(
             )
             continue
 
-        if pstate is None:
-            effective_state = "untracked" if state_loaded else "up"
-            deprioritized = False
-            headroom = None
-            stale = state_loaded
-            state_reasons = ["not listed in provider-state.json"] if state_loaded else []
-        else:
-            effective_state = pstate["effective_state"]
-            deprioritized = pstate["deprioritized"]
-            headroom = pstate["headroom"]
-            stale = pstate["stale"]
-            state_reasons = list(pstate["reasons"])
-
-        active_mstate = (
-            mstate
-            if mstate is not None
-            and not (
-                pstate is not None
-                and not pstate["stale"]
-                and pstate["status"] == "up"
-                and _is_unconfigured_placeholder(mstate)
-            )
-            else None
-        )
-        if active_mstate is not None:
-            if active_mstate["deprioritized"]:
-                deprioritized = True
-                effective_state = "deprioritized"
-                state_reasons.extend(f"model {r}" for r in active_mstate["reasons"])
-            if active_mstate["headroom"] is not None:
-                headroom = (
-                    active_mstate["headroom"]
-                    if headroom is None
-                    else min(headroom, active_mstate["headroom"])
-                )
-            stale = stale or active_mstate["stale"]
-
-        if stale:
-            headroom = None
-            if effective_state == "up":
-                effective_state = "stale"
-
         projected_five_hour_pct = None
         projected_weekly_pct = None
         projected_overflow = False
         projected_deprioritized = False
         projected_headroom_pct = None
+        reservation_budgets = {}
 
         # A stale model must not suppress a fresh pool constraint (or vice versa).
-        # Filter the two readings independently for each window.
-        if norm_unit_size is not None:
-            cur_5h_vals = [
-                st["five_hour_pct"]
-                for st in (pstate, active_mstate)
-                if st is not None and not st["stale"] and st["five_hour_pct"] is not None
-            ]
-            cur_wk_vals = [
-                st["weekly_pct"]
-                for st in (pstate, active_mstate)
-                if st is not None and not st["stale"] and st["weekly_pct"] is not None
-            ]
-            current_5h = max(cur_5h_vals) if cur_5h_vals else None
-            current_weekly = max(cur_wk_vals) if cur_wk_vals else None
-            margin = est["safety_margin"]
-
-            if current_5h is not None:
-                proj_5h = round(current_5h + est["five_hour_pct"] * margin, 2)
-                projected_five_hour_pct = 0.0 if proj_5h == 0.0 else proj_5h
-            if current_weekly is not None:
-                proj_wk = round(current_weekly + est["weekly_pct"] * margin, 2)
-                projected_weekly_pct = 0.0 if proj_wk == 0.0 else proj_wk
+        # Apply every valid account, pool and model constraint independently.
+        has_reservations = any(
+            any(reservations.get(st["scope"], {}).values()) for st, _ in constraints
+        )
+        if norm_unit_size is not None or has_reservations:
+            no_new_burn = {"five_hour_pct": 0.0, "weekly_pct": 0.0, "safety_margin": 1.0}
+            quota_estimates = [(st, (shared_est if st is pstate else est) or no_new_burn) for st, _ in constraints]
+            for st, estimate in quota_estimates:
+                reservation_budgets[st["scope"]] = {
+                    window: {**observation, "remaining": round(estimate[f"{window}_pct"] * estimate["safety_margin"], 4)}
+                    for window, observation in st["observations"].items()
+                }
+            projected_five_hour_pct, current_5h, burn_5h, margin_5h = _project_window(
+                quota_estimates, "five_hour", reservations
+            )
+            projected_weekly_pct, current_weekly, burn_weekly, margin_weekly = _project_window(
+                quota_estimates, "weekly", reservations
+            )
 
             projected_vals = [v for v in (projected_five_hour_pct, projected_weekly_pct) if v is not None]
             if projected_vals:
@@ -2509,13 +2997,13 @@ def resolve_lanes(
                 overflow_reasons.append(
                     f"projected five_hour_pct {_fmt_proj_num(projected_five_hour_pct)}% >= "
                     f"{_fmt_pct(FIVE_HOUR_STOP_PCT)}% stop "
-                    f"({_fmt_proj_num(current_5h)}% + {_fmt_proj_num(est['five_hour_pct'])}% x {_fmt_proj_num(margin)})"
+                    f"({_fmt_proj_num(current_5h)}% + {_fmt_proj_num(burn_5h)}% x {_fmt_proj_num(margin_5h)})"
                 )
             if projected_weekly_pct is not None and projected_weekly_pct >= WEEKLY_STOP_PCT:
                 overflow_reasons.append(
                     f"projected weekly_pct {_fmt_proj_num(projected_weekly_pct)}% >= "
                     f"{_fmt_pct(WEEKLY_STOP_PCT)}% stop "
-                    f"({_fmt_proj_num(current_weekly)}% + {_fmt_proj_num(est['weekly_pct'])}% x {_fmt_proj_num(margin)})"
+                    f"({_fmt_proj_num(current_weekly)}% + {_fmt_proj_num(burn_weekly)}% x {_fmt_proj_num(margin_weekly)})"
                 )
 
             if overflow_reasons:
@@ -2524,7 +3012,9 @@ def resolve_lanes(
                         "model": model_name,
                         "effort": cand["effort"],
                         "pool": pool,
+                        **quota_fields,
                         "family": family,
+                        "cross_family": cross_family,
                         "score": score,
                         "source": cand["source"],
                         "status": "blocked",
@@ -2547,22 +3037,20 @@ def resolve_lanes(
                 proj_move_reasons.append(
                     f"projected five_hour_pct {_fmt_proj_num(projected_five_hour_pct)}% >= "
                     f"{_fmt_pct(FIVE_HOUR_MOVE_PCT)}% move "
-                    f"({_fmt_proj_num(current_5h)}% + {_fmt_proj_num(est['five_hour_pct'])}% x {_fmt_proj_num(margin)})"
+                    f"({_fmt_proj_num(current_5h)}% + {_fmt_proj_num(burn_5h)}% x {_fmt_proj_num(margin_5h)})"
                 )
             if projected_weekly_pct is not None and projected_weekly_pct >= WEEKLY_MOVE_PCT:
                 proj_move_reasons.append(
                     f"projected weekly_pct {_fmt_proj_num(projected_weekly_pct)}% >= "
                     f"{_fmt_pct(WEEKLY_MOVE_PCT)}% move "
-                    f"({_fmt_proj_num(current_weekly)}% + {_fmt_proj_num(est['weekly_pct'])}% x {_fmt_proj_num(margin)})"
+                    f"({_fmt_proj_num(current_weekly)}% + {_fmt_proj_num(burn_weekly)}% x {_fmt_proj_num(margin_weekly)})"
                 )
             if proj_move_reasons:
                 projected_deprioritized = True
-                deprioritized = True
+                quota_fields["deprioritized"] = True
                 if effective_state == "up":
-                    effective_state = "deprioritized"
+                    quota_fields["pool_state"] = "deprioritized"
                 state_reasons.extend(proj_move_reasons)
-
-        same_family = bool(role == "review" and norm_author and family == norm_author)
 
         eligible.append(
             {
@@ -2570,17 +3058,15 @@ def resolve_lanes(
                 "runner": lane["runner"] if lane else None,
                 "effort": cand["effort"],
                 "pool": pool,
+                **quota_fields,
                 "family": family,
                 "score": score,
                 "profiles": dict(cand["profiles"]),
                 "latency_s": cand["latency_s"],
                 "index": cand["index"],
                 "source": cand["source"],
-                "pool_state": effective_state,
-                "deprioritized": deprioritized,
-                "headroom": headroom,
-                "stale": stale,
                 "same_family": same_family,
+                "cross_family": cross_family,
                 "state_reasons": state_reasons,
                 "unit_size": norm_unit_size,
                 "estimated_burn": est,
@@ -2589,6 +3075,7 @@ def resolve_lanes(
                 "projected_overflow": projected_overflow,
                 "projected_deprioritized": projected_deprioritized,
                 "projected_headroom_pct": projected_headroom_pct,
+                "reservation_budgets": reservation_budgets,
                 "_candidate": cand,
             }
         )
@@ -2602,7 +3089,9 @@ def resolve_lanes(
                 )
 
     if state_loaded:
-        untracked_pools = sorted({item["pool"] for item in eligible if item["pool_state"] == "untracked"})
+        untracked_pools = sorted(
+            {item["account"] or item["pool"] for item in eligible if item["pool_state"] == "untracked"}
+        )
         for pool in untracked_pools:
             warnings.append(f"Pool '{pool}' is absent from provider-state.json (treated as stale/unknown headroom).")
 
@@ -2617,8 +3106,8 @@ def resolve_lanes(
     # when at least one measured cross-family candidate exists.
     measured = [item for item in eligible if item["score"] is not None]
     cross_family_anchored = False
-    has_cross_family = bool(role == "review" and norm_author and any(not item["same_family"] for item in eligible))
-    cross_measured = [item for item in measured if not item["same_family"]] if has_cross_family else []
+    has_cross_family = any(item["cross_family"] for item in eligible)
+    cross_measured = [item for item in measured if item["cross_family"]]
     if has_cross_family:
         if cross_measured:
             anchor_pool = cross_measured
@@ -2648,17 +3137,21 @@ def resolve_lanes(
 
         if item["same_family"]:
             flags.append("same-family")
+        elif role == "review" and norm_author and item["family"] == "unknown":
+            flags.append("unknown-family")
         if item["deprioritized"]:
             flags.append("deprioritized")
         if item["projected_deprioritized"]:
             flags.append("projected-deprioritized")
         if item["stale"]:
             flags.append("stale")
+        if item["quota_unknown"]:
+            flags.append("quota-unknown")
         item["flags"] = flags
 
     def sort_key(item):
         is_unmeasured = item["score"] is None
-        is_same_family = item["same_family"]
+        review_fallback = role == "review" and norm_author is not None and not item["cross_family"]
         is_below = item["tier"] != "equivalent"
         # Known positive headroom is preferred over unknown (conservative neutral tie-break: 0.0).
         eff_headroom = _effective_headroom(item)
@@ -2670,12 +3163,13 @@ def resolve_lanes(
             # When cross-family review has eligible cross-family lanes but none are measured,
             # keep cross-family candidates ahead of same-family candidates so a lone same-family
             # score cannot outrank healthy cross-family reviewers.
-            primary = 0 if (unmeasured_cross_blocks_same_family and not is_same_family) else 2
+            primary = 0 if (unmeasured_cross_blocks_same_family and not review_fallback) else 2
             return (
                 primary,
-                1 if is_same_family else 0,
+                1 if review_fallback else 0,
                 1 if item["deprioritized"] else 0,
                 1 if item["stale"] else 0,
+                1 if item["quota_unknown"] else 0,
                 -headroom_rank,
                 0.0,
                 latency_rank,
@@ -2687,10 +3181,11 @@ def resolve_lanes(
             # Equivalent tier: healthy before deprioritized, cross-family first (already bucketed),
             # higher headroom first, then higher score, then lower latency.
             return (
-                0 if not is_same_family else 1,
+                1 if review_fallback else 0,
                 0,
                 1 if item["deprioritized"] else 0,
                 1 if item["stale"] else 0,
+                1 if item["quota_unknown"] else 0,
                 -headroom_rank,
                 -score_rank,
                 latency_rank,
@@ -2700,11 +3195,12 @@ def resolve_lanes(
 
         # Below tier: stronger score first, then healthy before deprioritized, higher headroom, lower latency.
         return (
-            0 if not is_same_family else 1,
+            1 if review_fallback else 0,
             1,
             -score_rank,
             1 if item["deprioritized"] else 0,
             1 if item["stale"] else 0,
+            1 if item["quota_unknown"] else 0,
             -headroom_rank,
             latency_rank,
             item["model"].lower(),
@@ -2744,11 +3240,15 @@ def resolve_lanes(
         warnings.append(
             f"No cross-family reviewer available for author family '{norm_author}'; top lane is same-family."
         )
+    elif role == "review" and norm_author and top_lane["family"] == "unknown":
+        warnings.append("Top lane's model family is unknown. Its independence cannot be verified.")
     if top_lane is not None and top_lane["stale"]:
         warnings.append("Top lane has stale or untracked quota state. Confirm live usage before routing.")
+    elif top_lane is not None and top_lane["quota_unknown"] and (state_loaded or account is not None):
+        warnings.extend(top_lane["state_reasons"])
 
     candidate_report = (
-        _evaluate_candidate(candidate, eligible, excluded, provider_states, authorized=authorized_lanes is not None)
+        _evaluate_candidate(candidate, candidate_pool, eligible, excluded, authorized=authorized_lanes is not None)
         if candidate is not None
         else None
     )
@@ -2872,6 +3372,7 @@ def render_markdown(report):
     rec = report["recommended"]
     rec_dispatch_ok = bool(report.get("dispatch_ok", dispatch_ok(rec)))
     if rec:
+        account_label = f" · account `{_md_cell(rec['account'])}`" if rec.get("account") else ""
         headroom_str = f"{_fmt_num(rec['headroom'])}%" if rec["headroom"] is not None else "unknown"
         flags_str = f" · flags: {', '.join(rec['flags'])}" if rec["flags"] else ""
         if unit_size:
@@ -2891,13 +3392,13 @@ def render_markdown(report):
             )
             lines.append(
                 f"- **Recommended lane:** `{rec['model']}` (`{rec['effort']}`) · "
-                f"pool `{rec['pool']}` · score `{_fmt_num(rec['score'])}` · "
+                f"pool `{rec['pool']}`{account_label} · score `{_fmt_num(rec['score'])}` · "
                 f"projected headroom `{proj_hr}`{proj_extra} (current `{headroom_str}`){burn_extra}{flags_str}"
             )
         else:
             lines.append(
                 f"- **Recommended lane:** `{rec['model']}` (`{rec['effort']}`) · "
-                f"pool `{rec['pool']}` · score `{_fmt_num(rec['score'])}` · "
+                f"pool `{rec['pool']}`{account_label} · score `{_fmt_num(rec['score'])}` · "
                 f"headroom `{headroom_str}`{flags_str}"
             )
         lines.append(f"- **Authorized runner:** {_md_cell(rec['runner'])}")
@@ -2920,6 +3421,8 @@ def render_markdown(report):
             elig_str = "yes" if cand["eligible"] else "no"
             dep_str = "true" if cand["deprioritized"] else "false"
             pool_str = f"pool `{_md_cell(cand['pool'])}` (`{_md_cell(cand['pool_state'])}`)"
+            if cand.get("account"):
+                pool_str += f" · account `{_md_cell(cand['account'])}`"
             cur_hr = f"{_fmt_num(cand['headroom'])}%" if cand.get("headroom") is not None else "unknown"
             if unit_size:
                 proj_hr = (
@@ -2934,7 +3437,7 @@ def render_markdown(report):
                 hr_str = f"headroom `{cur_hr}`"
             reason_str = (
                 f" · reason: {_md_cell('; '.join(cand['reasons']))}"
-                if (not cand["eligible"] and cand.get("reasons"))
+                if (not cand["dispatch_ok"] and cand.get("reasons"))
                 else ""
             )
             lines.append(
@@ -2944,7 +3447,7 @@ def render_markdown(report):
         else:
             lines.append(
                 f"- **Candidate lane:** `{_md_cell(cand['model'])}` (`{_md_cell(cand['effort'])}`) · "
-                "eligible `no` · not found in measurements"
+                f"eligible `no` · {_md_cell(cand['reasons'][0])}"
             )
         lines.append(f"- **Candidate** dispatch_ok: {'true' if cand['dispatch_ok'] else 'false'}")
 
@@ -2954,8 +3457,9 @@ def render_markdown(report):
             snap = pending_info["snapshot"]
             five_s = f"{_fmt_num(snap['five_hour_pct'])}%" if snap.get("five_hour_pct") is not None else "unknown"
             wk_s = f"{_fmt_num(snap['weekly_pct'])}%" if snap.get("weekly_pct") is not None else "unknown"
+            action = "reused" if pending_info.get("reused") else "saved"
             lines.append(
-                f"- **Pending burn snapshot:** saved unit `{_md_cell(pending_info['unit'])}` "
+                f"- **Pending burn snapshot:** {action} unit `{_md_cell(pending_info['unit'])}` "
                 f"(`{_md_cell(snap['pool'])}/{_md_cell(snap['model'])}/{_md_cell(snap['effort'])}`, "
                 f"size `{snap['unit_size']}`, 5h `{five_s}`, wk `{wk_s}`)"
             )
@@ -3253,7 +3757,7 @@ def build_parser():
         type=_parse_author_family_arg,
         default=None,
         metavar="FAMILY",
-        help="Author model family for --role review (e.g. claude, openai, google, deepseek, or custom provider); prioritizes cross-family lanes first and flags same-family lanes.",
+        help="Author model family for --role review (e.g. claude, openai, google, deepseek); prioritizes known cross-family lanes and flags same-family lanes.",
     )
     parser.add_argument(
         "--providers",
@@ -3275,11 +3779,21 @@ def build_parser():
         help="Check a specific chosen lane (eligibility, pool state, deprioritized, projected headroom, dispatch_ok) without changing the ranking.",
     )
     parser.add_argument(
+        "--candidate-pool",
+        metavar="POOL",
+        help="Pool for --candidate. Required when MODEL:EFFORT occurs in more than one pool.",
+    )
+    parser.add_argument(
+        "--account",
+        metavar="CODEX_ACCOUNT",
+        help="Check Codex lanes against the selected codex-<name> account and any shared codex pool.",
+    )
+    parser.add_argument(
         "--unit",
         type=_parse_unit_id_arg,
         default=None,
         metavar="ID",
-        help="Unit ID for pending burn snapshot (with --unit-size at pre-dispatch) or auto-filled --record-burn.",
+        help="Unique attempt ID for the quota reservation (with --unit-size) or for --record-burn.",
     )
     parser.add_argument(
         "--unit-size",
@@ -3298,10 +3812,17 @@ def build_parser():
             f"{SAFETY_MARGIN_MAX_OVERRIDE:g}) when --unit-size is specified."
         ),
     )
-    parser.add_argument(
+    writes = parser.add_mutually_exclusive_group()
+    writes.add_argument(
         "--record-burn",
         action="store_true",
         help="Record observed post-unit quota burn into provider-state.json (_calibration + live percentages).",
+    )
+    writes.add_argument(
+        "--cancel-unit",
+        type=_parse_unit_id_arg,
+        metavar="ID",
+        help="Cancel a pending attempt and release its quota reservations.",
     )
     parser.add_argument(
         "--burn-provider",
@@ -3396,6 +3917,8 @@ def dispatch_ok(recommended, *, authorized=True):
     return not (
         ("score" in recommended and recommended["score"] is None)
         or recommended.get("stale")
+        or recommended.get("quota_unknown")
+        or recommended.get("pending_replay")
         or recommended.get("deprioritized")
         or recommended.get("projected_deprioritized")
         or recommended.get("projected_overflow")
@@ -3403,12 +3926,80 @@ def dispatch_ok(recommended, *, authorized=True):
     )
 
 
-def _store_pending(result, unit_id, unit_size, path, raw_state, provider_states):
+def _attempt_weight(snapshot):
+    size = _validate_unit_size(snapshot.get("unit_size"))
+    return UNIT_SIZE_MULTIPLIERS[size] * model_burn_weight(snapshot["model"], snapshot["effort"])
+
+
+def _reduce_overlap_weight(overlap, removed_weight, remaining_weight, *, solo):
+    weight = max(remaining_weight, overlap["weight"] - removed_weight)
+    # Completed members can still account for weight before a sample is recorded.
+    if solo and not overlap.get("sample_recorded") and math.isclose(weight, remaining_weight):
+        return None
+    return {**overlap, "weight": weight}
+
+
+def remove_overlap_peer(pending, unit_id):
+    """Remove a cancelled or pruned attempt and update the surviving overlap group."""
+    removed = pending.pop(unit_id)
+    overlap = removed.get("overlap") if isinstance(removed, dict) else None
+    group_id = overlap.get("id") if isinstance(overlap, dict) else None
+    if not isinstance(group_id, str):
+        return
+    peers = [entry for entry in pending.values() if entry.get("overlap", {}).get("id") == group_id]
+    if not peers:
+        return
+    # A stale snapshot can be pruned even when its weight cannot be read.
+    if not all(isinstance(removed.get(key), str) and removed[key].strip() for key in ("model", "effort")):
+        return
+    try:
+        removed_weight = _attempt_weight(removed)
+    except ValueError:
+        return
+    overlap = _reduce_overlap_weight(
+        peers[0]["overlap"], removed_weight, sum(_attempt_weight(peer) for peer in peers), solo=len(peers) == 1,
+    )
+    for peer in peers:
+        if overlap is None:
+            del peer["overlap"]
+        else:
+            peer["overlap"] = overlap
+
+
+def _start_overlap(pending, snapshot, now):
+    peers = {
+        uid: entry for uid, entry in pending.items()
+        if entry["pool"] == snapshot["pool"] and not _expired_pending(entry, now)
+        and not {"learned", "skipped"}.intersection(_burn_window_status(entry).values())
+    }
+    if not peers:
+        return
+    first_id = min(peers, key=lambda uid: peers[uid].get("created_at") or "")
+    first = peers[first_id]
+    overlap = first.get("overlap")
+    if overlap is None:
+        overlap = {
+            "id": first_id,
+            "observations": {window: _quota_observation(first, window) for window in QUOTA_WINDOWS},
+            "weight": sum(_attempt_weight(entry) for entry in peers.values()),
+        }
+        overlap["observations"].update(first.get("observations", {}))
+    overlap = {**overlap, "weight": overlap["weight"] + _attempt_weight(snapshot)}
+    for uid, entry in pending.items():
+        if uid in peers or (entry.get("overlap", {}).get("id") == overlap["id"] and not _expired_pending(entry, now)):
+            pending[uid] = {**entry, "overlap": overlap}
+    snapshot["overlap"] = overlap
+
+
+def _store_pending(result, unit_id, request, path, raw_state, pending, provider_states, now):
     """Persist the selected baseline while the caller holds the state mutex."""
     if path is None:
         reason = "no provider-state.json found"
         result["warnings"].append(f"Cannot store pending snapshot for unit '{unit_id}': {reason}.")
         return {"unit": unit_id, "stored": False, "reason": reason}
+    terminal = _finished_units(raw_state).get(unit_id)
+    if terminal is not None:
+        raise ValueError(f"Unit '{unit_id}' has terminal status '{terminal}'. Use a new unit ID.")
 
     chosen = result["candidate"]
     if chosen is None:
@@ -3416,24 +4007,76 @@ def _store_pending(result, unit_id, unit_size, path, raw_state, provider_states)
         allowed = dispatch_ok(chosen)
     else:
         allowed = chosen["dispatch_ok"]
+    prior = parse_pending(raw_state).get(unit_id)
+    if prior is not None:
+        if "request" in prior:
+            same = prior["request"] == request
+        else:
+            same = chosen is not None and (
+                chosen.get("account") or chosen.get("pool"),
+                canonical_model_id(chosen["model"]).lower(),
+                chosen["effort"],
+                request["unit_size"],
+            ) == (
+                prior["pool"], canonical_model_id(prior["model"]).lower(), prior["effort"], prior["unit_size"],
+            )
+        if not same:
+            raise ValueError(f"Unit '{unit_id}' identity conflict. Use a new unit ID for a different attempt.")
+        if _expired_pending(prior, now):
+            raise ValueError(f"Unit '{unit_id}' has expired. Use a new unit ID for a different attempt.")
+        if result["candidate"] is not None:
+            result["candidate"]["dispatch_ok"] = False
+            result["candidate"]["flags"].append("pending-replay")
+        if result["recommended"] is not None:
+            result["recommended"]["pending_replay"] = True
+        return {"unit": unit_id, "stored": True, "reused": True, "snapshot": prior}
     if not allowed:
         return {"unit": unit_id, "stored": False, "reason": "chosen lane is not dispatchable (dispatch_ok: false)"}
 
-    pool = chosen["pool"]
+    pool = chosen.get("account") or chosen["pool"]
     pstate = provider_states[pool]
     snapshot = {
         "pool": pool,
+        "route_pool": chosen["pool"],
         "model": chosen["model"],
         "effort": chosen["effort"],
-        "unit_size": unit_size,
-        "five_hour_pct": pstate["five_hour_pct"],
-        "weekly_pct": pstate["weekly_pct"],
+        "unit_size": request["unit_size"],
+        "five_hour_pct": pstate["five_hour_usable_pct"],
+        "weekly_pct": pstate["weekly_usable_pct"],
         "observed_at": pstate["observed_at"],
+        "created_at": format_iso_utc(now),
+        "observations": pstate["observations"],
+        "reservations": chosen["reservation_budgets"],
+        "request": request,
     }
-    pending = parse_pending(raw_state)
+    snapshot["window_status"] = _burn_window_status(snapshot)
+    _start_overlap(pending, snapshot, now)
     pending[unit_id] = snapshot
     _write_json_atomic(path, {**raw_state, PENDING_KEY: pending})
     return {"unit": unit_id, "stored": True, "snapshot": snapshot}
+
+
+@serialized_write(lambda state_path, **kwargs: state_path)
+def cancel_unit(state_path, *, unit, now=None):
+    """Release a pending attempt and its reservations without recording a sample."""
+    unit_id = _validate_unit_id(unit)
+    path = Path(state_path)
+    raw_state = json.loads(path.read_text(encoding="utf-8"))
+    pending = parse_pending(raw_state)
+    if unit_id not in pending:
+        cancelled = _finished_units(raw_state).get(unit_id) == "cancelled"
+        return {"mode": "cancel_unit", "unit": unit_id, "cancelled": cancelled, "reused": cancelled}
+    eval_now = now if now is not None else datetime.now(timezone.utc)
+    states, _ = parse_provider_state(raw_state, eval_now, DEFAULT_STALE_MINUTES)
+    pending, _ = _reconcile_reservations(pending, states, eval_now, cancelled_unit=unit_id)
+    remove_overlap_peer(pending, unit_id)
+    if pending:
+        raw_state[PENDING_KEY] = pending
+    else:
+        raw_state.pop(PENDING_KEY, None)
+    record_unit_status(raw_state, unit_id, "cancelled")
+    _write_json_atomic(path, raw_state)
+    return {"mode": "cancel_unit", "unit": unit_id, "cancelled": True}
 
 
 def resolve_from_paths(
@@ -3452,6 +4095,8 @@ def resolve_from_paths(
     unit_size=None,
     safety_margin=None,
     candidate=None,
+    candidate_pool=None,
+    account=None,
     unit=None,
 ):
     """Load files from disk and return the structured lane resolution report dict."""
@@ -3513,6 +4158,8 @@ def resolve_from_paths(
         provider_states = {}
         state_warnings = []
         calibration = empty_calibration()
+        pending = {}
+        reservations = {}
 
         if resolved_state_path is not None:
             try:
@@ -3521,6 +4168,7 @@ def resolve_from_paths(
                 raise ValueError(f"Invalid JSON in {resolved_state_path}: {err}") from err
             provider_states, state_warnings = parse_provider_state(raw_state, eval_now, stale_minutes)
             calibration = parse_calibration(raw_state)
+            pending, reservations = _reconcile_reservations(parse_pending(raw_state), provider_states, eval_now)
             state_loaded = True
         else:
             state_warnings.append(
@@ -3542,12 +4190,28 @@ def resolve_from_paths(
             safety_margin=norm_safety_margin,
             calibration=calibration,
             candidate=candidate,
+            candidate_pool=candidate_pool,
+            account=account,
+            reservations=reservations,
         )
 
         pending_unit = None
         if unit_id is not None:
+            model, effort = parse_candidate_spec(candidate) if candidate is not None else (None, None)
+            request = {
+                "candidate": [canonical_model_id(model).lower(), effort] if model is not None else None,
+                "candidate_pool": normalize_pool(candidate_pool) if candidate_pool is not None else None,
+                "account": _parse_account(account) if account is not None else None,
+                "unit_size": norm_unit_size,
+                "role": role,
+                "cohort": cohort.lower() if cohort else None,
+                "author_family": normalize_family(author_family) if author_family else None,
+                "allowed_providers": sorted(norm_allowed) if norm_allowed is not None else None,
+                "restricted_data": bool(restricted_data),
+                "safety_margin": norm_safety_margin,
+            }
             pending_unit = _store_pending(
-                result, unit_id, norm_unit_size, resolved_state_path, raw_state, provider_states
+                result, unit_id, request, resolved_state_path, raw_state, pending, provider_states, eval_now
             )
 
     return {
@@ -3600,9 +4264,27 @@ def main(argv=None):
         except ValueError as err:
             parser.error(str(err))
 
+    if args.cancel_unit is not None:
+        if any(value is not None for value in (args.unit, args.unit_size, args.candidate, args.candidate_pool,
+                                                args.account, args.burn_provider, args.burn_model, args.burn_effort,
+                                                args.before_5h, args.after_5h, args.before_weekly, args.after_weekly)
+               ) or args.reset_occurred:
+            parser.error("--cancel-unit selects its own pending ID and does not accept routing or burn arguments.")
+        target = args.state if args.state is not None else args.workspace / WORKSPACE_STATE
+        try:
+            cancelled = cancel_unit(target, unit=args.cancel_unit, now=eval_now)
+        except (ValueError, OSError, OverflowError, RecursionError) as err:
+            parser.exit(1, f"Cancellation failed: {err}\n")
+        if args.format == "json":
+            print(json.dumps(cancelled, indent=2, ensure_ascii=True))
+        else:
+            status = "cancelled" if cancelled["cancelled"] else "not pending"
+            print(f"Unit {args.cancel_unit!r} is {status}.")
+        return 0
+
     if args.record_burn:
-        if args.candidate is not None:
-            parser.error("--candidate cannot be used with --record-burn.")
+        if args.candidate is not None or args.candidate_pool is not None or args.account is not None:
+            parser.error("--candidate, --candidate-pool and --account cannot be used with --record-burn.")
         if args.unit is None:
             if not args.burn_provider:
                 parser.error("--burn-provider is required with --record-burn (unless --unit is given).")
@@ -3685,6 +4367,8 @@ def main(argv=None):
             unit_size=args.unit_size,
             safety_margin=args.safety_margin,
             candidate=args.candidate,
+            candidate_pool=args.candidate_pool,
+            account=args.account,
             unit=args.unit,
         )
     except (ValueError, OSError, OverflowError, RecursionError) as err:

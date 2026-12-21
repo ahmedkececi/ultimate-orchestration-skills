@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from state_lock import state_lock  # noqa: E402
 from resolve_lanes import (  # noqa: E402
+    CODEX_SEAT_ID,
     LANE_ID,
     POOL_ID,
     RESERVED_STATE_KEYS,
@@ -25,6 +26,7 @@ from resolve_lanes import (  # noqa: E402
     format_iso_utc,
     normalize_state_key,
     parse_iso_utc,
+    preserve_window_metadata,
 )
 
 
@@ -47,8 +49,10 @@ SWIFT_REF_EPOCH = 978307200  # 2001-01-01T00:00:00Z (macOS Core Data / Swift Dat
 
 ANTIGRAVITY_RPC_PATH = "/exa.language_server_pb.LanguageServerService/GetUserStatus"
 ANTIGRAVITY_HTTP_TIMEOUT = 5
-ANTIGRAVITY_DEFAULT_WEEKLY = 50
 _HUB_FILE_RE = re.compile(r"^hub_.*\.json$")
+_ANTIGRAVITY_POOL_FIELDS = ("poolId", "pool", "quotaPool", "quotaGroup", "quotaBucket", "bucketId")
+QUOTA_WINDOWS = ("five_hour", "weekly")
+_UNKNOWN_PCT = object()
 
 DESCRIPTION = """Read subscription quota from Codex session logs/CodexBar, Claude OAuth/local caches,
 Antigravity local RPC, all three at once (`--source all`), or record a manual pool reading.
@@ -70,7 +74,8 @@ Antigravity (`--source antigravity`) queries the local Antigravity language serv
 over 127.0.0.1 and strips all user PII, CSRF tokens, and ports from output.
 
 Manual mode (`--source manual --provider <pool> --five-hour PCT --weekly PCT --write`) writes
-the validated reading for that pool with `observed_at` = now into provider-state.json.
+the validated reading for that pool into provider-state.json. Omit a window to keep its existing
+measurement, or pass `unknown` to clear its percentage.
 """
 
 
@@ -236,6 +241,8 @@ def _scan_codex_log(path, *, target_account=None, home_account=None):
     best = None  # (source_dt, line_idx, limits, event_account)
     skipped_undated = 0
     seen_accounts = set()
+    unmatched_account = False
+    malformed_quota = False
 
     with open(path, "r", encoding="utf-8", errors="replace") as handle:
         for line_idx, line in enumerate(handle):
@@ -244,6 +251,7 @@ def _scan_codex_log(path, *, target_account=None, home_account=None):
             try:
                 event = json.loads(line)
             except (json.JSONDecodeError, RecursionError):
+                malformed_quota |= '"rate_limits"' in line
                 continue
             if not isinstance(event, dict):
                 continue
@@ -274,6 +282,7 @@ def _scan_codex_log(path, *, target_account=None, home_account=None):
             if ev_account:
                 seen_accounts.add(ev_account)
             if target_account is not None and ev_account != target_account:
+                unmatched_account = True
                 continue
 
             raw_ts = event.get("timestamp")
@@ -287,26 +296,31 @@ def _scan_codex_log(path, *, target_account=None, home_account=None):
             if best is None or (source_dt, line_idx) >= (best[0], best[1]):
                 best = candidate
 
-    return best, skipped_undated, seen_accounts
+    return best, skipped_undated, seen_accounts, unmatched_account, malformed_quota
 
 
 def _session_logs(codex_home):
     sessions = Path(codex_home) / "sessions"
     if not sessions.is_dir():
-        raise QuotaError(f"No Codex sessions directory at {sessions}.")
+        kind = "error" if sessions.exists() else "quota_unavailable"
+        raise QuotaError(f"No Codex sessions directory at {sessions}.", kind=kind)
     logs = []
-    for root, _dirs, files in os.walk(sessions):
+
+    def raise_walk_error(err):
+        raise err
+
+    for root, _dirs, files in os.walk(sessions, onerror=raise_walk_error):
         for name in files:
             if name.endswith(".jsonl"):
                 full = Path(root) / name
                 try:
-                    if full.is_symlink():
+                    if full.is_symlink() or not full.is_file():
                         continue
                     logs.append((full.stat().st_mtime, str(full)))
-                except OSError:
+                except FileNotFoundError:
                     continue
     if not logs:
-        raise QuotaError(f"No *.jsonl session logs under {sessions}.")
+        raise QuotaError(f"No *.jsonl session logs under {sessions}.", kind="quota_unavailable")
     logs.sort(reverse=True)
     return logs
 
@@ -522,6 +536,7 @@ def read_codex(
     account=None,
     codexbar_cache=None,
     explicit_codex_home=False,
+    pool=None,
 ):
     """Return the parsed Codex reading with the newest dated rate_limits event (or CodexBar snapshot)."""
     if account is not None:
@@ -529,12 +544,21 @@ def read_codex(
             raise QuotaError(f"Invalid --codex-account value: {account!r}.")
         account = account.strip()
 
+    home_account = _auth_json_account_id(codex_home) if explicit_codex_home else None
+    if home_account:
+        if pool is not None and account is not None and account != home_account:
+            raise QuotaError("The selected Codex account does not match the target home's account.")
+        account = account or home_account
+
     if codexbar_cache is not None:
-        return _read_codexbar_codex([codexbar_cache], now, account=account, explicit_cache=True)
+        reading = _read_codexbar_codex([codexbar_cache], now, account=account, explicit_cache=True)
+        reading["provider"] = pool or "codex"
+        return reading
 
     if account is not None and not explicit_codex_home:
         cached = _read_codexbar_codex(_codexbar_codex_paths(), now, account=account, explicit_cache=False)
         if cached is not None:
+            cached["provider"] = pool or "codex"
             return cached
 
     sessions = Path(codex_home) / "sessions"
@@ -543,23 +567,33 @@ def read_codex(
             cached = _read_codexbar_codex(_codexbar_codex_paths(), now, account=None, explicit_cache=False)
             if cached is not None:
                 return cached
-        raise QuotaError(f"No Codex sessions directory at {sessions}.")
+        kind = "error" if sessions.exists() else "quota_unavailable"
+        raise QuotaError(f"No Codex sessions directory at {sessions}.", kind=kind)
 
-    home_account = _auth_json_account_id(codex_home)
+    if not explicit_codex_home:
+        home_account = _auth_json_account_id(codex_home)
     best_record = None  # ((source_dt, mtime), limits, path, ev_account)
     compared = 0
     total_skipped_undated = 0
     all_seen_accounts = set()
+    unreadable_log = None
+    unmatched_account = False
+    malformed_quota = False
 
     for mtime, path in _session_logs(codex_home)[:MAX_FILES_TRIED]:
         try:
-            record, skipped_undated, seen_accounts = _scan_codex_log(
+            record, skipped_undated, seen_accounts, unmatched, malformed = _scan_codex_log(
                 path, target_account=account, home_account=home_account
             )
-        except OSError:
+        except FileNotFoundError:
+            continue
+        except OSError as err:
+            unreadable_log = err
             continue
         total_skipped_undated += skipped_undated
         all_seen_accounts.update(seen_accounts)
+        unmatched_account |= unmatched
+        malformed_quota |= malformed
         if record is None:
             continue
         source_dt, _line_idx, limits, ev_account = record
@@ -578,19 +612,29 @@ def read_codex(
         )
 
     if best_record is None:
-        if account is not None:
-            raise QuotaError(
-                f"No Codex rate_limits record matched --codex-account {account!r} under {sessions}; "
-                "unscoped session fallback refused.",
-                kind="account_not_found",
-            )
+        if unreadable_log is not None:
+            raise QuotaError(f"Could not read Codex session log: {unreadable_log}", kind="unreadable_log")
         if total_skipped_undated > 0:
             raise QuotaError(
                 f"No Codex rate_limits record with a valid timestamp found under {sessions} "
                 f"(skipped {total_skipped_undated} undated/invalid event(s); refusing file mtime fallback).",
                 kind="invalid_timestamp",
             )
-        raise QuotaError(f"No Codex rate_limits record (limit_id 'codex') found under {sessions}.")
+        if unmatched_account:
+            raise QuotaError(
+                f"No Codex rate_limits record matched --codex-account {account!r} under {sessions}; "
+                "unscoped session fallback refused.",
+                kind="account_not_found",
+            )
+        if malformed_quota:
+            raise QuotaError(
+                f"Could not read Codex quota under {sessions}: malformed rate_limits record.",
+                kind="invalid_measurement",
+            )
+        raise QuotaError(
+            f"No Codex rate_limits record (limit_id 'codex') found under {sessions}.",
+            kind="quota_unavailable",
+        )
 
     (source_dt, _mtime), limits, path, ev_account = best_record
     source_time = format_iso_utc(source_dt)
@@ -613,7 +657,10 @@ def read_codex(
         )
 
     future = [w["resets_at"] for w in windows.values() if w["resets_at"] and not w["expired"]]
+    stale = source_dt > now
     warnings = []
+    if stale:
+        warnings.append(f"Codex session log source_time is in the future ({source_time}).")
     if total_skipped_undated > 0:
         warnings.append(
             f"Skipped {total_skipped_undated} Codex rate_limits event(s) with missing or invalid timestamp."
@@ -629,7 +676,7 @@ def read_codex(
     reading = {
         "source": "codex",
         "origin": "session_log",
-        "provider": "codex",
+        "provider": pool or "codex",
         "five_hour_pct": windows["five_hour"]["pct"],
         "weekly_pct": windows["weekly"]["pct"],
         "five_hour_resets_at": windows["five_hour"]["resets_at"],
@@ -637,6 +684,7 @@ def read_codex(
         "resets_at": min(future) if future else None,
         "source_time": source_time,
         "observed_at": format_iso_utc(now),
+        "stale": stale,
         "log_file": path,
         "warnings": warnings,
     }
@@ -1456,8 +1504,37 @@ def fetch_antigravity_status(hub, *, timeout=ANTIGRAVITY_HTTP_TIMEOUT, http_open
         ) from None
 
 
-def extract_antigravity_pools(status):
-    """Extract only safe pool quota summaries (gemini, claude-agy); strip all PII."""
+def _normalize_antigravity_pool_id(value):
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value.lower() if POOL_ID.fullmatch(value) else None
+
+
+def _antigravity_model_pool(cfg, quota_info, model_id, pool_map):
+    for fields in (quota_info, cfg):
+        for key in _ANTIGRAVITY_POOL_FIELDS:
+            pool_id = _normalize_antigravity_pool_id(fields.get(key))
+            if pool_id is not None:
+                return pool_id
+
+    pool_id = _normalize_antigravity_pool_id(pool_map.get(model_id))
+    if pool_id is not None:
+        return pool_id
+    model_key = model_id.strip().lower()
+    if model_key.startswith(("gemini-", "hydrogen-")):
+        return "gemini"
+    if model_key.startswith("claude-"):
+        return "claude-agy"
+    # Keep one printable bucket per model outside the provider pool ID namespace.
+    return "unmapped:" + urllib.parse.quote(model_id, safe="", errors="surrogatepass")
+
+
+def extract_antigravity_pools(status, *, pool_map=None):
+    """Extract quota summaries, preferring pool IDs from quotaInfo and then the model config.
+
+    pool_map optionally maps exact model IDs to pool IDs when the provider gives no valid ID.
+    """
     user_status = status.get("userStatus") if isinstance(status, dict) else None
     cascade = user_status.get("cascadeModelConfigData") if isinstance(user_status, dict) else None
     cfgs = cascade.get("clientModelConfigs") if isinstance(cascade, dict) else None
@@ -1465,6 +1542,8 @@ def extract_antigravity_pools(status):
         raise QuotaError("Antigravity response does not contain model quota configs.", kind="invalid_response")
 
     by_pool = {}
+    if pool_map is None:
+        pool_map = {}
     for cfg in cfgs:
         if not isinstance(cfg, dict):
             continue
@@ -1477,7 +1556,7 @@ def extract_antigravity_pools(status):
             continue
         rt_dt = _parse_iso_optional(quota_info.get("resetTime"))
         rt_iso = format_iso_utc(rt_dt) if rt_dt is not None else None
-        pool_name = "claude-agy" if model_id.startswith("claude-") else "gemini"
+        pool_name = _antigravity_model_pool(cfg, quota_info, model_id, pool_map)
         entry = by_pool.get(pool_name)
         if entry is None:
             entry = {
@@ -1500,8 +1579,10 @@ def extract_antigravity_pools(status):
     return [by_pool[k] for k in sorted(by_pool)]
 
 
-def read_antigravity(daemon_dir, now, *, is_alive=None, http_opener=None, timeout=ANTIGRAVITY_HTTP_TIMEOUT):
-    """Read local Antigravity RPC quota without leaking user PII, CSRF token, or port."""
+def read_antigravity(
+    daemon_dir, now, *, is_alive=None, http_opener=None, timeout=ANTIGRAVITY_HTTP_TIMEOUT, pool_map=None,
+):
+    """Read local Antigravity quota, with optional model-to-pool mappings for unreported pool IDs."""
     hub = find_antigravity_hub(daemon_dir, is_alive=is_alive)
     if hub is None:
         raise QuotaError(
@@ -1509,17 +1590,18 @@ def read_antigravity(daemon_dir, now, *, is_alive=None, http_opener=None, timeou
             kind="unavailable",
         )
     status = fetch_antigravity_status(hub, timeout=timeout, http_opener=http_opener)
-    pools = extract_antigravity_pools(status)
+    pools = extract_antigravity_pools(status, pool_map=pool_map)
     gemini_pool = next((p for p in pools if p["pool"] == "gemini"), None)
     now_iso = format_iso_utc(now)
 
     five_hour_pct = gemini_pool["used_pct"] if gemini_pool is not None else None
     five_hour_resets_at = gemini_pool["reset_time"] if gemini_pool is not None else None
-    resets_at = None
-    if five_hour_resets_at is not None:
-        rdt = _parse_iso_optional(five_hour_resets_at)
-        if rdt is not None and rdt > now:
-            resets_at = five_hour_resets_at
+    reset_time = _parse_iso_optional(five_hour_resets_at)
+    expired = reset_time is not None and reset_time <= now
+    warnings = []
+    if expired:
+        five_hour_pct = None
+        warnings.append(f"five_hour window reset at {five_hour_resets_at}; percentage is unknown until refreshed.")
 
     return {
         "source": "antigravity",
@@ -1529,11 +1611,12 @@ def read_antigravity(daemon_dir, now, *, is_alive=None, http_opener=None, timeou
         "weekly_pct": None,
         "five_hour_resets_at": five_hour_resets_at,
         "weekly_resets_at": None,
-        "resets_at": resets_at,
+        "resets_at": five_hour_resets_at if reset_time is not None and not expired else None,
         "source_time": now_iso,
         "observed_at": now_iso,
         "pools": pools,
-        "warnings": [],
+        "supported_windows": ["five_hour"],
+        "warnings": warnings,
     }
 
 
@@ -1589,8 +1672,8 @@ def read_manual(
     if five_hour is None and weekly is None:
         raise QuotaError("Manual reading requires at least one of --five-hour or --weekly.")
 
-    five_pct = _validate_manual_pct(five_hour, "--five-hour") if five_hour is not None else None
-    week_pct = _validate_manual_pct(weekly, "--weekly") if weekly is not None else None
+    five_pct = _validate_manual_pct(five_hour, "--five-hour") if five_hour not in (None, _UNKNOWN_PCT) else None
+    week_pct = _validate_manual_pct(weekly, "--weekly") if weekly not in (None, _UNKNOWN_PCT) else None
     clean_note = _validate_manual_note(note)
 
     warnings = []
@@ -1623,6 +1706,7 @@ def read_manual(
         "resets_at": min(future) if future else None,
         "source_time": now_iso,
         "observed_at": now_iso,
+        "updated_windows": [window for window, pct in zip(QUOTA_WINDOWS, (five_hour, weekly)) if pct is not None],
         "note": clean_note,
         "warnings": warnings,
     }
@@ -1640,12 +1724,13 @@ def render_text(reading):
     source = reading["source"]
     if source == "manual":
         note_part = f" · note {reading['note']}" if reading.get("note") else ""
-        return (
-            f"{reading['provider']} (manual): "
-            f"{part('5h', reading['five_hour_pct'], reading['five_hour_resets_at'])} · "
-            f"{part('weekly', reading['weekly_pct'], reading['weekly_resets_at'])} · "
-            f"observed {reading['observed_at']}{note_part}"
-        )
+        pieces = [
+            part(label, reading[f"{window}_pct"], reading[f"{window}_resets_at"])
+            for window, label in (("five_hour", "5h"), ("weekly", "weekly"))
+            if window in reading["updated_windows"]
+        ]
+        pieces.append(f"observed {reading['observed_at']}{note_part}")
+        return f"{reading['provider']} (manual): " + " · ".join(pieces)
 
     if source == "claude":
         origin = reading.get("origin", "oauth_api")
@@ -1758,32 +1843,69 @@ def _find_or_create_pool_entry(state, target_pool):
 def apply_reading(state, reading):
     """Update only the target pool's quota fields and note; every other key is preserved."""
     source = reading.get("source")
+    target_pool = reading.get("provider") or "codex"
+    updated_windows = QUOTA_WINDOWS
     if source == "antigravity":
         pools = reading.get("pools") or []
-        gemini_pool = next((p for p in pools if p.get("pool") == "gemini"), None)
-        if gemini_pool is None:
+        if not any(p.get("pool") == "gemini" for p in pools):
             raise QuotaError("Antigravity response has no gemini pool; provider-state.json not updated.")
-        _key, entry = _find_or_create_pool_entry(state, "gemini")
-        existing_weekly = _pct(entry.get("weekly_pct"))
-        weekly_val = existing_weekly if existing_weekly is not None else ANTIGRAVITY_DEFAULT_WEEKLY
-        entry["five_hour_pct"] = round((1.0 - gemini_pool["remaining_fraction"]) * 100.0, 1)
-        entry["weekly_pct"] = weekly_val
-        entry["resets_at"] = reading["resets_at"]
-        entry["observed_at"] = reading["observed_at"]
-        entry["note"] = _merge_note_fragment(
-            entry.get("note"),
-            ANTIGRAVITY_NOTE_PREFIX,
-            f"{ANTIGRAVITY_NOTE_PREFIX} (weekly unread; single window GetUserStatus)",
-        )
-        return state
+        updated_windows = ("five_hour",)
+    elif source == "manual":
+        updated_windows = reading["updated_windows"]
 
-    target_pool = reading.get("provider") or "codex"
     _key, entry = _find_or_create_pool_entry(state, target_pool)
-    entry["five_hour_pct"] = reading["five_hour_pct"]
-    entry["weekly_pct"] = reading["weekly_pct"]
+    metadata = {
+        "observed_at": reading["observed_at"],
+        "source_time": reading.get("source_time"),
+        "source_stale": bool(reading.get("stale")),
+        "origin": reading.get("origin") or source,
+    }
+    for window in QUOTA_WINDOWS:
+        pct_key = f"{window}_pct"
+        reset_key = f"{window}_resets_at"
+        if window in updated_windows:
+            entry[pct_key] = reading[pct_key]
+            entry[reset_key] = reading[reset_key]
+            for field, value in metadata.items():
+                entry[f"{window}_{field}"] = value
+        elif pct_key in entry:
+            # The legacy flat fields describe the last read. Snapshot them before
+            # refreshing them so an untouched window keeps its own provenance.
+            preserve_window_metadata(entry, window)
+        if window not in updated_windows and source == "manual" and reading.get(reset_key) is not None:
+            entry[reset_key] = reading[reset_key]
+
+    supported_windows = entry.get("supported_windows")
+    if source == "antigravity":
+        entry["supported_windows"] = list(updated_windows)
+    elif source == "manual" and target_pool == "gemini":
+        if not isinstance(supported_windows, list):
+            note = entry.get("note")
+            if isinstance(note, str) and ANTIGRAVITY_NOTE_PREFIX in note:
+                supported_windows = ["five_hour"]
+        if isinstance(supported_windows, list):
+            entry["supported_windows"] = [
+                window for window in QUOTA_WINDOWS if window in supported_windows or window in updated_windows
+            ]
+
     entry["resets_at"] = reading["resets_at"]
-    entry["observed_at"] = reading["observed_at"]
+    if source == "manual":
+        observed = parse_iso_utc(reading["observed_at"])
+        supported = entry.get("supported_windows", QUOTA_WINDOWS)
+        if not isinstance(supported, list):
+            supported = QUOTA_WINDOWS
+        reset_times = [
+            reset for window in supported
+            if (reset := _parse_iso_optional(entry.get(f"{window}_resets_at"))) is not None
+            and reset > observed
+        ]
+        entry["resets_at"] = format_iso_utc(min(reset_times)) if reset_times else None
+    entry.update(metadata)
     if source == "codex":
+        if reading.get("account") is not None:
+            entry["account"] = reading["account"]
+        else:
+            entry.pop("account", None)
         if reading.get("origin") == "codexbar_cache":
             stamp = reading.get("source_time") or reading["observed_at"]
             entry["note"] = _merge_note_fragment(entry.get("note"), "codexbar ", f"codexbar {stamp}")
@@ -1803,6 +1925,12 @@ def apply_reading(state, reading):
             CLAUDE_NOTE_PREFIX,
             f"{CLAUDE_NOTE_PREFIX}{origin} {stamp}{extra_suffix}",
         )
+    elif source == "antigravity":
+        entry["note"] = _merge_note_fragment(
+            entry.get("note"),
+            ANTIGRAVITY_NOTE_PREFIX,
+            f"{ANTIGRAVITY_NOTE_PREFIX} (weekly unread; single window GetUserStatus)",
+        )
     elif reading.get("note") is not None:
         entry["note"] = reading["note"]
     return state
@@ -1814,6 +1942,7 @@ def read_all(
     codex_home,
     explicit_codex_home=False,
     codex_account=None,
+    codex_pool=None,
     claude_credentials=None,
     claude_observation=None,
     claude_json=None,
@@ -1845,6 +1974,7 @@ def read_all(
             account=codex_account,
             codexbar_cache=codexbar_cache if (codexbar_cache is not None and not explicit_codex_home) else None,
             explicit_codex_home=explicit_codex_home,
+            pool=codex_pool,
         ),
     )
     run_one(
@@ -1872,6 +2002,8 @@ def read_all(
 
 
 def _parse_pct_arg(raw):
+    if raw.strip().lower() == "unknown":
+        return _UNKNOWN_PCT
     try:
         val = float(raw)
     except ValueError as err:
@@ -1896,7 +2028,13 @@ def build_parser():
         "--codex-account",
         default=None,
         metavar="ID",
-        help="Select or guard a specific Codex account ID when distinguishing multiple accounts (codex/all).",
+        help="Select a Codex account ID. Defaults to the account in an explicitly selected Codex home when known (codex/all).",
+    )
+    parser.add_argument(
+        "--codex-pool",
+        default=None,
+        metavar="POOL",
+        help="Target a named codex-<seat> pool with --codex-home or --codex-account (codex/all).",
     )
     parser.add_argument(
         "--claude-credentials",
@@ -1937,15 +2075,15 @@ def build_parser():
         "--five-hour",
         type=_parse_pct_arg,
         default=None,
-        metavar="PCT",
-        help="Five-hour window usage percentage 0-100 (--source manual).",
+        metavar="PCT|unknown",
+        help="Five-hour usage from 0 to 100, or unknown to clear it. Omit to keep it (manual).",
     )
     parser.add_argument(
         "--weekly",
         type=_parse_pct_arg,
         default=None,
-        metavar="PCT",
-        help="Weekly window usage percentage 0-100 (--source manual).",
+        metavar="PCT|unknown",
+        help="Weekly usage from 0 to 100, or unknown to clear it. Omit to keep it (manual).",
     )
     parser.add_argument(
         "--five-hour-resets",
@@ -1969,7 +2107,7 @@ def build_parser():
     parser.add_argument(
         "--write",
         action="store_true",
-        help="Update the pool entry (five_hour_pct, weekly_pct, resets_at, observed_at, note) in "
+        help="Update the pool's quota measurements and their source metadata in "
         "<workspace>/.orchestration/provider-state.json. The file must already exist.",
     )
     parser.add_argument("--workspace", default=".", help="Workspace root for --write (default: .).")
@@ -1997,7 +2135,7 @@ def main(argv=None):
             args.note,
         )
     )
-    codex_flags_used = args.codex_home is not None or args.codex_account is not None
+    codex_flags_used = any(val is not None for val in (args.codex_home, args.codex_account, args.codex_pool))
     claude_flags_used = any(
         val is not None
         for val in (args.claude_credentials, args.claude_observation, args.claude_json)
@@ -2026,6 +2164,12 @@ def main(argv=None):
 
     codex_home = args.codex_home or os.environ.get("CODEX_HOME") or str(Path.home() / ".codex")
     explicit_codex_home = args.codex_home is not None or bool(os.environ.get("CODEX_HOME"))
+    if args.codex_pool is not None:
+        args.codex_pool = args.codex_pool.lower()
+        if not args.codex_pool.startswith("codex-") or not CODEX_SEAT_ID.fullmatch(args.codex_pool[len("codex-"):]):
+            parser.error("--codex-pool must be a codex-<seat> pool ID.")
+        if not explicit_codex_home and args.codex_account is None:
+            parser.error("--codex-pool requires --codex-home, CODEX_HOME, or --codex-account.")
     agy_daemon_dir = _resolve_antigravity_daemon_dir(args.antigravity_daemon_dir)
 
     try:
@@ -2040,6 +2184,7 @@ def main(argv=None):
                 codex_home=codex_home,
                 explicit_codex_home=explicit_codex_home,
                 codex_account=args.codex_account,
+                codex_pool=args.codex_pool,
                 claude_credentials=args.claude_credentials,
                 claude_observation=args.claude_observation,
                 claude_json=args.claude_json,
@@ -2107,12 +2252,15 @@ def main(argv=None):
                 account=args.codex_account,
                 codexbar_cache=args.codexbar_cache,
                 explicit_codex_home=explicit_codex_home,
+                pool=args.codex_pool,
             )
 
         if args.write:
             with state_lock(path):
                 _write_json_atomic(path, apply_reading(load_state(path), reading))
     except (QuotaError, ValueError, OSError) as err:
+        if args.source == "codex" and args.format == "json":
+            print(json.dumps({"error_kind": getattr(err, "kind", "error"), "error": str(err)}))
         print(f"read_quota: {err}", file=sys.stderr)
         return 1
 

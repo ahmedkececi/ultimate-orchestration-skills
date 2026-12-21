@@ -78,6 +78,8 @@ The [bundled model measurements](../../update-orchestration-skills/references/mo
 
 Run `/update-orchestration-skills` in Claude Code or Antigravity, or `$update-orchestration-skills` in Codex, to refresh the workspace data. Install the [refresh skill](../../update-orchestration-skills/) alongside this preset. A refresh changes the measurement evidence available to routing; the project profile still governs authorization, pool access and model IDs. Use each model's exact measured variant and effort, and compare results only on matching task profiles and compatible source cohorts. Missing measurements remain unknown.
 
+For multiple Codex homes, follow the [select, refresh, resolve and pinned-run commands](../../update-orchestration-skills/references/quota-routing.md#route-a-named-codex-account). Use the approved deployment pool as `--candidate-pool` when a model and effort have several matches. Model family comes from the model identity or the profile’s `family` field.
+
 To rank lanes, run `resolve_lanes.py` from the installed updater skill with
 `--workspace . --role` and the relevant task role. Its default authorization
 source is the JSON block in [the project's profile](../project-profile.example.md#machine-readable-worker-authorization).
@@ -93,7 +95,7 @@ For pre-dispatch overflow protection, `--candidate` gating, and automatic plan c
 dispatching each unit, and run `--record-burn --unit <id>` right after the unit completes:
 
 ```sh
-# 0a. Refresh the Codex reading from its session logs (observed_at = now; a stale reading is ignored)
+# 0a. Refresh the default Codex reading while keeping the log measurement time
 python3 -I skills/update-orchestration-skills/scripts/read_quota.py --write
 
 # 0b. Record a manual reading for Claude (/usage) or any other non-Codex pool
@@ -114,16 +116,14 @@ python3 -I skills/update-orchestration-skills/scripts/resolve_lanes.py \
 `read_quota.py` reads Codex logs by default (newest `rate_limits` event under `~/.codex/sessions/`, or
 `--codex-home`; ChatGPT web usage shares the weekly pool and is not in the log) and supports `--source manual --provider <pool> --five-hour PCT --weekly PCT [--five-hour-resets ISO] [--weekly-resets ISO] [--note TEXT] --write` for Claude or any other pool; it never creates `provider-state.json`. Task-type routing picks the lane and `--candidate MODEL:EFFORT` gates it without changing the ranking. Markdown output prints `dispatch_ok: true|false` explicitly on its own line (and for `--candidate`), matching `--format json`: if `false` (`deprioritized`, `projected-deprioritized`, `projected-overflow`, or excluded), do not dispatch to it.
 
-Passing `--unit <id>` with `--unit-size` saves a pending baseline under `_pending` in `provider-state.json`; `--record-burn --unit <id>` then reads "before" from `_pending` and "after" from live state (explicit `--before-*/--after-*` still override) and clears `_pending`. If a window resets mid-unit (`after < before`, or when `--reset-occurred` is
-passed), `--record-burn` skips the EWMA update for that reset window while
-still recording the live `after` percentage. Do not dispatch to any lane flagged
+A successful gate with `--unit-size` and a unique `--unit <id>` stores the pre-dispatch baseline and reservations in `_pending`. After refreshing quota, use `--record-burn --unit <id> --format json` to check `window_status` and `pending_windows`. When `pending_cleared: false`, refresh and retry with the same ID. Already resolved windows are left intact. See the [reservation and calibration procedure](quota-and-failover.md#approaching-a-limit-load-balancing). Do not dispatch to any lane flagged
 `projected-overflow` (`projected >= 95%`); route to a healthy equivalent
 fallback or split the unit into smaller pieces.
 
 ## Worker CLI field rules & multi-pool helpers
 
 - **Disable unnecessary MCP on workers:** Pass `codex exec -c mcp_servers={}` and `claude -p --strict-mcp-config --mcp-config '{"mcpServers":{}}'` so workers skip unused MCP startup overhead and tool-schema bloat. In `claude -p`, `--tools` restricts which built-in tools are available, whereas `--allowedTools` auto-approves specific tools without hiding the rest.
-- **Codex CLI 0.153+ & fleet notes:** `--approve-for-me` is mutually exclusive with `-s`/`--sandbox` (`--full-auto` removed); separate `-i <image>` from the prompt with `-- "<prompt>"`; stagger parallel spawns by 2–5 s; use separate `git worktree` checkouts + cherry-pick when parallel lanes touch adjacent areas; benchmark `service_tier=fast` on your plan before enabling it fleet-wide; for multi-seat `CODEX_HOME` setups, use `python3 -I -B <skills>/update-orchestration-skills/scripts/codex_pool.py status|select|run` (configured via `.orchestration/codex-pool.json`).
+- **Codex CLI 0.153+ & fleet notes:** `--approve-for-me` is mutually exclusive with `-s`/`--sandbox` (`--full-auto` removed); separate `-i <image>` from the prompt with `-- "<prompt>"`; stagger parallel spawns by 2–5 s; use separate `git worktree` checkouts + cherry-pick when parallel lanes touch adjacent areas; benchmark `service_tier=fast` on your plan before enabling it fleet-wide; for multi-seat `CODEX_HOME` setups, use `python3 -I -B <skills>/update-orchestration-skills/scripts/codex_pool.py status|select|probe|run` (configured via `.orchestration/codex-pool.json`).
 - **Antigravity (`agy`) headless runner hygiene:** Invoke with `agy -p "<prompt>" --model <id> --mode accept-edits --output-format json --settings '{"permissions":{"allow":[...]}}' --add-dir <WORKSPACE>`; keep worker shell commands single-statement (no `;`, `&&`, `|`, or `>`); inspect `denied_actions` in JSON output **and** `git status` diffs (not just exit code); and stage any git-ignored read inputs outside `.claude/` before invoking `agy`.
 - **Compact gate & live multi-pool quota reader:** Pass `--compact` to `resolve_lanes.py` for a `<= 12`-line dispatch decision summary (`<= 10` lines on `--record-burn`), and run `python3 -I -B <skills>/update-orchestration-skills/scripts/read_quota.py --source all --write` (Codex session log + Claude OAuth/CodexBar + Antigravity local RPC; single-pool `--source codex|claude|antigravity|manual` also supported).
 

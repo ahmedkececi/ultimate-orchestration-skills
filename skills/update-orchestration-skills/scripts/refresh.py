@@ -64,7 +64,8 @@ def normalize(payload, *, strict_units=False):
                 raise ValueError(f"Each {group} row must be an object.")
             extra = ("provider", "released", "url") if group == "models" else ("date", "value", "url")
             required = set(key_fields + extra)
-            if row.keys() != required:
+            optional = {"family"} if group == "models" else set()
+            if not required <= row.keys() <= required | optional:
                 raise ValueError(f"In {group}, expected fields {', '.join(sorted(required))}.")
             identifiers = ("model", "provider") if group == "models" else key_fields
             if not all(isinstance(row[key], str) and IDENTIFIER.fullmatch(row[key]) for key in identifiers):
@@ -78,6 +79,10 @@ def normalize(payload, *, strict_units=False):
             if group == "models":
                 if row["released"] is not None and not valid_date(row["released"]):
                     raise ValueError("released must be an ISO date or null.")
+                if "family" in row:
+                    family = row["family"]
+                    if not isinstance(family, str) or not SLUG.fullmatch(family) or family.lower() == "unknown":
+                        raise ValueError("Model family must be a family ID such as claude or openai.")
             else:
                 if not valid_date(row["date"]) or row["unit"] not in UNITS:
                     raise ValueError("Each measurement needs an ISO date and a supported unit.")
@@ -113,6 +118,8 @@ def merge(previous, incoming):
                 raise ValueError(f"Conflicting providers for {row['model']}. Use qualified model IDs.")
             if group == "models" and old and row["released"] is None:
                 row = {**row, "released": old["released"]}
+            if group == "models" and old and "family" in old and "family" not in row:
+                row = {**row, "family": old["family"]}
             rows[key] = row
         merged[group] = [row for _, row in sorted(rows.items())]
     return merged

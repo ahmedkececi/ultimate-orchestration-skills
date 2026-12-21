@@ -52,7 +52,7 @@ as fast as possible within that. Act **before** a pool runs dry, not after.
 
    | Pool | Move delegated units (`deprioritized`) | Stop large jobs, write the checkpoint (`blocked`) |
    |---|---|---|
-   | Gemini/Neon five-hour & weekly, Hydrogen daily | **90 %** | **95 %** |
+   | Gemini/Antigravity five-hour via local RPC | **90 %** | **95 %** |
    | Codex five-hour & weekly | **90 %** | **95 %** |
    | Claude five-hour & weekly | **90 %** | **95 %** (keep the checkpoint current from 90 %) |
    | DeepSeek gateway daily, when applicable | **90 %** | **95 %** |
@@ -69,15 +69,25 @@ as fast as possible within that. Act **before** a pool runs dry, not after.
      event from `~/.codex/sessions/` and updates `five_hour_pct`, `weekly_pct`,
      `resets_at` and `observed_at` of `codex` in `.orchestration/provider-state.json`
      (file must already exist; other pools, `_calibration`, and `_pending` are untouched).
-     `observed_at` is the reading time so the pool is not treated as `stale` (5-minute TTL).
+     `observed_at` records the read time. `source_time` and the per-window source
+     metadata establish freshness. Rereading a Codex log or Claude cache preserves the
+     source measurement time and validity.
      ChatGPT web usage shares the weekly pool but is not in the Codex log; read the weekly figure as a lower bound.
    - **Claude (`/usage`) or any non-Codex pool:** run
      `python3 -I <skills>/update-orchestration-skills/scripts/read_quota.py --source manual --provider <pool> --five-hour <pct> --weekly <pct> [--five-hour-resets ISO] [--weekly-resets ISO] [--note TEXT] --write`
-     to validate (0–100 and ISO timestamps) and atomically write that pool's reading with `observed_at = now` instead of hand-editing JSON.
+     to validate and atomically write the reading. Supply only the windows measured.
+     Omitted percentages, resets and observation times remain in state.
+   - **Antigravity local RPC:** only the measured five-hour window applies. The reader
+     declares `supported_windows: ["five_hour"]` and preserves any legacy weekly reading
+     and timestamp. The reader prefers provider-reported pool IDs. The [quota routing reference](../../update-orchestration-skills/references/quota-routing.md#use-current-readings) explains `pool_map` and `unmapped:` buckets.
+   - **Named Codex homes:** follow the [account workflow](../../update-orchestration-skills/references/quota-routing.md#route-a-named-codex-account)
+     to select, write the chosen home’s quota under its account key, evaluate `--account`,
+     then launch with the same `run --home`. A configured shared `codex` reading also applies.
 
    **Pre-dispatch projected overflow guard, `--candidate` & self-calibration (`_calibration` / `_pending`):**
-   Use the selected lane's dispatch decision. Advisory rankings, unscored candidates and stale
-   readings cannot authorize a new unit. Refresh stale data even if another window is fresh.
+   Use the selected lane's dispatch decision. Normal dispatch requires a scored, authorized lane
+   and a fresh percentage for every supported window. A measured `0` is usable. Refresh unknown
+   or stale windows before dispatch. If `MODEL:EFFORT` matches several pools, pass `--candidate-pool`.
    Leave the hidden local lock files in place across handoffs.
 
    Task-type routing picks the lane; before dispatching, classify unit size and gate that lane with
@@ -86,7 +96,7 @@ as fast as possible within that. Act **before** a pool runs dry, not after.
    reports the chosen lane's eligibility, pool state, `deprioritized`, projected headroom and
    `dispatch_ok` without changing the overall ranking, and Markdown prints `dispatch_ok: true|false`
    explicitly on its own line (and for `--candidate`) so JSON parsing is unnecessary. The resolver computes
-   `projected = current + estimated_burn × safety_margin` for each known fresh
+   `projected = current + outstanding_reservations + estimated_burn × safety_margin` for each known fresh
    window:
 
    | Unit size | Multiplier | Typical scope |
@@ -101,7 +111,7 @@ as fast as possible within that. Act **before** a pool runs dry, not after.
      `blocked` and **must not receive the unit** (for example, Codex at 89 %
      five-hour with an ~11 % `l` unit projects `89 % + 11 % × 1.2 = 102.2 % >= 95 %`).
      Route to a healthy equivalent fallback or split the unit into smaller
-     pieces that fit safely below 95 %.
+     pieces that project below 90 % in every supported window.
    - **`projected-deprioritized` (`90 % <= projected < 95 %`):** The lane is
      deprioritized so healthy equivalent lanes with headroom rank ahead of it.
    - **A recommended or `--candidate` lane flagged `deprioritized` or `projected-deprioritized`**
@@ -115,11 +125,9 @@ as fast as possible within that. Act **before** a pool runs dry, not after.
      2.0%/1.0% for 5h/weekly, scaled by model weight) with `safety_margin = 1.40`
      (dropping to `1.25` at 1–2 samples and adaptive
      `min(1.50, max(1.15, max_ratio))` at 3+ samples; optional override
-     `--safety-margin <1.0..3.0>`). Passing `--unit <id>` on a dispatchable pre-dispatch gate stores a pending baseline snapshot under `_pending` in `.orchestration/provider-state.json`. Right after the unit finishes, refresh live usage with `read_quota.py` and run `resolve_lanes.py --record-burn --unit <id>`: it reads "before" from `_pending`, reads "after" from live state (explicit `--before-*/--after-*` override), updates EWMA (`alpha = 0.35`) under `_calibration`, and clears `_pending`.
-   - **Window-reset guard:** If a window resets during a unit (`after < before`,
-     or `--reset-occurred` is passed), `resolve_lanes.py --record-burn`
-     automatically skips the EWMA update for that window while still recording
-     the fresh `after` percentage.
+     `--safety-margin <1.0..3.0>`).
+   - **Reservations and calibration.** With `--unit-size`, a dispatchable `--unit <id>` binds the attempt to the request and its resolved lane, then reserves capacity in each supported window. An identical pending replay blocks a second dispatch. JSON reports `pending_unit.reused: true`, and the candidate gets `pending-replay` when `--candidate` is set. A conflicting request or terminal ID returns an error. Projections include outstanding reservations for the pool and any applicable account scopes. Observed usage reconciles reserved capacity. A confirmed post-unit reading releases only that window's reservation, leaving any still-pending window's reservation in place until a reading confirms that window or the attempt is cancelled. Use `--cancel-unit <id>` to release an abandoned attempt without sampling it.
+   - **Post-unit readings.** Refresh usage and run `--record-burn --unit <id> --format json`. It reads the baseline from `_pending` and the new observation from live state, with explicit before and after overrides available. The default EWMA alpha is 0.35. Resets exclude only the affected window from EWMA. Use `--reset-occurred` when all supplied windows should be excluded. Overlapping attempts in the same measured pool train only pool-level EWMA. With a missing fresh post-unit reading, JSON reports `pending_cleared: false`, `window_status`, and `pending_windows`. Refresh and record again with the same ID to finish the open windows.
 3. **Spread by headroom.** When a fan-out has several equivalent lanes,
    split units in proportion to each pool's remaining allowance, not evenly.
    Available free capacity takes bulk first.
@@ -304,9 +312,9 @@ pool that is down instead of rediscovering it.
   and right after it finishes (`resolve_lanes.py --record-burn`, which updates
   live `after` percentages and the reserved `_calibration` EWMA key inside
   `.orchestration/provider-state.json`; `_calibration` is never treated as a
-  provider entry). Treat any entry whose `observed_at` is `null` or older than
-  **5 minutes** as `stale` — the 5-minute TTL is the upper bound for idle
-  readings, not permission to skip pre-dispatch or post-unit checks.
+  provider entry). A missing percentage is unknown. Use the source metadata
+  and reset times of each supported window to determine whether its measurement
+  is usable, including the default **5-minute** freshness limit.
 - **Single-writer invariant.** Only the coordinator writes `.orchestration/*`
   state files (`provider-state.json`, `orchestration-checkpoint.md`,
   `orchestration-ledger.md`). Workers write only to their scoped deliverable

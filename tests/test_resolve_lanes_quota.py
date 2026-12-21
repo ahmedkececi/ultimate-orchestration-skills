@@ -250,7 +250,8 @@ class QuotaFreshnessTests(unittest.TestCase):
     def test_l15_threshold_precision_resets_at_active_outage_and_state_key_slash(self):
         states, warnings = resolve_lanes.parse_provider_state(
             {
-                "claude": {"weekly_pct": 89.999999, "observed_at": "2026-11-21T15:59:00Z", "resets_at": "   "},
+                "claude": {"five_hour_pct": 0, "weekly_pct": 89.999999,
+                           "observed_at": "2026-11-21T15:59:00Z", "resets_at": "   "},
                 "codex": {"five_hour_pct": 94.999999, "observed_at": "2026-11-21T15:59:00Z", "resets_at": ""},
                 "xai": {"weekly_pct": 94.999999, "observed_at": "2026-11-21T15:59:00Z"},
                 "gemini": {"weekly_pct": 20, "observed_at": "2026-11-21T15:59:00Z", "resets_at": "2026-11-21 16:00 UTC"},

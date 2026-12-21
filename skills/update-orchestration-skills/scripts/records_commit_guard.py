@@ -12,7 +12,6 @@ checks `.orchestration/session-stamp.json` (`head`) and `git log <head>..HEAD`:
 
 import argparse
 from datetime import datetime, timezone
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -21,12 +20,15 @@ import sys
 # Isolated mode (python3 -I) leaves the script directory off sys.path; add it for sibling imports.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from resolve_lanes import format_iso_utc  # noqa: E402
+import manager_lock  # noqa: E402
+from resolve_lanes import format_iso_utc, parse_iso_utc  # noqa: E402
 from session_audit import (  # noqa: E402
     GIT_SHA_RE,
     LEDGER_REL,
     SESSION_STAMP_REL,
     discover_configured_docs,
+    manager_session,
+    read_session_stamp,
 )
 
 
@@ -146,25 +148,33 @@ def check_records_commit(workspace=".", *, env=None, now=None):
     if not is_records_only(staged, record_files):
         return 0, None
 
-    orch_dir = root / ".orchestration"
-    stamp_path = root / SESSION_STAMP_REL
-    if orch_dir.is_symlink() or stamp_path.is_symlink():
-        return 1, "ERROR: refusing symlinked .orchestration/session-stamp.json."
-    if not stamp_path.exists():
+    try:
+        stamp = read_session_stamp(root)
+    except (OSError, ValueError, RecursionError) as exc:
+        return 1, f"ERROR: could not read {SESSION_STAMP_REL.as_posix()} ({exc})."
+    if stamp is None:
         return (
             0,
             "WARNING: .orchestration/session-stamp.json missing; run session_audit.py to stamp this session.",
         )
 
     try:
-        stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, RecursionError) as exc:
-        return 1, f"ERROR: could not read .orchestration/session-stamp.json ({exc})."
+        current_session, claimed_at = manager_session(root)
+    except (manager_lock.LockError, OSError, ValueError, RecursionError) as exc:
+        return 1, f"ERROR: could not verify the session manager claim ({exc})."
 
-    head = stamp.get("head") if isinstance(stamp, dict) else None
-    if not isinstance(head, str) or not GIT_SHA_RE.match(head):
-        return 1, "ERROR: invalid `head` SHA in .orchestration/session-stamp.json."
+    if current_session is not None:
+        stamped_session = stamp.get("manager_session_id")
+        if stamped_session is not None:
+            needs_stamp = current_session != stamped_session
+        else:
+            # Match the audit: a legacy boundary is replaced only if it predates the claim.
+            stamped_at = stamp.get("stamped_at")
+            needs_stamp = stamped_at is not None and parse_iso_utc(stamped_at) < claimed_at
+        if needs_stamp:
+            return 1, "BLOCKED: run session_audit.py to stamp the current manager session."
 
+    head = stamp["head"]
     try:
         log_out = _run_git(
             root,
