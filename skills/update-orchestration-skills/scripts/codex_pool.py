@@ -558,10 +558,10 @@ def run_with_candidates(
                 try:
                     child = subprocess.Popen([_resolve_codex_bin(codex_bin), *codex_args], env=env)
                 except FileNotFoundError as err:
-                    print(f"codex_pool: {err}", file=sys.stderr)
+                    print(f"codex_pool: {codex_bin}: {err}", file=sys.stderr)
                     return 127
                 except OSError as err:
-                    print(f"codex_pool: {err}", file=sys.stderr)
+                    print(f"codex_pool: {codex_bin}: {err}", file=sys.stderr)
                     return 126
 
                 while True:

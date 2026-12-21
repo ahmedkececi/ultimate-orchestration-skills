@@ -27,6 +27,7 @@ def run_script(script_name, *args, stdin_text=None):
         input=stdin_text,
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
 
 

@@ -24,6 +24,7 @@ def run(*args):
         [sys.executable, "-I", "-B", str(SCRIPT), *args],
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
 
 

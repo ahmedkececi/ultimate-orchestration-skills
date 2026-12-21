@@ -558,7 +558,17 @@ def build_parser():
     return parser
 
 
+def _configure_stdio():
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main(argv=None):
+    _configure_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
 

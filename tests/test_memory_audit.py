@@ -18,7 +18,7 @@ SKILL_MD = REPO_ROOT / "skills" / "memory-audit" / "SKILL.md"
 
 def run_cli(*args):
     cmd = [sys.executable, "-I", "-B", str(SCRIPT), *args]
-    return subprocess.run(cmd, capture_output=True, text=True)
+    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
 
 
 def iso_z(dt: datetime) -> str:

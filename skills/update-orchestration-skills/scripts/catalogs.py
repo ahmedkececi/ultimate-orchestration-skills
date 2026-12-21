@@ -354,7 +354,17 @@ def register(workspace, entry):
     write_atomic(path, json.dumps({"version": 1, "providers": local + [entry]}, indent=2) + "\n")
 
 
+def _configure_stdio():
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main():
+    _configure_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("plan", "verify", "register"))
     parser.add_argument("--workspace", type=Path, required=True)

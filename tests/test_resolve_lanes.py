@@ -23,6 +23,7 @@ def run_script(script_name, *args):
         [sys.executable, "-B", str(SCRIPTS_DIR / script_name), *args],
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
 
 

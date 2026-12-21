@@ -377,7 +377,17 @@ def scoped_input(args, workspace, incoming):
     return audit
 
 
+def _configure_stdio():
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main():
+    _configure_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", type=Path, required=True, help="Explicit project root.")
     parser.add_argument("--input", help="Observation JSON file or - for stdin.")
