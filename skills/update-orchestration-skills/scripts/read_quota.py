@@ -656,7 +656,10 @@ def read_codex(
         )
 
     future = [w["resets_at"] for w in windows.values() if w["resets_at"] and not w["expired"]]
+    stale = source_dt > now
     warnings = []
+    if stale:
+        warnings.append(f"Codex session log source_time is in the future ({source_time}).")
     if total_skipped_undated > 0:
         warnings.append(
             f"Skipped {total_skipped_undated} Codex rate_limits event(s) with missing or invalid timestamp."
@@ -680,6 +683,7 @@ def read_codex(
         "resets_at": min(future) if future else None,
         "source_time": source_time,
         "observed_at": format_iso_utc(now),
+        "stale": stale,
         "log_file": path,
         "warnings": warnings,
     }

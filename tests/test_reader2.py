@@ -96,6 +96,37 @@ class ReaderStateTests(unittest.TestCase):
         self.assertEqual(pool["weekly_resets_at"], "2026-11-25T19:34:32Z")
         self.assertFalse(self.candidate("gpt-6.2-sol", "codex", now=after_resets)["dispatch_ok"])
 
+    def test_codex_session_log_write_preserves_future_source_staleness(self):
+        for source_time, future in (
+            ("2026-11-23T14:00:01Z", True),
+            (NOW, False),
+            ("2026-11-23T13:50:00Z", False),
+        ):
+            with self.subTest(source_time=source_time):
+                write_log(self.home, "session.jsonl", [
+                    event(source_time, primary=(300, 10, FIVE_RESET), secondary=(10080, 10, WEEK_RESET)),
+                ])
+                self.state.write_text("{}", encoding="utf-8")
+                result = run("--codex-home", str(self.home), "--format", "json", "--write",
+                             "--workspace", str(self.ws), "--now", NOW)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                reading = json.loads(result.stdout)
+                self.assertEqual(reading["origin"], "session_log")
+                self.assertEqual(reading["observed_at"], NOW)
+                self.assertEqual(reading["source_time"], source_time)
+                self.assertIs(reading.get("stale", False), future)
+                if future:
+                    self.assertIn("source_time is in the future", " ".join(reading["warnings"]))
+                    self.assertIn("source_time is in the future", result.stderr)
+                else:
+                    self.assertEqual(reading["warnings"], [])
+                pool = json.loads(self.state.read_text(encoding="utf-8"))["codex"]
+                self.assertEqual(pool["source_time"], source_time)
+                self.assertIs(pool["source_stale"], future)
+                for window in ("five_hour", "weekly"):
+                    self.assertIs(pool[f"{window}_source_stale"], future)
+                self.assertIs(self.candidate("gpt-6.2-sol", "codex")["dispatch_ok"], not future)
+
     def test_repeated_claude_cache_reads_preserve_stale_source_across_manual_patch(self):
         cache = self.ws / "claude-cache.json"
         measured = datetime(2026, 11, 23, 13, tzinfo=timezone.utc)

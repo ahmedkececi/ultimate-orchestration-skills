@@ -994,6 +994,7 @@ def _shared_latencies(eligible):
             item.get("cross_family", False),
             item.get("deprioritized", False),
             item.get("stale", False),
+            item.get("quota_unknown", False),
             _effective_headroom(item),
             item["score"],
         )
@@ -2219,6 +2220,10 @@ def _evaluate_window(entry, observation, pool, window, now, stale_delta, active_
     age = round(delta.total_seconds() / 60.0, 1)
     if active_outage:
         return age, None
+    if origin == "session_log":
+        source_time = _quota_time(observation["source_time"])
+        if source_time is not None and source_time > now:
+            return age, "source_time is in the future"
     if source_stale is not False:
         return age, "source marked stale"
     if delta < timedelta(0):

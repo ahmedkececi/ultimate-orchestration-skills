@@ -79,16 +79,37 @@ class ResolverPhaseTwoTests(unittest.TestCase):
                 self.assertTrue(any(f"{valid}_pct=99" in reason for reason in report["candidate"]["reasons"]))
 
     def test_07_record_burn_does_not_renew_untouched_window(self):
-        state = {"codex": reading(10, 10, observed_at=timestamp(301))}
+        state = {"codex": reading(10, 10, observed_at=timestamp(301), five_hour_source_time=timestamp(600))}
         self.state_path.write_text(json.dumps(state), encoding="utf-8")
         lanes.record_burn(self.state_path, provider="codex", model=SOL, effort="high", unit_size="m",
                           before_5h=10, after_5h=11, now=NOW)
         updated = json.loads(self.state_path.read_text(encoding="utf-8"))
+        self.assertEqual(updated["codex"]["observed_at"], timestamp())
         self.assertEqual(updated["codex"]["five_hour_source_time"], timestamp())
         self.assertEqual(updated["codex"]["weekly_source_time"], timestamp(301))
         report = self.resolve(None)
         self.assertTrue(report["providers"]["codex"]["stale"])
+        self.assertEqual(report["providers"]["codex"]["five_hour_usable_pct"], 11)
+        self.assertIsNone(report["providers"]["codex"]["weekly_usable_pct"])
         self.assertFalse(report["candidate"]["dispatch_ok"])
+
+    def test_codex_session_log_future_source_blocks_dispatch(self):
+        for source_age in (-1, 0, 600):
+            with self.subTest(source_age=source_age):
+                state = reading(10, 10, origin="session_log", source_time=timestamp(source_age),
+                                five_hour_resets_at=timestamp(-3600), weekly_resets_at=timestamp(-86400))
+                report = self.resolve({"codex": state})
+                provider = report["providers"]["codex"]
+                self.assertIs(provider["stale"], source_age < 0)
+                self.assertIs(report["candidate"]["dispatch_ok"], source_age >= 0)
+                self.assertIs(report["dispatch_ok"], source_age >= 0)
+                for window in ("five_hour", "weekly"):
+                    if source_age < 0:
+                        self.assertIsNone(provider[f"{window}_usable_pct"])
+                        self.assertIn(f"{window} state is stale (source_time is in the future)",
+                                      provider["reasons"])
+                    else:
+                        self.assertEqual(provider[f"{window}_usable_pct"], 10)
 
     def test_08_rereading_stale_cache_cannot_renew_source_time(self):
         self.profile_path.write_text(profile_text(authorized_lane(OPUS, "high", "claude")), encoding="utf-8")
@@ -101,6 +122,21 @@ class ResolverPhaseTwoTests(unittest.TestCase):
                     self.assertTrue(report["providers"]["claude"]["stale"])
                     self.assertFalse(report["candidate"]["dispatch_ok"])
                     self.assertFalse(report["pending_unit"]["stored"])
+
+    def test_shared_latencies_keeps_known_quota_tie_separate_from_unknown(self):
+        candidates = [
+            make_candidate("a-slow", pool="codex", family="openai", coding=90, latency_s=20),
+            make_candidate("z-fast", pool="codex", family="openai", coding=90, latency_s=10),
+            make_candidate("a-unknown", pool="gemini", family="google", coding=90, latency_s=None),
+        ]
+        # All three lanes are stale, so they tie on headroom as well as score.
+        states, _ = lanes.parse_provider_state({
+            "codex": reading(10, 10, observed_at=timestamp(301)),
+            "gemini": reading(10, None, observed_at=timestamp(301)),
+        }, NOW, 5)
+        report = lanes.resolve_lanes(candidates, states, state_loaded=True)
+        self.assertEqual([row["quota_unknown"] for row in report["ranked"]], [False, False, True])
+        self.assertEqual([row["model"] for row in report["ranked"]], ["z-fast", "a-slow", "a-unknown"])
 
     def test_17_unsupported_weekly_counter_neither_stops_nor_projects(self):
         self.profile_path.write_text(profile_text(authorized_lane(NEON, "high", "gemini")), encoding="utf-8")
@@ -141,6 +177,29 @@ class ResolverPhaseTwoTests(unittest.TestCase):
         self.assertTrue(report["candidate"]["projected_overflow"])
         self.assertFalse(report["candidate"]["dispatch_ok"])
         self.assertTrue(self.resolve(None)["candidate"]["dispatch_ok"])
+
+    def test_account_unit_burn_calibration_is_used_by_resolver(self):
+        account = "codex-work.1"
+        state = {"codex": reading(0, 0), account: reading(10, 10)}
+        before = self.resolve(state, account=account, unit="account-burn")
+        self.assertTrue(before["pending_unit"]["stored"])
+        self.assertEqual(before["pending_unit"]["snapshot"]["pool"], account)
+        self.assertEqual(before["candidate"]["estimated_burn"]["source"], "cold_start")
+
+        proc = run_script("resolve_lanes.py", "--workspace", str(self.workspace), "--now", timestamp(),
+                          "--record-burn", "--unit", "account-burn", "--after-5h", "14",
+                          "--after-weekly", "12", "--format", "json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        burn = json.loads(proc.stdout)
+        self.assertEqual(burn["provider"], account)
+        self.assertTrue(burn["pending_cleared"])
+
+        estimate = self.resolve(None, account=account)["candidate"]["estimated_burn"]
+        self.assertEqual(estimate["source"], "lane_exact")
+        self.assertEqual(estimate["samples"], 1)
+        self.assertEqual(estimate["five_hour_pct"], 4)
+        self.assertEqual(estimate["weekly_pct"], 2)
+        self.assertEqual(self.resolve(None)["candidate"]["estimated_burn"]["source"], "cold_start")
 
     def write_partner_measurements(self, *model_rows):
         path = self.workspace / lanes.WORKSPACE_MEASUREMENTS
@@ -201,6 +260,9 @@ class ResolverPhaseTwoTests(unittest.TestCase):
                 self.assertFalse(report["candidate"]["dispatch_ok"])
                 self.assertFalse(report["pending_unit"]["stored"])
                 self.assertIn("ambiguous", report["candidate"]["flags"])
+                markdown = lanes.render_markdown(report)
+                self.assertIn("matches pools claude, partner; specify --candidate-pool", markdown)
+                self.assertNotIn("not found in measurements", markdown)
         proc = run_script("resolve_lanes.py", "--workspace", str(self.workspace), "--now", timestamp(),
                           "--candidate", f"{OPUS}:high", "--candidate-pool", "claude",
                           "--unit-size", "m", "--unit", "chosen", "--format", "json")
