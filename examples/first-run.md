@@ -87,6 +87,8 @@ What the output demonstrates:
   `--providers` to narrow the pool list. Without an authorization block
   the ranking is advisory and the recommendation is empty.
 
+For multiple Codex homes, use the [named account workflow](../skills/update-orchestration-skills/references/quota-routing.md#route-a-named-codex-account) to select, refresh, resolve and launch the same account. A fresh measured zero can pass the gate. An unknown required window needs a measurement before work starts.
+
 ## Follow a quota handoff
 
 **Example task:** Update three files to render timestamps consistently. The project lets two independent model pools see the repository and run the relevant checks. The manager owns the plan and final review. A third authorized model family can independently review the result.
@@ -195,6 +197,30 @@ Koordinatör skill’ini kurduktan sonra istemcini proje dizininde açıp şu me
 - **Açılış ve bağlam bütçesi denetimi:** `python3 -I -B skills/update-orchestration-skills/scripts/session_audit.py --workspace . --strict` (kilit, kotalar, `<= 45 KB` açılış / `<= 8 KB` checkpoint bütçeleri, `orchestration-lanes:v1`, arşiv bağlantıları, izlenen gizli dosyalar ve `--autonomous-plan` denetimi).
 - **İş öncesi brif denetleyicisi:** `python3 -I -B skills/update-orchestration-skills/scripts/brief_lint.py <brief.md> --runner <agy|codex|claude> --workspace .` (eksik 4 satırlık sözleşmeleri, `PARKED`/`LOCKED` hedefleri ve `agy` tuzaklarını sıfır token maliyetiyle yakalar).
 - **Yardımcı skill’ler:** Gece boyu otonom kuyruk yürütme için [`/autonomous-orchestration`](autonomous-and-hooks.md#türkçe), yalnızca onaylı bellek ve kural bütçesi bakımı için [`/memory-audit`](../skills/memory-audit/SKILL.md), sohbet içinden güvenli yükseltme ve `install.sh --rollback` geri dönüşü için [`/update-ultimate-orchestration-skills`](../skills/update-ultimate-orchestration-skills/SKILL.md).
+
+### Adlandırılmış Codex hesabıyla çalıştırma
+
+Çalışma alanında `provider-state.json` oluşturulmuş ve Sol `high` modeli proje profilinde `codex` havuzu için yetkilendirilmiş olmalı. `select --json` çıktısındaki `name`, `path` ve `account` değerlerini kullanın. Aşağıdaki örnekte bunlar `work1`, `~/.codex-work1` ve `codex-work1`. Her deneme için ayrı bir iş kimliği seçin.
+
+```sh
+scripts=skills/update-orchestration-skills/scripts
+python3 -I -B "$scripts/codex_pool.py" --workspace . select --json
+python3 -I -B "$scripts/read_quota.py" --workspace . --source codex \
+  --codex-home "$HOME/.codex-work1" --codex-pool codex-work1 --write
+python3 -I -B "$scripts/resolve_lanes.py" --workspace . --role coding \
+  --candidate gpt-6.2-sol:high --candidate-pool codex --account codex-work1 \
+  --unit-size xs --unit oku-001 --format json
+```
+
+Yazım başarılı olduğunda JSON çıktısında `candidate.dispatch_ok` ve `pending_unit.stored` alanlarını kontrol edin. İkisi de `true` ise aynı hesabı çalıştırın. Hesap son kontrolde engellenirse başka bir hesabı seçip yeniden değerlendirin.
+
+```sh
+python3 -I -B "$scripts/codex_pool.py" --workspace . run --home work1 -- \
+  exec -m gpt-6.2-sol -c model_reasoning_effort=high -s read-only -- \
+  'README.md dosyasında açıklanan kota pencerelerini listele.' < /dev/null
+```
+
+Ölçümü bulunmayan oturum için `python3 -I -B "$scripts/codex_pool.py" --workspace . probe --home work1` sabit, salt okunur bir ölçüm isteği gönderir. Desteklenen pencerelerde bilinmeyen kota normal görevleri engeller. Gerçek `%0` ölçümü geçerlidir. Tanımlı bir ortak `codex` kotası varsa hesapla birlikte denetlenir. Yalnız genel `codex` havuzunu kullanan profiller hesap seçimi olmadan çalışır. `--candidate-pool` aynı model ve eforu sunan havuzlar arasından seçim yapar. İnceleme bağımsızlığı için model ailesi `family` ile belirtilebilir. [Yapılandırma ve kota ayrıntıları](../skills/update-orchestration-skills/references/quota-routing.md).
 
 ### Çevrimdışı demo özeti
 

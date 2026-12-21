@@ -94,7 +94,7 @@ python3 -I -B skills/update-orchestration-skills/scripts/json_query.py .orchestr
 
 # Multi-seat CODEX_HOME pool status, tier-aware selection, and locked runner
 python3 -I -B skills/update-orchestration-skills/scripts/codex_pool.py status
-python3 -I -B skills/update-orchestration-skills/scripts/codex_pool.py select --tier business
+python3 -I -B skills/update-orchestration-skills/scripts/codex_pool.py select --tier business --json
 
 # Session records-only commit guard (paired with examples/hooks/pre-commit-records-guard.sh)
 python3 -I -B skills/update-orchestration-skills/scripts/records_commit_guard.py --workspace .
@@ -108,6 +108,8 @@ python3 -I -B skills/update-orchestration-skills/scripts/reject_tracker.py --wor
 python3 -I -B skills/update-orchestration-skills/scripts/check_updates.py --workspace .
 python3 -I -B skills/update-orchestration-skills/scripts/check_updates.py --workspace . --autonomous
 ```
+
+When using a named Codex home, refresh and resolve the account returned by `select --json` and pin the approved home at launch. [Account workflow](../skills/update-orchestration-skills/references/quota-routing.md#route-a-named-codex-account).
 
 What the autonomous overlay adds on top of your active coordinator:
 - **Automatic system timezone:** Detects your computer's local timezone automatically (defaults to `07:00` local time, reserves the last 20 minutes for closing checks).
@@ -237,7 +239,7 @@ python3 -I -B skills/update-orchestration-skills/scripts/json_query.py .orchestr
 
 # Çoklu CODEX_HOME havuz durumu, kademe öncelikli seçim ve kilitli çalıştırıcı
 python3 -I -B skills/update-orchestration-skills/scripts/codex_pool.py status
-python3 -I -B skills/update-orchestration-skills/scripts/codex_pool.py select --tier business
+python3 -I -B skills/update-orchestration-skills/scripts/codex_pool.py select --tier business --json
 
 # Oturum başına yalnızca-kayıt commit koruyucusu (examples/hooks/pre-commit-records-guard.sh ile birlikte)
 python3 -I -B skills/update-orchestration-skills/scripts/records_commit_guard.py --workspace .
@@ -251,6 +253,8 @@ python3 -I -B skills/update-orchestration-skills/scripts/reject_tracker.py --wor
 python3 -I -B skills/update-orchestration-skills/scripts/check_updates.py --workspace .
 python3 -I -B skills/update-orchestration-skills/scripts/check_updates.py --workspace . --autonomous
 ```
+
+Adlandırılmış Codex hesabı kullanıyorsanız `select --json` çıktısındaki hesabın kotasını yenileyip değerlendirin ve onaylanan hesabı çalıştırma sırasında sabitleyin. [Hesap seçimi ve çalıştırma komutları](first-run.md#adlandırılmış-codex-hesabıyla-çalıştırma).
 
 Otonom katman aktif koordinatörün üzerine neleri ekler?
 - **Otomatik yerel saat dilimi:** Bilgisayarının sistem saat dilimini otomatik çeker (varsayılan bitiş `07:00`, son 20 dakika kapanış doğrulamasına ayrılır).
