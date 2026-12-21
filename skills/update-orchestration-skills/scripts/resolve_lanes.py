@@ -1737,7 +1737,7 @@ def _expired_pending(snapshot, now):
     return created is not None and now - created >= PENDING_TTL
 
 
-def _reconcile_reservations(pending, provider_states, now):
+def _reconcile_reservations(pending, provider_states, now, *, priority_unit=None):
     """Apply each newly observed increase once and return the outstanding quota."""
     groups = defaultdict(list)
     updated = {}
@@ -1753,7 +1753,7 @@ def _reconcile_reservations(pending, provider_states, now):
                     continue
                 item = dict(reading)
                 reservations[pool][window] = item
-                groups[(pool, window)].append(item)
+                groups[(pool, window)].append((uid, item))
         if reservations:
             updated[uid] = {**snap, "reservations": reservations}
 
@@ -1761,19 +1761,21 @@ def _reconcile_reservations(pending, provider_states, now):
     for (pool, window), items in groups.items():
         current = provider_states.get(pool, {}).get("observations", {}).get(window)
         # All active reservations share the last reconciled quota observation.
-        prior = items[-1]
+        prior = items[-1][1]
         prior_time = _quota_time(prior.get("source_time"))
         current_time = _quota_time(current.get("source_time")) if current and current["pct"] is not None else None
         if current_time is not None and (prior_time is None or current_time > prior_time):
             used = 0.0
             if prior_time is not None and not _window_reset(prior, current):
                 used = max(0.0, current["pct"] - prior["pct"])
-            for item in items:
+            if priority_unit is not None:
+                items = sorted(items, key=lambda pair: pair[0] != priority_unit)
+            for _, item in items:
                 reflected = min(used, item["remaining"])
                 used -= reflected
                 item["remaining"] = round(item["remaining"] - reflected, 4)
                 item.update(current)
-        totals[pool][window] = sum(item["remaining"] for item in items)
+        totals[pool][window] = sum(item["remaining"] for _, item in items)
     return {**pending, **updated}, totals
 
 
@@ -1889,15 +1891,18 @@ def record_burn(
         if created is not None and eval_now < created:
             raise ValueError(f"Burn recording time precedes creation of unit '{unit_id}'.")
 
-    # Validate existing provider keys for alias collisions and find matching live entry key.
+    # Validate provider keys and find the entries relevant to this burn.
+    reservation_scopes = snap.get("reservations", {}) if snap is not None else {}
     seen_keys = {}
     target_provider_key = None
     for raw_key, entry in raw_state.items():
         if raw_key in RESERVED_STATE_KEYS:
             continue
-        if not isinstance(raw_key, str) or not raw_key.strip() or not isinstance(entry, dict):
+        if not isinstance(raw_key, str) or not raw_key.strip():
             raise ValueError(f"Invalid provider-state entry for key {raw_key!r}.")
         norm_key = normalize_state_key(raw_key)
+        if not isinstance(entry, dict) and (snap is None or norm_key == pool or norm_key in reservation_scopes):
+            raise ValueError(f"Invalid provider-state entry for key {raw_key!r}.")
         if norm_key in seen_keys:
             raise ValueError(
                 f"Conflicting provider-state entries for '{norm_key}': "
@@ -1955,12 +1960,19 @@ def record_burn(
     window_status = _burn_window_status(snap) if snap is not None else {}
     prior_learned = "learned" in window_status.values()
     overlap = snap.get("overlap") if snap is not None else None
-    overlap_peers = {
-        uid: entry
-        for uid, entry in pending_map.items()
-        if overlap is not None and uid != unit_id and entry.get("overlap", {}).get("id") == overlap["id"]
-        and not _expired_pending(entry, eval_now)
-    }
+    overlap_peers = {}
+    if overlap is not None:
+        expired_weight = 0.0
+        for uid, entry in pending_map.items():
+            if uid == unit_id or entry.get("overlap", {}).get("id") != overlap["id"]:
+                continue
+            if _expired_pending(entry, eval_now):
+                expired_weight += _attempt_weight(entry)
+            else:
+                overlap_peers[uid] = entry
+        if expired_weight:
+            # Keep the stored weight unchanged while expired snapshots still exist.
+            overlap = _reduce_overlap_weight(overlap, expired_weight, mult * weight, solo=not overlap_peers)
     overlap_pending = {
         window for entry in overlap_peers.values()
         for window, status in _burn_window_status(entry).items() if status == "pending"
@@ -2127,18 +2139,23 @@ def record_burn(
     pending_cleared = snap is not None and not pending_windows
     pending_changed = snap is not None and (bool(confirmed_windows) or pending_cleared)
     if pending_changed:
-        parsed, _ = parse_provider_state({target_provider_key: live_entry}, eval_now, DEFAULT_STALE_MINUTES)
-        remaining_pending, _ = _reconcile_reservations(pending_map, parsed, eval_now)
+        reconcile_raw = {target_provider_key: live_entry}
+        for scope in reservation_scopes:
+            if scope in seen_keys:
+                raw_key = seen_keys[scope]
+                reconcile_raw[raw_key] = updated_state[raw_key]
+        parsed, _ = parse_provider_state(reconcile_raw, eval_now, DEFAULT_STALE_MINUTES)
+        remaining_pending, _ = _reconcile_reservations(pending_map, parsed, eval_now, priority_unit=unit_id)
         if pending_cleared:
             del remaining_pending[unit_id]
             record_unit_status(updated_state, unit_id, "completed")
         else:
             recorded = remaining_pending[unit_id]
             recorded["window_status"] = {**recorded.get("window_status", {}), **window_status}
-            # A confirmed post-unit reading releases the attempt's capacity across all scopes.
+            # Each resolved window releases the attempt's capacity across all scopes.
             for windows in recorded.get("reservations", {}).values():
-                for window in QUOTA_WINDOWS:
-                    if window in windows:
+                for window, status in window_status.items():
+                    if status != "pending" and window in windows:
                         windows[window]["remaining"] = 0.0
         # Another member can finish a late window for the same pool sample.
         if overlap is not None and valid_deltas and not overlap.get("sample_recorded"):
@@ -3778,6 +3795,14 @@ def _attempt_weight(snapshot):
     return UNIT_SIZE_MULTIPLIERS[snapshot["unit_size"]] * model_burn_weight(snapshot["model"], snapshot["effort"])
 
 
+def _reduce_overlap_weight(overlap, removed_weight, remaining_weight, *, solo):
+    weight = max(remaining_weight, overlap["weight"] - removed_weight)
+    # Completed members can still account for weight before a sample is recorded.
+    if solo and not overlap.get("sample_recorded") and math.isclose(weight, remaining_weight):
+        return None
+    return {**overlap, "weight": weight}
+
+
 def _start_overlap(pending, snapshot, now):
     peers = {
         uid: entry for uid, entry in pending.items()
@@ -3881,7 +3906,20 @@ def cancel_unit(state_path, *, unit, now=None):
     eval_now = now if now is not None else datetime.now(timezone.utc)
     states, _ = parse_provider_state(raw_state, eval_now, DEFAULT_STALE_MINUTES)
     pending, _ = _reconcile_reservations(pending, states, eval_now)
-    del pending[unit_id]
+    cancelled = pending.pop(unit_id)
+    overlap = cancelled.get("overlap")
+    if overlap is not None:
+        peers = [entry for entry in pending.values() if entry.get("overlap", {}).get("id") == overlap["id"]]
+        if peers:
+            overlap = _reduce_overlap_weight(
+                overlap, _attempt_weight(cancelled), sum(_attempt_weight(peer) for peer in peers),
+                solo=len(peers) == 1,
+            )
+            for peer in peers:
+                if overlap is None:
+                    del peer["overlap"]
+                else:
+                    peer["overlap"] = overlap
     if pending:
         raw_state[PENDING_KEY] = pending
     else:

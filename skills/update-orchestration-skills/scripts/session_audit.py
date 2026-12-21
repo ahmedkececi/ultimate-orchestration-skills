@@ -29,6 +29,7 @@ import manager_lock  # noqa: E402
 import reject_tracker  # noqa: E402
 from state_lock import state_lock  # noqa: E402
 from resolve_lanes import (  # noqa: E402
+    DEFAULT_STALE_MINUTES,
     PENDING_TTL,
     PROFILE_MARKER,
     WORKSPACE_STATE,
@@ -36,6 +37,7 @@ from resolve_lanes import (  # noqa: E402
     _write_json_atomic,
     format_iso_utc,
     parse_iso_utc,
+    parse_provider_state,
     record_unit_status,
 )
 
@@ -530,6 +532,13 @@ def _inspect_pending_file(workspace, state_path, now, age_delta, *, apply, dry_r
             pool["invalid_fields"] = invalid_fields
         pools[key] = pool
 
+    validation_error = {}
+    if not pool_errors:
+        try:
+            parse_provider_state(data, now, DEFAULT_STALE_MINUTES)
+        except ValueError as exc:
+            validation_error["error"] = str(exc)
+
     pending = data.get("_pending")
     stale = []
     kept = []
@@ -574,6 +583,7 @@ def _inspect_pending_file(workspace, state_path, now, age_delta, *, apply, dry_r
         "backup": backup_rel,
         "pools": pools,
         "pool_errors": pool_errors,
+        **validation_error,
     }
 
 

@@ -939,12 +939,19 @@ def read_transcript_context_status(transcript_path):
     """
     if not isinstance(transcript_path, str) or not transcript_path.strip():
         return None, None
-    path = Path(transcript_path)
-    if not path.is_file() or path.is_symlink():
-        return None, None
     window = max(1, TRANSCRIPT_TAIL_BYTES)
     cap = max(window, MAX_TRANSCRIPT_TAIL_BYTES)
     try:
+        path = Path(transcript_path)
+        if not path.is_file():
+            # Path.is_file() can suppress stat errors on newer Python versions.
+            try:
+                path.lstat()
+            except (FileNotFoundError, NotADirectoryError, ValueError):
+                pass
+            return None, None
+        if path.is_symlink():
+            return None, None
         size = path.stat().st_size
         with path.open("rb") as handle:
             while True:

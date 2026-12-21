@@ -1,6 +1,7 @@
 """Tests for the cross-client lifecycle hook (Claude Code, Codex CLI, Antigravity)."""
 
 from datetime import datetime, timedelta, timezone
+import errno
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -454,6 +456,35 @@ class UserPromptSubmitHookTests(unittest.TestCase):
             ]
             tr.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
             self.assertEqual(orchestration_hook.read_transcript_context_tokens(str(tr)), 123_456)
+
+    def test_transcript_preflight_errors_emit_one_line_uncertainty_warning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            transcript = Path(tmp) / "session.jsonl"
+            self._write_transcript(transcript, 20_000)
+            cases = (
+                ("is_file", Path(tmp) / ("x" * 1025), OSError(errno.ENAMETOOLONG, "name too long")),
+                ("is_symlink", transcript, PermissionError(errno.EACCES, "permission denied")),
+            )
+            for check, path, error in cases:
+                with self.subTest(check=check), mock.patch.object(Path, check, side_effect=error):
+                    reason = f"transcript unreadable ({type(error).__name__})"
+                    self.assertEqual(orchestration_hook.read_transcript_context_status(str(path)), (None, reason))
+                    warning = orchestration_hook.build_context_warning({"transcript_path": str(path)})
+                    self.assertEqual(warning.splitlines(), [
+                        f"[Orchestration Context] measurement unavailable: {reason}; check context size manually."
+                    ])
+
+    def test_transcript_preflight_preserves_errors_suppressed_by_is_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / ("x" * 1025)
+            error = OSError(errno.ENAMETOOLONG, "name too long")
+            with mock.patch.object(Path, "is_file", return_value=False), mock.patch.object(
+                Path, "lstat", side_effect=error
+            ):
+                self.assertEqual(
+                    orchestration_hook.read_transcript_context_status(str(path)),
+                    (None, "transcript unreadable (OSError)"),
+                )
 
     @staticmethod
     def _assistant_row(input_tokens, padding=""):

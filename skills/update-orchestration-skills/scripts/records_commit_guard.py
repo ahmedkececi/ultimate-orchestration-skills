@@ -21,7 +21,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import manager_lock  # noqa: E402
-from resolve_lanes import format_iso_utc  # noqa: E402
+from resolve_lanes import format_iso_utc, parse_iso_utc  # noqa: E402
 from session_audit import (  # noqa: E402
     GIT_SHA_RE,
     LEDGER_REL,
@@ -158,13 +158,20 @@ def check_records_commit(workspace=".", *, env=None, now=None):
             "WARNING: .orchestration/session-stamp.json missing; run session_audit.py to stamp this session.",
         )
 
-    stamped_session = stamp.get("manager_session_id")
-    if stamped_session is not None:
-        try:
-            current_session, _claimed_at = manager_session(root)
-        except (manager_lock.LockError, OSError, ValueError, RecursionError) as exc:
-            return 1, f"ERROR: could not verify the session manager claim ({exc})."
-        if current_session is not None and current_session != stamped_session:
+    try:
+        current_session, claimed_at = manager_session(root)
+    except (manager_lock.LockError, OSError, ValueError, RecursionError) as exc:
+        return 1, f"ERROR: could not verify the session manager claim ({exc})."
+
+    if current_session is not None:
+        stamped_session = stamp.get("manager_session_id")
+        if stamped_session is not None:
+            needs_stamp = current_session != stamped_session
+        else:
+            # Match the audit: a legacy boundary is replaced only if it predates the claim.
+            stamped_at = stamp.get("stamped_at")
+            needs_stamp = stamped_at is not None and parse_iso_utc(stamped_at) < claimed_at
+        if needs_stamp:
             return 1, "BLOCKED: run session_audit.py to stamp the current manager session."
 
     head = stamp["head"]

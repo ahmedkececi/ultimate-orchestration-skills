@@ -100,8 +100,12 @@ class PartialBurnTests(unittest.TestCase):
         self.assertEqual(pending["window_status"], first["window_status"])
         self.assertEqual(pending["operator_metadata"], {"keep": [1, 2]})
         self.assertNotIn("u1", self.state().get("_finished_units", {}))
-        for window in ("five_hour", "weekly"):
-            self.assertEqual(pending["reservations"]["codex"].get(window, {}).get("remaining", 0), 0)
+        # BLOCKER 3: release the confirmed window and keep the pending weekly reservation.
+        reservations = pending["reservations"]["codex"]
+        self.assertEqual(reservations["five_hour"]["remaining"], 0.0)
+        self.assertEqual(
+            reservations["weekly"]["remaining"], snapshot["reservations"]["codex"]["weekly"]["remaining"],
+        )
 
         before_retry = self.path.read_bytes()
         retry = self.burn(90, after_5h=19)

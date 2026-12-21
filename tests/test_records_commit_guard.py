@@ -1,5 +1,6 @@
 """Unit tests for per-session records-only commit guard (records_commit_guard.py)."""
 
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,12 @@ import unittest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "skills" / "update-orchestration-skills" / "scripts"
 SCRIPT = SCRIPTS_DIR / "records_commit_guard.py"
+
+sys.path.insert(0, str(SCRIPTS_DIR))
+
+import manager_lock
+from records_commit_guard import check_records_commit
+from session_audit import write_session_stamp
 
 
 def _git_env():
@@ -129,6 +136,71 @@ class RecordsCommitGuardTests(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertIn("WARNING:", res.stderr)
             self.assertIn("session-stamp.json", res.stderr)
+
+    def test_legacy_stamp_before_claim_requires_audit_before_first_records_commit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            _git(ws, "init", "-q")
+            (ws / "app.py").write_text("x = 1\n", encoding="utf-8")
+            _git(ws, "add", "app.py")
+            _git(ws, "commit", "-qm", "Initial product")
+            initial_head = _git(ws, "rev-parse", "HEAD").stdout.strip()
+            _stamp_session(ws)
+
+            claimed_at = datetime(2026, 12, 20, 10, 1, tzinfo=timezone.utc)
+            self.assertEqual(manager_lock.claim_lock(ws, who="Sol", now=claimed_at)[0], 0)
+            checkpoint = ws / ".orchestration" / "orchestration-checkpoint.md"
+            checkpoint.write_text("Goal: handoff 1\n", encoding="utf-8")
+            _git(ws, "add", ".orchestration/orchestration-checkpoint.md")
+            self.assertEqual(
+                check_records_commit(ws, env={}),
+                (1, "BLOCKED: run session_audit.py to stamp the current manager session."),
+            )
+
+            stamp = write_session_stamp(ws, claimed_at)
+            self.assertEqual(stamp["status"], "written", stamp)
+            self.assertEqual(stamp["head"], initial_head)
+            self.assertEqual(check_records_commit(ws, env={}), (0, None))
+            _git(ws, "commit", "-qm", "First handoff")
+
+            stamp = write_session_stamp(ws, claimed_at + timedelta(minutes=1))
+            self.assertEqual(stamp["status"], "written", stamp)
+            self.assertEqual(stamp["head"], initial_head)
+            checkpoint.write_text("Goal: handoff 2\n", encoding="utf-8")
+            _git(ws, "add", ".orchestration/orchestration-checkpoint.md")
+            code, message = check_records_commit(ws, env={})
+            self.assertEqual(code, 1)
+            self.assertIn("BLOCKED: only one records-only commit is allowed per session", message)
+
+    def test_legacy_stamp_at_or_after_claim_or_without_timestamp_keeps_boundary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            _git(ws, "init", "-q")
+            (ws / "app.py").write_text("x = 1\n", encoding="utf-8")
+            _git(ws, "add", "app.py")
+            _git(ws, "commit", "-qm", "Initial product")
+            head = _git(ws, "rev-parse", "HEAD").stdout.strip()
+            orch = ws / ".orchestration"
+            orch.mkdir()
+            claimed_at = datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc)
+            self.assertEqual(manager_lock.claim_lock(ws, who="Sol", now=claimed_at)[0], 0)
+            (orch / "orchestration-checkpoint.md").write_text("Goal: handoff\n", encoding="utf-8")
+            _git(ws, "add", ".orchestration/orchestration-checkpoint.md")
+
+            stamp_path = orch / "session-stamp.json"
+            for fields in (
+                {"stamped_at": "2026-12-20T10:00:00Z"},
+                {"stamped_at": "2026-12-20T10:01:00Z"},
+                {},
+            ):
+                with self.subTest(fields=fields):
+                    stamp_path.write_text(json.dumps({"head": head, **fields}), encoding="utf-8")
+                    self.assertEqual(check_records_commit(ws, env={}), (0, None))
+
+            stamp_path.write_text(json.dumps({"head": head, "stamped_at": "invalid"}), encoding="utf-8")
+            code, message = check_records_commit(ws, env={})
+            self.assertEqual(code, 1)
+            self.assertIn("ERROR: could not read .orchestration/session-stamp.json", message)
 
 
 if __name__ == "__main__":

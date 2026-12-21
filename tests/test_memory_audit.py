@@ -1,6 +1,7 @@
 """Unit tests for the memory-audit offline transcript extractor (extract_transcripts.py)."""
 
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -422,6 +423,191 @@ class MemoryAuditTests(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 0, res.stderr)
         return json.loads(res.stdout)
+
+    def _cursor_fixture(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        base = Path(temporary.name)
+        root = base / "projects"
+        project = "cursor-regression"
+        transcript = root / project / "session.jsonl"
+        transcript.parent.mkdir(parents=True)
+        return root, project, base / "audit-out", transcript
+
+    def _run_extraction(self, root, project, out_dir, *extra):
+        run = self._extract(project, out_dir, root, *extra)
+        summary = Path(run["summary_path"])
+        self.addCleanup(lambda: run_cli("--clean", str(summary)) if summary.exists() else None)
+        return summary
+
+    def _close_extraction(self, summary):
+        closed = run_cli("--close", str(summary))
+        self.assertEqual(closed.returncode, 0, closed.stderr)
+
+    def test_rewritten_file_emits_unseen_messages_at_and_before_cursor(self):
+        root, project, out_dir, transcript = self._cursor_fixture()
+        already_seen = make_msg("2026-12-20T12:00:10Z", "user", "Reviewed opening", uuid="a")
+        write_jsonl(transcript, [already_seen])
+        self._close_extraction(self._run_extraction(root, project, out_dir, "--since", "2026-12-20"))
+
+        replacement = transcript.with_suffix(".replace")
+        unseen = (
+            ("12:00:10", "Same timestamp message", "b"),
+            ("12:00:05", "Earlier timestamp message", "c"),
+            ("12:00:11", "Later timestamp message", "d"),
+        )
+        write_jsonl(replacement, [already_seen] + [
+            make_msg(f"2026-12-20T{ts}Z", "assistant", content, uuid=ident)
+            for ts, content, ident in unseen
+        ])
+        replacement.replace(transcript)
+        summary = self._run_extraction(root, project, out_dir)
+        output = summary.read_text(encoding="utf-8")
+        for _, content, _ in unseen:
+            self.assertEqual(output.count(content), 1)
+        self.assertNotIn("Reviewed opening", output)
+        self._close_extraction(summary)
+        self.assertNotIn("## Session", self._run_extraction(root, project, out_dir).read_text(encoding="utf-8"))
+
+    def test_same_size_rewrite_before_legacy_anchor_is_detected(self):
+        root, project, out_dir, transcript = self._cursor_fixture()
+        old = make_msg("2026-12-20T12:00:10Z", "user", "Original opening", uuid="a")
+        tail = make_msg("2026-12-20T12:00:15Z", "assistant", "Reviewed padding " + "x" * 70000, uuid="tail")
+        write_jsonl(transcript, [old, tail])
+        self._close_extraction(self._run_extraction(root, project, out_dir, "--since", "2026-12-20"))
+        original = transcript.read_bytes()
+        before = transcript.stat()
+        replacement = make_msg("2026-12-20T12:00:20Z", "user", "Replaced opening", uuid="b")
+        write_jsonl(transcript, [replacement, tail])
+        os.utime(transcript, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.assertEqual(transcript.stat().st_ino, before.st_ino)
+        self.assertEqual(transcript.stat().st_size, before.st_size)
+        self.assertEqual(transcript.read_bytes()[-256:], original[-256:])
+
+        summary = self._run_extraction(root, project, out_dir)
+        output = summary.read_text(encoding="utf-8")
+        self.assertIn("Replaced opening", output)
+        self.assertNotIn("Reviewed padding", output)
+
+    def test_unchanged_legacy_anchor_upgrades_on_close(self):
+        root, project, out_dir, transcript = self._cursor_fixture()
+        write_jsonl(transcript, [make_msg("2026-12-20T12:00:10Z", "user", "Reviewed opening", uuid="a")])
+        self._close_extraction(self._run_extraction(root, project, out_dir, "--since", "2026-12-20"))
+        cursor_path = next((out_dir / "state").glob("*.json"))
+        cursor = json.loads(cursor_path.read_text(encoding="utf-8"))
+        data = transcript.read_bytes()
+        entry = cursor["files"][transcript.name]
+        entry.pop("prefix_sha256", None)
+        entry["anchor"] = hashlib.sha256(data[-256:]).hexdigest()[:32]
+        cursor_path.write_text(json.dumps(cursor), encoding="utf-8")
+
+        summary = self._run_extraction(root, project, out_dir)
+        self.assertNotIn("## Session", summary.read_text(encoding="utf-8"))
+        self._close_extraction(summary)
+        updated = json.loads(cursor_path.read_text(encoding="utf-8"))["files"][transcript.name]
+        self.assertEqual(updated["prefix_sha256"], hashlib.sha256(data).hexdigest())
+        self.assertEqual(updated["offset"], entry["offset"])
+
+    def test_duplicate_unseen_identity_is_emitted_once_per_extraction(self):
+        root, project, out_dir, transcript = self._cursor_fixture()
+        write_jsonl(transcript, [make_msg("2026-12-20T12:00:10Z", "user", "Reviewed opening", uuid="a")])
+        self._close_extraction(self._run_extraction(root, project, out_dir, "--since", "2026-12-20"))
+        duplicate = make_msg("2026-12-20T12:00:11Z", "user", "Unseen duplicate message", uuid="b")
+        with transcript.open("a", encoding="utf-8") as handle:
+            handle.write((json.dumps(duplicate) + "\n") * 2)
+        write_jsonl(transcript.with_name("other.jsonl"), [duplicate])
+
+        summary = self._run_extraction(root, project, out_dir)
+        self.assertEqual(summary.read_text(encoding="utf-8").count("Unseen duplicate message"), 1)
+        self._close_extraction(summary)
+        self.assertNotIn("## Session", self._run_extraction(root, project, out_dir).read_text(encoding="utf-8"))
+
+    def test_old_transcript_user_history_allows_appended_assistant(self):
+        root, project, out_dir, transcript = self._cursor_fixture()
+        now = datetime.now(timezone.utc)
+        old = now - timedelta(days=8)
+        write_jsonl(transcript, [make_msg(iso_z(old), "user", "Old legitimate question", uuid="a")])
+        os.utime(transcript, (old.timestamp(), old.timestamp()))
+        write_jsonl(transcript.with_name("recent.jsonl"), [
+            make_msg(iso_z(now - timedelta(hours=1)), "user", "Recent unrelated question", uuid="recent"),
+        ])
+        summary = self._run_extraction(root, project, out_dir)
+        self.assertNotIn("Old legitimate question", summary.read_text(encoding="utf-8"))
+        self._close_extraction(summary)
+
+        with transcript.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(make_msg(iso_z(now), "assistant", "Fresh assistant response", uuid="b")) + "\n")
+        summary = self._run_extraction(root, project, out_dir)
+        output = summary.read_text(encoding="utf-8")
+        self.assertIn("Fresh assistant response", output)
+        self.assertNotIn("Old legitimate question", output)
+        self._close_extraction(summary)
+        cursor = json.loads(next((out_dir / "state").glob("*.json")).read_text(encoding="utf-8"))
+        self.assertTrue(cursor["files"][transcript.name]["has_user"])
+
+    def test_explicit_since_close_leaves_unreviewed_messages_for_incremental_run(self):
+        for mode in ("empty", "nonempty", "legacy"):
+            with self.subTest(mode=mode):
+                root, project, out_dir, transcript = self._cursor_fixture()
+                write_jsonl(transcript, [
+                    make_msg("2026-12-20T12:00:10Z", "user", "Reviewed opening", uuid="a"),
+                ])
+                self._close_extraction(self._run_extraction(root, project, out_dir, "--since", "2026-12-20"))
+                cursor_path = next((out_dir / "state").glob("*.json"))
+                saved = json.loads(cursor_path.read_text(encoding="utf-8"))
+                if mode == "legacy":
+                    saved.pop("files")
+                    cursor_path.write_text(json.dumps(saved), encoding="utf-8")
+                with transcript.open("a", encoding="utf-8") as handle:
+                    handle.write(json.dumps(make_msg(
+                        "2026-12-20T12:00:15Z", "assistant", "Unreviewed earlier answer", uuid="b"
+                    )) + "\n")
+                    if mode != "empty":
+                        handle.write(json.dumps(make_msg(
+                            "2026-12-20T12:00:25Z", "assistant", "Reviewed later answer", uuid="c"
+                        )) + "\n")
+
+                summary = self._run_extraction(root, project, out_dir, "--since", "2026-12-20T12:00:20Z")
+                override = summary.read_text(encoding="utf-8")
+                self.assertNotIn("Unreviewed earlier answer", override)
+                self.assertEqual("Reviewed later answer" in override, mode != "empty")
+                self._close_extraction(summary)
+                updated = json.loads(cursor_path.read_text(encoding="utf-8"))
+                self.assertEqual(updated.get("files"), saved.get("files"))
+
+                incremental = self._run_extraction(root, project, out_dir).read_text(encoding="utf-8")
+                self.assertIn("Unreviewed earlier answer", incremental)
+                self.assertNotIn("Reviewed later answer", incremental)
+                self.assertNotIn("Reviewed opening", incremental)
+
+    def test_out_of_order_closes_with_tied_mtime_keep_furthest_offset(self):
+        root, project, out_dir, transcript = self._cursor_fixture()
+        write_jsonl(transcript, [make_msg("2026-12-20T12:00:10Z", "user", "Reviewed opening", uuid="a")])
+        self._close_extraction(self._run_extraction(root, project, out_dir, "--since", "2026-12-20"))
+        times = transcript.stat()
+        runs = []
+        for seconds, ident in [(20, "b"), (30, "c")]:
+            with transcript.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(make_msg(
+                    f"2026-12-20T12:00:{seconds}Z", "assistant", f"Answer {ident}", uuid=ident
+                )) + "\n")
+            os.utime(transcript, ns=(times.st_atime_ns, times.st_mtime_ns))
+            runs.append(self._run_extraction(root, project, out_dir))
+
+        legacy = self._run_extraction(root, project, out_dir)
+        marker_path = legacy.parent / ".memory-audit-run"
+        marker = json.loads(marker_path.read_text(encoding="utf-8"))
+        marker["pending_files"][transcript.name].pop("prefix_sha256")
+        marker_path.write_text(json.dumps(marker), encoding="utf-8")
+
+        self._close_extraction(runs[1])
+        self._close_extraction(runs[0])
+        cursor_path = next((out_dir / "state").glob("*.json"))
+        entry = json.loads(cursor_path.read_text(encoding="utf-8"))["files"][transcript.name]
+        self.assertEqual(entry["offset"], transcript.stat().st_size)
+        self.assertEqual(entry["prefix_sha256"], hashlib.sha256(transcript.read_bytes()).hexdigest())
+        self._close_extraction(legacy)
+        self.assertEqual(json.loads(cursor_path.read_text(encoding="utf-8"))["files"][transcript.name], entry)
 
     def test_same_second_and_late_arriving_messages_are_extracted_once(self):
         project = "-Users-dev-f1-overlap"

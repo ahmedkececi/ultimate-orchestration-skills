@@ -334,5 +334,52 @@ class Item27MalformedQuota(unittest.TestCase):
         self._check(float("inf"), field="weekly_pct")
 
 
+class ProviderStateReadiness(unittest.TestCase):
+    def test_resolver_rejected_state_blocks_readiness_in_json_and_text(self):
+        invalid_states = (
+            ({"codex": {"status": "bogus"}}, "unsupported status 'bogus'"),
+            ({"codex": {}, "_pending": []}, "'_pending' must be a JSON object"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            for state, reason in invalid_states:
+                with self.subTest(state=state):
+                    _write_state(ws, state)
+                    flags = ("--no-update-check", "--no-stamp")
+                    result = run_cli(ws, *flags, "--format", "json", "--require-ready")
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                    report = json.loads(result.stdout)
+                    self.assertEqual(report["readiness"]["status"], "invalid")
+                    self.assertFalse(report["readiness"]["ready"])
+                    self.assertIn(reason, report["readiness"]["reason"])
+                    for key in ("lock", "context_budget", "health", "targets", "git", "quota"):
+                        self.assertIn(key, report)
+                    self.assertEqual(report["quota"]["pool_errors"], [])
+
+                    result = run_cli(ws, *flags, "--autonomous")
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                    for expected in (reason, "Manager lock:", "Context budget:", "HEALTH-", "Targets:", "Git:"):
+                        self.assertIn(expected, result.stdout)
+
+    def test_valid_empty_fresh_and_stale_states_keep_readiness(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            _write_state(ws, {})
+            report = session_audit.run_audit(ws, dry_run=True, now=NOW)
+            self.assertEqual(report["readiness"]["status"], "setup_required")
+            self.assertFalse(report["readiness"]["ready"])
+
+            for observed_at in ("2026-12-21T11:59:00Z", "2026-12-21T11:00:00Z"):
+                with self.subTest(observed_at=observed_at):
+                    _write_state(ws, {"codex": {
+                        "status": "up", "five_hour_pct": 10, "weekly_pct": 20, "observed_at": observed_at,
+                    }})
+                    report = session_audit.run_audit(ws, dry_run=True, now=NOW)
+                    self.assertEqual(report["readiness"]["status"], "ready")
+                    self.assertTrue(report["readiness"]["ready"])
+
+
 if __name__ == "__main__":
     unittest.main()
