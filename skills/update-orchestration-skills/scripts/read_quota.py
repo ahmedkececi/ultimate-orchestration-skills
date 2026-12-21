@@ -50,6 +50,7 @@ SWIFT_REF_EPOCH = 978307200  # 2001-01-01T00:00:00Z (macOS Core Data / Swift Dat
 ANTIGRAVITY_RPC_PATH = "/exa.language_server_pb.LanguageServerService/GetUserStatus"
 ANTIGRAVITY_HTTP_TIMEOUT = 5
 _HUB_FILE_RE = re.compile(r"^hub_.*\.json$")
+_ANTIGRAVITY_POOL_FIELDS = ("poolId", "pool", "quotaPool", "quotaGroup", "quotaBucket", "bucketId")
 QUOTA_WINDOWS = ("five_hour", "weekly")
 _UNKNOWN_PCT = object()
 
@@ -1503,8 +1504,37 @@ def fetch_antigravity_status(hub, *, timeout=ANTIGRAVITY_HTTP_TIMEOUT, http_open
         ) from None
 
 
-def extract_antigravity_pools(status):
-    """Extract only safe pool quota summaries (gemini, claude-agy); strip all PII."""
+def _normalize_antigravity_pool_id(value):
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value.lower() if POOL_ID.fullmatch(value) else None
+
+
+def _antigravity_model_pool(cfg, quota_info, model_id, pool_map):
+    for fields in (quota_info, cfg):
+        for key in _ANTIGRAVITY_POOL_FIELDS:
+            pool_id = _normalize_antigravity_pool_id(fields.get(key))
+            if pool_id is not None:
+                return pool_id
+
+    pool_id = _normalize_antigravity_pool_id(pool_map.get(model_id))
+    if pool_id is not None:
+        return pool_id
+    model_key = model_id.strip().lower()
+    if model_key.startswith(("gemini-", "hydrogen-")):
+        return "gemini"
+    if model_key.startswith("claude-"):
+        return "claude-agy"
+    # Keep one printable bucket per model outside the provider pool ID namespace.
+    return "unmapped:" + urllib.parse.quote(model_id, safe="", errors="surrogatepass")
+
+
+def extract_antigravity_pools(status, *, pool_map=None):
+    """Extract quota summaries, preferring pool IDs from quotaInfo and then the model config.
+
+    pool_map optionally maps exact model IDs to pool IDs when the provider gives no valid ID.
+    """
     user_status = status.get("userStatus") if isinstance(status, dict) else None
     cascade = user_status.get("cascadeModelConfigData") if isinstance(user_status, dict) else None
     cfgs = cascade.get("clientModelConfigs") if isinstance(cascade, dict) else None
@@ -1512,6 +1542,8 @@ def extract_antigravity_pools(status):
         raise QuotaError("Antigravity response does not contain model quota configs.", kind="invalid_response")
 
     by_pool = {}
+    if pool_map is None:
+        pool_map = {}
     for cfg in cfgs:
         if not isinstance(cfg, dict):
             continue
@@ -1524,7 +1556,7 @@ def extract_antigravity_pools(status):
             continue
         rt_dt = _parse_iso_optional(quota_info.get("resetTime"))
         rt_iso = format_iso_utc(rt_dt) if rt_dt is not None else None
-        pool_name = "claude-agy" if model_id.startswith("claude-") else "gemini"
+        pool_name = _antigravity_model_pool(cfg, quota_info, model_id, pool_map)
         entry = by_pool.get(pool_name)
         if entry is None:
             entry = {
@@ -1547,8 +1579,10 @@ def extract_antigravity_pools(status):
     return [by_pool[k] for k in sorted(by_pool)]
 
 
-def read_antigravity(daemon_dir, now, *, is_alive=None, http_opener=None, timeout=ANTIGRAVITY_HTTP_TIMEOUT):
-    """Read local Antigravity RPC quota without leaking user PII, CSRF token, or port."""
+def read_antigravity(
+    daemon_dir, now, *, is_alive=None, http_opener=None, timeout=ANTIGRAVITY_HTTP_TIMEOUT, pool_map=None,
+):
+    """Read local Antigravity quota, with optional model-to-pool mappings for unreported pool IDs."""
     hub = find_antigravity_hub(daemon_dir, is_alive=is_alive)
     if hub is None:
         raise QuotaError(
@@ -1556,7 +1590,7 @@ def read_antigravity(daemon_dir, now, *, is_alive=None, http_opener=None, timeou
             kind="unavailable",
         )
     status = fetch_antigravity_status(hub, timeout=timeout, http_opener=http_opener)
-    pools = extract_antigravity_pools(status)
+    pools = extract_antigravity_pools(status, pool_map=pool_map)
     gemini_pool = next((p for p in pools if p["pool"] == "gemini"), None)
     now_iso = format_iso_utc(now)
 

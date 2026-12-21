@@ -1669,16 +1669,6 @@ def parse_pending(raw_state):
         ):
             raise ValueError(f"Pending snapshot for unit '{uid}' has invalid effort {raw_effort!r}.")
         norm_size = _validate_unit_size(entry.get("unit_size"))
-        five_pct = (
-            _validate_pct_value(entry["five_hour_pct"], f"{PENDING_KEY}[{uid}].five_hour_pct")
-            if entry.get("five_hour_pct") is not None
-            else None
-        )
-        wk_pct = (
-            _validate_pct_value(entry["weekly_pct"], f"{PENDING_KEY}[{uid}].weekly_pct")
-            if entry.get("weekly_pct") is not None
-            else None
-        )
         obs_raw = entry.get("observed_at")
         obs_iso = (
             format_iso_utc(parse_iso_utc(obs_raw, f"{PENDING_KEY}[{uid}].observed_at"))
@@ -1687,7 +1677,7 @@ def parse_pending(raw_state):
         )
         if entry.get("created_at") is not None:
             parse_iso_utc(entry["created_at"], f"{PENDING_KEY}[{uid}].created_at")
-        for field in ("observations", "reservations", "request", "overlap"):
+        for field in ("observations", "reservations", "request", "overlap", "window_status"):
             if field in entry and not isinstance(entry[field], dict):
                 raise ValueError(f"{PENDING_KEY}[{uid}].{field} must be a JSON object.")
         for scope, windows in entry.get("reservations", {}).items():
@@ -1701,9 +1691,20 @@ def parse_pending(raw_state):
                     raise ValueError(f"Reservation for '{uid}' in {scope!r}/{window} must be an object.")
                 _validate_pct_value(observation.get("pct"), "reserved observation")
                 _validate_nonneg_float(observation.get("remaining"), "reservation remaining")
-        for window, observation in entry.get("observations", {}).items():
-            if window in QUOTA_WINDOWS and not isinstance(observation, dict):
+        percentages = {}
+        for window in QUOTA_WINDOWS:
+            observation = entry.get("observations", {}).get(window, {})
+            if not isinstance(observation, dict):
                 raise ValueError(f"Pending observation {window} for unit '{uid}' must be an object.")
+            field = f"{window}_pct"
+            baseline = entry.get(field, observation.get("pct"))
+            percentages[field] = (
+                _validate_pct_value(baseline, f"{PENDING_KEY}[{uid}].{field}") if baseline is not None else None
+            )
+            if entry.get("window_status", {}).get(window, "pending") not in (
+                "pending", "learned", "skipped", "unmeasurable",
+            ):
+                raise ValueError(f"Invalid calibration status for unit '{uid}' in {window}.")
         overlap = entry.get("overlap")
         if overlap is not None and (
             not isinstance(overlap.get("id"), str)
@@ -1717,11 +1718,18 @@ def parse_pending(raw_state):
             "model": raw_model.strip(),
             "effort": raw_effort.strip().lower(),
             "unit_size": norm_size,
-            "five_hour_pct": five_pct,
-            "weekly_pct": wk_pct,
+            **percentages,
             "observed_at": obs_iso,
         }
     return out
+
+
+def _burn_window_status(snapshot):
+    status = snapshot.get("window_status", {})
+    return {
+        window: "unmeasurable" if snapshot[f"{window}_pct"] is None else status.get(window, "pending")
+        for window in QUOTA_WINDOWS
+    }
 
 
 def _expired_pending(snapshot, now):
@@ -1755,7 +1763,7 @@ def _reconcile_reservations(pending, provider_states, now):
         # All active reservations share the last reconciled quota observation.
         prior = items[-1]
         prior_time = _quota_time(prior.get("source_time"))
-        current_time = _quota_time(current.get("source_time")) if current else None
+        current_time = _quota_time(current.get("source_time")) if current and current["pct"] is not None else None
         if current_time is not None and (prior_time is None or current_time > prior_time):
             used = 0.0
             if prior_time is not None and not _window_reset(prior, current):
@@ -1832,7 +1840,6 @@ def record_burn(
         raw_state = {}
 
     pending_map = parse_pending(raw_state)
-    pending_warnings = []
     snap = None
     if unit_id is not None:
         snap = pending_map.get(unit_id)
@@ -1901,55 +1908,13 @@ def record_burn(
             target_provider_key = raw_key
 
     cur_entry = raw_state[target_provider_key] if target_provider_key is not None else {}
-    if snap is not None:
-        live_5h = _optional_pct(cur_entry, "five_hour_pct") if cur_entry else None
-        live_wk = _optional_pct(cur_entry, "weekly_pct") if cur_entry else None
-
-        def _resolve_pair(explicit_before, explicit_after, snap_val, live_val, label):
-            if explicit_before is not None and explicit_after is not None:
-                return explicit_before, explicit_after
-            if explicit_before is not None and explicit_after is None:
-                if live_val is not None:
-                    return explicit_before, live_val
-                raise ValueError(
-                    f"before_{label} was provided without after_{label} and no live {label} reading exists for '{pool}'."
-                )
-            if explicit_before is None and explicit_after is not None:
-                if snap_val is not None:
-                    return snap_val, explicit_after
-                raise ValueError(
-                    f"after_{label} was provided without before_{label} and pending snapshot for '{unit_id}' has no {label} baseline."
-                )
-            if snap_val is not None and live_val is not None:
-                return snap_val, live_val
-            if snap_val is not None and live_val is None:
-                pending_warnings.append(
-                    f"Pending snapshot '{unit_id}' had {label}={_fmt_num(snap_val)}%, "
-                    f"but current provider state for '{pool}' has no live {label} reading."
-                )
-            return None, None
-
-        eff_b5, eff_a5 = _resolve_pair(before_5h, after_5h, snap.get("five_hour_pct"), live_5h, "five_hour_pct")
-        eff_bw, eff_aw = _resolve_pair(before_weekly, after_weekly, snap.get("weekly_pct"), live_wk, "weekly_pct")
-        if eff_b5 is None and eff_bw is None:
-            raise ValueError(
-                f"Could not determine before/after percentages for unit '{unit_id}': "
-                f"refresh live usage in {s_path} or pass --before-*/--after-*."
-            )
-    else:
+    if snap is None:
         if (before_5h is None) != (after_5h is None):
             raise ValueError("Both before_5h and after_5h must be provided together.")
         if (before_weekly is None) != (after_weekly is None):
             raise ValueError("Both before_weekly and after_weekly must be provided together.")
         if before_5h is None and before_weekly is None:
             raise ValueError("At least one metric pair (before_5h/after_5h or before_weekly/after_weekly) is required.")
-        eff_b5, eff_a5 = before_5h, after_5h
-        eff_bw, eff_aw = before_weekly, after_weekly
-
-    b5 = _validate_pct_value(eff_b5, "before_5h") if eff_b5 is not None else None
-    a5 = _validate_pct_value(eff_a5, "after_5h") if eff_a5 is not None else None
-    bw = _validate_pct_value(eff_bw, "before_weekly") if eff_bw is not None else None
-    aw = _validate_pct_value(eff_aw, "after_weekly") if eff_aw is not None else None
 
     had_calibration = CALIBRATION_KEY in raw_state and raw_state[CALIBRATION_KEY] is not None
     cal = parse_calibration(raw_state)
@@ -1981,30 +1946,65 @@ def record_burn(
         else:
             prev_pool_est[pct_field] = defaults[pct_field] * weight * mult
 
-    warnings = list(pending_warnings)
+    warnings = []
     skipped_windows = []
     valid_deltas = {}
     deltas_report = {"five_hour_pct": None, "weekly_pct": None}
     confirmed_windows = set()
+    manual_readings = {}
+    window_status = _burn_window_status(snap) if snap is not None else {}
+    prior_learned = "learned" in window_status.values()
     overlap = snap.get("overlap") if snap is not None else None
-    overlap_peers = overlap is not None and any(
-        uid != unit_id and entry.get("overlap", {}).get("id") == overlap["id"]
-        and not _expired_pending(entry, eval_now)
+    overlap_peers = {
+        uid: entry
         for uid, entry in pending_map.items()
-    )
+        if overlap is not None and uid != unit_id and entry.get("overlap", {}).get("id") == overlap["id"]
+        and not _expired_pending(entry, eval_now)
+    }
+    overlap_pending = {
+        window for entry in overlap_peers.values()
+        for window, status in _burn_window_status(entry).items() if status == "pending"
+    }
     prior_lane = cal["lanes"].get(lkey, {})
 
-    for window, before_val, after_val, explicit_after in (
-        ("five_hour", b5, a5, after_5h),
-        ("weekly", bw, aw, after_weekly),
-    ):
+    readings = (
+        ("five_hour", "5h", before_5h, after_5h),
+        ("weekly", "weekly", before_weekly, after_weekly),
+    )
+    first_manual_pair = not prior_learned and "skipped" not in window_status.values() and any(
+        window_status.get(window) == "pending" and before is not None and after is not None
+        for window, _, before, after in readings
+    )
+    for window, option, explicit_before, explicit_after in readings:
         pct_field = f"{window}_pct"
+        before_val, after_val = explicit_before, explicit_after
+        if snap is not None:
+            if window_status[window] != "pending":
+                continue
+            if before_val is None:
+                before_val = snap[pct_field]
+            if after_val is None:
+                after_val = _optional_pct(cur_entry, pct_field)
+            if after_val is None:
+                if explicit_before is not None:
+                    raise ValueError(
+                        f"before_{pct_field} was provided without after_{pct_field} "
+                        f"and no live {pct_field} reading exists for '{pool}'."
+                    )
+                warnings.append(
+                    f"Pending snapshot '{unit_id}' had {pct_field}={_fmt_num(before_val)}%, "
+                    f"but current provider state for '{pool}' has no live {pct_field} reading."
+                )
+                continue
         if before_val is None:
             continue
+        before_val = _validate_pct_value(before_val, f"before_{option}")
+        after_val = _validate_pct_value(after_val, f"after_{option}")
         start = {}
         end = _quota_observation(cur_entry, window)
         if explicit_after is not None:
             end["source_time"] = now_iso
+            manual_readings[window] = after_val
         if snap is not None:
             start = snap.get("observations", {}).get(window) or _quota_observation(snap, window)
             if explicit_after is None:
@@ -2016,10 +2016,21 @@ def record_burn(
                     end_time is None or start_time is None or not start_time < end_time <= eval_now
                     or (created is not None and end_time < created) or source_stale is not False
                 ):
-                    warnings.append(f"Awaiting a new observation for {pct_field}.")
+                    # Preserve completion when a fully explicit first burn leaves a prior manual reading alone.
+                    origin = cur_entry.get(f"{window}_origin", cur_entry.get("origin"))
+                    if (
+                        first_manual_pair and explicit_before is None and origin == "manual"
+                        and start_time is not None and end_time == start_time
+                        and after_val == before_val and source_stale is False
+                    ):
+                        window_status[window] = "skipped"
+                    else:
+                        warnings.append(f"Awaiting a new observation for {pct_field}.")
                     continue
         confirmed_windows.add(window)
-        if overlap is not None and not overlap_peers:
+        if snap is not None:
+            window_status[window] = "skipped"
+        if overlap is not None and window not in overlap_pending:
             start = overlap["observations"].get(window, start)
             before_val = start.get("pct")
         if reset_occurred or (start and _window_reset(start, end)):
@@ -2029,7 +2040,7 @@ def record_burn(
                 f"skipped calibration update for {pct_field}."
             )
             continue
-        if before_val is None or overlap_peers:
+        if before_val is None or window in overlap_pending:
             continue
         if after_val < before_val:
             skipped_windows.append(pct_field)
@@ -2046,15 +2057,18 @@ def record_burn(
         prior = (prev_pool_entry or {}) if overlap is not None else prior_lane
         if delta > 0.0 or prior.get(per_m_field) is not None:
             valid_deltas[pct_field] = delta
+            if snap is not None:
+                window_status[window] = "learned"
 
-    if overlap_peers and confirmed_windows:
-        warnings.append("Consumption overlaps another active unit. Model calibration was skipped.")
+    if overlap_pending & confirmed_windows:
+        warnings.append("Consumption overlaps another unit with an unresolved window. Model calibration was skipped.")
 
     if valid_deltas:
         pool_cal = cal["pools"].setdefault(pool, {
             "samples": 0, "five_hour_per_m": None, "weekly_per_m": None, "max_ratio": 1.0,
         })
-        pool_cal["samples"] += 1
+        if not prior_learned and not (overlap and overlap.get("sample_recorded")):
+            pool_cal["samples"] += 1
         pool_cal["updated_at"] = now_iso
         pool_weight = overlap["weight"] if overlap is not None else mult * weight
         for pct_field, delta in valid_deltas.items():
@@ -2065,10 +2079,12 @@ def record_burn(
             lane = cal["lanes"].setdefault(lkey, {
                 "samples": 0, "five_hour_per_m": None, "weekly_per_m": None, "max_ratio": 1.0, "by_size": {},
             })
-            lane["samples"] += 1
+            if not prior_learned:
+                lane["samples"] += 1
             lane["updated_at"] = now_iso
             size_bucket = lane["by_size"].setdefault(norm_size, {"samples": 0, "five_hour_pct": None, "weekly_pct": None})
-            size_bucket["samples"] += 1
+            if not prior_learned:
+                size_bucket["samples"] += 1
             for pct_field, delta in valid_deltas.items():
                 _update_burn_estimate(lane, pct_field.replace("_pct", "_per_m"), delta / mult, eff_alpha)
                 _update_burn_estimate(size_bucket, pct_field, delta, eff_alpha)
@@ -2089,15 +2105,15 @@ def record_burn(
     else:
         live_entry = dict(raw_state[target_provider_key])
 
-    for window, after in (("five_hour", after_5h), ("weekly", after_weekly)):
+    for window in QUOTA_WINDOWS:
         preserve_window_metadata(live_entry, window)
-        if after is not None:
-            live_entry[f"{window}_pct"] = a5 if window == "five_hour" else aw
+        if window in manual_readings:
+            live_entry[f"{window}_pct"] = manual_readings[window]
             live_entry[f"{window}_observed_at"] = now_iso
             live_entry[f"{window}_source_time"] = now_iso
             live_entry[f"{window}_source_stale"] = False
             live_entry[f"{window}_origin"] = "manual"
-    observation_written = after_5h is not None or after_weekly is not None
+    observation_written = bool(manual_readings)
     if observation_written:
         live_entry["observed_at"] = now_iso
     else:
@@ -2107,19 +2123,37 @@ def record_burn(
     if valid_deltas or had_calibration:
         updated_state[CALIBRATION_KEY] = cal
 
-    pending_cleared = False
-    if unit_id is not None and confirmed_windows:
+    pending_windows = [window for window, status in window_status.items() if status == "pending"]
+    pending_cleared = snap is not None and not pending_windows
+    pending_changed = snap is not None and (bool(confirmed_windows) or pending_cleared)
+    if pending_changed:
         parsed, _ = parse_provider_state({target_provider_key: live_entry}, eval_now, DEFAULT_STALE_MINUTES)
         remaining_pending, _ = _reconcile_reservations(pending_map, parsed, eval_now)
-        del remaining_pending[unit_id]
+        if pending_cleared:
+            del remaining_pending[unit_id]
+            record_unit_status(updated_state, unit_id, "completed")
+        else:
+            recorded = remaining_pending[unit_id]
+            recorded["window_status"] = {**recorded.get("window_status", {}), **window_status}
+            # A confirmed post-unit reading releases the attempt's capacity across all scopes.
+            for windows in recorded.get("reservations", {}).values():
+                for window in QUOTA_WINDOWS:
+                    if window in windows:
+                        windows[window]["remaining"] = 0.0
+        # Another member can finish a late window for the same pool sample.
+        if overlap is not None and valid_deltas and not overlap.get("sample_recorded"):
+            for uid in (unit_id, *overlap_peers):
+                if uid in remaining_pending:
+                    recorded = remaining_pending[uid]
+                    remaining_pending[uid] = {
+                        **recorded, "overlap": {**recorded["overlap"], "sample_recorded": True},
+                    }
         if remaining_pending:
             updated_state[PENDING_KEY] = remaining_pending
         else:
             updated_state.pop(PENDING_KEY, None)
-        pending_cleared = True
-        record_unit_status(updated_state, unit_id, "completed")
 
-    if observation_written or pending_cleared:
+    if observation_written or pending_changed:
         _write_json_atomic(s_path, updated_state)
 
     updated_est = estimate_burn(pool, clean_model, norm_effort, norm_size, calibration=cal)
@@ -2144,6 +2178,8 @@ def record_burn(
     if unit_id is not None:
         summary["unit"] = unit_id
         summary["pending_cleared"] = pending_cleared
+        summary["window_status"] = window_status
+        summary["pending_windows"] = pending_windows
         summary["confirmed_windows"] = sorted(confirmed_windows)
         summary["pool_only"] = overlap is not None
     return summary
@@ -3743,22 +3779,27 @@ def _attempt_weight(snapshot):
 
 
 def _start_overlap(pending, snapshot, now):
-    peers = [(uid, entry) for uid, entry in pending.items()
-             if entry["pool"] == snapshot["pool"] and not _expired_pending(entry, now)]
+    peers = {
+        uid: entry for uid, entry in pending.items()
+        if entry["pool"] == snapshot["pool"] and not _expired_pending(entry, now)
+        and not {"learned", "skipped"}.intersection(_burn_window_status(entry).values())
+    }
     if not peers:
         return
-    first_id, first = min(peers, key=lambda pair: pair[1].get("created_at") or "")
+    first_id = min(peers, key=lambda uid: peers[uid].get("created_at") or "")
+    first = peers[first_id]
     overlap = first.get("overlap")
     if overlap is None:
         overlap = {
             "id": first_id,
             "observations": {window: _quota_observation(first, window) for window in QUOTA_WINDOWS},
-            "weight": sum(_attempt_weight(entry) for _, entry in peers),
+            "weight": sum(_attempt_weight(entry) for entry in peers.values()),
         }
         overlap["observations"].update(first.get("observations", {}))
     overlap = {**overlap, "weight": overlap["weight"] + _attempt_weight(snapshot)}
-    for uid, entry in peers:
-        pending[uid] = {**entry, "overlap": overlap}
+    for uid, entry in pending.items():
+        if uid in peers or (entry.get("overlap", {}).get("id") == overlap["id"] and not _expired_pending(entry, now)):
+            pending[uid] = {**entry, "overlap": overlap}
     snapshot["overlap"] = overlap
 
 
@@ -3820,6 +3861,7 @@ def _store_pending(result, unit_id, request, path, raw_state, pending, provider_
         "reservations": chosen["reservation_budgets"],
         "request": request,
     }
+    snapshot["window_status"] = _burn_window_status(snapshot)
     _start_overlap(pending, snapshot, now)
     pending[unit_id] = snapshot
     _write_json_atomic(path, {**raw_state, PENDING_KEY: pending})

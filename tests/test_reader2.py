@@ -1,5 +1,7 @@
 """Phase 2 reader regressions using synthetic observations and isolated state."""
 
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 import tempfile
@@ -231,3 +233,101 @@ class ReaderStateTests(unittest.TestCase):
         unmatched = run(*args)
         self.assertEqual(unmatched.returncode, 1, unmatched.stdout)
         self.assertEqual(json.loads(unmatched.stdout)["error_kind"], "account_not_found")
+
+
+def antigravity_status(*configs):
+    return {"userStatus": {"cascadeModelConfigData": {"clientModelConfigs": list(configs)}}}
+
+
+def antigravity_model(model_id, remaining_fraction, **quota_fields):
+    return {
+        "modelId": model_id,
+        "quotaInfo": {"remainingFraction": remaining_fraction, **quota_fields},
+    }
+
+
+class AntigravityPoolTests(unittest.TestCase):
+    def test_unrelated_model_has_its_own_pool_in_cli_output(self):
+        gemini_reset = "2026-11-23T19:00:00Z"
+        unrelated_reset = "2026-11-23T15:00:00Z"
+        status = antigravity_status(
+            antigravity_model("gemini-4-neon-high", 0.9, resetTime=gemini_reset),
+            antigravity_model("gpt-oss-120b", 0.01, resetTime=unrelated_reset),
+        )
+        with patch.object(read_quota, "find_antigravity_hub", return_value={"synthetic": True}), \
+             patch.object(read_quota, "fetch_antigravity_status", return_value=status):
+            args = ["--source", "antigravity", "--now", NOW]
+            with redirect_stdout(StringIO()) as json_output:
+                self.assertEqual(read_quota.main([*args, "--format", "json"]), 0)
+            with redirect_stdout(StringIO()) as text_output:
+                self.assertEqual(read_quota.main(args), 0)
+
+        reading = json.loads(json_output.getvalue())
+        pools = {p["pool"]: p for p in reading["pools"]}
+        self.assertEqual(pools["gemini"]["used_pct"], 10.0)
+        self.assertEqual(pools["gemini"]["models"], ["gemini-4-neon-high"])
+        self.assertEqual(pools["unmapped:gpt-oss-120b"]["used_pct"], 99.0)
+        self.assertEqual(pools["unmapped:gpt-oss-120b"]["reset_time"], unrelated_reset)
+        self.assertEqual(reading["five_hour_pct"], 10.0)
+        self.assertEqual(reading["five_hour_resets_at"], gemini_reset)
+        self.assertEqual(reading["resets_at"], gemini_reset)
+        self.assertIn("gemini 10% used", text_output.getvalue())
+        self.assertIn("unmapped:gpt-oss-120b 99% used", text_output.getvalue())
+        state = read_quota.apply_reading({}, reading)
+        self.assertEqual(set(state), {"gemini"})
+        self.assertEqual(state["gemini"]["five_hour_pct"], 10.0)
+        self.assertEqual(state["gemini"]["resets_at"], gemini_reset)
+
+    def test_provider_pool_ids_group_models_across_config_and_quota_info(self):
+        first = {**antigravity_model("gemini-4-neon-high", 0.9), "poolId": " GEMINI "}
+        second = antigravity_model("custom-shared", 0.6, quotaGroup="gemini")
+        third = antigravity_model("gemini-other", 0.01, bucketId="distinct-bucket")
+        pools = {p["pool"]: p for p in read_quota.extract_antigravity_pools(antigravity_status(first, second, third))}
+        self.assertEqual(pools["gemini"]["models"], ["gemini-4-neon-high", "custom-shared"])
+        self.assertEqual(pools["gemini"]["remaining_fraction"], 0.6)
+        self.assertEqual(pools["gemini"]["used_pct"], 40.0)
+        self.assertEqual(pools["distinct-bucket"]["models"], ["gemini-other"])
+
+    def test_known_gemini_models_still_share_a_pool(self):
+        status = antigravity_status(
+            antigravity_model("gemini-4-neon-high", 0.9),
+            antigravity_model("gemini-4-hydrogen-high", 0.7),
+            antigravity_model("hydrogen-low", 0.8),
+        )
+        gemini, = read_quota.extract_antigravity_pools(status)
+        self.assertEqual(gemini["pool"], "gemini")
+        self.assertEqual(gemini["models"], ["gemini-4-neon-high", "gemini-4-hydrogen-high", "hydrogen-low"])
+        self.assertEqual(gemini["remaining_fraction"], 0.7)
+        self.assertEqual(gemini["used_pct"], 30.0)
+
+    def test_pool_map_groups_verified_shared_models(self):
+        status = antigravity_status(
+            antigravity_model("gemini-4-neon-high", 0.9),
+            antigravity_model("custom-shared", 0.4),
+        )
+        pool_map = {"custom-shared": "gemini"}
+        gemini, = read_quota.extract_antigravity_pools(status, pool_map=pool_map)
+        self.assertEqual(gemini["models"], ["gemini-4-neon-high", "custom-shared"])
+        self.assertEqual(gemini["used_pct"], 60.0)
+        with patch.object(read_quota, "find_antigravity_hub", return_value={"synthetic": True}), \
+             patch.object(read_quota, "fetch_antigravity_status", return_value=status):
+            reading = read_quota.read_antigravity(Path("unused"), read_quota.parse_iso_utc(NOW), pool_map=pool_map)
+        self.assertEqual(reading["five_hour_pct"], 60.0)
+
+    def test_unrelated_only_reading_refuses_to_overwrite_gemini(self):
+        status = antigravity_status(
+            antigravity_model("experimental-foo-1", 0.01, poolId="gemini\nclaude-agy"),
+            antigravity_model("gpt-oss-120b", 0.5, quotaPool={"name": "gemini"}),
+        )
+        with patch.object(read_quota, "find_antigravity_hub", return_value={"synthetic": True}), \
+             patch.object(read_quota, "fetch_antigravity_status", return_value=status):
+            reading = read_quota.read_antigravity(Path("unused"), read_quota.parse_iso_utc(NOW))
+        self.assertIsNone(reading["five_hour_pct"])
+        self.assertIsNone(reading["five_hour_resets_at"])
+        self.assertIsNone(reading["resets_at"])
+        self.assertEqual([p["pool"] for p in reading["pools"]], ["unmapped:experimental-foo-1", "unmapped:gpt-oss-120b"])
+        state = {"gemini": {"five_hour_pct": 22.0, "resets_at": "2026-11-23T19:00:00Z"}}
+        before = json.dumps(state)
+        with self.assertRaisesRegex(read_quota.QuotaError, "no gemini pool"):
+            read_quota.apply_reading(state, reading)
+        self.assertEqual(json.dumps(state), before)

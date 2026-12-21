@@ -32,6 +32,7 @@ from resolve_lanes import (  # noqa: E402
     PENDING_TTL,
     PROFILE_MARKER,
     WORKSPACE_STATE,
+    _optional_pct,
     _write_json_atomic,
     format_iso_utc,
     parse_iso_utc,
@@ -487,7 +488,7 @@ def inspect_or_prune_pending(workspace, *, max_age_hours=DEFAULT_PENDING_MAX_AGE
 
 
 def _inspect_pending_file(workspace, state_path, now, age_delta, *, apply, dry_run):
-    empty = {"stale": [], "kept": [], "unknown_age": [], "pruned": 0, "backup": None, "pools": {}}
+    empty = {"stale": [], "kept": [], "unknown_age": [], "pruned": 0, "backup": None, "pools": {}, "pool_errors": []}
     if state_path.is_symlink():
         return {**empty, "exists": True, "error": "provider-state.json is a symlink"}
     if not state_path.exists():
@@ -502,17 +503,32 @@ def _inspect_pending_file(workspace, state_path, now, age_delta, *, apply, dry_r
         return {**empty, "exists": True, "error": "provider-state.json must be a JSON object"}
 
     pools = {}
+    pool_errors = []
     for key, val in data.items():
         if key.startswith("_"):
             continue
         if not isinstance(val, dict):
             return {**empty, "exists": True, "error": f"Quota pool {key!r} must be a JSON object."}
-        pools[key] = {
+        pool = {
             "status": val.get("status", "unknown"),
             "five_hour_pct": val.get("five_hour_pct"),
             "weekly_pct": val.get("weekly_pct"),
             "observed_at": val.get("observed_at"),
         }
+        invalid_fields = []
+        for field in ("five_hour_pct", "weekly_pct"):
+            try:
+                _optional_pct(val, field)
+            except ValueError as exc:
+                # Keep the report JSON-safe (no NaN/Infinity) and render the raw value via repr.
+                pool[field] = None
+                invalid_fields.append(field)
+                pool_errors.append(
+                    {"pool": key, "field": field, "value": repr(val.get(field)), "error": str(exc)}
+                )
+        if invalid_fields:
+            pool["invalid_fields"] = invalid_fields
+        pools[key] = pool
 
     pending = data.get("_pending")
     stale = []
@@ -557,6 +573,7 @@ def _inspect_pending_file(workspace, state_path, now, age_delta, *, apply, dry_r
         "dry_run": dry_run,
         "backup": backup_rel,
         "pools": pools,
+        "pool_errors": pool_errors,
     }
 
 
@@ -698,7 +715,22 @@ def compute_health_window(workspace, backlog_rel, verify_rel, rejects_reg, *, da
                 records_only += 1
 
     product_commits = total_commits - records_only
-    product_share = round((product_commits / total_commits) * 100.0, 1) if total_commits else 100.0
+    git_available = out is not None
+    if not git_available:
+        # `git log` fails in a repository with no commits yet; that is git available, zero commits.
+        probe = _run_git(workspace, ["rev-parse", "--is-inside-work-tree"], timeout=4)
+        git_available = probe is not None and probe.strip() == "true"
+    # No commits in the window is "no sample", not "100% product work".
+    product_share = round((product_commits / total_commits) * 100.0, 1) if total_commits else None
+    if not git_available:
+        sample_state = "no_git"
+    elif out is None and _run_git(workspace, ["rev-parse", "--verify", "-q", "HEAD"], timeout=4) is not None:
+        # Inside a work tree with commits, but `git log` itself failed (e.g. timeout).
+        sample_state = "git_error"
+    elif total_commits == 0:
+        sample_state = "no_commits"
+    else:
+        sample_state = "measured"
 
     targets_at_2 = 0
     reopened = 0
@@ -713,8 +745,11 @@ def compute_health_window(workspace, backlog_rel, verify_rel, rejects_reg, *, da
             if event.get("type") == "reopened" and since_day <= event.get("date", "") <= until_day:
                 reopened += 1
 
+    # Negative signals (2x rejects) stay RED even without git data.
     if targets_at_2 >= 1 or (total_commits >= 4 and product_share < 25.0):
         level = "RED"
+    elif total_commits == 0:
+        level = "UNKNOWN"
     elif total_commits >= 4 and product_share < 40.0:
         level = "YELLOW"
     else:
@@ -722,7 +757,8 @@ def compute_health_window(workspace, backlog_rel, verify_rel, rejects_reg, *, da
 
     return {
         "days": days,
-        "git_available": out is not None,
+        "git_available": git_available,
+        "sample_state": sample_state,
         "total_commits": total_commits,
         "product_commits": product_commits,
         "records_only_commits": records_only,
@@ -908,7 +944,8 @@ def run_audit(
             if AUTONOMOUS_ACTIVE_RE.search(strip_fenced_code_blocks(cp_text)):
                 autonomous = True
 
-    if check_update:
+    # A --dry-run preview must not fetch or write update-check.json; read the cache only.
+    if check_update and not dry_run:
         update_report = check_updates.check_for_updates(ws, autonomous=autonomous, now=now)
     else:
         update_report = check_updates.check_for_updates(
@@ -920,6 +957,11 @@ def run_audit(
     )
     if pending.get("error"):
         readiness = {"ready": False, "status": "invalid", "reason": pending["error"]}
+    elif pending.get("pool_errors"):
+        reason = "Invalid quota field(s): " + "; ".join(
+            f"{e['pool']}.{e['field']}={e['value']}" for e in pending["pool_errors"]
+        )
+        readiness = {"ready": False, "status": "invalid", "reason": reason}
     elif not pending["pools"]:
         reason = "provider-state.json has no quota pools." if pending["exists"] else "provider-state.json is missing."
         readiness = {"ready": False, "status": "setup_required", "reason": reason}
@@ -1003,8 +1045,16 @@ def format_text(report):
     elif pools:
         pool_parts = []
         for name, info in sorted(pools.items()):
-            fh = "?" if info["five_hour_pct"] is None else f"{info['five_hour_pct']:g}%"
-            wk = "?" if info["weekly_pct"] is None else f"{info['weekly_pct']:g}%"
+            invalid = info.get("invalid_fields") or []
+
+            def _pct(field):
+                if field in invalid:
+                    return "invalid"
+                val = info.get(field)
+                return "?" if val is None else f"{val:g}%"
+
+            fh = _pct("five_hour_pct")
+            wk = _pct("weekly_pct")
             pool_parts.append(f"{name}={info['status']}(5h:{fh},wk:{wk})")
         quota_line = "Quota pools: " + " · ".join(pool_parts)
     else:
@@ -1033,8 +1083,13 @@ def format_text(report):
     targets_line = f"Targets: {targets['tracked']} tracked · locked/parked={locked_txt}"
 
     h = report["health"]
+    share = h.get("product_share_pct")
+    sample = h.get("sample_state")
+    share_txt = "n/a" if share is None else f"{share}%"
+    if sample in ("no_git", "no_commits", "git_error"):
+        share_txt += f" [{sample}]"
     health_line = (
-        f"HEALTH-{h['days']}D: product_share={h['product_share_pct']}% "
+        f"HEALTH-{h['days']}D: product_share={share_txt} "
         f"({h['product_commits']}/{h['total_commits']} commits) · "
         f"records_only={h['records_only_commits']} · "
         f"2x_reject_targets={h['targets_at_2_rejects']} · "
@@ -1062,6 +1117,8 @@ def format_text(report):
         lines.append(f"  [OVER] {item}")
     for item in cb["warnings"]:
         lines.append(f"  [WARN] {item}")
+    for err in report["quota"].get("pool_errors") or []:
+        lines.append(f"  [INVALID] quota pool {err['pool']} field {err['field']}: {err['error']}")
     if report["quota"]["pruned"]:
         bkp = report["quota"].get("backup")
         bkp_txt = f" (backup: {bkp})" if bkp else ""
@@ -1081,7 +1138,14 @@ def build_parser():
         help="Exit 1 when quota state is unreadable, invalid, missing, or has no pools (implied by --autonomous).",
     )
     parser.add_argument("--prune-pending", action="store_true", help="Remove stale _pending entries from provider-state.json.")
-    parser.add_argument("--dry-run", action="store_true", help="Preview --prune-pending without modifying files (skips session stamp).")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help=(
+            "Preview --prune-pending without modifying files: skips the session stamp and "
+            "reads only the cached update-check.json (no network fetch, no cache write)."
+        ),
+    )
     parser.add_argument("--no-stamp", action="store_true", help="Do not write .orchestration/session-stamp.json.")
     parser.add_argument(
         "--autonomous-plan",
