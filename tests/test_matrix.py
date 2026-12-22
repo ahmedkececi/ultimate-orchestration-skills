@@ -121,6 +121,25 @@ class BrowserSimulatorTests(unittest.TestCase):
             with self.subTest(preset=name):
                 self.assertAlmostEqual(shown, 100 * deferred / (upfront + deferred), delta=1.0)
 
+    def test_simulator_skill_sizes_match_the_files(self):
+        page = (ROOT / "docs/index.html").read_text(encoding="utf-8")
+        rows = re.findall(
+            r'dir: "([a-z]+-orchestration)".*?measuredUpfrontPct: ([0-9.]+),\s*skillBytes: ([0-9]+),\s*refBytes: ([0-9]+)',
+            page, re.S,
+        )
+        self.assertEqual(len(rows), 5)
+
+        def size(path):
+            return len(path.read_bytes().replace(b"\r\n", b"\n"))
+
+        for name, deferred_pct, skill_bytes, ref_bytes in rows:
+            with self.subTest(skill=name):
+                folder = ROOT / "skills" / name
+                skill = size(folder / "SKILL.md")
+                refs = sum(size(path) for path in (folder / "references").glob("*.md"))
+                self.assertEqual((int(skill_bytes), int(ref_bytes)), (skill, refs))
+                self.assertEqual(float(deferred_pct), round(100 * refs / (skill + refs), 1))
+
     @unittest.skipUnless(NODE, "Node.js is needed to execute the published simulator JavaScript")
     def test_cold_start_burn_estimates_match_python(self):
         models = (
