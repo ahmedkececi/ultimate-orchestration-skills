@@ -173,17 +173,18 @@ def load_config(config_path):
     return {"thresholds": norm_thresholds, "homes": homes}
 
 
-def _read_busy_record(busy_path):
-    """Read busy JSON file; returns (exists, record_or_None). Unlinks corrupt files."""
+def _read_busy_record(busy_path, *, clean=True):
+    """Read busy JSON file; returns (exists, record_or_None). Unlinks corrupt files if clean."""
     try:
         return True, json.loads(busy_path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return False, None
     except ValueError:
-        try:
-            busy_path.unlink()
-        except FileNotFoundError:
-            pass
+        if clean:
+            try:
+                busy_path.unlink()
+            except FileNotFoundError:
+                pass
         return False, None
 
 
@@ -209,10 +210,10 @@ def _record_worker(home_dir, record, worker_pid):
         return str(err)
 
 
-def check_busy(home_dir, *, is_alive=None):
+def check_busy(home_dir, *, is_alive=None, clean=True):
     """Check whether home_dir has a live PID-verified .orchestration-busy.json lock.
 
-    Cleans up stale/dead lock files safely under the directory mutex.
+    Cleans up stale/dead lock files safely under the directory mutex. With clean=False, it writes nothing.
     """
     check_alive = is_alive if is_alive is not None else is_pid_alive
     root = Path(home_dir)
@@ -221,6 +222,9 @@ def check_busy(home_dir, *, is_alive=None):
     busy_path = root / BUSY_FILENAME
     mutex_path = root / MUTEX_FILENAME
     try:
+        if not clean:
+            exists, record = _read_busy_record(busy_path, clean=False)
+            return exists and _is_held(record, check_alive), None
         with _file_mutex(mutex_path):
             exists, record = _read_busy_record(busy_path)
             if not exists:
@@ -539,6 +543,9 @@ def _resolve_codex_bin(codex_bin):
     return codex_bin
 
 
+NOT_LOGGED_IN = "not logged in"
+
+
 def check_login_status(home, codex_bin):
     """Run `codex login status` with CODEX_HOME set to home['path']."""
     env = {**os.environ, "CODEX_HOME": home["path"]}
@@ -558,8 +565,28 @@ def check_login_status(home, codex_bin):
     combined = f"{proc.stdout}\n{proc.stderr}"
     logged_in = proc.returncode == 0 and not re.search(r"\bnot logged in\b", combined, re.IGNORECASE)
     if not logged_in:
-        return False, "not logged in"
+        return False, NOT_LOGGED_IN
     return True, None
+
+
+def is_signed_out(home):
+    """Return True if the seat's folder shows that no one is signed in, without writing to it.
+
+    `codex login status` creates files there. A login in the system keyring cannot be seen this way and
+    counts as signed in.
+    """
+    root = Path(home["path"])
+    try:
+        stored = json.loads((root / "auth.json").read_text(encoding="utf-8-sig"))
+        if isinstance(stored, dict) and any(stored.get(key) for key in ("tokens", "OPENAI_API_KEY", "account_id")):
+            return False
+    except (OSError, ValueError, RecursionError):
+        pass
+    try:
+        config = (root / "config.toml").read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return True
+    return not re.search(r"""(?m)^\s*cli_auth_credentials_store\s*=\s*["'](?:keyring|auto)["']""", config)
 
 
 def _account_key(home):
@@ -955,6 +982,10 @@ def run_with_candidates(
                     login = _auth_json_account_id(seat["path"])
                     if not probe and login and measured and login != measured:
                         new_reasons = ["the Codex login changed after the quota read"]
+                    if not new_reasons and not login:
+                        # No account name can mean another credential store or a sign-out since the first check.
+                        _, login_reason = check_login_status(seat, codex_bin)
+                        new_reasons = [NOT_LOGGED_IN] if login_reason == NOT_LOGGED_IN else []
                     if not new_reasons and own_unit_id is not None:
                         _mark_unit_started(workspace, own_unit_id)
             except (PoolError, OSError, ValueError, RecursionError) as err:

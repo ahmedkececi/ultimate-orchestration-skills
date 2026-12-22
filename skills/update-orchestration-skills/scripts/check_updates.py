@@ -321,6 +321,10 @@ def check_for_updates(
             "notice": None,
         }
 
+    # Without `.orchestration/` there is no place to record the check, so every start would repeat it.
+    if not force and not cache_path.parent.is_dir():
+        cached_only = True
+
     cached_latest = cache.get("latest_version")
     cached_url = cache.get("release_url")
     claimed = False

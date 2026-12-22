@@ -115,7 +115,8 @@ def canonical_provider(raw):
     return PROVIDER_ALIASES.get(pool, pool)
 
 
-def merge(previous, incoming):
+def merge(previous, incoming, *, older=False):
+    """Add incoming rows to previous ones. With older, they only fill in what is missing about a known model."""
     merged = {}
     for group in KEYS:
         rows = {}
@@ -126,6 +127,8 @@ def merge(previous, incoming):
                 continue
             if group == "models" and old and canonical_provider(row["provider"]) != canonical_provider(old["provider"]):
                 raise ValueError(f"Conflicting providers for {row['model']}. Use qualified model IDs.")
+            if group == "models" and old and older:
+                row = {**row, **{field: value for field, value in old.items() if value is not None}}
             if group == "models" and old and row["released"] is None:
                 row = {**row, "released": old["released"]}
             if group == "models" and old and "family" in old and "family" not in row:
@@ -439,8 +442,10 @@ def main():
             raise ValueError("No verified release or measurement rows to import.")
         with nullcontext() if args.preview else state_lock(output):
             baseline, previous, prior_audit = read_previous(output)
-            data = merge(previous, incoming)
-            if audit is not None and prior_audit is not None and audit["checked_on"] < prior_audit["checked_on"]:
+            older = (audit is not None and prior_audit is not None
+                     and audit["checked_on"] < prior_audit["checked_on"])
+            data = merge(previous, incoming, older=older)
+            if older:
                 print(f"Kept the newer catalog check of {prior_audit['checked_on']}.", file=sys.stderr)
                 audit = prior_audit
             rendered = render(baseline, data, audit if audit is not None else prior_audit)

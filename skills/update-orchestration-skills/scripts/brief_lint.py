@@ -40,6 +40,7 @@ LINE_SUFFIX_RE = re.compile(r":\d+(?::\d+)?$")
 SLASH_PATH_RE = re.compile(
     r"(?<![\w.~+@/%$-])(?:/[\w.~+@%/-]+|(?:[\w.~+@%-]+/)+[\w.~+@%-]*)"
 )
+WINDOWS_PATH_RE = re.compile(r"(?<![\w.~+@/\\%$-])(?:[A-Za-z]:)?[\w.~+@%/-]*\\[\w.~+@%/\\-]*")
 BARE_FILE_RE = re.compile(r"(?<![\w.~+@/%$-])([\w.-]+\.[\w-]+)(?![\w/-]|\.\w)")
 THRESHOLD_LABEL_RE = re.compile(
     r"^[\s>*_`#+-]*(?:Threshold|Acceptance|Eşik|Kabul)\b[^:\n]*:", re.IGNORECASE
@@ -123,6 +124,17 @@ def extract_brief_paths(text, workspace="."):
         return " " * len(match.group(0))
 
     masked = QUOTED_SPAN_RE.sub(_replace_quoted, masked)
+
+    def _replace_windows(match):
+        path = LINE_SUFFIX_RE.sub("", match.group(0)).replace("\\", "/")
+        name = path.rsplit("/", 1)[-1].lower()
+        # Regular expressions and escapes also contain backslashes, so only a recognizable path counts.
+        if is_claude_path(path) or (name.startswith("brief") and name.endswith(".md")) or (ws / path.rstrip(".")).exists():
+            add(path)
+            return " " * len(match.group(0))
+        return match.group(0)
+
+    masked = WINDOWS_PATH_RE.sub(_replace_windows, masked)
 
     for match in SLASH_PATH_RE.finditer(masked):
         raw = match.group(0)

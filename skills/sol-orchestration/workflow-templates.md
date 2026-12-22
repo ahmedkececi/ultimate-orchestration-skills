@@ -31,8 +31,11 @@ Expected behavior and acceptance criteria:
 Evidence or sources available to the reviewer:
 Specific risks or questions within scope:
 Test-diff inspection: confirm existing test assertions were not weakened, skipped, or deleted unless explicitly required.
-Return: BLOCKER vs NIT classification for each finding, precise location, expected versus observed,
-steps or evidence to reproduce, test-diff check result, checks not run, and an accept or hold recommendation.
+Return (4-line contract — missing EVIDENCE counts as partial):
+  STATUS: done | partial | blocked
+  RESULT: accept or hold recommendation, then each finding as BLOCKER or NIT with its precise location and expected versus observed
+  EVIDENCE: steps or evidence to reproduce each finding, and the test-diff check result
+  NOT DONE: checks not run (or "none")
 ```
 
 Supply only context the reviewer needs. Keep the author's conclusions out of the initial brief. Ask the reviewer to identify any check it could not run.

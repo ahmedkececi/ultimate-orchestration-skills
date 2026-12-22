@@ -549,6 +549,10 @@ if [ "$ROLLBACK" -eq 0 ]; then
     printf '%s\n' "--skills overrides --client $CLIENT"
   fi
   if [ -n "$SOURCE_DIR" ]; then
+    case "$SOURCE_DIR" in
+      *'
+'*) fail "the source path cannot contain a newline" ;;
+    esac
     REPO_ROOT=$(physical_path "$SOURCE_DIR") || fail "invalid source: $SOURCE_DIR"
     validate_sources
   elif [ "$DRY_RUN" -eq 0 ]; then

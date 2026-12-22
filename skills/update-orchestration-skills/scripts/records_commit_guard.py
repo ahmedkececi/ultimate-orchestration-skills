@@ -139,7 +139,7 @@ def _closes_autonomous_run(root, staged):
     except (OSError, subprocess.SubprocessError, RuntimeError):
         return False  # The checkpoint is new or deleted.
     active_before, active_after = (
-        bool(AUTONOMOUS_ACTIVE_RE.search(strip_fenced_code_blocks(text))) for text in (before, after)
+        bool(AUTONOMOUS_ACTIVE_RE.search(strip_fenced_code_blocks(text.lstrip("\ufeff")))) for text in (before, after)
     )
     return active_before and not active_after
 

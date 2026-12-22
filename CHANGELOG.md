@@ -97,6 +97,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - An older catalog report no longer replaces a newer catalog check. Overlapping startup audits make one update request.
 - Backlog links resolve as in Markdown, with angle brackets, percent escapes and paths from the profile's folder. Archive links accept the same forms. A quoted path with spaces that does not exist yet is one path in brief lint.
 - `json_query.py` also refuses duplicated members in filters, field lists and output. `install.sh --rollback` compares the folders themselves, so accented names work on macOS and `Skills` is not `skills` on Linux.
+- One scanner now finds Markdown code blocks for the audit, the brief linter, the hooks, the commit guard and the lane parser, including blocks inside list items and quotes. A listed example no longer hides a locked `Target:` after it, an indented example in a list authorizes nothing, and `--strict` fails for a profile that holds only an example lane block.
+- The lane gate checks a brief whose quoted file name contains a space, and allows `codex exec --help`.
+- An approval must follow the latest rejection or lock by date, even when records were added out of order.
+- `session_audit.py --prune-pending` learns one sample from units that are pruned together, as separate cancellations do.
+- `session_audit.py --autonomous` refuses a signed-out Codex seat and leaves the seat's folder unchanged. A login in the system keyring cannot be checked and counts as signed in.
+- `codex_pool.py run` stops when the seat is signed out during its quota check.
+- A `./` link in the profile resolves from the profile's folder even if the root has a file of that name. Archive links are checked relative to their document.
+- `brief_lint.py` recognises unquoted Windows paths, and the bundled review briefs contain the required return contract.
+- No automatic update check runs before `.orchestration/` exists, because its result could not be stored and every start repeated it. `--force` still checks.
+- `read_quota.py` keeps the current account when a reading of the former account is saved late, keeps a valid counter when a later reading is dated in the future, and does not renew an old percentage with a new reset time.
+- A unit that expired under one Codex account no longer adds its waiting sample to the next account's estimates, and another account's log event no longer closes a shared reservation.
+- Timestamps with any number of fractional digits, or an offset without a colon, are read on Python 3.9 and 3.10.
+- Session logs and transcripts that start with a byte order mark keep their first row, and a transcript message with a damaged ID no longer stops `extract_transcripts.py`.
+- `refresh.py` uses an older catalog report only to fill in missing details of a known model.
+- `json_query.py` refuses numbers outside the supported range, `NaN` and `Infinity` instead of printing another value.
+- `install.sh` rejects a `--source` path that contains a newline.
 - `session_audit.py --autonomous` uses `CODEX_POOL_CONFIG` like the launcher and reports a missing seat list.
 - `resolve_lanes.py`: a shared Codex reservation closes with the run's last log event too, only authorized pools make a candidate ambiguous, a late manual burn keeps a newer stored reading, a relative path to the bundled measurements works, and a cancelled worker that had started keeps the shared sample out of the other unit's lane estimate.
 - `read_quota.py --codexbar-cache` needs `--codex-account` when the snapshot is not confirmed as the signed-in account. A Claude record with the same ID no longer hides the Codex record.

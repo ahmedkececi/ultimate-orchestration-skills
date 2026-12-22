@@ -22,11 +22,14 @@ from resolve_lanes import (  # noqa: E402
     CALIBRATION_KEY,
     CODEX_SEAT_ID,
     LANE_ID,
+    PENDING_KEY,
     POOL_ID,
+    QUOTA_PERIODS,
     RESERVED_STATE_KEYS,
     WORKSPACE_STATE,
     _write_json_atomic,
     _expired_pending,
+    _quota_observation,
     format_iso_precise,
     normalize_pool,
     normalize_state_key,
@@ -256,7 +259,7 @@ def _scan_codex_log(path, *, target_account=None, home_account=None):
     unmatched_account = False
     malformed_quota = False
 
-    with open(path, "r", encoding="utf-8", errors="replace") as handle:
+    with open(path, "r", encoding="utf-8-sig", errors="replace") as handle:
         for line_idx, line in enumerate(handle):
             if '"rate_limits"' not in line and '"session_meta"' not in line:
                 continue
@@ -1963,6 +1966,9 @@ def _switch_codex_account(state, pool, entry, reading):
             f"Codex account changed for {pool} with outstanding reservations. "
             "Finish the prior account's units or use a separate pool key."
         )
+    # An expired unit can still hold a sample that waits for its removal. It belongs to the former account.
+    if isinstance(state.get(PENDING_KEY), dict):
+        _mark_unverified_codex_pending(state[PENDING_KEY], pool)
 
     # Only the key being rebound loses its former account's learned rates.
     calibration = state.get(CALIBRATION_KEY)
@@ -1977,6 +1983,16 @@ def _switch_codex_account(state, pool, entry, reading):
     return True
 
 
+def _precedes_account_binding(entry, reading):
+    """True when another account's reading was taken before the entry was last written."""
+    old, new = entry.get("account"), reading.get("account")
+    if not old or not new or old == new:
+        return False
+    stored = _parse_iso_optional(entry.get("observed_at"))
+    read = _parse_iso_optional(reading.get("observed_at"))
+    return stored is not None and read is not None and read < stored
+
+
 def _keep_window(entry, reading, window):
     """Compare measurement times under the state lock, independently for each counter."""
     if f"{window}_pct" not in entry:
@@ -1986,15 +2002,22 @@ def _keep_window(entry, reading, window):
     fallback = observed if f"{window}_observed_at" in entry else entry.get("source_time", observed)
     old = _parse_iso_optional(entry.get(f"{window}_source_time", fallback))
     old_read = _parse_iso_optional(observed)
-    if old is None or (old_read and old > old_read) or entry.get(f"{window}_source_stale", entry.get("source_stale")):
+    if old is None or (old_read and old > old_read):
         return False
 
+    stale = entry.get(f"{window}_source_stale", entry.get("source_stale"))
+    read = _parse_iso_optional(reading.get("observed_at"))
     new = _parse_iso_optional(reading.get("source_time", reading["observed_at"]))
-    if new is None or new < old:
+    if new is None:
+        return not stale
+    if new < old:
         return True
+    if read is not None and new > read and previous is not None:
+        return True  # A time in the future proves nothing, so it cannot replace a dated counter.
+    if stale:
+        return False
     if new > old or previous is None:
         return False
-    read = _parse_iso_optional(reading.get("observed_at"))
     if read is not None and old_read is not None and read < old_read:
         return True  # An earlier read of the same measurement finished later.
     # Tied counters can be reread, including an explicit clear or an expired period.
@@ -2038,6 +2061,21 @@ def _mark_unverified_codex_pending(pending, target_pool):
             group["unverified"] = True
 
 
+def _belongs_to_earlier_period(entry, window, reading):
+    """True when the stored percentage was measured before the period that a new reset time ends."""
+    now = parse_iso_utc(reading["observed_at"])
+    period = QUOTA_PERIODS[window]
+    old_reset = _parse_iso_optional(entry.get(f"{window}_resets_at"))
+    if old_reset and old_reset <= now:
+        return True
+    measured = _parse_iso_optional(_quota_observation(entry, window)["source_time"])
+    new_reset = _parse_iso_optional(reading[f"{window}_resets_at"])
+    if measured is None:
+        return False
+    # Without a stored reset time, the period ends at the latest one full period after the measurement.
+    return (not old_reset and measured + period <= now) or (new_reset is not None and measured < new_reset - period)
+
+
 def apply_reading(state, reading):
     """Update the target pool's quota and reconcile Codex account attribution."""
     source = reading.get("source")
@@ -2053,6 +2091,13 @@ def apply_reading(state, reading):
 
     _key, entry = _find_or_create_pool_entry(state, target_pool)
     prior_account = entry.get("account")
+    if source == "codex" and _precedes_account_binding(entry, reading):
+        reading["ignored_windows"] = sorted(updated_windows)
+        reading["write_skipped"] = True
+        reading.setdefault("warnings", []).append(
+            f"{target_pool}: kept the quota of the account measured later than this reading."
+        )
+        return state
     switched = source == "codex" and _switch_codex_account(state, target_pool, entry, reading)
     ignored = set() if switched else {window for window in updated_windows if _keep_window(entry, reading, window)}
     if ignored and source == "codex" and reading.get("account") and not prior_account:
@@ -2086,8 +2131,7 @@ def apply_reading(state, reading):
             preserve_window_metadata(entry, window)
         if (window not in updated_windows and window not in ignored
                 and source == "manual" and reading.get(reset_key) is not None):
-            old_reset = _parse_iso_optional(entry.get(reset_key))
-            if entry.get(pct_key) is not None and old_reset and old_reset <= parse_iso_utc(reading["observed_at"]):
+            if entry.get(pct_key) is not None and _belongs_to_earlier_period(entry, window, reading):
                 # The stored percentage belongs to the period that ended. A new reset time cannot renew it.
                 reading.setdefault("warnings", []).append(
                     f"{target_pool}: {reset_key} not updated, because {pct_key} has not been measured since the last reset."

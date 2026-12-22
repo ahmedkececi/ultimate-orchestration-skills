@@ -5,11 +5,13 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+from tempfile import TemporaryDirectory
 from threading import Event
 import time
 import unittest
@@ -20,6 +22,7 @@ if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 
 import test_codex_pool as pool_tests  # noqa: E402
+import test_router3 as router3  # noqa: E402
 from test_codex_pool import WORKER_ARGS, codex_pool  # noqa: E402
 from test_resolve_lanes import (  # noqa: E402
     SCRIPTS_DIR, authorized_lane, fresh_state, profile_text, resolve_lanes, run_script,
@@ -34,6 +37,7 @@ import check_updates  # noqa: E402
 import extract_transcripts  # noqa: E402
 import json_query  # noqa: E402
 import manager_lock  # noqa: E402
+import markdown_blocks  # noqa: E402
 import orchestration_hook  # noqa: E402
 import read_quota  # noqa: E402
 import records_commit_guard  # noqa: E402
@@ -1456,6 +1460,311 @@ class RoundFiveTests(RoundHelpers):
     def test_a_malformed_read_time_is_reported(self):
         with self.assertRaisesRegex(ValueError, "read_at"):
             resolve_lanes.validate_pending_timestamps({"a": {"observations": {"five_hour": {"read_at": "broken"}}}})
+
+
+class RoundSixTests(RoundHelpers):
+    def _hook(self, command):
+        payload = {"tool_name": "Bash", "tool_input": {"command": command}}
+        with patch.dict(os.environ, {"ORCHESTRATION_ENFORCE_LANE_GATE": "1"}):
+            return orchestration_hook.evaluate_pre_tool_use(payload, self.ws)[0]
+
+    def test_code_blocks_end_with_their_list_item_or_quote(self):
+        strip = markdown_blocks.strip_fenced_code_blocks
+        for text in (
+            "- ~~~sh\n  pytest\n  ~~~\n\nTarget: x", "1. ```\n   a\n   ```\nTarget: x", "> ```\n> a\nTarget: x",
+            "> - ~~~\n>   a\n>   ~~~\nTarget: x", "- ~~~sh\n  never closed\nTarget: x", "~~~\na\n~~~\nTarget: x",
+            "<!--\n```\n-->\nTarget: x", "text\n2. ~~~\nTarget: x", "- a\n  - ~~~\n    b\n    ~~~\nTarget: x",
+            "-\t~~~\n\tb\n\t~~~\nTarget: x",
+        ):
+            self.assertIn("Target: x", strip(text), text)
+        for text in ("~~~\nTarget: x\n~~~", "- ~~~\n  Target: x\n  ~~~", "- ~~~\n\n  Target: x", "```\n- a\nTarget: x\n```",
+                     "> ~~~\n> Target: x", "~~~\n    ~~~\nTarget: x"):
+            self.assertNotIn("Target: x", strip(text), text)
+
+    def test_a_listed_example_does_not_hide_a_locked_target(self):
+        reject_tracker.set_lock_status(self.ws, target="billing", status="LOCKED")
+        body = "~~~sh\n  pytest\n  ~~~\n\nTarget: billing\n" + CONTRACT
+        for prefix in ("", "- "):
+            self.assertFalse(brief_lint.lint_brief(prefix + body, runner="codex", workspace=self.ws)["ok"], prefix)
+
+    def test_a_shell_argument_names_a_brief_with_spaces(self):
+        reject_tracker.set_lock_status(self.ws, target="billing", status="LOCKED")
+        for name in ("brief-review.md", "brief review.md"):
+            (self.ws / name).write_text("Target: billing\n", encoding="utf-8")
+            self.assertEqual(self._hook(f'echo "LANE: codex 10%" && codex exec "{name}"'), "deny", name)
+
+    def test_help_does_not_start_a_worker(self):
+        for command, decision in (
+            ("codex exec --help", "allow"), ("codex exec -h", "allow"), ("codex exec -m gpt-6.2-sol --help", "allow"),
+            ("codex exec --version", "allow"), ("agy chat --help", "allow"), ("codex exec -- --help", "deny"),
+            ("codex exec -m --help work", "deny"), ("agy -p --help", "deny"), ("codex exec work", "deny"),
+        ):
+            self.assertEqual(self._hook(command), decision, command)
+
+    def test_an_approval_must_follow_the_latest_rejection_in_time(self):
+        for days in ((18, 20), (20, 18)):
+            with self.subTest(days=days), TemporaryDirectory() as folder:
+                for day in days:
+                    reject_tracker.record_rejection(folder, target="api", unit=str(day), reject_type="scope",
+                                                    reason="wrong scope", today=f"2026-12-{day}")
+                with self.assertRaises(ValueError):
+                    reject_tracker.approve_target(folder, target="api", approval_date="2026-12-19")
+                reject_tracker.approve_target(folder, target="api", approval_date="2026-12-20")
+
+    def test_links_resolve_from_their_document(self):
+        folder = self.ws / ".orchestration"
+        folder.mkdir(exist_ok=True)
+        (folder / "plan.md").write_text("## 0 Current Focus\n", encoding="utf-8")
+        (self.ws / "plan.md").write_text("", encoding="utf-8")
+        for link in ("./plan.md", "plan.md", "../.orchestration/plan.md"):
+            found, _ = session_audit.discover_configured_docs(self.ws, profile_text=f"| Task backlog | [tasks]({link}) |")
+            self.assertEqual(found.as_posix(), ".orchestration/plan.md", link)
+        backlog = Path(".orchestration/backlog.md")
+        for text, missing in (
+            ("[n](archive/gone.md)", True), ("[n](./archive/gone.md#part)", True), ("[n]: archive/gone.md", True),
+            ("[n](../.orchestration/archive/gone.md)", True), ("[n](.orchestration/archive/gone.md)", True),
+            ("[n](archive/)", False), ("`[n](archive/gone.md)`", False), ("[n](https://a.example/archive/gone.md)", False),
+        ):
+            (self.ws / backlog).write_text(text, encoding="utf-8")
+            over = session_audit.check_context_budget(self.ws, backlog, None)["over"]
+            self.assertEqual(any("archive/gone.md" in item for item in over), missing, (text, over))
+
+    def test_a_profile_with_only_an_example_fails_the_strict_check(self):
+        from test_session_audit import VALID_LANES_BLOCK
+        folder = self.ws / ".orchestration"
+        folder.mkdir(exist_ok=True)
+        block = "".join("  " + line for line in VALID_LANES_BLOCK.splitlines(True))
+        for prefix in ("", "- "):
+            (folder / "project-profile.md").write_text(f"{prefix}~~~~markdown\n{block}  ~~~~\n", encoding="utf-8")
+            over = session_audit.check_context_budget(self.ws, Path("backlog.md"), None)["over"]
+            self.assertTrue(any("authorized lane block" in item for item in over), over)
+
+    def test_indented_code_in_a_list_authorizes_nothing(self):
+        from test_resolve_lanes import authorized_lane, profile_text
+        profile = profile_text(authorized_lane("gpt-6.2-sol", "high", "codex"))
+        block = "".join("      " + line for line in profile[profile.index("<!--"):].splitlines(True)).lstrip()
+        for prefix in ("      ", "-     ", "1.     ", "> -     "):
+            self.assertIsNone(resolve_lanes.parse_authorized_lanes(prefix + block), prefix)
+
+    def test_unquoted_windows_paths_are_checked(self):
+        for path in (r".claude\skills\guide.md", r"C:\work\.claude\guide.md", r"docs/x\.claude\guide.md"):
+            self.assertFalse(brief_lint.lint_brief(f"Read {path}\n{CONTRACT}", runner="agy", workspace=self.ws)["ok"], path)
+        self.assertEqual(brief_lint.extract_brief_paths(r"Match \d+\w and a\nb", self.ws), [])
+
+    def test_bundled_brief_templates_pass_the_linter(self):
+        for path in sorted((REPO / "skills").glob("*/workflow-templates.md")):
+            for block in re.findall(r"```text\n(.*?)\n```", path.read_text(encoding="utf-8"), re.S)[:2]:
+                block = re.sub(r"(?m)^Target: .*", "Target: billing", block)
+                self.assertEqual(brief_lint.lint_brief(block, runner="codex", workspace=self.ws)["errors"], [], path)
+
+    def test_no_update_check_without_a_place_to_record_it(self):
+        with TemporaryDirectory() as folder, patch.dict(os.environ, {"ORCHESTRATION_NO_UPDATE_CHECK": "0"}):
+            calls = []
+
+            def fetch():
+                calls.append(1)
+                return "3.0.0", "url"
+
+            check_updates.check_for_updates(folder, fetcher=fetch)
+            self.assertEqual(calls, [])
+            check_updates.check_for_updates(folder, fetcher=fetch, force=True)
+            self.assertEqual(calls, [1])
+
+    def test_a_byte_order_mark_does_not_hide_the_first_row(self):
+        usage = {"type": "assistant", "message": {"usage": {"input_tokens": 340000}}}
+        path = self.ws / "s.jsonl"
+        path.write_text("\ufeff" + json.dumps(usage) + "\n", encoding="utf-8")
+        self.assertIn("340k", orchestration_hook.build_context_warning({"transcript_path": str(path)}))
+        self.assertIsNotNone(extract_transcripts._conversation_row(
+            ("\ufeff" + json.dumps({"type": "user", "timestamp": "2026-12-19T01:00:00Z"})).encode("utf-8")))
+        shown = ["\ufeff- **AUTONOMOUS ACTIVE**\n", "\ufeff- Closed\n"]
+        with patch.object(records_commit_guard, "_run_git", side_effect=shown):
+            self.assertTrue(records_commit_guard._closes_autonomous_run(
+                ".", [records_commit_guard.CHECKPOINT_REL.as_posix()]))
+
+    def test_a_damaged_message_id_can_be_stored(self):
+        ident = extract_transcripts.message_id({"uuid": "a\ud800"}, "f", "user", "t", "x")
+        self.assertEqual(ident.encode("utf-8").decode("utf-8"), ident)
+
+    def test_json_query_refuses_numbers_it_cannot_represent(self):
+        path = self.ws / "n.json"
+        for value, readable in (("1e30", True), ("0.0", True), ("0e9", True), ("-0.0", True), ("1e400", False),
+                                ("-1e400", False), ("1e-400", False), ("NaN", False), ("Infinity", False)):
+            path.write_text('{"x":' + value + "}", encoding="utf-8")
+            if readable:
+                json_query.load_json_file(path)
+            else:
+                with self.assertRaises(json_query.QueryError, msg=value):
+                    json_query.load_json_file(path)
+
+    @unittest.skipIf(os.name == "nt", "Windows file names cannot hold a newline")
+    def test_the_installer_refuses_a_source_with_a_newline(self):
+        done = subprocess.run(["sh", str(REPO / "install.sh"), "--source", f"{REPO}\n", "--skills", "memory-audit",
+                               "--dir", str(self.ws / "target")], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("newline", done.stderr)
+
+    def _seat(self, **seat):
+        from test_resolve_lanes import authorized_lane, profile_text
+        case = pool_tests.CodexPoolTests()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case._setup_pool([{"name": "work", "quota": (10, 10), **seat}])
+        (case.ws / ".orchestration/project-profile.md").write_text(profile_text(
+            {**authorized_lane("gpt-6.2-sol", "high", "codex"), "runner": "codex_pool.py run"}), encoding="utf-8")
+        state = {key: {"status": "up", "five_hour_pct": 10, "weekly_pct": 10,
+                       "observed_at": datetime.now(timezone.utc).isoformat()} for key in ("codex", "codex-work")}
+        case.state_file.write_text(json.dumps(state), encoding="utf-8")
+        with patch.dict(os.environ, {"CODEX_POOL_READ_QUOTA": str(case.fake_rq)}):
+            home = case.root / "homes/work"
+            before = sorted(home.iterdir())
+            error = session_audit.check_lanes(case.ws, datetime.now(timezone.utc), state)["error"]
+            self.assertEqual(sorted(home.iterdir()), before)
+        return error
+
+    def test_the_audit_checks_the_login_and_writes_nothing(self):
+        self.assertIsNone(self._seat())
+        self.assertIsNone(self._seat(pid=2147483647))
+        self.assertIn("not logged in", self._seat(logged_in=False))
+        home = {"path": str(self.ws)}
+        for stored, config, signed_out in (
+            (None, None, True), ("{}", None, True), ("broken", None, True), ('{"tokens": {"id": "x"}}', None, False),
+            (None, 'cli_auth_credentials_store = "keyring"', False), (None, 'cli_auth_credentials_store = "file"', True),
+        ):
+            for name, text in (("auth.json", stored), ("config.toml", config)):
+                (self.ws / name).unlink(missing_ok=True)
+                if text is not None:
+                    (self.ws / name).write_text(text, encoding="utf-8")
+            self.assertEqual(codex_pool.is_signed_out(home), signed_out, (stored, config))
+
+    def test_a_sign_out_during_the_quota_read_stops_the_launch(self):
+        case = pool_tests.CodexPoolTests()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case._setup_pool([{"name": "work", "quota": (10, 10)}])
+        case._reserve_work_unit(10)
+        original = codex_pool.read_home_quota
+
+        def sign_out(home, **kwargs):
+            reading = original(home, **kwargs)
+            if (Path(home["path"]) / codex_pool.BUSY_FILENAME).exists():
+                (Path(home["path"]) / "logged_in").unlink()
+            return reading
+
+        with patch.dict(os.environ, case._env()), patch.object(codex_pool, "read_home_quota", sign_out), \
+                patch("sys.stderr"):
+            code = codex_pool.main(["--workspace", str(case.ws), "--bin", case.fake_bin, "run", "--unit", "trial",
+                                    "--", *WORKER_ARGS])
+        self.assertEqual(code, 5)
+        self.assertNotIn("started_at", case.state_file.read_text(encoding="utf-8"))
+
+    def test_pruned_peers_release_one_sample(self):
+        found = []
+        for prune in (False, True):
+            case = self._router_case()
+            router3.route(case.workspace, "first")
+            case.update(18, 14, seconds=10)
+            resolve_lanes.record_burn(case.path, unit="first", now=router3.stamp(10))
+            for unit in ("worked", "old1", "old2"):
+                router3.route(case.workspace, unit, seconds=20)
+            case.update(22, 16, seconds=60)
+            resolve_lanes.record_burn(case.path, unit="worked", now=router3.stamp(60))
+            later = router3.NOW + timedelta(hours=49)
+            if prune:
+                session_audit.inspect_or_prune_pending(case.workspace, prune=True, now=later)
+            else:
+                for unit in ("old1", "old2"):
+                    resolve_lanes.cancel_unit(case.path, unit=unit, now=later)
+            found.append(case.state()["_calibration"]["pools"]["codex"])
+        self.assertEqual(found[0], found[1])
+
+    def _log(self, case, who, seconds, pct, read=None, pool=None):
+        from test_read_quota import event, write_log
+        entry = event(router3.stamp(seconds), primary=(300, pct, None), secondary=(10080, 10, None))
+        entry["payload"]["account_id"] = who
+        write_log(case.workspace / who, "one.jsonl", [entry])
+        with patch.object(read_quota, "_auth_json_account_id", return_value=who):
+            return read_quota.read_codex(case.workspace / who, router3.NOW + timedelta(seconds=seconds if read is None else read),
+                                         explicit_codex_home=True, pool=pool)
+
+    def _save(self, case, reading):
+        case.put(read_quota.apply_reading(case.state(), reading))
+
+    def test_a_delayed_reading_does_not_restore_the_former_account(self):
+        case = self._router_case()
+        delayed = self._log(case, "A", 0, 10)
+        self._save(case, self._log(case, "B", 5, 99))
+        self._save(case, delayed)
+        self.assertTrue(delayed["write_skipped"])
+        self.assertEqual((case.state()["codex"]["account"], case.state()["codex"]["five_hour_pct"]), ("B", 99))
+
+    def test_a_future_reading_does_not_displace_a_valid_one(self):
+        case = self._router_case()
+        old = self._log(case, "A", -1, 10)
+        for reading in (self._log(case, "A", 0, 99), self._log(case, "A", 10, 15, 1), old):
+            self._save(case, reading)
+        self.assertEqual(case.state()["codex"]["five_hour_pct"], 99)
+
+    def test_an_expired_unit_teaches_the_next_account_nothing(self):
+        case = self._router_case()
+        self._save(case, self._log(case, "A", 0, 10))
+        for unit in "ab":
+            router3.route(case.workspace, unit)
+        self._save(case, self._log(case, "A", 60, 11))
+        resolve_lanes.record_burn(case.path, unit="a", now=router3.stamp(60))
+        self._save(case, self._log(case, "B", 172801, 85))
+        resolve_lanes.cancel_unit(case.path, unit="b", unstarted=True, now=router3.stamp(172802))
+        self.assertFalse(router3.route(case.workspace, None, seconds=172804)["candidate"]["dispatch_ok"])
+
+    def test_only_the_units_account_can_close_a_shared_reservation_early(self):
+        for shared, closed in (("A", False), ("B", True)):
+            with self.subTest(shared=shared):
+                case = self._router_case()
+                self._save(case, self._log(case, shared, -5, 82))
+                self._save(case, self._log(case, "B", -5, 10, pool="codex-work"))
+                router3.route(case.workspace, "u", account="codex-work")
+                resolve_lanes.mark_unit_finished(case.path, unit="u", now=router3.stamp(60))
+                self._save(case, self._log(case, "B", 59, 15, 61, "codex-work"))
+                self._save(case, self._log(case, shared, 30, 82, 62))
+                burn = resolve_lanes.record_burn(case.path, unit="u", now=router3.stamp(63))
+                self.assertEqual(not burn["pending_scopes"], closed, burn)
+
+    def test_a_reset_time_alone_does_not_renew_a_percentage(self):
+        for read, manual, reset, kept in ((-1, 0, 18000, False), (-1, -1, 17000, False), (-17999, -17000, 0, True)):
+            with self.subTest(read=read, manual=manual, reset=reset):
+                case = self._router_case()
+                case.put({})
+                self._save(case, self._log(case, "A", -18000, 10, read))
+                self._save(case, read_quota.read_manual("codex", weekly=10, five_hour_resets=router3.stamp(reset),
+                                                        now=router3.NOW + timedelta(seconds=manual)))
+                self.assertEqual(case.state()["codex"]["five_hour_resets_at"] is not None, kept)
+
+    def test_a_byte_order_mark_does_not_hide_the_logs_account(self):
+        from test_read_quota import event, write_log
+        meta = json.dumps({"type": "session_meta", "payload": {"account_id": "A"}})
+        for prefix in ("", "\ufeff"):
+            write_log(self.ws, "one.jsonl", [prefix + meta, event(
+                router3.stamp(), primary=(300, 2, None), secondary=(10080, 10, None))])
+            with patch.object(read_quota, "_auth_json_account_id", return_value="B"), \
+                    self.assertRaises(read_quota.QuotaError):
+                read_quota.read_codex(self.ws, router3.NOW, explicit_codex_home=True)
+
+    def test_every_iso_fraction_and_offset_is_read(self):
+        for text in ("2026-12-20T11:59:59.1Z", "2026-12-20T11:59:59.100000000Z", "2026-12-20T11:59:59,1+00:00",
+                     "2026-12-20T14:59:59.1+0300", "2026-12-20T14:59:59.10+03"):
+            self.assertEqual(resolve_lanes.parse_iso_utc(text),
+                             datetime(2026, 12, 20, 11, 59, 59, 100000, tzinfo=timezone.utc), text)
+            self.assertEqual(extract_transcripts.parse_iso_utc(text), resolve_lanes.parse_iso_utc(text), text)
+        self.assertEqual(resolve_lanes.parse_iso_utc("2026-12-20").day, 20)
+
+    def test_an_older_catalog_report_only_fills_gaps(self):
+        from test_updater import refresh
+        row = {"model": "m", "provider": "xai", "released": "2026-11-21", "url": "https://x.example/a"}
+        known = {**{key: [] for key in refresh.KEYS}, "models": [row]}
+        older = {**known, "models": [{**row, "released": "2026-11-20", "family": "other"}]}
+        merged = refresh.merge(known, older, older=True)["models"][0]
+        self.assertEqual((merged["released"], merged["family"]), ("2026-11-21", "other"))
+        self.assertEqual(refresh.merge(known, older)["models"][0]["released"], "2026-11-20")
 
 
 if __name__ == "__main__":

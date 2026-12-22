@@ -66,6 +66,19 @@ def _scalar_to_str(value):
     return str(value)
 
 
+def _parse_float(text):
+    """Refuse a number that this program would print as another value."""
+    value = float(text)
+    mantissa = re.split("[eE]", text)[0]
+    if value in (float("inf"), float("-inf")) or (value == 0.0 and re.search("[1-9]", mantissa)):
+        raise ValueError(f"the number {text[:40]} is outside the supported range")
+    return value
+
+
+def _refuse_constant(name):
+    raise ValueError(f"{name} is not a JSON value")
+
+
 def load_json_file(file_path):
     path = Path(file_path)
     try:
@@ -75,7 +88,8 @@ def load_json_file(file_path):
     except (OSError, UnicodeError) as exc:
         raise QueryError(f"Could not read file {file_path}: {exc}") from exc
     try:
-        return json.loads(text, object_pairs_hook=_build_object)
+        return json.loads(
+            text, object_pairs_hook=_build_object, parse_float=_parse_float, parse_constant=_refuse_constant)
     except (ValueError, RecursionError) as exc:
         raise QueryError(f"Invalid JSON in {file_path}: {exc}") from exc
 

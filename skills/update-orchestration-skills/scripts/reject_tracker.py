@@ -178,12 +178,17 @@ def evaluate_entry(entry):
     }
 
 
-def _blocked_since(entry):
-    """Return the date of the latest counted rejection or lock, or an empty string."""
-    last = evaluate_entry(entry)["last_counted"] or {}
-    locks = [event.get("date") for event in entry.get("events") or []
-             if isinstance(event, dict) and event.get("type") in ("locked", "parked")]
-    return max((day for day in (last.get("date"), *locks[-1:]) if isinstance(day, str)), default="")
+def blocked_since(entry):
+    """Return the latest date of a counted rejection in this cycle or of a lock, or an empty string.
+
+    Records can be added with an earlier date, so their order in the file says nothing about time.
+    """
+    rejects = entry.get("rejects") or []
+    active = rejects[evaluate_entry(entry)["cycle_start"]:]
+    dates = [item.get("date") for item in active if isinstance(item, dict) and item.get("type") != "env"]
+    dates += [event.get("date") for event in entry.get("events") or []
+              if isinstance(event, dict) and event.get("type") in ("locked", "parked")]
+    return max((day for day in dates if isinstance(day, str)), default="")
 
 
 def approval_missing(entry):
@@ -193,7 +198,7 @@ def approval_missing(entry):
     """
     state = evaluate_entry(entry)
     approval = entry.get("operator_approval") if isinstance(entry, dict) else None
-    return (state["locked"] or state["park_required"]) and (approval is None or approval < _blocked_since(entry))
+    return (state["locked"] or state["park_required"]) and (approval is None or approval < blocked_since(entry))
 
 
 def _check_not_symlink(path):
@@ -444,9 +449,9 @@ def approve_target(workspace, *, target, approval_date=None):
     if target not in reg:
         raise ValueError(f"Target {target!r} not found in {REJECTS_REL}.")
     entry = reg[target]
-    if day < _blocked_since(entry):
+    if day < blocked_since(entry):
         raise ValueError(
-            f"The approval date {day} is before the latest rejection or lock of {target!r} ({_blocked_since(entry)})."
+            f"The approval date {day} is before the latest rejection or lock of {target!r} ({blocked_since(entry)})."
         )
     entry["operator_approval"] = day
     entry["events"].append({"date": day, "type": "approved"})

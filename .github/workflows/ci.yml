@@ -44,6 +44,7 @@ jobs:
             skills/update-orchestration-skills/scripts/codex_pool.py \
             skills/update-orchestration-skills/scripts/json_query.py \
             skills/update-orchestration-skills/scripts/manager_lock.py \
+            skills/update-orchestration-skills/scripts/markdown_blocks.py \
             skills/update-orchestration-skills/scripts/orchestration_hook.py \
             skills/update-orchestration-skills/scripts/read_quota.py \
             skills/update-orchestration-skills/scripts/records_commit_guard.py \

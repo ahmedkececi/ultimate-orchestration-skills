@@ -169,6 +169,7 @@ class CodexPoolTests(unittest.TestCase):
             home_dir.mkdir(parents=True, exist_ok=True)
             if spec.get("logged_in", True):
                 (home_dir / "logged_in").write_text("", encoding="utf-8")
+                (home_dir / "auth.json").write_text('{"OPENAI_API_KEY": "fake"}', encoding="utf-8")
             if "pid" in spec and spec["pid"] is not None:
                 (home_dir / codex_pool.BUSY_FILENAME).write_text(
                     json.dumps({"pid": spec["pid"], "started_at": "2026-12-20T00:00:00Z"}),
@@ -1038,7 +1039,9 @@ class CodexPoolTests(unittest.TestCase):
         for expected in (0, 7):
             with self.subTest(worker_exit=expected):
                 stderr = io.StringIO()
-                with patch.object(codex_pool.subprocess, "run", side_effect=timeout_write), redirect_stderr(stderr):
+                with patch.object(codex_pool.subprocess, "run", side_effect=timeout_write), \
+                        patch.object(codex_pool, "check_login_status", return_value=(True, None)), \
+                        redirect_stderr(stderr):
                     code = codex_pool.run_with_candidates(
                         [{**home, "reasons": []}], config["thresholds"], sys.executable,
                         ["-c", f"raise SystemExit({expected})"], self.ws,

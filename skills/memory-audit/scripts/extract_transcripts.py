@@ -253,6 +253,9 @@ def parse_iso_utc(ts_text: str) -> datetime:
     raw = ts_text.strip()
     if raw.endswith(("Z", "z")):
         raw = raw[:-1] + "+00:00"
+    # Before Python 3.11, fromisoformat accepts only 3 or 6 fractional digits and an offset with a colon.
+    raw = re.sub(r"(:\d{2})[.,](\d+)", lambda m: f"{m.group(1)}.{m.group(2)[:6]:0<6}", raw, count=1)
+    raw = re.sub(r"(:\d{2}(?:\.\d+)?[+-]\d{2})(\d{2})?$", lambda m: f"{m.group(1)}:{m.group(2) or '00'}", raw)
     dt = datetime.fromisoformat(raw)
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
@@ -273,7 +276,7 @@ def message_id(record: dict, file_name: str, msg_type: str, ts: str, cleaned: st
         message.get("id") if isinstance(message, dict) else None,
     ):
         if isinstance(value, str) and value:
-            return "id:" + value
+            return "id:" + value.encode("utf-8", errors="backslashreplace").decode("utf-8")
     digest = hashlib.sha256(
         "\x1f".join((file_name, msg_type, ts, cleaned)).encode("utf-8", errors="replace")
     ).hexdigest()
@@ -323,7 +326,7 @@ def _verified_prefix(stream, prior: dict):
 def _conversation_row(raw: bytes):
     """Parse a transcript line into (record, type, timestamp text, datetime), or None when it is no message."""
     try:
-        record = json.loads(raw.decode("utf-8", errors="replace"))
+        record = json.loads(raw.decode("utf-8-sig", errors="replace"))
     except (ValueError, RecursionError):
         return None
     if not isinstance(record, dict):
@@ -441,7 +444,7 @@ def iter_messages(since: datetime, project: str, root=None, counters=None, state
                 if not raw.endswith(b"\n"):
                     # Possibly a partially flushed final line: only consume it if complete JSON.
                     try:
-                        json.loads(raw.decode("utf-8", errors="replace"))
+                        json.loads(raw.decode("utf-8-sig", errors="replace"))
                     except (ValueError, RecursionError):
                         break
                 line_start = offset

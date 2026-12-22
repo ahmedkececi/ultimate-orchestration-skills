@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import check_updates  # noqa: E402
 import manager_lock  # noqa: E402
+from markdown_blocks import FENCED, classify_lines, strip_fenced_code_blocks  # noqa: E402
 import reject_tracker  # noqa: E402
 from state_lock import state_lock  # noqa: E402
 from resolve_lanes import (  # noqa: E402
@@ -74,7 +75,6 @@ BUDGET_STATE = (20 * 1024, None)  # Quota entries only; scripts read the unit bo
 MAX_LINE_CHARS = 300
 MAX_CLOSED_VERIFICATION_ITEMS = 5
 
-FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 PROFILE_ROW_RE = re.compile(r"^\|\s*([^|\n]+?)\s*\|\s*([^|\n]+?)\s*\|$", re.MULTILINE)
 BACKTICK_PATH_RE = re.compile(r"`([^`\n]+)`")
 SEC0_HEADING_RE = re.compile(r"^##\s+(?:§\s*)?0(?=[.:\s]|$)")
@@ -120,37 +120,8 @@ def _configure_stdio():
 
 
 def _non_fenced_line_mask(lines):
-    """Return a boolean list marking lines outside CommonMark fenced code blocks (``` or ~~~)."""
-    outside = []
-    fence_char = None
-    fence_len = 0
-    for raw in lines:
-        line = raw.rstrip("\r\n")
-        m = FENCE_RE.match(line)
-        if fence_char is not None:
-            outside.append(False)
-            if m and m.group(1)[0] == fence_char and len(m.group(1)) >= fence_len and not m.group(2).strip():
-                fence_char = None
-                fence_len = 0
-            continue
-        if m:
-            marker, info = m.group(1), m.group(2)
-            if marker[0] == "`" and "`" in info:
-                outside.append(True)
-                continue
-            fence_char = marker[0]
-            fence_len = len(marker)
-            outside.append(False)
-            continue
-        outside.append(True)
-    return outside
-
-
-def strip_fenced_code_blocks(text):
-    """Return text with CommonMark fenced code blocks (``` or ~~~) removed."""
-    lines = text.splitlines()
-    mask = _non_fenced_line_mask(lines)
-    return "\n".join(line for line, keep in zip(lines, mask) if keep)
+    """Return a boolean list marking lines outside fenced code blocks."""
+    return [kind != FENCED for kind, _ in classify_lines(lines)]
 
 
 def _safe_rel_path(workspace, raw_path):
@@ -176,14 +147,17 @@ LOCAL_LINK_RE = re.compile(
     r"\[[^\]]*\]\(\s*(?:<([^<>\n]*)>|((?:[^\s()]|\([^\s()]*\))+))(?:\s+(?:\"[^\"]*\"|'[^']*'))?\s*\)")
 
 
+LINK_DEFINITION_RE = re.compile(r"^ {0,3}\[[^\]\n]+\]:[ \t]*(?:<([^<>\n]+)>|(\S+))", re.MULTILINE)
+
+
 def _link_path(match, workspace):
     """Return a Markdown link's destination as a code span with a path from the workspace root."""
     path = unquote((match.group(1) or match.group(2) or "").split("#", 1)[0])
     if not path or re.match(r"[A-Za-z][\w+.-]*:", path):
         return " "
-    # Markdown resolves a link from the file it is in. A path from the root is accepted as well.
+    # Markdown resolves a link from the file it is in. A path from the root is accepted when that finds nothing.
     from_profile = posixpath.normpath(posixpath.join(PROFILE_REL.parent.as_posix(), path))
-    if path.startswith("../") or (not (workspace / path).exists() and (workspace / from_profile).exists()):
+    if path.startswith(("./", "../")) or (workspace / from_profile).exists():
         path = from_profile
     return f"`{path}`"
 
@@ -286,10 +260,27 @@ def _archive_target_exists(workspace, target):
     return any(path is not None and (Path(workspace) / path).exists() for path in paths)
 
 
-def _extract_archive_targets(text, workspace="."):
-    """Find `.orchestration/archive/...` links outside fenced code blocks."""
+def _extract_archive_targets(text, workspace=".", folder=PROFILE_REL.parent):
+    """Find links to `.orchestration/archive/...` outside fenced code blocks, in a document in folder."""
     cleaned = strip_fenced_code_blocks(text)
     targets = set()
+
+    def take_link(match):
+        # Markdown resolves a link from the file it is in.
+        raw = next((part for part in match.groups() if part), "").split("#", 1)[0]
+        if re.match(r"[A-Za-z][\w+.-]*:|/", raw):
+            return match.group(0)
+        path = posixpath.normpath(posixpath.join(Path(folder).as_posix(), raw))
+        if not raw or raw.endswith("/") or not path.startswith(".orchestration/archive/"):
+            return match.group(0)
+        targets.add(path)
+        return " "
+
+    prose = BACKTICK_PATH_RE.sub(" ", cleaned)  # A link in a code span is an example.
+    for pattern in (LOCAL_LINK_RE, LINK_DEFINITION_RE):
+        for match in pattern.finditer(prose):
+            if take_link(match) == " ":
+                cleaned = cleaned.replace(match.group(0), " ")
 
     def take_existing_span(match):
         # A name with spaces is only recognizable as a whole when that file exists.
@@ -423,13 +414,11 @@ def check_context_budget(workspace, backlog_rel, verify_rel):
             _check_checkpoint_header_date(ws, text, warnings)
 
         if rel == PROFILE_REL:
-            if PROFILE_MARKER not in strip_fenced_code_blocks(text):
-                over.append(f"{rel_str}: missing {PROFILE_MARKER} authorized lane block")
-            else:
-                try:
-                    parse_authorized_lanes(text)
-                except ValueError as exc:
-                    over.append(f"{rel_str}: {exc}")
+            try:
+                if parse_authorized_lanes(text) is None:
+                    over.append(f"{rel_str}: missing {PROFILE_MARKER} authorized lane block")
+            except ValueError as exc:
+                over.append(f"{rel_str}: {exc}")
 
         if verify_rel is not None and rel == verify_rel:
             closed_count = len(CLOSED_ITEM_RE.findall(strip_fenced_code_blocks(text)))
@@ -456,7 +445,7 @@ def check_context_budget(workspace, backlog_rel, verify_rel):
             if raw is None:
                 continue
             text = raw.decode("utf-8-sig", errors="replace")
-        for target in _extract_archive_targets(text, ws):
+        for target in _extract_archive_targets(text, ws, rel.parent):
             if not _archive_target_exists(ws, target):
                 over.append(f"{rel_str}: missing archive target ({target})")
 
@@ -519,7 +508,7 @@ def _launcher_reasons(workspace, homes, thresholds, model, effort, account, now,
     for home in homes:
         if account is not None and codex_pool._account_key(home) != account:
             continue
-        busy, lock_error = codex_pool.check_busy(home["path"])
+        busy, lock_error = codex_pool.check_busy(home["path"], clean=False)
         if busy or lock_error:
             refused = ["busy" if busy else f"lock check failed ({lock_error})"]
         else:
@@ -531,6 +520,8 @@ def _launcher_reasons(workspace, homes, thresholds, model, effort, account, now,
                 launch=True, unit_size="xs", additional=True,
                 now=max(now, datetime.now(timezone.utc)) if quota.get("reading") else now,
             )
+            if not refused and codex_pool.is_signed_out(home):
+                refused = [codex_pool.NOT_LOGGED_IN]
         if not refused:
             return []
         reasons.extend(f"seat {home['name']}: {reason}" for reason in refused)
@@ -830,8 +821,9 @@ def _prepare_pending_prune(data, pending, stale, kept, unknown_age, now):
                              now, DEFAULT_STALE_MINUTES)
         warning = str(exc)
 
+    # Stale peers leave one by one, as if each were cancelled. The last one releases a deferred sample.
+    remaining = {uid: entry for uid, entry in pending.items() if uid in kept or uid in stale}
     for uid in stale:
-        remaining[uid] = pending[uid]
         # As for a cancelled unit, a finished peer's sample may have waited for this one.
         learn_deferred_samples(candidate, remaining, remove_overlap_peer(remaining, uid), now)
         try:
@@ -839,6 +831,9 @@ def _prepare_pending_prune(data, pending, stale, kept, unknown_age, now):
         except ValueError:
             continue  # An invalid ID cannot be dispatched again.
         record_unit_status(candidate, uid, "expired")
+
+    if remaining:
+        candidate[PENDING_KEY] = remaining
 
     # Check serialization before creating the backup, including unused fields the resolver ignores.
     json.dumps(candidate, allow_nan=False)
@@ -1013,7 +1008,7 @@ def compute_health_window(workspace, backlog_rel, verify_rel, rejects_reg, *, da
         last = ev["last_counted"]
         if ev["counted_rejects"] >= 2 and last and since_day <= last.get("date", "") <= until_day:
             appr = entry.get("operator_approval")
-            if not (appr and last["date"] <= appr <= until_day):
+            if not (appr and reject_tracker.blocked_since(entry) <= appr <= until_day):
                 targets_at_2 += 1
         for event in entry.get("events") or []:
             if event.get("type") == "reopened" and since_day <= event.get("date", "") <= until_day:

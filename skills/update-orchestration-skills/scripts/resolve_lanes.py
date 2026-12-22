@@ -17,6 +17,7 @@ from tempfile import NamedTemporaryFile
 # Isolated mode (python3 -I) leaves the script directory off sys.path; add it for sibling imports.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from markdown_blocks import without_examples
 from refresh import normalize
 from state_lock import serialized_write, state_lock
 
@@ -223,38 +224,10 @@ def lane_key(model, effort, pool):
     return canonical_model_id(model).lower(), effort.lower(), pool
 
 
-def _without_fenced_examples(text):
-    """Blank out code blocks that hold a lane marker, since those are documentation.
-
-    A block can be inside a list item or a quote, so its fence can follow their marks or any indentation.
-    """
-    lines = text.splitlines(keepends=True)
-    fence = None
-    start = depth = 0
-    for idx, line in enumerate(lines):
-        match = re.match(r"^((?:[ \t]|>|(?:[-*+]|\d{1,9}[.)])[ \t])*)(`{3,}|~{3,})(.*)$", line.rstrip("\r\n"))
-        if not match:
-            if fence is None and PROFILE_MARKER in line and re.match(r" {4}| {0,3}\t", line):
-                lines[idx] = "\n"  # Indented code.
-            continue
-        indent = len(match.group(1).expandtabs(4))
-        marker, info = match.group(2), match.group(3)
-        if fence is None:
-            if not (marker[0] == "`" and "`" in info):
-                fence, start, depth = marker, idx, indent
-        elif (marker[0] == fence[0] and len(marker) >= len(fence) and not info.strip()
-                and indent <= depth + 3 and not re.search(r"[-*+.)]", match.group(1))):
-            if any(PROFILE_MARKER in item for item in lines[start:idx]):
-                lines[start:idx + 1] = ["\n"] * (idx + 1 - start)
-            fence = None
-    if fence is not None and any(PROFILE_MARKER in item for item in lines[start:]):
-        del lines[start:]
-    return "".join(lines)
-
 
 def parse_authorized_lanes(profile):
     """Read the explicit lane declarations from a project profile, if present."""
-    profile = _without_fenced_examples(profile)
+    profile = without_examples(profile, PROFILE_MARKER)
     if PROFILE_MARKER not in profile:
         return None
     if profile.count(PROFILE_MARKER) != 1:
@@ -342,6 +315,9 @@ def parse_iso_utc(raw, field_name="timestamp"):
     text = raw.strip()
     if text.endswith(("Z", "z")):
         text = text[:-1] + "+00:00"
+    # Before Python 3.11, fromisoformat accepts only 3 or 6 fractional digits and an offset with a colon.
+    text = re.sub(r"(:\d{2})[.,](\d+)", lambda m: f"{m.group(1)}.{m.group(2)[:6]:0<6}", text, count=1)
+    text = re.sub(r"(:\d{2}(?:\.\d+)?[+-]\d{2})(\d{2})?$", lambda m: f"{m.group(1)}:{m.group(2) or '00'}", text)
     try:
         parsed = datetime.fromisoformat(text)
         if parsed.tzinfo is None:
@@ -1662,17 +1638,20 @@ def _quota_observation(entry, window):
     return observation
 
 
-def _covers_completion(snapshot, observation, finish):
-    """True when a reading of the unit's own account includes everything the unit used.
+def _covers_completion(snapshot, observation, finish, *, own_account=True):
+    """True when a reading includes everything the unit used.
 
     Codex logs its last quota event shortly before it exits. When the log is read after the exit
-    and its latest event falls within the run, no later usage by the unit can be missing.
+    and its latest event falls within the run, no later usage by the unit can be missing. That holds
+    only for the unit's own account: another account's log says nothing about this unit's last event.
     """
     measured = _quota_time(observation.get("source_time"))
     if measured is None:
         return False
     if measured >= finish:
         return True
+    if not own_account:
+        return False
     read = _quota_time(observation.get("read_at"))
     began = _quota_time(snapshot.get("started_at") or snapshot.get("created_at"))
     return read is not None and read >= finish and began is not None and measured >= began
@@ -1947,6 +1926,12 @@ def _claim_reservation_credit(item, siblings, start, created, latest, amount):
     return left
 
 
+def _same_account(provider_states, pool, other):
+    """True when both quota entries are known to be measured from one account."""
+    accounts = [provider_states.get(name, {}).get("account") for name in (pool, other)]
+    return accounts[0] is not None and accounts[0] == accounts[1]
+
+
 def _reconcile_reservations(
     pending, provider_states, now, *, priority_unit=None, confirmed_windows=(), before_by_window=None,
     reset_windows=(), cancelled_unit=None,
@@ -2012,7 +1997,10 @@ def _reconcile_reservations(
             and _burn_window_status(pending[uid])[window] != "pending"
             and current_time is not None and current_time <= now
             and pending[uid].get("finished_at") is not None
-            and _covers_completion(pending[uid], current, parse_iso_utc(pending[uid]["finished_at"]))
+            and _covers_completion(
+                pending[uid], current, parse_iso_utc(pending[uid]["finished_at"]),
+                own_account=_same_account(provider_states, pool, pending[uid]["pool"]),
+            )
             and (prior_time is None or prior_time <= current_time)
             and _during_reservation(current_time, *starts[uid])
         }
@@ -2905,6 +2893,7 @@ def parse_provider_state(raw_state, now, stale_minutes):
             "down_until": down_until_raw,
             "resets_at": resets_at_raw,
             "limit": limit_note,
+            "account": entry.get("account"),
             "observed_at": observed_at,
             "reasons": reasons,
         }

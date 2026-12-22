@@ -193,7 +193,6 @@ BRIEF_FLAG_RE = re.compile(
 UNSAFE_DYNAMIC_PATH_RE = re.compile(r"[$*?<>`]")
 BRIEF_BASENAME_RE = re.compile(r"^brief[^/]*\.md$", re.IGNORECASE)
 
-FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 AUTONOMOUS_ACTIVE_RE = re.compile(r"^\s*[-*]\s*\*\*AUTONOMOUS ACTIVE\*\*", re.MULTILINE)
 
 MAX_CHECKPOINT_LINES = 18
@@ -212,26 +211,9 @@ def _configure_stdio():
 
 
 def _strip_fenced_code_blocks(text):
-    out = []
-    fence_char = None
-    fence_len = 0
-    for line in text.splitlines():
-        m = FENCE_RE.match(line)
-        if fence_char is not None:
-            if m and m.group(1)[0] == fence_char and len(m.group(1)) >= fence_len and not m.group(2).strip():
-                fence_char = None
-                fence_len = 0
-            continue
-        if m:
-            marker, info = m.group(1), m.group(2)
-            if marker[0] == "`" and "`" in info:
-                out.append(line)
-                continue
-            fence_char = marker[0]
-            fence_len = len(marker)
-            continue
-        out.append(line)
-    return "\n".join(out)
+    from markdown_blocks import strip_fenced_code_blocks
+
+    return strip_fenced_code_blocks(text)
 
 
 def _truncate_utf8_bytes(text, max_bytes, suffix="..."):
@@ -1047,6 +1029,22 @@ def _runs_worker(script, args):
     return own[idx:idx + 1] == ["run"]
 
 
+def _asks_for_help(args, value_flags=None):
+    """Return True if a worker CLI only prints its help or version.
+
+    A help flag right after an option that takes a value is that value. With no list of such options,
+    any option can be one.
+    """
+    for idx, tok in enumerate(args):
+        if tok == "--":
+            return False
+        if tok in ("--help", "-h", "--version", "-V"):
+            before = args[idx - 1] if idx else ""
+            if not (before.startswith("-") if value_flags is None else before in value_flags):
+                return True
+    return False
+
+
 def _launches_worker(cmd):
     """Return True if one command launches `codex exec`, `agy`, or `codex_pool.py run`."""
     prog = cmd.prog
@@ -1069,12 +1067,10 @@ def _launches_worker(cmd):
                 j += 1
                 continue
             if tok in ("exec", "e"):
-                return True
+                return not _asks_for_help(rest[j + 1:], flags_with_arg)
             break
     elif prog == "agy":
-        if rest and rest[0] in ("--help", "-h", "--version", "-v"):
-            return False
-        return True
+        return not (rest[:1] == ["-v"] or _asks_for_help(rest))
     elif prog in ("python", "python3"):
         flags_with_arg = {"-W", "-X", "--check-hash-based-pycs"}
         j = 0
@@ -1227,6 +1223,11 @@ def _evaluate_lane_gate(tool_lower, args, payload, workspace, project_root):
             if val:
                 candidates.append((val, bases))
             return " "
+
+        # A shell argument can be the name itself. Its quotes are gone, so spaces no longer show its extent.
+        if BRIEF_BASENAME_RE.match(os.path.basename(text.strip())) and len(text) < 1024 and "\n" not in text:
+            if any((base_dir / text.strip()).is_file() for base_dir in bases or [ws]):
+                candidates.append((text.strip(), bases))
 
         remainder = BRIEF_FLAG_RE.sub(_collect_brief_flag, text.replace("\\n", "\n"))
         for base_dir in bases or [ws]:
@@ -1552,7 +1553,7 @@ def read_transcript_context_status(transcript_path):
                     lines = lines[1:]  # Landed mid-line; the first fragment is incomplete.
                 for raw in reversed(lines):
                     # An unparseable (e.g. partially flushed) line is simply skipped.
-                    total = _assistant_usage_total(raw.decode("utf-8", errors="replace"))
+                    total = _assistant_usage_total(raw.decode("utf-8-sig", errors="replace"))
                     if total is not None:
                         return total, None
                 if offset == 0:
