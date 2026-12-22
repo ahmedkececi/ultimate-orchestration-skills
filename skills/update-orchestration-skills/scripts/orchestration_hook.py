@@ -22,23 +22,24 @@ Zero-dependency helper supporting three lifecycle events:
 """
 
 import argparse
+import fnmatch
 import json
 import os
 from pathlib import Path
 import posixpath
 import re
-import shlex
 import sys
 
 # Isolated mode (python3 -I) leaves the script directory off sys.path; add it for sibling imports.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import check_updates  # noqa: E402
-from resolve_lanes import WORKSPACE_STATE  # noqa: E402
+# This process starts before every matching tool call, so sibling modules are imported
+# only by the events that need them.
 
 
 CLIENTS = ("claude", "codex", "antigravity")
 EVENTS = ("pre-tool-use", "session-start", "user-prompt-submit")
+WORKSPACE_STATE = Path(".orchestration") / "provider-state.json"  # Same path as resolve_lanes.WORKSPACE_STATE.
 CHECKPOINT_REL = Path(".orchestration") / "orchestration-checkpoint.md"
 REJECTS_REL = Path(".orchestration") / "target-rejects.json"
 CHECKPOINT_BUDGET_BYTES = 8 * 1024
@@ -50,7 +51,9 @@ OPTIONAL_USAGE_TOKEN_KEYS = ("cache_read_input_tokens", "cache_creation_input_to
 ALLOWED_ENV_SUFFIXES = (".example", ".sample", ".template", ".dist", ".schema")
 
 SHELL_TOOLS = {"bash", "run_command", "shell", "exec_command", "terminal"}
-READ_ONLY_FILE_TOOLS = {"read", "read_file", "view_file"}
+READ_ONLY_FILE_TOOLS = {"read", "read_file", "view_file", "grep", "glob"}
+# Search tools name files through a glob rather than a path argument.
+SEARCH_GLOB_ARG_KEYS = {"grep": "glob", "glob": "pattern"}
 WRITE_FILE_TOOLS = {
     "write",
     "edit",
@@ -95,26 +98,6 @@ PROTECTED_HOOK_SUBSTRINGS = (
     ".codex/hooks.json",
     ".agents/hooks.json",
 )
-SHELL_WRITE_PROGS = frozenset(
-    {
-        "tee",
-        "cp",
-        "mv",
-        "rm",
-        "unlink",
-        "touch",
-        "truncate",
-        "install",
-        "ln",
-        "chmod",
-        "chown",
-        "mkdir",
-        "rmdir",
-        "dd",
-        "patch",
-        "apply_patch",
-    }
-)
 SHELL_SCRIPT_PROGS = frozenset({"python", "python3", "node", "perl", "ruby", "sh", "bash", "zsh"})
 SHELL_READ_ONLY_PROGS = frozenset(
     {
@@ -144,15 +127,45 @@ SHELL_READ_ONLY_PROGS = frozenset(
     }
 )
 GIT_WRITE_SUBCOMMANDS = frozenset({"checkout", "restore", "rm", "mv", "clean", "apply", "reset"})
-REDIR_WRITE_RE = re.compile(r"^(?:\d+|&)?>>?")
+# Only the last argument of these programs is written.
+SHELL_COPY_PROGS = frozenset({"cp", "install", "ln"})
+SHELL_PROGS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
+SHELL_TEXT_PROGS = frozenset({"echo", "printf"})
+# Programs whose first positional argument is a pattern or script rather than a file.
+SHELL_PATTERN_PROGS = {
+    "grep": frozenset({"-A", "-B", "-C", "-m"}),
+    "rg": frozenset({"-A", "-B", "-C", "-m", "-t", "-T", "-j", "-M", "-r"}),
+    "sed": frozenset({"-l"}),
+    "awk": frozenset({"-F", "-v"}),
+    "jq": frozenset({"--indent"}),
+}
+SHELL_PATTERN_PROGS["egrep"] = SHELL_PATTERN_PROGS["fgrep"] = SHELL_PATTERN_PROGS["grep"]
+SHELL_PATTERN_FLAGS = frozenset({"-e", "--regexp", "--expression"})
+SHELL_PATTERN_FILE_FLAGS = frozenset({"-f", "--file", "--from-file"})
 
-WRAPPER_PROGS = frozenset({"env", "command", "sudo", "nohup", "nice", "time"})
+SHELL_KEYWORDS = frozenset({"if", "then", "elif", "else", "while", "until", "do", "!", "{", "coproc"})
+WRAPPER_PROGS = frozenset(
+    {"env", "command", "builtin", "exec", "sudo", "nohup", "nice", "time", "timeout", "gtimeout", "xargs", "stdbuf",
+     "setsid", "caffeinate"}
+)
 WRAPPER_FLAGS_WITH_ARG = {
-    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}),
+    "env": frozenset({"-u", "--unset", "-C", "--chdir"}),
+    "exec": frozenset({"-a"}),
     "sudo": frozenset({"-u", "-g", "-C", "-p", "-h"}),
     "nice": frozenset({"-n", "--adjustment"}),
+    "timeout": frozenset({"-k", "--kill-after", "-s", "--signal"}),
+    "gtimeout": frozenset({"-k", "--kill-after", "-s", "--signal"}),
+    "xargs": frozenset({"-a", "-d", "-E", "-I", "-J", "-L", "-n", "-P", "-R", "-s"}),
+    "stdbuf": frozenset({"-i", "-o", "-e"}),
+    "caffeinate": frozenset({"-t", "-w"}),
 }
 ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+MAX_SHELL_NESTING = 4
+
+GIT_FLAGS_WITH_ARG = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"})
+AUTONOMOUS_PUSH_MARKER_RE = re.compile(r"^\s*[-*]\s*\*\*AUTONOMOUS ACTIVE\*\*[^\n]*\bpush\s+`branch-only`", re.MULTILINE)
+AUTONOMOUS_BRANCH_RE = re.compile(r"(?:refs/heads/)?autonomous/\d{8}-\d{4}")
+AUTONOMOUS_PUSH_FLAGS = frozenset({"-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose", "--porcelain", "--progress"})
 
 LANE_LINE_RE = re.compile(r"(?:^|[\n\"'])[^\S\n]*(?:LANE|ŞERİT|SERIT):[^\n]*%")
 BRIEF_FLAG_RE = re.compile(
@@ -206,9 +219,9 @@ def _strip_fenced_code_blocks(text):
 
 
 def _truncate_utf8_bytes(text, max_bytes, suffix="..."):
-    raw = text.encode("utf-8")
+    raw = text.encode("utf-8", errors="replace")
     if len(raw) <= max_bytes:
-        return text
+        return raw.decode("utf-8")
     suffix_bytes = suffix.encode("utf-8")
     limit = max(0, max_bytes - len(suffix_bytes))
     while limit > 0 and (raw[limit] & 0xC0) == 0x80:
@@ -260,81 +273,304 @@ def _extract_tool_call(payload):
     return str(name), args
 
 
+class _ShellSegment:
+    """Words, redirections and here-document bodies of one simple command."""
+
+    __slots__ = ("words", "redirs", "bodies", "piped")
+
+    def __init__(self):
+        self.words = []
+        self.redirs = []
+        self.bodies = []
+        self.piped = False
+
+
+class _ShellLexer:
+    """Split shell text into simple commands without executing anything.
+
+    Commands inside subshells, command substitutions and backticks become segments of
+    their own. Quoted text and here-document bodies stay data.
+    """
+
+    def __init__(self, text):
+        self.text = text
+        self.segments = []
+
+    def run(self):
+        self._parse(0, None)
+        return self.segments
+
+    def _substitution(self, start):
+        """Parse a substitution or subshell body and return the index after its parenthesis."""
+        return self._parse(start, ")")
+
+    def _backticks(self, start):
+        end = start
+        while end < len(self.text) and self.text[end] != "`":
+            end += 2 if self.text[end] == "\\" else 1
+        inner = _ShellLexer(self.text[start:end].replace("\\`", "`"))
+        self.segments.extend(inner.run())
+        return end + 1
+
+    def _double_quoted(self, i, word):
+        text = self.text
+        while i < len(text) and text[i] != '"':
+            if text[i] == "\\" and i + 1 < len(text):
+                if text[i + 1] != "\n":
+                    word.append(text[i + 1] if text[i + 1] in '$`"\\' else text[i:i + 2])
+                i += 2
+            elif text.startswith("$(", i):
+                word.append("$()")
+                i = self._substitution(i + 2)
+            elif text[i] == "`":
+                word.append("$()")
+                i = self._backticks(i + 1)
+            else:
+                word.append(text[i])
+                i += 1
+        return i + 1
+
+    def _heredoc(self, i, delimiter, strip_tabs, segment):
+        lines = []
+        while i < len(self.text):
+            end = self.text.find("\n", i)
+            end = len(self.text) if end < 0 else end
+            line = self.text[i:end]
+            i = end + 1
+            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                break
+            lines.append(line)
+        segment.bodies.append("\n".join(lines))
+        return min(i, len(self.text))
+
+    def _parse(self, i, until):
+        text = self.text
+        size = len(text)
+        segment = _ShellSegment()
+        word = None
+        operator = None
+        heredocs = []
+
+        def end_word():
+            nonlocal word, operator
+            if word is None:
+                return
+            value = "".join(word)
+            word = None
+            if operator is None:
+                segment.words.append(value)
+                return
+            if operator in ("<<", "<<-"):
+                heredocs.append((value, operator == "<<-", segment))
+            else:
+                segment.redirs.append((operator, value))
+            operator = None
+
+        def end_segment(piped=False):
+            nonlocal segment, operator
+            end_word()
+            operator = None
+            if segment.words or segment.redirs:
+                segment.piped = piped
+                self.segments.append(segment)
+            segment = _ShellSegment()
+
+        while i < size:
+            char = text[i]
+            if char == "\\":
+                if i + 1 < size and text[i + 1] != "\n":
+                    word = (word or []) + [text[i + 1]]
+                i += 2
+            elif char == "'":
+                end = text.find("'", i + 1)
+                end = size if end < 0 else end
+                word = (word or []) + [text[i + 1:end]]
+                i = end + 1
+            elif char == '"':
+                word = word or []
+                i = self._double_quoted(i + 1, word)
+            elif text.startswith("$(", i):
+                word = (word or []) + ["$()"]
+                i = self._substitution(i + 2)
+            elif char == "`":
+                word = (word or []) + ["$()"]
+                i = self._backticks(i + 1)
+            elif char == "#" and word is None:
+                end = text.find("\n", i)
+                i = size if end < 0 else end
+            elif char == "\n":
+                end_segment()
+                i += 1
+                for delimiter, strip_tabs, owner in heredocs:
+                    i = self._heredoc(i, delimiter, strip_tabs, owner)
+                heredocs = []
+            elif char in " \t\r":
+                end_word()
+                i += 1
+            elif char in "<>" or text.startswith("&>", i):
+                if word is not None and not (char in "<>" and "".join(word).isdigit()):
+                    end_word()
+                word = None
+                match = re.compile(r"&>>?|<<<|<<-|<<|<>|>>|>\||[<>]&|<|>").match(text, i)
+                operator = match.group()
+                i = match.end()
+            elif char == "(":
+                end_segment()
+                i = self._substitution(i + 1)
+            elif char == ")":
+                end_segment()
+                i += 1
+                if until == ")":
+                    return i
+            elif char in ";&|":
+                end_segment(piped=char == "|" and not text.startswith("||", i))
+                i += 2 if text[i:i + 2] in ("&&", "||", ";;", "|&") else 1
+            else:
+                word = (word or []) + [char]
+                i += 1
+        end_segment()
+        return i
+
+
 def _split_shell_segments(command):
-    """Split a shell command string into simple command token lists without executing anything."""
     try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=";|&")
-        lexer.whitespace_split = True
-        tokens = list(lexer)
-    except ValueError:
-        tokens = command.split()
-
-    segments = []
-    current = []
-    for tok in tokens:
-        if tok in (";", "|", "||", "&&", "&"):
-            if current:
-                segments.append(current)
-                current = []
-        else:
-            current.append(tok)
-    if current:
-        segments.append(current)
-    return segments
+        return _ShellLexer(command).run()
+    except RecursionError:
+        fallback = _ShellSegment()
+        fallback.words = command.split()
+        return [fallback]
 
 
-def _skip_command_wrappers(seg):
-    """Return index of the real executable token after leading KEY=VAL / env / sudo / nice / nohup / command."""
+def _unwrap_command(words):
+    """Return (assignments, command words, `env -S` text) after shell keywords and wrapper programs."""
     idx = 0
-    while idx < len(seg):
-        tok = seg[idx]
+    assignments = []
+    while idx < len(words):
+        tok = words[idx]
         if ENV_ASSIGN_RE.match(tok):
+            assignments.append(tok)
+            idx += 1
+            continue
+        if tok in SHELL_KEYWORDS:
             idx += 1
             continue
         base = os.path.basename(tok)
-        if base in WRAPPER_PROGS:
-            idx += 1
-            flags_with_arg = WRAPPER_FLAGS_WITH_ARG.get(base, frozenset())
-            while idx < len(seg) and seg[idx].startswith("-"):
-                flag = seg[idx]
-                idx += 1
-                if flag == "--":
-                    break
-                if flag in flags_with_arg and idx < len(seg):
-                    idx += 1
-            continue
-        break
-    return idx
-
-
-def _command_runs_git_push(command):
-    """Return True if any shell segment invokes `git ... push` (ignoring quoted args/messages)."""
-    if not isinstance(command, str) or "git" not in command or "push" not in command:
-        return False
-
-    git_flags_with_arg = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"}
-    for seg in _split_shell_segments(command):
-        idx = _skip_command_wrappers(seg)
-        if idx >= len(seg):
-            continue
-        prog = os.path.basename(seg[idx])
-        if prog != "git":
-            continue
-        j = idx + 1
-        while j < len(seg):
-            arg = seg[j]
-            if arg == "--":
-                break
-            if arg in git_flags_with_arg:
-                j += 2
-                continue
-            if arg.startswith("-"):
-                j += 1
-                continue
-            if arg == "push":
-                return True
+        if base not in WRAPPER_PROGS:
             break
-    return False
+        idx += 1
+        flags_with_arg = WRAPPER_FLAGS_WITH_ARG.get(base, frozenset())
+        while idx < len(words) and words[idx].startswith("-"):
+            flag = words[idx]
+            idx += 1
+            if flag == "--":
+                break
+            if base == "env" and (flag.startswith("-S") or flag.startswith("--split-string")):
+                inline = flag.partition("=")[2] if flag.startswith("--") else flag[2:]
+                return assignments, [], " ".join(([inline] if inline else []) + words[idx:])
+            if flag in flags_with_arg and idx < len(words):
+                idx += 1
+        if base in ("timeout", "gtimeout"):
+            idx += 1  # Duration.
+    return assignments, words[idx:], None
+
+
+class _ShellCommand:
+    __slots__ = ("assignments", "prog", "args", "redirs", "bodies", "piped")
+
+    def __init__(self, assignments, words, segment):
+        self.assignments = assignments
+        self.prog = os.path.basename(words[0]).lower() if words else ""
+        self.args = words[1:]
+        self.redirs = segment.redirs
+        self.bodies = segment.bodies
+        self.piped = segment.piped
+
+
+def _shell_commands(command, _depth=0):
+    """Return every simple command in shell text, including `sh -c`, `eval` and `env -S` scripts."""
+    commands = []
+    for segment in _split_shell_segments(command):
+        assignments, words, split_string = _unwrap_command(segment.words)
+        cmd = _ShellCommand(assignments, words, segment)
+        commands.append(cmd)
+        scripts = [split_string] if split_string else []
+        if cmd.prog == "eval":
+            scripts.append(" ".join(cmd.args))
+        elif cmd.prog in SHELL_PROGS:
+            for pos, arg in enumerate(cmd.args):
+                if not arg.startswith(("-", "+")):
+                    break
+                if not arg.startswith("--") and "c" in arg[1:]:
+                    scripts.extend(cmd.args[pos + 1:pos + 2])
+                    break
+            scripts.extend(cmd.bodies)
+        if _depth < MAX_SHELL_NESTING:
+            for script in scripts:
+                commands.extend(_shell_commands(script, _depth + 1))
+    return commands
+
+
+def _git_subcommand(args):
+    """Return (subcommand, its arguments) after git's global options."""
+    idx = 0
+    while idx < len(args):
+        if args[idx] in GIT_FLAGS_WITH_ARG:
+            idx += 2
+        elif args[idx].startswith("-") and args[idx] != "--":
+            idx += 1
+        else:
+            return args[idx], args[idx + 1:]
+    return "", []
+
+
+def _git_pushes(command):
+    """Return (assignments, push arguments) for each command that sends commits to a remote."""
+    if not isinstance(command, str) or "git" not in command or "push" not in command:
+        return []
+    pushes = []
+    for cmd in _shell_commands(command):
+        if cmd.prog != "git":
+            continue
+        name, args = _git_subcommand(cmd.args)
+        if name == "push":
+            pushes.append((cmd.assignments, args))
+        elif name in ("subtree", "lfs") and "push" in args:
+            pushes.append((cmd.assignments, None))
+    return pushes
+
+
+def _is_autonomous_branch_push(assignments, args):
+    """Match the documented `branch-only` push: opted in, to origin, and only to an autonomous branch."""
+    if args is None or "ORCHESTRATION_ALLOW_PUSH=1" not in assignments:
+        return False
+    if any(arg.startswith("-") and arg not in AUTONOMOUS_PUSH_FLAGS for arg in args):
+        return False
+    remote, *refspecs = [arg for arg in args if not arg.startswith("-")] or [""]
+    if remote != "origin" or not refspecs:
+        return False
+    for refspec in refspecs:
+        source, _, destination = refspec.rpartition(":")
+        if refspec.startswith("+") or (":" in refspec and not source):
+            return False
+        if not AUTONOMOUS_BRANCH_RE.fullmatch(destination):
+            return False
+    return True
+
+
+def _push_needs_approval(command, workspace):
+    pushes = _git_pushes(command)
+    if not pushes or os.environ.get("ORCHESTRATION_ALLOW_PUSH") == "1":
+        return False
+    if not all(_is_autonomous_branch_push(assignments, args) for assignments, args in pushes):
+        return True
+    path = Path(workspace) / CHECKPOINT_REL
+    try:
+        if path.is_symlink():
+            return True
+        checkpoint = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return True
+    return not AUTONOMOUS_PUSH_MARKER_RE.search(_strip_fenced_code_blocks(checkpoint))
 
 
 def _is_restricted_path(raw_path):
@@ -352,6 +588,10 @@ def _is_restricted_path(raw_path):
 
     if basename == ".env" or basename.startswith(".env."):
         if not any(basename.endswith(suffix) for suffix in ALLOWED_ENV_SUFFIXES):
+            return ".env*"
+    # A shell or search glob such as `.e*` or `.env{,.local}` can also name the file.
+    if basename.startswith(".e") and re.search(r"[*?\[{]", basename):
+        if basename.startswith(".env{") or any(fnmatch.fnmatchcase(name, basename) for name in (".env", ".env.local")):
             return ".env*"
 
     if "secrets" in lower_parts[:-1] or basename == "secrets":
@@ -391,11 +631,72 @@ def _extract_apply_patch_paths(args):
     return paths
 
 
-def _extract_token_path_candidate(tok):
-    candidate = REDIR_WRITE_RE.sub("", tok).lstrip("<>")
+def _path_candidates(tok, directory=""):
+    """Return the file paths an argument may name, e.g. `--file=x`, `key=@x` or `HEAD:x`."""
+    candidate = tok
+    if "://" in candidate and not candidate.startswith("file:"):
+        return []
     if "=" in candidate and not candidate.startswith(("/", "./", "../")):
-        _, candidate = candidate.split("=", 1)
-    return candidate
+        candidate = candidate.split("=", 1)[1]
+    candidate = candidate.lstrip("@")
+    candidates = [candidate]
+    if ":" in candidate:
+        candidates.append(candidate.split(":", 1)[1])
+    if directory and not tok.startswith("-"):
+        candidates.append(posixpath.normpath(posixpath.join(directory, candidate)))
+    return candidates
+
+
+def _shell_commands_with_directory(command):
+    """Yield (command, directory), following `cd <dir>` so later relative paths can be resolved."""
+    directory = ""
+    for cmd in _shell_commands(command):
+        yield cmd, directory
+        if cmd.prog == "cd":
+            target = next((arg for arg in cmd.args if not arg.startswith("-")), "")
+            directory = posixpath.normpath(posixpath.join(directory, target)) if _is_static_path(target) else ""
+
+
+def _file_arguments(cmd):
+    """Drop arguments that are text, patterns or commit messages rather than files."""
+    args = cmd.args
+    if cmd.prog in SHELL_TEXT_PROGS:
+        # Piped text may become file names, e.g. `echo .env | xargs cat`.
+        return args if cmd.piped else []
+    if cmd.prog == "git":
+        name, rest = _git_subcommand(args)
+        if name == "check-ignore" or (name == "rm" and "--cached" in rest):
+            return []  # Neither reads the file; the audit recommends the latter.
+        kept = []
+        skip_next = False
+        for tok in args:
+            if skip_next:
+                skip_next = False
+            elif tok == "--message" or re.fullmatch(r"-[a-z]*m", tok):
+                skip_next = True
+            elif not tok.startswith("--message="):
+                kept.append(tok)
+        return kept
+    if cmd.prog in SHELL_PATTERN_PROGS:
+        flags_with_arg = SHELL_PATTERN_PROGS[cmd.prog]
+        has_pattern = any(
+            tok in SHELL_PATTERN_FLAGS or tok in SHELL_PATTERN_FILE_FLAGS or tok.startswith(("--regexp=", "--expression="))
+            for tok in args
+        )
+        kept = []
+        idx = 0
+        while idx < len(args):
+            tok = args[idx]
+            if tok in SHELL_PATTERN_FLAGS or tok in flags_with_arg:
+                idx += 2
+                continue
+            if tok.startswith("-") or has_pattern:
+                kept.append(tok)
+            else:
+                has_pattern = True
+            idx += 1
+        return kept
+    return args
 
 
 def _command_touches_restricted_path(command):
@@ -408,36 +709,16 @@ def _command_touches_restricted_path(command):
         if hit:
             return hit
 
-    for seg in _split_shell_segments(command):
-        if not seg:
-            continue
-        idx = _skip_command_wrappers(seg)
-        # Still inspect KEY=VAL wrapper values before the resolved command (e.g. FILE=.env cmd).
-        for prefix_tok in seg[:idx]:
-            if ENV_ASSIGN_RE.match(prefix_tok):
-                _, val = prefix_tok.split("=", 1)
-                hit = _is_restricted_path(val)
+    for cmd, directory in _shell_commands_with_directory(command):
+        # Inspect KEY=VAL values too (e.g. FILE=.env cmd).
+        tokens = cmd.assignments + _file_arguments(cmd) + [
+            target for operator, target in cmd.redirs if operator != "<<<"
+        ]
+        for tok in tokens:
+            for candidate in _path_candidates(tok, directory):
+                hit = _is_restricted_path(candidate)
                 if hit:
                     return hit
-        if idx >= len(seg):
-            continue
-
-        prog = os.path.basename(seg[idx])
-        skip_next = False
-        for tok in seg[idx + 1 :]:
-            if skip_next:
-                skip_next = False
-                continue
-            if prog == "git":
-                if tok in ("-m", "--message"):
-                    skip_next = True
-                    continue
-                if tok.startswith("--message="):
-                    continue
-            candidate = _extract_token_path_candidate(tok)
-            hit = _is_restricted_path(candidate)
-            if hit:
-                return hit
     return None
 
 
@@ -451,85 +732,34 @@ def _command_writes_protected_hook_path(command):
         if hit:
             return hit
 
-    for seg in _split_shell_segments(command):
-        if not seg:
-            continue
-        idx = _skip_command_wrappers(seg)
-        if idx >= len(seg):
-            continue
+    def protected(tok, directory):
+        return next(filter(None, map(_is_protected_hook_path, _path_candidates(tok, directory))), None)
 
-        prog = os.path.basename(seg[idx]).lower()
-        rest = seg[idx + 1 :]
-
-        # Check redirections targeting a protected path (e.g., `> .claude/settings.json` or `>>.codex/hooks.json`).
-        prev_was_redir = False
-        protected_hits = []
-        skip_next = False
-        for tok in rest:
-            if skip_next:
-                skip_next = False
-                continue
-            if prog == "git":
-                if tok in ("-m", "--message"):
-                    skip_next = True
-                    continue
-                if tok.startswith("--message="):
-                    continue
-
-            if prev_was_redir:
-                prev_was_redir = False
-                hit = _is_protected_hook_path(tok)
+    for cmd, directory in _shell_commands_with_directory(command):
+        for operator, target in cmd.redirs:
+            if ">" in operator:
+                hit = protected(target, directory)
                 if hit:
                     return hit
-                continue
 
-            if REDIR_WRITE_RE.fullmatch(tok):
-                prev_was_redir = True
-                continue
-            if REDIR_WRITE_RE.match(tok):
-                target = REDIR_WRITE_RE.sub("", tok)
-                hit = _is_protected_hook_path(target)
-                if hit:
-                    return hit
-                continue
-
-            cand = _extract_token_path_candidate(tok)
-            hit = _is_protected_hook_path(cand)
-            if hit:
-                protected_hits.append(hit)
-
-        if prog in SHELL_SCRIPT_PROGS:
-            low_rest = " ".join(rest).replace("\\", "/").lower()
+        if cmd.prog in SHELL_SCRIPT_PROGS:
+            script_text = " ".join(cmd.args + cmd.bodies).replace("\\", "/").lower()
             for sub in PROTECTED_HOOK_SUBSTRINGS:
-                if sub in low_rest:
+                if sub in script_text:
                     return sub
 
-        if not protected_hits:
+        args = _file_arguments(cmd)
+        if cmd.prog in SHELL_COPY_PROGS and not any(tok.startswith(("-t", "--target-directory")) for tok in args):
+            args = args[-1:]
+        protected_hit = next(filter(None, (protected(tok, directory) for tok in args)), None)
+        if protected_hit is None or cmd.prog in SHELL_READ_ONLY_PROGS or cmd.prog == "cd":
             continue
-
-        if prog in SHELL_WRITE_PROGS:
-            return protected_hits[0]
-        if prog == "sed" and any(t == "-i" or t.startswith("-i") or t == "--in-place" for t in rest):
-            return protected_hits[0]
-        if prog == "git":
-            git_flags_with_arg = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"}
-            j = 0
-            while j < len(rest):
-                a = rest[j]
-                if a == "--":
-                    break
-                if a in git_flags_with_arg:
-                    j += 2
-                    continue
-                if a.startswith("-"):
-                    j += 1
-                    continue
-                if a in GIT_WRITE_SUBCOMMANDS:
-                    return protected_hits[0]
-                break
-        if prog not in SHELL_READ_ONLY_PROGS and prog != "git" and prog != "sed":
-            # Unknown non-readonly command touching a protected hook/settings file: block conservatively.
-            return protected_hits[0]
+        if cmd.prog == "sed" and not any(tok.startswith(("-i", "--in-place")) for tok in cmd.args):
+            continue
+        if cmd.prog == "git" and _git_subcommand(cmd.args)[0] not in GIT_WRITE_SUBCOMMANDS:
+            continue
+        # Known writers, and unknown programs conservatively.
+        return protected_hit
 
     return None
 
@@ -539,15 +769,15 @@ def _command_runs_worker_dispatch(command):
     if not isinstance(command, str) or not command.strip():
         return False
 
-    for seg in _split_shell_segments(command):
-        idx = _skip_command_wrappers(seg)
-        if idx >= len(seg):
-            continue
-        prog = os.path.basename(seg[idx]).lower()
-        rest = seg[idx + 1 :]
+    for cmd in _shell_commands(command):
+        prog = cmd.prog
+        rest = cmd.args
 
         if prog == "codex":
-            flags_with_arg = {"-C", "-c", "-m", "-p", "--model", "--profile", "--cd", "--config"}
+            flags_with_arg = {
+                "-C", "-c", "-m", "-p", "-s", "-a", "--model", "--profile", "--cd", "--config", "--sandbox",
+                "--ask-for-approval", "--add-dir", "--enable", "--disable",
+            }
             j = 0
             while j < len(rest):
                 tok = rest[j]
@@ -559,7 +789,7 @@ def _command_runs_worker_dispatch(command):
                 if tok.startswith("-"):
                     j += 1
                     continue
-                if tok == "exec":
+                if tok in ("exec", "e"):
                     return True
                 break
         elif prog == "agy":
@@ -723,12 +953,12 @@ def evaluate_pre_tool_use(payload, workspace=None):
     if tool_lower in SHELL_TOOLS:
         cmd = args.get("command") or args.get("CommandLine") or args.get("cmd") or ""
         if isinstance(cmd, str):
-            if _command_runs_git_push(cmd) and os.environ.get("ORCHESTRATION_ALLOW_PUSH") != "1":
+            if _push_needs_approval(cmd, ws):
                 return (
                     "ask",
                     "Blocked by orchestration safety hook: `git push` requires explicit operator "
-                    "approval and is forbidden for automated worker turns. Run it manually or set "
-                    "ORCHESTRATION_ALLOW_PUSH=1 for an approved push.",
+                    "approval and is forbidden for automated worker turns. Run it manually, or start the "
+                    "client with ORCHESTRATION_ALLOW_PUSH=1 in its environment for an approved push.",
                 )
             restricted_hit = _command_touches_restricted_path(cmd)
             if restricted_hit:
@@ -755,6 +985,9 @@ def evaluate_pre_tool_use(payload, workspace=None):
                 target_paths.append(val)
         if tool_lower == "apply_patch":
             target_paths.extend(_extract_apply_patch_paths(args))
+        search_glob = args.get(SEARCH_GLOB_ARG_KEYS.get(tool_lower))
+        if isinstance(search_glob, str):
+            target_paths.append(search_glob)
 
         for val in target_paths:
             hit = _is_restricted_path(val)
@@ -794,7 +1027,7 @@ def build_session_summary(workspace):
     if state_path.is_file() and not state_path.is_symlink():
         try:
             raw = json.loads(state_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError, RecursionError):
+        except (OSError, ValueError, RecursionError):
             raw = None
         if isinstance(raw, dict):
             pools = []
@@ -805,8 +1038,9 @@ def build_session_summary(workspace):
                 fh = val.get("five_hour_pct")
                 wk = val.get("weekly_pct")
                 obs = val.get("observed_at") or "unverified"
-                fh_txt = f"{fh:g}%" if isinstance(fh, (int, float)) and not isinstance(fh, bool) else "?"
-                wk_txt = f"{wk:g}%" if isinstance(wk, (int, float)) and not isinstance(wk, bool) else "?"
+                fh_txt, wk_txt = (
+                    f"{pct:g}%" if type(pct) in (int, float) and 0 <= pct <= 100 else "?" for pct in (fh, wk)
+                )
                 pools.append(f"{key}({status}, 5h:{fh_txt}, wk:{wk_txt}, obs:{obs})")
             if pools:
                 parts.append("Quota snapshot (.orchestration/provider-state.json): " + "; ".join(pools))
@@ -815,7 +1049,7 @@ def build_session_summary(workspace):
     if rejects_path.is_file() and not rejects_path.is_symlink():
         try:
             rej_raw = json.loads(rejects_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError, RecursionError):
+        except (OSError, ValueError, RecursionError):
             rej_raw = None
         if isinstance(rej_raw, dict):
             locked = sorted(
@@ -842,6 +1076,8 @@ def build_session_summary(workspace):
 
     autonomous_active = bool(AUTONOMOUS_ACTIVE_RE.search(_strip_fenced_code_blocks(cp_text)))
     try:
+        import check_updates
+
         upd = check_updates.check_for_updates(workspace, autonomous=autonomous_active)
         if upd.get("notice"):
             parts.append(upd["notice"])

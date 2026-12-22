@@ -207,6 +207,18 @@ class PartialBurnTests(unittest.TestCase):
         self.assertTrue(late["pending_cleared"])
         self.assert_completed()
 
+    def test_reset_time_jitter_is_the_same_window_but_a_real_move_is_not(self):
+        for shift, learned in ((0, True), (1, True), (36, True), (-6, True), (1800, False)):
+            with self.subTest(shift=shift):
+                self.put({})
+                self.observe(10, 20, five_hour_resets_at=stamp(9000), weekly_resets_at=stamp(90000))
+                self.begin()
+                self.observe(13, 21, seconds=60, five_hour_resets_at=stamp(9000 + shift),
+                             weekly_resets_at=stamp(90000 + shift))
+                result = self.burn(60)
+                self.assertEqual(result["skipped_windows"], [] if learned else ["five_hour_pct", "weekly_pct"])
+                self.assertEqual(result["deltas"]["five_hour_pct"], 3.0 if learned else None)
+
     def test_explicit_cold_zero_skips_five_hour_and_waits_for_weekly(self):
         self.observe(10, 20)
         self.begin()

@@ -109,6 +109,18 @@ class ExampleProfileTests(unittest.TestCase):
 
 
 class BrowserSimulatorTests(unittest.TestCase):
+    def test_measured_context_figures_match_the_skill_files(self):
+        page = (ROOT / "docs/index.html").read_text(encoding="utf-8")
+        for name in EXAMPLE_FAMILIES:
+            skill_dir = ROOT / "skills" / f"{name}-orchestration"
+            size = lambda path: len(path.read_bytes().replace(b"\r\n", b"\n"))  # noqa: E731
+            upfront = size(skill_dir / "SKILL.md")
+            deferred = sum(size(path) for path in (skill_dir / "references").glob("*.md"))
+            preset = page[page.index(f'id: "{name}"'):]
+            shown = float(re.search(r"measuredUpfrontPct: ([\d.]+)", preset).group(1))
+            with self.subTest(preset=name):
+                self.assertAlmostEqual(shown, 100 * deferred / (upfront + deferred), delta=1.0)
+
     @unittest.skipUnless(NODE, "Node.js is needed to execute the published simulator JavaScript")
     def test_cold_start_burn_estimates_match_python(self):
         models = (

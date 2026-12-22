@@ -901,5 +901,32 @@ class CodexPoolTests(unittest.TestCase):
         self.assertFalse(lock_file.exists())
 
 
+class CodexPoolParsingTests(unittest.TestCase):
+    def test_attached_and_config_model_options(self):
+        expected = ("gpt-6.2-sol", "high")
+        for args in (
+            ["exec", "-m", "gpt-6.2-sol", "-c", "model_reasoning_effort=high"],
+            ["exec", "-mgpt-6.2-sol", "-cmodel_reasoning_effort=high"],
+            ["exec", "-m=gpt-6.2-sol", "-c=model_reasoning_effort=high"],
+            ["exec", "-c", 'model="gpt-6.2-sol"', "-c", 'model_reasoning_effort="high"'],
+            ["exec", "-c", "model=other", "-m", "gpt-6.2-sol", "--config=model_reasoning_effort=high"],
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(codex_pool._parse_codex_model_effort(args), expected)
+        self.assertEqual(codex_pool._parse_codex_model_effort(["exec", "--", "-mx"]), (None, None))
+
+    def test_percentage_validation_rejects_unusable_numbers(self):
+        self.assertTrue(codex_pool._valid_pct(100))
+        for value in (10**400, float("nan"), float("inf"), -1, True, "5"):
+            self.assertFalse(codex_pool._valid_pct(value))
+
+    def test_undecodable_busy_file_is_discarded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            busy = Path(tmp) / codex_pool.BUSY_FILENAME
+            busy.write_bytes(b"\xff\xfe")
+            self.assertEqual(codex_pool.check_busy(tmp), (False, None))
+            self.assertFalse(busy.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

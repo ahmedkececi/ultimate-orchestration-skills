@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 from email.message import Message
+from http.client import BadStatusLine
 import io
 import json
 import os
@@ -234,6 +235,25 @@ class CheckUpdatesTests(unittest.TestCase):
             bad = check_updates.check_for_updates(tmp, cached_only=True)
             self.assertEqual(bad["status"], "error")
             self.assertFalse(bad["update_available"])
+
+
+class UpdateProtocolErrorTests(unittest.TestCase):
+    def test_malformed_http_response_is_offline(self):
+        def fetch():
+            raise BadStatusLine("garbage")
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ):
+            os.environ.pop("ORCHESTRATION_NO_UPDATE_CHECK", None)
+            (Path(tmp) / ".orchestration").mkdir()
+            report = check_updates.check_for_updates(tmp, fetcher=fetch)
+        self.assertEqual(report["status"], "offline")
+
+    def test_undecodable_cache_is_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / ".orchestration" / "update-check.json"
+            cache.parent.mkdir()
+            cache.write_bytes(b'{"a":"\xe9"}')
+            self.assertEqual(check_updates.check_for_updates(tmp, cached_only=True)["status"], "uncached")
 
 
 if __name__ == "__main__":

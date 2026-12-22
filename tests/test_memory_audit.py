@@ -832,5 +832,26 @@ class MemoryAuditTests(unittest.TestCase):
             self.assertTrue(forged_summary.is_file())
 
 
+class DamagedTranscriptTests(unittest.TestCase):
+    def test_damaged_rows_do_not_stop_the_extraction(self):
+        ts = iso_z(datetime.now(timezone.utc) - timedelta(hours=1))
+        rows = (
+            b"[" * 200000,
+            json.dumps(make_msg(ts, "user", "half emoji \ud83d here")).encode(),
+            json.dumps(make_msg(ts, "user", [{"type": "text", "text": None}, {"type": "text", "text": "kept"}])).encode(),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "projects" / "demo"
+            project.mkdir(parents=True)
+            (project / "abcdef12.jsonl").write_bytes(b"\n".join(rows) + b"\n")
+            res = run_cli("--project=demo", "--projects-dir", str(project.parent), "--out-dir", str(Path(tmp) / "out"))
+            self.assertEqual(res.returncode, 0, res.stderr)
+            summary_path = Path(json.loads(res.stdout)["summary_path"])
+            summary = summary_path.read_text(encoding="utf-8")
+            self.assertEqual(run_cli("--clean", str(summary_path)).returncode, 0)
+        self.assertIn("half emoji ? here", summary)
+        self.assertIn("USER: kept", summary)
+
+
 if __name__ == "__main__":
     unittest.main()

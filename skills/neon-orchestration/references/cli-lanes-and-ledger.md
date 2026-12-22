@@ -105,24 +105,24 @@ dispatching each unit. Record worker exit, refresh quota, then record burn:
 
 ```sh
 # 0a. Refresh the default Codex reading while keeping the log measurement time
-python3 -I skills/update-orchestration-skills/scripts/read_quota.py --write
+python3 -I <skills>/update-orchestration-skills/scripts/read_quota.py --write
 
 # 0b. Record a manual reading for Claude (/usage) or any other non-Codex pool
-python3 -I skills/update-orchestration-skills/scripts/read_quota.py \
+python3 -I <skills>/update-orchestration-skills/scripts/read_quota.py \
   --source manual --provider claude --five-hour 34 --weekly 40 --write
 
 # 1. Pre-dispatch gate with projected overflow guard (90% move / 95% stop),
 #    optional --candidate MODEL:EFFORT check, and pending baseline snapshot (--unit)
-python3 -I skills/update-orchestration-skills/scripts/resolve_lanes.py \
+python3 -I <skills>/update-orchestration-skills/scripts/resolve_lanes.py \
   --workspace . --role coding --unit-size l --unit u1 --candidate claude-opus-5-6:medium \
   --state .orchestration/provider-state.json
 
 # 2. Mark worker exit, then refresh usage
-python3 -I skills/update-orchestration-skills/scripts/resolve_lanes.py \
+python3 -I <skills>/update-orchestration-skills/scripts/resolve_lanes.py \
   --workspace . --state .orchestration/provider-state.json --finish-unit u1
 
 # 3. Record burn from _pending and the refreshed quota
-python3 -I skills/update-orchestration-skills/scripts/resolve_lanes.py \
+python3 -I <skills>/update-orchestration-skills/scripts/resolve_lanes.py \
   --workspace . --state .orchestration/provider-state.json --record-burn --unit u1
 ```
 

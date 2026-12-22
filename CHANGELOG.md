@@ -15,8 +15,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Update Claude Opus and Sonnet reference models to 5.6, label Claude 5.5 routing scores and runtimes as proxies, and retain the 5.5 model aliases.
 
+- **Behaviour change:** `reject_tracker.py reopen` now requires a recorded `approve` for a `PARKED`/`LOCKED` target, and `--autonomous-plan` accepts such a target only with that record. `Harm class: none` or a date typed in the plan no longer passes.
+- `resolve_lanes.py` adds a `proxy-score` flag to lanes ranked on scores carried over from an earlier model.
+- `SECURITY.md` describes the `PreToolUse` checks as accident guards and states their limits.
+
 ### Fixed
 
+- Read the Claude login from the macOS Keychain when `~/.claude/.credentials.json` is absent, so live quota works on macOS.
+- Treat reset times within two minutes of each other as the same quota window. Providers recompute the value per response, and one-second drift discarded calibration samples.
+- `orchestration_hook.py` finds `git push`, restricted paths and settings writes in multi-line commands, subshells, substitutions, `bash -c`, `eval`, here-documents fed to a shell and more wrappers, and after `cd`. It checks `Grep` and `Glob`. It no longer blocks search patterns, echoed text, here-document text, `git rm --cached .env` or copying settings elsewhere.
+- Allow the documented `branch-only` autonomous push, limited to `origin autonomous/<YYYYMMDD-HHMM>` while the checkpoint marks such a run.
+- Halve the start-up time of `orchestration_hook.py` by importing the resolver and update checker only when needed.
+- `brief_lint.py` and `--autonomous-plan` recognise a parked or locked target written in backticks, bold or quotes. The Markdown previously hid it from the circuit breaker.
+- Report unreadable or malformed input as a normal error instead of a traceback: non-UTF-8 briefs, JSON files, busy files and update caches, lone surrogates, oversized numbers, non-ASCII manager tokens, a non-object `provider-state.json` and malformed HTTP responses.
+- `session_audit.py` finishes and shows the reason when the manager lock is malformed, handles tracked file names that are not UTF-8, and quotes paths in the suggested `git rm --cached` command.
+- `codex_pool.py run` reads `-mMODEL`, `-ckey=value` and `-c model=...` when matching a pending unit.
+- Update the simulator page's measured skill-context figures, which no longer matched the skill files.
+- `extract_transcripts.py` skips a damaged row instead of stopping the extraction.
+- Use the installed `<skills>` path in the coordinator quota and routing commands.
 - Prefer verified matching Codex `account_id` readings to newer unlabelled readings. Conflicting explicit evidence blocks unlabelled fallback. Legacy single-account homes with only unlabelled logs remain supported.
 - `read_quota.py --source all --write` reports `ok: false`, `write_ok: false`, `error` and `error_kind` for a rejected write and exits `1`. Partial read failures still exit `0` when every readable source writes cleanly.
 - Keep remaining primary reservations open on older unchanged readings without a supplied or saved worker completion time, including minor reset-time drift before the actual reset. `record_burn` saves and returns `finished_at` on its first call even when measurements are pending.

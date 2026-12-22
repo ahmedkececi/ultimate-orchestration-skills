@@ -17,6 +17,7 @@ SCRIPT = SCRIPTS_DIR / "records_commit_guard.py"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 import manager_lock
+import records_commit_guard
 from records_commit_guard import check_records_commit
 from session_audit import write_session_stamp
 
@@ -201,6 +202,16 @@ class RecordsCommitGuardTests(unittest.TestCase):
             code, message = check_records_commit(ws, env={})
             self.assertEqual(code, 1)
             self.assertIn("ERROR: could not read .orchestration/session-stamp.json", message)
+
+
+class LedgerEncodingTests(unittest.TestCase):
+    def test_reason_with_undecodable_bytes_is_recorded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            records_commit_guard._append_ledger_exception(
+                Path(tmp), "caf\udce9 handoff", datetime(2026, 12, 20, tzinfo=timezone.utc)
+            )
+            ledger = (Path(tmp) / records_commit_guard.LEDGER_REL).read_text(encoding="utf-8")
+        self.assertIn("RECORDS_COMMIT_EXCEPTION: caf? handoff", ledger)
 
 
 if __name__ == "__main__":

@@ -97,14 +97,16 @@ def extract_text(content) -> str:
         return content
     if isinstance(content, list):
         return "\n".join(
-            block.get("text", "")
+            block["text"]
             for block in content
-            if isinstance(block, dict) and block.get("type") == "text"
+            if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
         )
     return ""
 
 
 def sanitize_text(text: str) -> str:
+    # Lone surrogates from truncated emoji escapes cannot be written as UTF-8.
+    text = text.encode("utf-8", errors="replace").decode("utf-8")
     cleaned = SYSTEM_REMINDER_RE.sub("", text)
     cleaned = TAG_RE.sub("", cleaned)
     return SECRET_RE.sub("[REDACTED]", cleaned).strip()
@@ -382,14 +384,14 @@ def iter_messages(since: datetime, project: str, root=None, counters=None, state
                     # Possibly a partially flushed final line: only consume it if complete JSON.
                     try:
                         json.loads(raw.decode("utf-8", errors="replace"))
-                    except ValueError:
+                    except (ValueError, RecursionError):
                         break
                 line_start = offset
                 offset += len(raw)
                 prefix.update(raw)
                 try:
                     record = json.loads(raw.decode("utf-8", errors="replace"))
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue
                 if not isinstance(record, dict):
                     continue
@@ -488,7 +490,7 @@ def read_cursor(out_dir, project: str):
         raise AuditError(f"Cursor path is not a regular file; left untouched: {path}")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         data = None
     if (
         not isinstance(data, dict)
@@ -642,7 +644,7 @@ def verify_run_dir(summary_path):
             raise AuditError(f"Run directory is owned by another user; left untouched: {run_dir}")
     try:
         marker = json.loads(marker_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         raise AuditError(f"Could not read run marker; left untouched: {marker_path}")
     actual_identity = dir_identity(run_dir)
     if (

@@ -16,6 +16,7 @@ Safety & ergonomics:
 
 import argparse
 from datetime import datetime, timedelta, timezone
+from http.client import HTTPException
 import json
 import math
 import os
@@ -109,7 +110,7 @@ def read_installed_version(script_dir=None, workspace=None):
         if plugin_json.is_file() and not plugin_json.is_symlink():
             try:
                 data = json.loads(plugin_json.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError, RecursionError):
+            except (OSError, ValueError, RecursionError):
                 continue
             ver = data.get("version") if isinstance(data, dict) else None
             if parse_semver(ver) is not None:
@@ -160,7 +161,7 @@ def _load_cache(cache_path):
         return {}, None
     try:
         data = json.loads(cache_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, RecursionError):
+    except (OSError, ValueError, RecursionError):
         return {}, None
     return (data if isinstance(data, dict) else {}), None
 
@@ -329,7 +330,7 @@ def check_for_updates(
             updated_cache["checked_at"] = format_iso_utc(now_dt)
             updated_cache.pop("last_error", None)
             status = "checked"
-        except (URLError, OSError, ValueError, json.JSONDecodeError) as exc:
+        except (URLError, HTTPException, OSError, ValueError) as exc:
             updated_cache["last_error"] = str(exc)[:160]
             status = "offline"
         _save_cache(cache_path, updated_cache)

@@ -85,8 +85,7 @@ def _valid_pct(value):
     return (
         not isinstance(value, bool)
         and isinstance(value, (int, float))
-        and math.isfinite(float(value))
-        and 0.0 <= float(value) <= 100.0
+        and 0 <= value <= 100
     )
 
 
@@ -169,11 +168,9 @@ def load_config(config_path):
 def _read_busy_record(busy_path):
     """Read busy JSON file; returns (exists, record_or_None). Unlinks corrupt files."""
     try:
-        raw = busy_path.read_text(encoding="utf-8")
+        return True, json.loads(busy_path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return False, None
-    try:
-        return True, json.loads(raw)
     except ValueError:
         try:
             busy_path.unlink()
@@ -304,7 +301,7 @@ def read_home_quota(home, *, read_quota_override=None):
         "quota_error": None,
     }
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
     except (OSError, subprocess.TimeoutExpired) as err:
         return {**empty, "quota_error": str(err)}
 
@@ -426,6 +423,8 @@ def check_login_status(home, codex_bin):
             [resolved_bin, "login", "status"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=15,
             env=env,
         )
@@ -444,12 +443,16 @@ def _account_key(home):
 
 def _parse_codex_model_effort(codex_args):
     """Read model and reasoning effort overrides before Codex's prompt separator."""
-    model = effort = None
+    model = config_model = effort = None
     args = iter(codex_args)
     for arg in args:
         if arg == "--":
             break
-        flag, sep, value = arg.partition("=")
+        if arg[:2] in ("-m", "-c") and len(arg) > 2:
+            # A short option can carry its value directly: -mMODEL, -ckey=value.
+            flag, sep, value = arg[:2], True, arg[2:].removeprefix("=")
+        else:
+            flag, sep, value = arg.partition("=")
         if flag in ("-m", "--model"):
             model = (value if sep else next(args, "")).strip().strip("'\"") or None
         elif flag in ("-c", "--config"):
@@ -457,7 +460,9 @@ def _parse_codex_model_effort(codex_args):
             key, assignment, value = config.partition("=")
             if assignment and key.strip() == "model_reasoning_effort":
                 effort = value.strip().strip("'\"").strip().lower() or None
-    return model, effort
+            elif assignment and key.strip() == "model":
+                config_model = value.strip().strip("'\"").strip() or None
+    return model or config_model, effort
 
 
 def projected_quota_reasons(workspace, thresholds, seat, fresh_quota, codex_args, *,
@@ -699,7 +704,7 @@ def record_post_run_quota(home, workspace, *, read_quota_override=None):
     mutex_path = orch_dir / STATE_MUTEX_FILENAME
     args = [*_read_quota_cmd(writer), "--write", "--workspace", str(workspace), *flags]
     with _file_mutex(mutex_path) if override else nullcontext():
-        proc = subprocess.run(args, capture_output=True, text=True, timeout=15)
+        proc = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
     if proc.returncode != 0:
         raise PoolError((proc.stderr or "").strip() or f"read_quota exit {proc.returncode}")
 

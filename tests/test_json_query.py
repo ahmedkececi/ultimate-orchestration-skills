@@ -279,5 +279,23 @@ class JsonQueryTests(unittest.TestCase):
                     self.assertIn("ERROR:", r.stderr)
 
 
+class JsonQueryEncodingTests(unittest.TestCase):
+    def query(self, raw, *args):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "data.json"
+            path.write_bytes(raw)
+            return run_cli(str(path), *args)
+
+    def test_non_utf8_file_is_a_read_error(self):
+        res = self.query(b'{"a":"\xe9"}')
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertTrue(res.stderr.startswith("ERROR: Could not read file"), res.stderr)
+
+    def test_lone_surrogate_keeps_its_json_escape(self):
+        res = self.query(b'{"a":"x\\ud83d"}')
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout.strip(), '{"a":"x\\ud83d"}')
+
+
 if __name__ == "__main__":
     unittest.main()

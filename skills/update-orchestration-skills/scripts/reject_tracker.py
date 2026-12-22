@@ -70,6 +70,14 @@ def validate_target_name(name):
     return name
 
 
+def plain_target(value):
+    """Return the target ID from a `Target:` line without Markdown code, bold or quote marks."""
+    text = value.strip()
+    while len(text) > 2 and text[0] == text[-1] and text[0] in "`*_\"'":
+        text = text[1:-1].strip()
+    return text
+
+
 def is_locked_entry(entry):
     return isinstance(entry, dict) and entry.get("status") in LOCKED_STATUSES
 
@@ -388,8 +396,11 @@ def reopen_target(workspace, *, target, approval_date=None):
     if target not in reg:
         raise ValueError(f"Target {target!r} not found in {REJECTS_REL}.")
     entry = reg[target]
-    if entry.get("operator_approval") is None:
-        entry["operator_approval"] = day
+    if is_locked_entry(entry) and entry.get("operator_approval") is None:
+        raise ValueError(
+            f"Target {target!r} is {entry['status']} without a recorded operator approval. "
+            "Ask the operator, record the decision with `approve`, then run `reopen`."
+        )
     entry["cycle_start"] = len(entry["rejects"])
     entry["escalation"] = None
     entry["status"] = "open"
@@ -450,7 +461,7 @@ def build_parser():
     p_appr.add_argument("--target", required=True)
     p_appr.add_argument("--date", default=None, help="Approval date YYYY-MM-DD (default: local today).")
 
-    p_reopen = sub.add_parser("reopen", help="Reopen a PARKED or LOCKED target after operator approval.")
+    p_reopen = sub.add_parser("reopen", help="Reopen a PARKED or LOCKED target that has a recorded `approve`.")
     p_reopen.add_argument("--target", required=True)
     p_reopen.add_argument("--date", default=None, help="Reopen date YYYY-MM-DD (default: local today).")
 

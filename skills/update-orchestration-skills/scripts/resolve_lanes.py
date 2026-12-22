@@ -37,6 +37,9 @@ FIVE_HOUR_STOP_PCT = 95.0
 DEFAULT_STALE_MINUTES = 5
 QUOTA_WINDOWS = ("five_hour", "weekly")
 PENDING_TTL = timedelta(hours=48)
+RESET_TIME_JITTER = timedelta(minutes=2)
+# Lists models whose baseline rows repeat an earlier model's scores until they are measured.
+PROXY_SCORES_RE = re.compile(r"<!--\s*proxy-scores:([^>]*?)-->")
 
 UNIT_SIZES = ("xs", "s", "m", "l", "xl")
 UNIT_SIZE_MULTIPLIERS = {
@@ -496,6 +499,10 @@ def _table_candidates(headers, rows):
 def parse_historical_candidates(markdown_text):
     """Parse historical routing/profile tables from model-measurements.md."""
     baseline_part = markdown_text.split("<!-- workspace-measurements:v1 -->", 1)[0]
+    proxy_models = {
+        canonical_model_id(name).lower()
+        for names in PROXY_SCORES_RE.findall(baseline_part) for name in names.split(",")
+    }
     tables = extract_markdown_tables(baseline_part)
 
     # Prefer the compact 'Historical routing reference' table when present because it
@@ -518,6 +525,8 @@ def parse_historical_candidates(markdown_text):
     for _, _, headers, rows in prioritized:
         parsed = _table_candidates(headers, rows)
         if parsed:
+            for item in parsed:
+                item["proxy_score"] = canonical_model_id(item["model"]).lower() in proxy_models
             return parsed
     return []
 
@@ -1207,9 +1216,7 @@ def parse_calibration(raw_state):
         )
 
     alpha_raw = raw_cal.get("alpha", CALIBRATION_ALPHA)
-    if type(alpha_raw) not in (int, float) or not math.isfinite(float(alpha_raw)):
-        raise ValueError(f"'{CALIBRATION_KEY}.alpha' must be a finite number in (0, 1].")
-    alpha = float(alpha_raw)
+    alpha = _validate_nonneg_float(alpha_raw, f"'{CALIBRATION_KEY}.alpha'")
     if alpha <= 0.0 or alpha > 1.0:
         raise ValueError(f"'{CALIBRATION_KEY}.alpha' must be in (0, 1] (got {alpha_raw!r}).")
 
@@ -1614,12 +1621,17 @@ def _quota_time(value):
 
 
 def _window_reset(start, end):
+    """Return True when a new quota period began between two observations.
+
+    Providers recompute the reset time on every response, so the same period is
+    reported with small differences. Only a larger move means a new period.
+    """
     start_time = _quota_time(start.get("source_time"))
     end_time = _quota_time(end.get("source_time"))
     start_reset = _quota_time(start.get("resets_at"))
     end_reset = _quota_time(end.get("resets_at"))
     return bool(start_reset and (
-        (end_reset is not None and end_reset != start_reset)
+        (end_reset is not None and abs(end_reset - start_reset) > RESET_TIME_JITTER)
         or (start_time is not None and end_time is not None and start_time < start_reset <= end_time)
     ))
 
@@ -3261,6 +3273,7 @@ def resolve_lanes(
                 "latency_s": cand["latency_s"],
                 "index": cand["index"],
                 "source": cand["source"],
+                "proxy_score": cand.get("proxy_score", False),
                 "same_family": same_family,
                 "cross_family": cross_family,
                 "state_reasons": state_reasons,
@@ -3331,6 +3344,8 @@ def resolve_lanes(
                 item["tier"] = "below (+1 verification)"
                 flags.append("below (+1 verification)")
 
+        if item.pop("proxy_score") and item["score"] is not None and item["source"] == "historical":
+            flags.append("proxy-score")
         if item["same_family"]:
             flags.append("same-family")
         elif role == "review" and norm_author and item["family"] == "unknown":
@@ -4409,6 +4424,8 @@ def mark_unit_finished(state_path, *, unit, finished_at=None, now=None):
     if path.is_symlink() or path.parent.is_symlink():
         raise ValueError(f"Refusing to read or write provider state through symlink: {path}")
     raw_state = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw_state, dict):
+        raise ValueError("provider-state.json must contain a JSON object keyed by pool name.")
     pending = parse_pending(raw_state)
     snap = pending.get(unit_id)
     if snap is None:
@@ -4437,6 +4454,8 @@ def cancel_unit(state_path, *, unit, now=None, unstarted=False):
     unit_id = _validate_unit_id(unit)
     path = Path(state_path)
     raw_state = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw_state, dict):
+        raise ValueError("provider-state.json must contain a JSON object keyed by pool name.")
     pending = parse_pending(raw_state)
     if unit_id not in pending:
         cancelled = _finished_units(raw_state).get(unit_id) == "cancelled"

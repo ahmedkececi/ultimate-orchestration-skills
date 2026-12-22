@@ -16,7 +16,7 @@ python3 -I skills/update-orchestration-skills/scripts/refresh.py \
   | awk '/^## Live workspace measurements/{show=1} /^<!-- observations:start -->/{exit} show'
 ```
 
-The full `--preview` output prints the bundled historical snapshot first (lines 1–192), the live workspace tables next, and the serialized JSON observations at the bottom. The `awk` filter above isolates **Live workspace measurements**; omit the pipe to inspect the entire document or redirect it to a file in a scratch directory you control. The preview never modifies your workspace.
+The full `--preview` output prints the bundled historical snapshot first, the live workspace tables next, and the serialized JSON observations at the bottom. The `awk` filter above isolates **Live workspace measurements**; omit the pipe to inspect the entire document or redirect it to a file in a scratch directory you control. The preview never modifies your workspace.
 
 Under **Benchmark coverage by model and effort**, you will see the exact coverage matrix rendered by the helper (models sorted alphabetically, cohort in parentheses, and `-` for every unverified benchmark column):
 

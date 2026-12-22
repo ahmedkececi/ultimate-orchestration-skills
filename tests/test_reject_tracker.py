@@ -59,6 +59,11 @@ class RejectTrackerTests(unittest.TestCase):
             self.assertEqual(second_data["summary"]["counted_rejects"], 2)
             self.assertEqual(second_data["summary"]["status"], "PARKED")
 
+            before = reject_tracker.load_registry(tmp)
+            with self.assertRaisesRegex(ValueError, "without a recorded operator approval"):
+                reject_tracker.reopen_target(tmp, target="billing-parser", approval_date="2026-12-21")
+            self.assertEqual(reject_tracker.load_registry(tmp), before)
+            reject_tracker.approve_target(tmp, target="billing-parser", approval_date="2026-12-21")
             reject_tracker.reopen_target(tmp, target="billing-parser", approval_date="2026-12-21")
             old_replay = run_cli(tmp, *args, "reject-1")
             self.assertEqual(old_replay.returncode, 0, old_replay.stderr)

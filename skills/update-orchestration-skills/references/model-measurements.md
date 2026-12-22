@@ -164,6 +164,8 @@ The Fable entries describe Fable only. This snapshot has no independently measur
 
 ## Historical routing reference
 
+<!-- proxy-scores: claude-opus-5-6, claude-sonnet-5-6, gpt-6.3-astra -->
+
 This is the compact reference behind the original failover ladders. It mixes
 the archived multi-source profile averages (rounded) with matching snapshots
 for rows available from a single source. Estimated times have an asterisk.

@@ -54,11 +54,11 @@ def load_json_file(file_path):
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError as exc:
         raise QueryError(f"File not found: {file_path}") from exc
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         raise QueryError(f"Could not read file {file_path}: {exc}") from exc
     try:
         return json.loads(text)
-    except (json.JSONDecodeError, RecursionError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise QueryError(f"Invalid JSON in {file_path}: {exc}") from exc
 
 
@@ -184,7 +184,8 @@ def format_single_line(value, max_bytes=4000):
     if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or max_bytes < 1:
         raise ValueError("max_bytes must be an integer >= 1.")
 
-    raw = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    # A lone surrogate has no UTF-8 form; backslashreplace restores its JSON escape.
+    raw = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8", errors="backslashreplace")
     if len(raw) <= max_bytes:
         return raw.decode("utf-8")
 

@@ -160,6 +160,8 @@ def git_ignored_paths(paths, workspace="."):
             input=payload,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="surrogateescape",
             timeout=6,
             env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
         )
@@ -184,7 +186,7 @@ def structural_errors(text, workspace="."):
         errors.append("Brief must specify a single non-empty `Target:` line outside fenced code blocks.")
         return errors
 
-    target = targets[0]
+    target = reject_tracker.plain_target(targets[0])
     if target.lower() in ("none", "yok"):
         return errors
 
@@ -247,7 +249,7 @@ def lint_brief(text, *, runner, files=None, task=None, workspace="."):
 
     lines = strip_fenced_code_blocks(text).splitlines()
     targets = extract_field_values(lines, ("Target", "Hedef"))
-    if len(targets) == 1 and targets[0] and targets[0].lower() not in ("none", "yok"):
+    if len(targets) == 1 and targets[0] and reject_tracker.plain_target(targets[0]).lower() not in ("none", "yok"):
         stops = extract_field_values(lines, ("Stop condition", "Stop", "Durma"))
         if not any(stops):
             warnings.append("Target is set but `Stop condition:` is missing.")
@@ -297,6 +299,8 @@ def lint_brief(text, *, runner, files=None, task=None, workspace="."):
                 cwd=str(ws),
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="surrogateescape",
                 timeout=6,
                 env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
             )
@@ -337,7 +341,7 @@ def main(argv=None):
         return 1
     try:
         text = brief_path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         msg = f"Could not read brief file {brief_path}: {exc}"
         if args.format == "json":
             print(json.dumps({"ok": False, "errors": [msg], "warnings": []}, indent=2, ensure_ascii=False))

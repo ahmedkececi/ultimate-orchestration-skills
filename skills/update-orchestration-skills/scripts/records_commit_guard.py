@@ -103,6 +103,8 @@ def _run_git(cwd, args):
         cwd=str(cwd),
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="surrogateescape",
         timeout=10,
         env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
     )
@@ -125,7 +127,7 @@ def _append_ledger_exception(root, reason, now):
         if existing and not existing.endswith("\n"):
             prefix = "\n"
     line = f"{prefix}- {format_iso_utc(now)} · RECORDS_COMMIT_EXCEPTION: {reason}\n"
-    with ledger_path.open("a", encoding="utf-8") as handle:
+    with ledger_path.open("a", encoding="utf-8", errors="replace") as handle:
         handle.write(line)
         handle.flush()
         os.fsync(handle.fileno())

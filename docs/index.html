@@ -1714,7 +1714,7 @@
                 <span class="kpi-label" data-i18n="kpiContextLbl">Upfront Skill Context Saved</span>
                 <span class="badge b-measured" data-i18n="badgeMeasured">Measured</span>
               </div>
-              <div class="kpi-val num" id="kpiContext">52.8%</div>
+              <div class="kpi-val num" id="kpiContext">62.4%</div>
               <div class="kpi-note" id="kpiContextNote"></div>
             </div>
           </div>
@@ -1844,7 +1844,7 @@
       /* =====================================================================
        * 1. AUTHENTIC BUNDLED DATA FROM REPOSITORY
        *    Source: skills/update-orchestration-skills/references/model-measurements.md
-       *            (Historical routing reference table, lines 169-190)
+       *            (Historical routing reference table)
        *    Canonical model IDs match resolve_lanes.py HISTORICAL_MODEL_IDS
        * ===================================================================== */
       const EQUIVALENCE_POINTS = 3.0;
@@ -1919,9 +1919,9 @@
           profilePath: "skills/sol-orchestration/project-profile.example.md",
           coordOverhead: 0.22,
           contextRetainBonus: 0.12,
-          measuredUpfrontPct: 52.8,
-          skillBytes: 29881,
-          refBytes: 33412,
+          measuredUpfrontPct: 62.4,
+          skillBytes: 33069,
+          refBytes: 54987,
           lanes: [
             { model: "claude-opus-5-6", effort: "medium", pool: "claude", runner: "claude -p", roles: ["coding"], restricted_data: true },
             { model: "claude-opus-5-6", effort: "high", pool: "claude", runner: "claude -p", roles: ["coding", "reasoning", "review"], restricted_data: true },
@@ -1942,9 +1942,9 @@
           profilePath: "skills/astra-orchestration/project-profile.example.md",
           coordOverhead: 0.34,
           contextRetainBonus: 0.08,
-          measuredUpfrontPct: 53.1,
-          skillBytes: 29610,
-          refBytes: 33484,
+          measuredUpfrontPct: 62.7,
+          skillBytes: 32791,
+          refBytes: 55063,
           lanes: [
             { model: "claude-opus-5-6", effort: "medium", pool: "claude", runner: "claude -p", roles: ["coding"], restricted_data: true },
             { model: "claude-opus-5-6", effort: "high", pool: "claude", runner: "claude -p", roles: ["coding", "reasoning", "review"], restricted_data: true },
@@ -1965,9 +1965,9 @@
           profilePath: "skills/opus-orchestration/project-profile.example.md",
           coordOverhead: 0.28,
           contextRetainBonus: 0.10,
-          measuredUpfrontPct: 56.7,
-          skillBytes: 25610,
-          refBytes: 33496,
+          measuredUpfrontPct: 65.6,
+          skillBytes: 28847,
+          refBytes: 55058,
           lanes: [
             { model: "gpt-6.2-sol", effort: "high", pool: "codex", runner: "codex exec", roles: ["coding", "review"], restricted_data: false },
             { model: "gpt-6.2-sol", effort: "xhigh", pool: "codex", runner: "codex exec", roles: ["reasoning"], restricted_data: false },
@@ -1987,9 +1987,9 @@
           profilePath: "skills/fable-orchestration/project-profile.example.md",
           coordOverhead: 0.20,
           contextRetainBonus: 0.13,
-          measuredUpfrontPct: 59.1,
-          skillBytes: 23202,
-          refBytes: 33496,
+          measuredUpfrontPct: 67.6,
+          skillBytes: 26440,
+          refBytes: 55063,
           lanes: [
             { model: "gpt-6.2-sol", effort: "high", pool: "codex", runner: "codex exec", roles: ["coding", "review"], restricted_data: false },
             { model: "gpt-6.2-sol", effort: "xhigh", pool: "codex", runner: "codex exec", roles: ["reasoning"], restricted_data: false },
@@ -2009,9 +2009,9 @@
           profilePath: "skills/neon-orchestration/project-profile.example.md",
           coordOverhead: 0.25,
           contextRetainBonus: 0.11,
-          measuredUpfrontPct: 53.1,
-          skillBytes: 31123,
-          refBytes: 35283,
+          measuredUpfrontPct: 62.3,
+          skillBytes: 34409,
+          refBytes: 56780,
           lanes: [
             { model: "gpt-6.2-sol", effort: "high", pool: "codex", runner: "codex exec", roles: ["coding", "review"], restricted_data: false },
             { model: "gpt-6.2-sol", effort: "xhigh", pool: "codex", runner: "codex exec", roles: ["reasoning"], restricted_data: false },
@@ -2223,7 +2223,7 @@
 
           assumptionsTitle: "Transparent assumptions & exact formulas (honest breakdown)",
           assumptionsHtml: `
-            <p><strong>What is measured vs. modeled:</strong> Only <em>Upfront Skill Context Saved</em> is directly measured from this repository's files (<code>SKILL.md</code> bytes vs deferred <code>references/*.md</code> bytes: 52.8%–59.1% across presets). Runway multiplier, flagship quota reduction, and session token savings are <strong>transparent planning models</strong>, not guaranteed billing measurements.</p>
+            <p><strong>What is measured vs. modeled:</strong> Only <em>Upfront Skill Context Saved</em> is directly measured from this repository's files (<code>SKILL.md</code> bytes vs deferred <code>references/*.md</code> bytes: 62.3%–67.6% across presets). Runway multiplier, flagship quota reduction, and session token savings are <strong>transparent planning models</strong>, not guaranteed billing measurements.</p>
             <ul>
               <li><strong>Task offload suitability:</strong> Routine coding <code>78%</code>, Complex reasoning <code>35%</code>, PDF/docs <code>85%</code>, Bulk cleanup/verification <code>90%</code>.</li>
               <li><strong>Active pool capture factor:</strong> 1 pool = <code>28%</code> (same pool, lighter tier at ~0.55× burn weight), 2 pools = <code>78%</code>, 3 pools = <code>90%</code>, 4 pools = <code>95%</code>.</li>
@@ -2440,7 +2440,7 @@
 
           assumptionsTitle: "Şeffaf varsayımlar ve açık formüller (dürüst kırılım)",
           assumptionsHtml: `
-            <p><strong>Ölçülen ve modellenen ayrımı:</strong> Yalnızca <em>Başlangıç Skill Bağlam Tasarrufu</em> bu deponun gerçek dosyalarından doğrudan ölçülmüştür (<code>SKILL.md</code> boyutu vs isteğe bağlı yüklenen <code>references/*.md</code> boyutu: profiller genelinde %52,8–%59,1). Kota ömrü çarpanı, amiral gemisi kota tasarrufu ve oturum token tasarrufu <strong>şeffaf planlama modelleridir</strong>, garanti edilen fatura ölçümü değildir.</p>
+            <p><strong>Ölçülen ve modellenen ayrımı:</strong> Yalnızca <em>Başlangıç Skill Bağlam Tasarrufu</em> bu deponun gerçek dosyalarından doğrudan ölçülmüştür (<code>SKILL.md</code> boyutu vs isteğe bağlı yüklenen <code>references/*.md</code> boyutu: profiller genelinde %62,3–%67,6). Kota ömrü çarpanı, amiral gemisi kota tasarrufu ve oturum token tasarrufu <strong>şeffaf planlama modelleridir</strong>, garanti edilen fatura ölçümü değildir.</p>
             <ul>
               <li><strong>Görev devredilebilirlik oranları:</strong> Rutin kodlama <code>%78</code>, Karmaşık muhakeme <code>%35</code>, PDF/doküman <code>%85</code>, Toplu temizlik/doğrulama <code>%90</code>.</li>
               <li><strong>Aktif havuz aktarım katsayısı:</strong> 1 havuz = <code>%28</code> (aynı havuz, ~0,55× tüketimli hafif kademe), 2 havuz = <code>%78</code>, 3 havuz = <code>%90</code>, 4 havuz = <code>%95</code>.</li>

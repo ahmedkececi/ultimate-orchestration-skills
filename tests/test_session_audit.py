@@ -528,13 +528,20 @@ class SessionAuditTests(unittest.TestCase):
                 encoding="utf-8",
             )
             r_harm = run_cli(ws, "--autonomous-plan", str(plan_harm_none), "--format", "json")
-            self.assertEqual(r_harm.returncode, 0, r_harm.stderr)
-            self.assertTrue(json.loads(r_harm.stdout)["valid"])
+            self.assertEqual(r_harm.returncode, 1, r_harm.stdout)
+            self.assertIn("reject_tracker.py approve", json.loads(r_harm.stdout)["error"])
 
             plan_approved = orch / "plan-approved.md"
             plan_approved.write_text(
                 "# Overnight Plan\nTarget: billing-parser\nOperator approval: 2026-12-20\n",
                 encoding="utf-8",
+            )
+            r_self = run_cli(ws, "--autonomous-plan", str(plan_approved), "--format", "json")
+            self.assertEqual(r_self.returncode, 1, "a date typed in the plan is not a recorded approval")
+            subprocess.run(
+                [sys.executable, "-I", "-B", str(SCRIPTS_DIR / "reject_tracker.py"), "--workspace", str(ws),
+                 "approve", "--target", "billing-parser", "--date", "2026-12-20"],
+                check=True, capture_output=True, text=True,
             )
             r_appr = run_cli(ws, "--autonomous-plan", str(plan_approved), "--format", "json")
             self.assertEqual(r_appr.returncode, 0, r_appr.stderr)
@@ -592,6 +599,48 @@ class SessionAuditTests(unittest.TestCase):
             self.assertEqual(h["records_only_commits"], 4)
             self.assertEqual(h["product_share_pct"], 20.0)
             self.assertEqual(h["level"], "RED")
+
+
+class AuditInputTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.ws = Path(self._tmp.name)
+        (self.ws / ".orchestration").mkdir()
+
+    def test_malformed_lock_timestamp_is_reported_with_the_rest_of_the_audit(self):
+        (self.ws / ".orchestration" / "manager-lock.json").write_text(
+            json.dumps({"holder": "x", "heartbeat_at": "garbage"}), encoding="utf-8"
+        )
+        res = run_cli(self.ws)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("Manager lock: error (Invalid ISO-8601 heartbeat_at", res.stdout)
+        self.assertIn("HEALTH-7D", res.stdout)
+
+    def test_oversized_health_window_is_an_error(self):
+        for days in ("9999999", "99999999999999999999"):
+            res = run_cli(self.ws, "--health-days", days)
+            self.assertEqual(res.returncode, 1, res.stderr)
+            self.assertIn("--health-days is too large", res.stderr)
+
+    def test_undecodable_and_spaced_tracked_names(self):
+        _init_git_repo(self.ws)
+        blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=self.ws, input=b"x",
+                              capture_output=True, check=True).stdout.strip()
+        entries = b"".join(b"100644 " + blob + b" 0\t" + name + b"\0" for name in (b"caf\xe9.txt", b"a b/.env"))
+        subprocess.run(["git", "update-index", "-z", "--index-info"], cwd=self.ws, input=entries, check=True)
+        res = run_cli(self.ws)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("git rm --cached 'a b/.env'", res.stdout)
+
+    def test_markdown_around_a_locked_plan_target_does_not_hide_it(self):
+        subprocess.run([sys.executable, "-I", "-B", str(REJECT_TRACKER_SCRIPT), "--workspace", str(self.ws),
+                        "lock", "--target", "slow-query"], check=True, capture_output=True)
+        plan = self.ws / "plan.md"
+        plan.write_text("Target: `slow-query`\n", encoding="utf-8")
+        res = run_cli(self.ws, "--autonomous-plan", str(plan))
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn("requires operator approval", res.stderr)
 
 
 if __name__ == "__main__":

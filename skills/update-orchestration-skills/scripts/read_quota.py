@@ -2,11 +2,13 @@
 
 import argparse
 from datetime import datetime, timezone
+import http.client
 import json
 import math
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -47,6 +49,8 @@ CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 CLAUDE_ALLOWED_HOST = "api.anthropic.com"
 CLAUDE_HTTP_TIMEOUT = 5
 CLAUDE_MAX_AGE_MIN = 45
+CLAUDE_KEYCHAIN_SERVICE = "Claude Code-credentials"
+CLAUDE_KEYCHAIN_TIMEOUT = 20  # Leaves time to answer the macOS access prompt.
 SWIFT_REF_EPOCH = 978307200  # 2001-01-01T00:00:00Z (macOS Core Data / Swift Date reference)
 
 ANTIGRAVITY_RPC_PATH = "/exa.language_server_pb.LanguageServerService/GetUserStatus"
@@ -110,7 +114,10 @@ def _configure_stdio():
 def _finite_number(value):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    val = float(value)
+    try:
+        val = float(value)
+    except OverflowError:
+        return None
     return val if math.isfinite(val) else None
 
 
@@ -723,20 +730,41 @@ def _resolve_claude_credentials_path(override=None):
     return Path.home() / ".claude" / ".credentials.json"
 
 
+def _parse_claude_oauth_block(text):
+    data = json.loads(text)
+    oauth = data.get("claudeAiOauth") if isinstance(data, dict) else None
+    return oauth if isinstance(oauth, dict) else {}
+
+
 def _read_claude_oauth_block(credentials_path):
     try:
         path = Path(credentials_path)
         if path.is_symlink() or not path.is_file():
             return {}
-        data = json.loads(path.read_text(encoding="utf-8"))
-        oauth = data.get("claudeAiOauth") if isinstance(data, dict) else None
-        return oauth if isinstance(oauth, dict) else {}
+        return _parse_claude_oauth_block(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
         return {}
 
 
-def _claude_token_and_plan(credentials_path, now):
+def _read_claude_keychain_block():
+    """Read the login that Claude Code keeps in the macOS Keychain instead of a file.
+
+    Output is parsed in memory only; neither the secret nor the tool's stderr is reported.
+    """
+    try:
+        result = subprocess.run(
+            ["/usr/bin/security", "find-generic-password", "-s", CLAUDE_KEYCHAIN_SERVICE, "-w"],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=CLAUDE_KEYCHAIN_TIMEOUT, check=False,
+        )
+        return _parse_claude_oauth_block(result.stdout.decode("utf-8")) if result.returncode == 0 else {}
+    except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
+        return {}
+
+
+def _claude_token_and_plan(credentials_path, now, *, use_keychain=False):
     oauth = _read_claude_oauth_block(credentials_path)
+    if not oauth and use_keychain:
+        oauth = _read_claude_keychain_block()
     plan = oauth.get("subscriptionType")
     plan = plan.strip() if isinstance(plan, str) and plan.strip() else None
     expires_at = _finite_number(oauth.get("expiresAt"))
@@ -799,7 +827,7 @@ def _fetch_claude_live(token, *, timeout=CLAUDE_HTTP_TIMEOUT, http_opener=None):
                 "NOT 100% quota utilization; run /usage interactively or retry later",
             )
         return None, "http_error", f"usage endpoint returned HTTP {code}"
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
         return None, "network_error", _scrub_secret(
             f"network unreachable ({type(exc).__name__})", token
         )
@@ -1276,7 +1304,11 @@ def read_claude(
 ):
     """Read Claude quota: live OAuth API -> observation -> ~/.claude.json -> CodexBar cache."""
     cred_path = _resolve_claude_credentials_path(credentials_path)
-    token, plan, token_err = _claude_token_and_plan(cred_path, now)
+    # An explicit path or CLAUDE_CONFIG_DIR selects one login, so never replace it with the default one.
+    use_keychain = (
+        sys.platform == "darwin" and credentials_path is None and not os.environ.get("CLAUDE_CONFIG_DIR")
+    )
+    token, plan, token_err = _claude_token_and_plan(cred_path, now, use_keychain=use_keychain)
     live_error_kind = None
     live_reason = token_err
 
@@ -1509,7 +1541,7 @@ def fetch_antigravity_status(hub, *, timeout=ANTIGRAVITY_HTTP_TIMEOUT, http_open
             f"Antigravity quota RPC rejected (HTTP {code}). Restart Antigravity and try again.",
             kind="rpc_rejected",
         ) from None
-    except (urllib.error.URLError, TimeoutError, OSError):
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError):
         raise QuotaError(
             "Could not reach local Antigravity language server. Antigravity may be closed or restarting.",
             kind="rpc_unreachable",

@@ -300,6 +300,32 @@ class ProviderStateEvaluationTests(unittest.TestCase):
                     resolve_lanes.resolve_from_paths(workspace=REPO_ROOT, stale_minutes=bad_ttl)
 
 
+class ProxyScoreTests(unittest.TestCase):
+    def test_carried_over_scores_are_flagged_until_measured(self):
+        text = resolve_lanes.BUNDLED_MEASUREMENTS.read_text(encoding="utf-8")
+        historical = resolve_lanes.parse_historical_candidates(text)
+        ranked = resolve_lanes.resolve_lanes(historical, {}, role="coding")["ranked"]
+        flagged = {row["model"] for row in ranked if "proxy-score" in row["flags"]}
+        self.assertEqual(flagged, {"Opus 5.6", "Sonnet 5.6", "gpt-6.3-astra"})
+        self.assertTrue(all("proxy_score" not in row for row in ranked))
+        # Every model named in a carry-over note is listed in the machine-readable marker.
+        for model in flagged:
+            self.assertRegex(text, rf"(?s)> Note: The [^>]*{model}[^>]*prox")
+
+        live = resolve_lanes.parse_workspace_observations("<!-- observations:start -->\n```json\n" + json.dumps({
+            "models": [],
+            "measurements": [{
+                "model": "claude-opus-5-6", "effort": "high", "metric": "coding", "value": 90, "unit": "points",
+                "cohort": "c1", "source": "a", "url": "https://example.com/a", "date": "2026-12-21",
+            }],
+        }) + "\n```\n<!-- observations:end -->")
+        merged = resolve_lanes.merge_candidates(historical, live)
+        rows = resolve_lanes.resolve_lanes(merged, {}, role="coding")["ranked"]
+        measured = [row for row in rows if row["score"] == 90]
+        self.assertEqual(len(measured), 1)
+        self.assertNotIn("proxy-score", measured[0]["flags"])
+
+
 class EquivalenceAndRankingTests(unittest.TestCase):
     def setUp(self):
         self.now = resolve_lanes.parse_iso_utc("2026-11-21T16:00:00Z")
@@ -905,6 +931,20 @@ class CliIntegrationTests(unittest.TestCase):
             [row["model"] for row in neg_res["excluded"]],
             ["m-positive", "z-negative", "a-unscored"],
         )
+
+
+class CorruptStateTests(unittest.TestCase):
+    def test_non_object_state_is_rejected_by_unit_commands(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "provider-state.json"
+            path.write_text("null", encoding="utf-8")
+            for command in (resolve_lanes.cancel_unit, resolve_lanes.mark_unit_finished):
+                with self.subTest(command=command.__name__), self.assertRaisesRegex(ValueError, "JSON object"):
+                    command(path, unit="u")
+
+    def test_oversized_alpha_is_a_validation_error(self):
+        with self.assertRaisesRegex(ValueError, "alpha"):
+            resolve_lanes.parse_calibration({"_calibration": {"alpha": 10**400}})
 
 
 if __name__ == "__main__":

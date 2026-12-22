@@ -73,12 +73,20 @@ def _validate_who(who):
 def _validate_ttl(ttl_minutes):
     if type(ttl_minutes) is not int or ttl_minutes < 1:
         raise LockError(f"--ttl-minutes must be a positive integer (got {ttl_minutes!r}).")
+    _expiry(datetime.now(timezone.utc), ttl_minutes)
     return ttl_minutes
+
+
+def _expiry(heartbeat_dt, ttl_minutes):
+    try:
+        return heartbeat_dt + timedelta(minutes=ttl_minutes)
+    except OverflowError as err:
+        raise LockError(f"Manager lock TTL is too large: {ttl_minutes} minutes.") from err
 
 
 def _generate_token(exclude=None):
     token = secrets.token_hex(TOKEN_BYTES)
-    while exclude is not None and hmac.compare_digest(token, exclude):
+    while exclude is not None and token == exclude:
         token = secrets.token_hex(TOKEN_BYTES)
     return token
 
@@ -90,7 +98,8 @@ def _tokens_match(provided, stored):
     s = stored.strip()
     if not p or not s:
         return False
-    return hmac.compare_digest(p, s)
+    # compare_digest accepts only ASCII strings, so compare the bytes.
+    return hmac.compare_digest(p.encode("utf-8", "surrogatepass"), s.encode("utf-8", "surrogatepass"))
 
 
 def _resolve_now(now=None):
@@ -149,7 +158,7 @@ def _load_lock(lock_path):
         raise LockError(f"Manager lock is missing 'heartbeat_at'/'claimed_at': {lock_path}")
     heartbeat_dt = parse_iso_utc(heartbeat_raw, "heartbeat_at")
     claimed_dt = parse_iso_utc(claimed_raw, "claimed_at") if claimed_raw else heartbeat_dt
-    expires_dt = heartbeat_dt + timedelta(minutes=ttl)
+    expires_dt = _expiry(heartbeat_dt, ttl)
 
     return {
         "version": data.get("version", LOCK_VERSION),
@@ -193,7 +202,7 @@ def _evaluate_lock(loaded, now_dt):
 
 
 def _build_payload(holder, claimed_dt, heartbeat_dt, ttl_minutes, token):
-    expires_dt = heartbeat_dt + timedelta(minutes=ttl_minutes)
+    expires_dt = _expiry(heartbeat_dt, ttl_minutes)
     return {
         "version": LOCK_VERSION,
         "holder": holder,

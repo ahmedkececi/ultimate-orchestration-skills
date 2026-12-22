@@ -207,5 +207,26 @@ class BriefLintTests(unittest.TestCase):
             )
 
 
+class BriefInputTests(unittest.TestCase):
+    def test_non_utf8_brief_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            brief = Path(tmp) / "brief.md"
+            brief.write_bytes(b"caf\xe9")
+            res = run_cli(brief, "--runner", "codex", "--format", "json", workspace=tmp)
+            self.assertEqual(res.returncode, 1, res.stderr)
+            self.assertIn("Could not read brief file", json.loads(res.stdout)["errors"][0])
+
+    def test_markdown_around_a_locked_target_does_not_hide_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_reject(tmp, "lock", "--target", "slow-query", "--reason", "x")
+            brief = Path(tmp) / "brief.md"
+            for target in ("slow-query", "`slow-query`", "**slow-query**", '"slow-query"'):
+                with self.subTest(target=target):
+                    brief.write_text(f"Target: {target}\n{CONTRACT_TAIL}", encoding="utf-8")
+                    res = run_cli(brief, "--runner", "codex", workspace=tmp)
+                    self.assertEqual(res.returncode, 1, res.stdout)
+                    self.assertIn("circuit breaker", res.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

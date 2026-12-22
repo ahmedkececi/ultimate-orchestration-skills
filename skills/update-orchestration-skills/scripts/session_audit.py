@@ -18,6 +18,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 
@@ -673,6 +674,8 @@ def _run_git(workspace, args, timeout=8):
             cwd=str(workspace),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="surrogateescape",
             timeout=timeout,
             env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
         )
@@ -752,7 +755,10 @@ def _is_records_only_commit(paths, record_files):
 def compute_health_window(workspace, backlog_rel, verify_rel, rejects_reg, *, days=7, now=None):
     """Compute a generic 7-day product-vs-records health signal and reject/reopen counters."""
     now = now or datetime.now(timezone.utc)
-    since = now - timedelta(days=days)
+    try:
+        since = now - timedelta(days=days)
+    except OverflowError as exc:
+        raise ValueError(f"--health-days is too large: {days}") from exc
     since_day = since.strftime("%Y-%m-%d")
     until_day = now.strftime("%Y-%m-%d")
 
@@ -975,7 +981,7 @@ def validate_autonomous_plan(workspace, plan_file):
             "error": "Autonomous plan requires exactly one non-empty `Target:` line outside fenced code blocks.",
         }
 
-    target = targets[0]
+    target = reject_tracker.plain_target(targets[0])
     if target.lower() in ("none", "yok"):
         return {"valid": True, "target": target, "read_only": True}
 
@@ -986,18 +992,15 @@ def validate_autonomous_plan(workspace, plan_file):
 
     entry = reg.get(target)
     if reject_tracker.is_locked_entry(entry):
-        harm_vals = _extract_plan_fields(lines, ("Harm class", "Zarar sınıfı"))
-        harm_none = len(harm_vals) == 1 and harm_vals[0].lower() in ("none", "yok")
-        approval_vals = _extract_plan_fields(lines, ("Operator approval", "Kullanıcı onayı"))
-        has_approval = any(reject_tracker.is_valid_date(v) for v in approval_vals)
-        if not harm_none and not has_approval:
+        # The plan is written by the agent being checked, so only the recorded approval counts.
+        if entry.get("operator_approval") is None:
             return {
                 "valid": False,
                 "target": target,
                 "status": entry.get("status"),
                 "error": (
                     f"Autonomous plan target {target!r} is {entry.get('status')}: "
-                    "requires `Harm class: none` or `Operator approval: YYYY-MM-DD`."
+                    "requires operator approval recorded with `reject_tracker.py approve`."
                 ),
             }
 
@@ -1023,7 +1026,7 @@ def run_audit(
     lock_report = None
     try:
         lock_report = manager_lock.get_status(ws, now=now)
-    except manager_lock.LockError as exc:
+    except (manager_lock.LockError, ValueError, OSError) as exc:
         lock_report = {"state": "error", "error": str(exc), "lock": None}
 
     if not autonomous:
@@ -1088,7 +1091,7 @@ def run_audit(
     git_info = inspect_git_status(ws)
     tracked_local = git_info.get("tracked_local_files") or []
     if tracked_local:
-        quoted = " ".join(tracked_local)
+        quoted = " ".join(shlex.quote(path) for path in tracked_local)
         budget["warnings"].append(
             f"Tracked local/secret file(s) in git: {', '.join(tracked_local)} — "
             f"remediate with: git rm --cached {quoted}"
@@ -1132,6 +1135,8 @@ def format_text(report):
         who = lock["lock"].get("holder", "?")
         exp = lock["lock"].get("expires_at", "?")
         lock_line += f" (holder={who}, expires={exp})"
+    elif lock.get("error"):
+        lock_line += f" ({lock['error']})"
 
     pools = report["quota"].get("pools") or {}
     if report["quota"].get("error"):

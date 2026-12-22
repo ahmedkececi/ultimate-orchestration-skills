@@ -1,5 +1,6 @@
 """Tests for read_quota.py using temporary Codex homes and workspaces only (never the real ~/.codex)."""
 
+from http.client import BadStatusLine, IncompleteRead
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
@@ -816,6 +817,58 @@ class ClaudeQuotaTests(unittest.TestCase):
         with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(cfg_dir)}):
             self.assertEqual(read_quota._resolve_claude_credentials_path(), cfg_dir / ".credentials.json")
 
+    def test_claude_keychain_fallback_only_for_the_default_macos_login(self):
+        self._write_creds()
+        secret = self.cred_path.read_bytes()
+        self.cred_path.unlink()
+        opener = MagicMock()
+        opener.open.side_effect = lambda *_args, **_kwargs: self._mock_response(
+            {"five_hour": {"utilization": 24.5, "resets_at": "2026-11-23T18:00:00Z"}}
+        )
+
+        def read(platform, *, returncode=0, stdout=secret, error=None, cfg="", **kwargs):
+            done = read_quota.subprocess.CompletedProcess([], returncode, stdout, b"")
+            with patch.object(read_quota.sys, "platform", platform), \
+                    patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": cfg}), \
+                    patch.object(read_quota.Path, "home", return_value=self.root), \
+                    patch.object(read_quota.subprocess, "run", side_effect=error, return_value=done) as tool:
+                try:
+                    reading = read_quota.read_claude(
+                        self.now_dt, claude_json_path=self.claude_json,
+                        codexbar_cache_path=self.codexbar_cache, http_opener=opener, **kwargs,
+                    )
+                except read_quota.QuotaError as exc:
+                    self.assertNotIn(self.secret_token, str(exc))
+                    reading = None
+            return reading, tool
+
+        reading, tool = read("darwin")
+        self.assertEqual((reading["origin"], reading["five_hour_pct"], reading["plan"]), ("oauth_api", 24.5, "max"))
+        self.assertNotIn(self.secret_token, json.dumps(reading))
+        self.assertNotIn(self.secret_token, repr(tool.call_args))
+        self.assertEqual(tool.call_args.args[0][0], "/usr/bin/security")
+
+        for failure in ({"returncode": 44, "stdout": b""}, {"stdout": b"\xff"}, {"stdout": b"[]"},
+                        {"error": read_quota.subprocess.TimeoutExpired("security", 1)}, {"error": FileNotFoundError()}):
+            with self.subTest(failure=failure):
+                self.assertIsNone(read("darwin", **failure)[0])
+
+        for label, platform, kwargs in (
+            ("other platform", "linux", {}),
+            ("explicit path", "darwin", {"credentials_path": self.cred_path}),
+            ("custom config", "darwin", {"cfg": str(self.root / "work")}),
+        ):
+            with self.subTest(label):
+                reading, tool = read(platform, **kwargs)
+                self.assertIsNone(reading)
+                tool.assert_not_called()
+
+        (self.root / ".claude").mkdir()
+        (self.root / ".claude" / ".credentials.json").write_bytes(secret)
+        reading, tool = read("darwin")
+        self.assertEqual(reading["origin"], "oauth_api")
+        tool.assert_not_called()
+
     def test_claude_observation_inline_and_file_and_all_zero_rejection(self):
         # All-zero inline JSON MUST be rejected as unreadable.
         all_zero = json.dumps({"epoch": self.now_ts - 30, "five": 0, "seven": 0})
@@ -1266,6 +1319,25 @@ class AntigravityAndAllSourceTests(unittest.TestCase):
         self.assertEqual(self.state.read_bytes(), before_bytes)
         fail_json = json.loads(total_fail.stdout)
         self.assertFalse(any(v["ok"] for v in fail_json["sources"].values()))
+
+
+class MalformedHttpTests(unittest.TestCase):
+    """http.client errors are not OSErrors, so each source must translate them."""
+
+    def test_oversized_integer_is_not_a_number(self):
+        self.assertIsNone(read_quota._finite_number(10**400))
+
+    def test_protocol_errors_do_not_escape(self):
+        for error in (BadStatusLine("garbage"), IncompleteRead(b"")):
+            opener = MagicMock()
+            opener.open.side_effect = error
+            with self.subTest(error=type(error).__name__):
+                with self.assertRaises(read_quota.QuotaError) as caught:
+                    read_quota.fetch_antigravity_status({"httpPort": 1, "csrfToken": "t"}, http_opener=opener)
+                self.assertEqual(caught.exception.kind, "rpc_unreachable")
+                data, kind, _reason = read_quota._fetch_claude_live("token", http_opener=opener)
+                self.assertIsNone(data)
+                self.assertEqual(kind, "network_error")
 
 
 if __name__ == "__main__":

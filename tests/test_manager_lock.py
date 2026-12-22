@@ -253,5 +253,32 @@ class ManagerLockTests(unittest.TestCase):
         self.assertEqual(bad_who.returncode, 1)
 
 
+class ManagerLockInputTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.ws = self._tmp.name
+
+    def test_non_ascii_token_is_refused_not_a_crash(self):
+        self.assertEqual(run("claim", "--workspace", self.ws, "--who", "a", "--now", T0).returncode, 0)
+        for command in ("heartbeat", "release"):
+            res = run(command, "--workspace", self.ws, "--token", "\u00e9", "--now", T10)
+            self.assertEqual(res.returncode, 2, res.stderr)
+            self.assertIn("does not match", res.stderr)
+
+    def test_non_ascii_stored_token_can_be_replaced(self):
+        path = Path(self.ws) / ".orchestration" / "manager-lock.json"
+        path.parent.mkdir()
+        path.write_text(json.dumps({"holder": "a", "heartbeat_at": T0, "token": "\u00e9"}), encoding="utf-8")
+        res = run("claim", "--workspace", self.ws, "--who", "b", "--force", "--now", T10)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_unrepresentable_ttl_is_an_error(self):
+        res = run("claim", "--workspace", self.ws, "--who", "a", "--ttl-minutes", "99999999999999")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("TTL is too large", res.stderr)
+        self.assertNotIn("Traceback", res.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
