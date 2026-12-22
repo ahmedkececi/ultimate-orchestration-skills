@@ -172,7 +172,7 @@ class RecordsCommitGuardTests(unittest.TestCase):
                 self.assertEqual((res.returncode, res.stderr), (0, ""))
                 _git(ws, "commit", "-q", "-m", f"exception {number}")
                 saved = subprocess.run(["git", "show", f"HEAD:{ledger}"], cwd=ws, capture_output=True, check=True).stdout
-                self.assertEqual(saved.decode("utf-8").count("RECORDS_COMMIT_EXCEPTION: closing · ğ\n"), number)
+                self.assertEqual(saved.decode("utf-8").count("RECORDS_COMMIT_EXCEPTION: closing · ğ ["), number)
 
             # Unstaged edits of the operator stay out of the commit.
             with (ws / ledger).open("a", encoding="utf-8") as handle:

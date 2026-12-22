@@ -33,6 +33,7 @@ from session_audit import (  # noqa: E402
     CHECKPOINT_REL,
     GIT_SHA_RE,
     LEDGER_REL,
+    PROFILE_REL,
     SESSION_STAMP_REL,
     discover_configured_docs,
     manager_session,
@@ -56,7 +57,10 @@ def _configure_stdio():
 
 def build_record_files(workspace):
     """Return the set of repo-relative paths treated as orchestration records."""
-    backlog_rel, verify_rel = discover_configured_docs(workspace)
+    # Judge a commit by the profile it contains, not by unstaged edits.
+    staged = _git_bytes(workspace, "show", f":./{PROFILE_REL.as_posix()}")
+    profile_text = staged.stdout.decode("utf-8", "replace") if staged.returncode == 0 else None
+    backlog_rel, verify_rel = discover_configured_docs(workspace, profile_text=profile_text)
     record_files = {
         "CLAUDE.md",
         "AGENTS.md",
@@ -203,18 +207,22 @@ def _write_attempts(path, attempts):
         path.unlink(missing_ok=True)
 
 
-def _without_line(content, line, committed):
-    """Remove one occurrence of an audit line. Returns None for a file that held nothing else."""
+def _ledger_origin(content):
+    """Remember what the ledger looked like, so that an abandoned line can be removed exactly."""
+    return {"created": content is None, "newline": bool(content) and not content.endswith(b"\n")}
+
+
+def _without_line(content, line, origin):
+    """Remove one occurrence of an audit line. Returns None for a file that the guard created."""
     lines = content.splitlines(keepends=True)
     index = next((i for i, item in enumerate(lines) if item.rstrip(b"\r\n") == line), None)
     if index is None:
         return content
     del lines[index]
     rest = b"".join(lines)
-    if committed is None:
-        return rest or None
-    # The guard may have added a final newline that the committed ledger does not have.
-    return committed if rest.rstrip(b"\r\n") == committed.rstrip(b"\r\n") else rest
+    if origin.get("newline") and index == len(lines):
+        rest = rest[:-2] if rest.endswith(b"\r\n") else rest[:-1]
+    return None if origin.get("created") and not rest else rest
 
 
 def _drop_abandoned_exceptions(root):
@@ -237,12 +245,12 @@ def _drop_abandoned_exceptions(root):
             continue  # Committed, or kept outside a commit that did land.
         staged = _staged_ledger(root)
         if staged is not None:
-            content = _without_line(staged[1], line, committed)
+            content = _without_line(staged[1], line, attempt.get("index") or {})
             if content != staged[1]:
                 _write_staged_ledger(root, staged[0], content)
         if ledger_path.is_file():
             before = ledger_path.read_bytes()
-            content = _without_line(before, line, committed)
+            content = _without_line(before, line, attempt.get("file") or {})
             if content is None:
                 ledger_path.unlink()
             elif content != before:
@@ -274,8 +282,11 @@ def _record_exception(root, reason, now):
     attempts = _read_attempts(attempts_path)
     # A unique mark tells this line from one that an earlier commit took in the same second.
     line = _exception_line(f"{reason} [{secrets.token_hex(4)}]", now)
+    ledger_path = root / LEDGER_REL
+    staged = _staged_ledger(root)
     attempt = {"line": line.rstrip("\n"), "head": _run_git(root, ["rev-parse", "HEAD"]).strip(),
-               "staged": True}
+               "staged": True, "index": _ledger_origin(staged and staged[1]),
+               "file": _ledger_origin(ledger_path.read_bytes() if ledger_path.is_file() else None)}
     _write_attempts(attempts_path, [*attempts, attempt])
     warning = _stage_ledger_line(root, _append_ledger_exception(root, line))
     if warning is not None:

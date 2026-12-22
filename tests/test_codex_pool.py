@@ -443,7 +443,9 @@ class CodexPoolTests(unittest.TestCase):
         self.assertEqual(json.loads(proc.stdout)["args"], list(WORKER_ARGS))
         pending = json.loads(self.state_file.read_bytes())["_pending"]
         finished_at = resolve_lanes.parse_iso_utc(pending["trial"].pop("finished_at"))
-        self.assertGreaterEqual(finished_at, resolve_lanes.parse_iso_utc(pending["trial"]["created_at"]))
+        started_at = resolve_lanes.parse_iso_utc(pending["trial"].pop("started_at"))
+        self.assertGreaterEqual(started_at, resolve_lanes.parse_iso_utc(pending["trial"]["created_at"]))
+        self.assertGreater(finished_at, started_at)
         self.assertEqual(pending, initial_pending)
 
     def test_run_counts_other_units_reservations(self):

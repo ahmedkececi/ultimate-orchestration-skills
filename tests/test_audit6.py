@@ -1,0 +1,598 @@
+"""Regressions: unit claims, quota evidence, target names, hook coverage, ledger cleanup and installer safety."""
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from threading import Event
+import time
+import unittest
+from unittest.mock import patch
+
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
+import test_codex_pool as pool_tests  # noqa: E402
+from test_codex_pool import WORKER_ARGS, codex_pool  # noqa: E402
+from test_resolve_lanes import (  # noqa: E402
+    SCRIPTS_DIR, authorized_lane, fresh_state, profile_text, resolve_lanes, run_script,
+)
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "skills/memory-audit/scripts"))
+
+import brief_lint  # noqa: E402
+import catalogs  # noqa: E402
+import check_updates  # noqa: E402
+import extract_transcripts  # noqa: E402
+import json_query  # noqa: E402
+import manager_lock  # noqa: E402
+import orchestration_hook  # noqa: E402
+import read_quota  # noqa: E402
+import records_commit_guard  # noqa: E402
+import refresh  # noqa: E402
+import reject_tracker  # noqa: E402
+import session_audit  # noqa: E402
+
+NOW = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
+MODEL = "gpt-6.2-sol"
+CONTRACT = "STATUS: done\nRESULT: x\nEVIDENCE: y\nNOT DONE: z\n"
+POSIX = os.name == "posix"
+
+
+def iso(seconds=0):
+    return (NOW + timedelta(seconds=seconds)).isoformat()
+
+
+class Workspace(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.ws = Path(tmp.name).resolve()
+        self.orch = self.ws / ".orchestration"
+        self.orch.mkdir()
+
+
+class UnitClaimTests(pool_tests.CodexPoolTests):
+    # Only the shared fixtures are needed here.
+    def _pending(self, unit="trial"):
+        return json.loads(self.state_file.read_bytes())["_pending"][unit]
+
+    def test_a_started_unit_cannot_start_again(self):
+        self._setup_pool([{"name": "work", "quota": (10, 10)}])
+        self._reserve_work_unit(10)
+        codex_pool._mark_unit_started(self.ws, "trial")
+        with self.assertRaises(codex_pool.PoolError):
+            codex_pool._mark_unit_started(self.ws, "trial")
+        proc = self._run("run", "--home", "work", "--unit", "trial", "--", *WORKER_ARGS)
+        self.assertEqual(proc.returncode, 5, proc.stderr)
+        self.assertIn("already started", proc.stderr)
+        with self.assertRaisesRegex(ValueError, "was started"):
+            resolve_lanes.cancel_unit(self.state_file, unit="trial", unstarted=True)
+
+    def test_a_worker_that_cannot_start_returns_its_claim(self):
+        self._setup_pool([{"name": "work", "quota": (10, 10)}])
+        self._reserve_work_unit(10)
+        popen = subprocess.Popen
+
+        def refuse_worker(command, *args, **kwargs):
+            if "synthetic" in command:
+                raise OSError("no exec")
+            return popen(command, *args, **kwargs)
+
+        argv = ["--workspace", str(self.ws), "--bin", self.fake_bin, "--today", pool_tests.TODAY,
+                "run", "--home", "work", "--unit", "trial", "--", *WORKER_ARGS]
+        with patch.dict(os.environ, self._env()), patch.object(codex_pool.subprocess, "Popen", refuse_worker), \
+                patch("sys.stderr"):
+            self.assertEqual(codex_pool.main(argv), 126)
+        self.assertNotIn("started_at", self._pending())
+        self.assertNotIn("finished_at", self._pending())
+
+    @unittest.skipUnless(POSIX, "needs SIGKILL")
+    def test_killing_the_launcher_does_not_free_the_unit_or_the_seat(self):
+        self._setup_pool([{"name": "work", "quota": (10, 10)}])
+        self._reserve_work_unit(10)
+        command = [sys.executable, "-I", "-B", str(pool_tests.SCRIPT), "--workspace", str(self.ws), "--bin",
+                   self.fake_bin, "--today", pool_tests.TODAY, "run", "--home", "work", "--unit", "trial", "--"]
+        with subprocess.Popen(command + [*WORKER_ARGS, "--echo-stdin"], env=self._env(), stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True) as launcher:
+            self.assertTrue(launcher.stdout.readline())
+            launcher.kill()
+            launcher.wait(10)
+            proc = self._run("run", "--home", "work", "--unit", "trial", "--", *WORKER_ARGS)
+            self.assertEqual(proc.returncode, 5, proc.stderr)
+            self.assertTrue(codex_pool.check_busy(self.root / "homes/work")[0])
+
+    def test_a_seat_stays_busy_while_only_the_worker_lives(self):
+        self._setup_pool([{"name": "work", "quota": (10, 10)}])
+        home = self.root / "homes/work"
+        record = {"pid": 111}
+        self.assertEqual(codex_pool.acquire_lock(home, record, is_alive=lambda pid: True), (True, None))
+        self.assertIsNone(codex_pool._record_worker(home, record, 222))
+        self.assertEqual(codex_pool.check_busy(home, is_alive=lambda pid: pid == 222), (True, None))
+        self.assertEqual(codex_pool.acquire_lock(home, {"pid": 3}, is_alive=lambda pid: pid == 222), (False, "busy"))
+        self.assertEqual(codex_pool.check_busy(home, is_alive=lambda pid: False), (False, None))
+
+    def test_a_lost_completion_is_reported_with_the_repair_command(self):
+        self._setup_pool([{"name": "work", "quota": (10, 10)}])
+        self._reserve_work_unit(10)
+        with patch.object(codex_pool, "state_lock", side_effect=TimeoutError("locked")), \
+                patch("sys.stderr") as err:
+            codex_pool._mark_unit_finished(self.ws, "trial")
+        text = "".join(str(call.args[0]) for call in err.write.call_args_list)
+        self.assertIn("--finish-unit trial --finished-at", text)
+
+    def test_a_launch_without_model_or_effort_takes_no_reservation(self):
+        self._setup_pool([{"name": "work", "quota": (10, 10)}])
+        self._reserve_work_unit(10)
+        for args in (("exec", "--", "x"), ("exec", "-m", MODEL, "--", "x")):
+            with self.subTest(args=args):
+                proc = self._run("run", "--home", "work", "--unit", "trial", "--", *args)
+                self.assertEqual(proc.returncode, 5, proc.stderr)
+                self.assertNotIn("started_at", self._pending())
+
+
+for _name in [name for name in dir(pool_tests.CodexPoolTests) if name.startswith("test_")]:
+    setattr(UnitClaimTests, _name, None)  # Inherited cases already run in their own file.
+
+
+class QuotaEvidenceTests(Workspace):
+    def _state(self):
+        return json.loads((self.ws / resolve_lanes.WORKSPACE_STATE).read_bytes())
+
+    def test_a_reading_from_before_completion_in_the_same_second_releases_nothing(self):
+        path = self.ws / resolve_lanes.WORKSPACE_STATE
+        path.write_text(json.dumps({"codex": fresh_state(iso())}), encoding="utf-8")
+        (self.ws / resolve_lanes.WORKSPACE_PROFILE).write_text(
+            profile_text(authorized_lane(MODEL, "high", "codex")), encoding="utf-8")
+        resolve_lanes.resolve_from_paths(
+            workspace=self.ws, now=NOW, candidate=f"{MODEL}:high", unit_size="m", unit="a")
+        finished = resolve_lanes.mark_unit_finished(path, unit="a", now=NOW + timedelta(seconds=60.9))
+        self.assertEqual(resolve_lanes.parse_iso_utc(finished["finished_at"]), NOW + timedelta(seconds=60.9))
+
+    def test_a_drop_below_the_units_own_baseline_is_a_reset(self):
+        from test_router3 import ResolverPhaseThreeTests, route, stamp
+        for end, status in ((5, "skipped"), (20, "skipped"), (35, "learned")):
+            with self.subTest(end=end):
+                case = ResolverPhaseThreeTests()
+                case.setUp()
+                self.addCleanup(case.doCleanups)
+                route(case.workspace, "a")
+                case.update(30, 11, seconds=10)
+                route(case.workspace, "b", seconds=10)
+                case.update(32, 12, seconds=20)
+                resolve_lanes.record_burn(case.path, unit="a", now=stamp(20))
+                case.update(end, 13, seconds=30)
+                burn = resolve_lanes.record_burn(case.path, unit="b", now=stamp(30))
+                self.assertEqual(burn["window_status"]["five_hour"], status)
+
+    def _codex_home(self, *events):
+        home = self.ws / "home"
+        (home / "sessions").mkdir(parents=True, exist_ok=True)
+        (home / "sessions/a.jsonl").write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+        return home
+
+    @staticmethod
+    def _tokens(seconds, reset=None, **extra):
+        windows = {name: {"used_percent": 10, "window_minutes": minutes, **({"resets_at": reset} if reset else {})}
+                   for name, minutes in (("primary", 300), ("secondary", 10080))}
+        return {"type": "event_msg", "timestamp": iso(seconds),
+                "payload": {"type": "token_count", "rate_limits": {**windows, **extra}}}
+
+    def test_a_counter_without_reset_time_expires_with_its_window(self):
+        for hours, five, week in ((1, 10, 10), (6, None, 10), (24 * 8, None, None)):
+            with self.subTest(hours=hours):
+                home = self._codex_home(self._tokens(-hours * 3600))
+                reading = read_quota.read_codex(codex_home=home, now=NOW)
+                self.assertEqual((reading["five_hour_pct"], reading["weekly_pct"]), (five, week))
+
+    def test_session_account_without_a_quota_event_is_conflicting_evidence(self):
+        home = self._codex_home(
+            self._tokens(-120), {"type": "session_meta", "timestamp": iso(-60), "payload": {"account_id": "B"}})
+        with self.assertRaises(read_quota.QuotaError) as caught:
+            read_quota.read_codex(codex_home=home, account="A", now=NOW)
+        self.assertEqual(caught.exception.kind, "account_not_found")
+
+    def test_codexbar_ignores_other_providers_and_unknown_windows(self):
+        def cache(provider, seconds):
+            path = self.ws / "bar.json"
+            path.write_text(json.dumps({"snapshots": {"a": {
+                "provider": provider, "updatedAt": iso(-60),
+                "primaryWindow": {"usedPercent": 5, "limitWindowSeconds": seconds, "resetAt": iso(3600)},
+                "secondaryWindow": {"usedPercent": 6, "limitWindowSeconds": 604800, "resetAt": iso(86400)},
+            }}}), encoding="utf-8")
+            return read_quota._read_codexbar_codex([path], NOW, explicit_cache=True)
+        self.assertEqual(cache("codex", 18000)["five_hour_pct"], 5)
+        self.assertIsNone(cache("codex", 86400)["five_hour_pct"])
+        with self.assertRaises(read_quota.QuotaError):
+            cache("claude", 18000)
+
+    def test_observation_reads_nested_reset_times(self):
+        reading, error = read_quota._read_claude_observation(json.dumps({
+            "observed_at": iso(-60), "five_hour": {"utilization": 10, "resets_at": iso(-1)},
+            "seven_day": {"utilization": 20, "resets_at": iso(3600)},
+        }), NOW)
+        self.assertIsNone(error)
+        self.assertEqual((reading["five_hour_pct"], reading["weekly_pct"]), (None, 20))
+        self.assertEqual(resolve_lanes.parse_iso_utc(reading["weekly_resets_at"]), NOW + timedelta(hours=1))
+
+    def test_burn_refuses_an_effort_that_breaks_the_calibration_key(self):
+        path = self.ws / resolve_lanes.WORKSPACE_STATE
+        path.write_text("{}", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "calibration key"):
+            resolve_lanes.record_burn(
+                path, provider="codex", model=MODEL, effort="high/", unit_size="m",
+                before_5h=1, after_5h=2, before_weekly=1, after_weekly=2, now=NOW)
+        self.assertEqual(self._state(), {})
+
+    def test_advisory_ignores_the_project_profile(self):
+        (self.ws / resolve_lanes.WORKSPACE_PROFILE).write_text(
+            profile_text(authorized_lane(MODEL, "high", "codex")), encoding="utf-8")
+        (self.ws / resolve_lanes.WORKSPACE_STATE).write_text(
+            json.dumps({"codex": fresh_state(iso())}), encoding="utf-8")
+        report = resolve_lanes.resolve_from_paths(workspace=self.ws, now=NOW, advisory=True)
+        self.assertTrue(report["advisory"])
+        self.assertFalse(report["dispatch_ok"])
+        with self.assertRaises(ValueError):
+            resolve_lanes.resolve_from_paths(workspace=self.ws, now=NOW, advisory=True, unit="a", unit_size="m")
+        self.assertIn('cliParts.push("  --advisory")', (REPO / "docs/index.html").read_text(encoding="utf-8"))
+
+    def test_a_fenced_lane_example_authorizes_nothing(self):
+        real = profile_text(authorized_lane(MODEL, "high", "codex"))
+        self.assertEqual(len(resolve_lanes.parse_authorized_lanes(real)), 1)
+        for fence in ("~~~", "````"):
+            example = f"{fence}markdown\n{real}\n{fence}\n"
+            self.assertIsNone(resolve_lanes.parse_authorized_lanes(example))
+            self.assertEqual(len(resolve_lanes.parse_authorized_lanes(example + real)), 1)
+
+
+class CatalogTests(unittest.TestCase):
+    def test_provider_spellings_are_one_provider(self):
+        def data(provider):
+            return {"models": [{"model": "m1", "provider": provider, "released": None}],
+                    "measurements": [], "benchmark_checks": []}
+        for name in ("codex", "Codex", "openai", "openai/codex", "chatgpt"):
+            self.assertEqual(refresh.canonical_provider(name), "openai")
+            self.assertEqual(len(refresh.merge(data("codex"), data(name))["models"]), 1)
+        with self.assertRaisesRegex(ValueError, "Conflicting providers"):
+            refresh.merge(data("codex"), data("claude"))
+
+    def test_selection_refuses_ids_that_differ_only_in_case(self):
+        with self.assertRaises(ValueError):
+            refresh.unique_choices(["M1", "m1"])
+        self.assertEqual(refresh.unique_choices(["M1", "M2"]), {"M1", "M2"})
+        self.assertEqual(catalogs.PROVIDER_ALIASES["codex"], "openai")
+
+
+class TargetTests(Workspace):
+    def _lock(self):
+        reject_tracker.set_lock_status(self.ws, target="billing", status="LOCKED")
+
+    def test_every_markdown_form_names_the_same_target(self):
+        self._lock()
+        plan = self.ws / "plan.md"
+        for line in ("Target: billing", "**Target: billing**", "**Target:** billing", "- **Target**: `billing`",
+                     "> Target: billing", "### Target: billing", "1. Target: Billing.", "- [ ] Target: BILLING"):
+            with self.subTest(line=line):
+                plan.write_text(line + "\n" + CONTRACT, encoding="utf-8")
+                self.assertFalse(session_audit.validate_autonomous_plan(self.ws, plan)["valid"])
+                self.assertFalse(brief_lint.lint_brief(plan.read_text(), runner="codex", workspace=self.ws)["ok"])
+        self.assertTrue(brief_lint.lint_brief("Target: other\n" + CONTRACT, runner="codex", workspace=self.ws)["ok"])
+
+    def test_reopen_keeps_the_count_of_an_open_target(self):
+        for kind in ("scope", "impl"):
+            reject_tracker.record_rejection(
+                self.ws, target=kind, unit="1", reason="r", reject_type=kind, evidence="pytest exit 1")
+            with self.assertRaisesRegex(ValueError, "already open"):
+                reject_tracker.reopen_target(self.ws, target=kind)
+        reject_tracker.record_rejection(self.ws, target="Scope", unit="2", reason="r", reject_type="scope")
+        entry = reject_tracker.load_registry(self.ws)["scope"]
+        self.assertEqual(reject_tracker.evaluate_entry(entry)["status"], "PARKED")
+        reject_tracker.approve_target(self.ws, target="scope")
+        reject_tracker.reopen_target(self.ws, target="scope")
+
+    def test_return_contract_needs_four_lines(self):
+        def ok(text):
+            return brief_lint.lint_brief(text, runner="codex", workspace=self.ws)["ok"]
+        self.assertTrue(ok(CONTRACT))
+        self.assertTrue(ok("```text\n  **STATUS:** a\n- RESULT: b\n1. EVIDENCE: c\n`NOT DONE:` d\n```\n"))
+        for bad in (CONTRACT.replace("EVIDENCE", "NO EVIDENCE"), CONTRACT.replace("\n", " ")):
+            self.assertFalse(ok(bad))
+
+    def test_template_acceptance_heading_counts_as_a_threshold(self):
+        head = "Target: x\nStop condition: s\n" + CONTRACT
+        for text, warned in (
+            ("Acceptance checks and exact commands (with numeric threshold): 5 tests pass", False),
+            ("Acceptance:\n- 5 tests pass", False), ("Acceptance:\n1. tests pass", True), ("Acceptance: all", True),
+        ):
+            with self.subTest(text=text):
+                warnings = brief_lint.lint_brief(head + text, runner="codex", workspace=self.ws)["warnings"]
+                self.assertEqual(any("threshold" in item for item in warnings), warned)
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs tzset")
+    def test_health_uses_the_local_days_of_the_registry(self):
+        self.addCleanup(time.tzset)
+        with patch.dict(os.environ, TZ="UTC-9"):
+            time.tzset()
+            now = datetime(2026, 12, 20, 22, 30, tzinfo=timezone.utc)
+            for unit in ("1", "2"):
+                reject_tracker.record_rejection(
+                    self.ws, target="t", unit=unit, reason="r", reject_type="scope", today="2026-12-21")
+            health = session_audit.compute_health_window(
+                self.ws, session_audit.DEFAULT_BACKLOG_REL, None, reject_tracker.load_registry(self.ws), now=now)
+        self.assertEqual((health["targets_at_2_rejects"], health["level"]), (1, "RED"))
+
+
+class HookTests(Workspace):
+    def setUp(self):
+        super().setUp()
+        env = patch.dict(os.environ, ORCHESTRATION_ENFORCE_LANE_GATE="1")
+        env.start()
+        self.addCleanup(env.stop)
+        for name in ("ORCHESTRATION_ALLOW_PUSH", "ORCHESTRATION_ALLOW_HOOK_EDIT"):
+            os.environ.pop(name, None)
+
+    def _shell(self, command, cwd=None):
+        return orchestration_hook.evaluate_pre_tool_use(
+            {"cwd": str(cwd or self.ws), "tool_name": "Bash", "tool_input": {"command": command}})[0]
+
+    def _agent(self, prompt, cwd=None):
+        return orchestration_hook.evaluate_pre_tool_use(
+            {"cwd": str(cwd or self.ws), "tool_name": "Agent", "tool_input": {"prompt": prompt}})[0]
+
+    def test_a_referenced_brief_is_checked_from_any_directory(self):
+        reject_tracker.set_lock_status(self.ws, target="billing", status="LOCKED")
+        (self.ws / ".git").mkdir()
+        (self.ws / "src").mkdir()
+        for name in ("brief.md", "brief-ölçüm.md"):
+            (self.ws / name).write_text("Target: billing\n" + CONTRACT, encoding="utf-8")
+            for end in ("", ".", "...", "!", ", then stop"):
+                self.assertEqual(self._agent(f"LANE: 20%\nFollow {name}{end}"), "deny", name + end)
+        self.assertEqual(self._agent(f"LANE: 20%\nUse {self.ws / 'brief.md'}", self.ws / "src"), "deny")
+        (self.ws / "brief.md").write_bytes("Target: x\nRésumé\n".encode("cp1252"))
+        self.assertEqual(self._agent("LANE: 20%\nUse brief.md"), "deny")
+
+    def test_lane_needs_a_number(self):
+        for quota, expected in (("unknown", "deny"), ("?%", "deny"), ("20%", "allow"), ("%20", "allow")):
+            self.assertEqual(self._agent(f"LANE: codex {quota}\nReview"), expected, quota)
+
+    def test_pool_launches_are_found_by_subcommand(self):
+        script = "python3 -I -B scripts/codex_pool.py"
+        for command, expected in (
+            (f"{script} --workspace . --bin codex run -- exec x", "deny"),
+            (f"{script} --workspace=. run -- exec x --help", "deny"),
+            ("python.exe scripts/codex_pool.py run -- exec x", "deny"),
+            ("python3.12 scripts/codex_pool.py run -- exec x", "deny"),
+            ("codex.exe exec x", "deny"), ("agy.exe -p x", "deny"),
+            (f"{script} run --help", "allow"), (f"{script} probe --home run", "allow"),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self._shell(command), expected)
+
+    def test_program_spellings_do_not_change_the_verdict(self):
+        for command, expected in (
+            ("GIT push origin main", "ask"), ("git.exe push origin main", "ask"),
+            ("bash.exe -c 'git push origin main'", "ask"), ("bash.exe -c 'cat .env'", "deny"),
+            ("cat data/tmp/../pii/users.csv", "deny"), ("cat data/tmp/users.csv", "allow"),
+            ("grep --regexp=.env README.md", "allow"), ("grep --regexp=x .env", "deny"),
+            ("bash -c 'cat .claude/settings.json'", "allow"),
+            ("bash -c 'echo x > .claude/settings.json'", "deny"),
+            ("bash -c 'f=.claude/settings.json; echo x > $f'", "deny"),
+            ("bash -c 'rm .claude/settings.json'", "deny"),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self._shell(command), expected)
+
+    @unittest.skipUnless(POSIX, "needs symlinks")
+    def test_a_symlinked_orchestration_folder_is_not_read(self):
+        outside = self.ws / "outside"
+        self.orch.rename(outside)
+        (outside / "orchestration-checkpoint.md").write_text(
+            "- **AUTONOMOUS ACTIVE** · push `branch-only`\n", encoding="utf-8")
+        self.orch.symlink_to(outside)
+        self.assertIsNone(orchestration_hook.build_session_summary(self.ws))
+        self.assertEqual(
+            self._shell("ORCHESTRATION_ALLOW_PUSH=1 git push -u origin autonomous/20261222-0700"), "ask")
+
+
+class RecordsTests(Workspace):
+    def _git(self, *args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                              cwd=self.ws, check=True, capture_output=True).stdout
+
+    def _repo(self):
+        self._git("init", "-q")
+        profile = self.ws / session_audit.PROFILE_REL
+        profile.write_text("| Task backlog | `README.md` |\n", encoding="utf-8")
+        (self.ws / "README.md").write_text("a\n", encoding="utf-8")
+        self._git("add", str(profile), "README.md")
+        self._git("commit", "-qm", "base")
+        session_audit.write_session_stamp(self.ws, datetime.now(timezone.utc))
+        for text in ("b\n", "c\n"):
+            (self.ws / "README.md").write_text(text, encoding="utf-8")
+            self._git("add", "README.md")
+            if text == "b\n":
+                self._git("commit", "-qm", "records")
+        return profile
+
+    def test_the_staged_profile_decides(self):
+        profile = self._repo()
+        self.assertEqual(records_commit_guard.check_records_commit(self.ws, env={})[0], 1)
+        profile.write_text("| Task backlog | `TODO.md` |\n", encoding="utf-8")
+        self.assertEqual(records_commit_guard.check_records_commit(self.ws, env={})[0], 1)
+
+    def test_an_aborted_reason_leaves_the_ledger_as_it_was(self):
+        self._repo()
+        ledger = self.ws / records_commit_guard.LEDGER_REL
+        for data in (b"work\n", b"work", b"", None):
+            with self.subTest(data=data):
+                if data is None:
+                    ledger.unlink()
+                    self._git("rm", "-q", "--cached", str(ledger))
+                else:
+                    ledger.write_bytes(data)
+                    self._git("add", str(ledger))
+                before = records_commit_guard._staged_ledger(self.ws)
+                allowed = records_commit_guard.check_records_commit(self.ws, env={"RECORDS_COMMIT_REASON": "x"})
+                self.assertEqual(allowed[0], 0)
+                records_commit_guard.check_records_commit(self.ws, env={})
+                self.assertEqual(ledger.read_bytes() if ledger.exists() else None, data)
+                self.assertEqual(records_commit_guard._staged_ledger(self.ws), before)
+
+    def test_backlog_and_archive_names_need_no_special_form(self):
+        profile = self.ws / session_audit.PROFILE_REL
+        for value in ("`docs/TODO.md`", "docs/TODO.md", "**docs/TODO.md**", "[list](docs/TODO.md)"):
+            profile.write_text(f"| Task backlog | {value} |\n", encoding="utf-8")
+            self.assertEqual(session_audit.discover_configured_docs(self.ws)[0].as_posix(), "docs/TODO.md", value)
+        (self.orch / "archive").mkdir()
+        for name in ("closed.md", "ölçüm.md", "closed-items-ş.md", "closed items.md"):
+            link = f".orchestration/archive/{name}"
+            (self.ws / session_audit.CHECKPOINT_REL).write_text(f"See `{link}`.", encoding="utf-8")
+            for exists in (False, True):
+                if exists:
+                    (self.ws / link).write_text("x", encoding="utf-8")
+                over = session_audit.check_context_budget(self.ws, session_audit.DEFAULT_BACKLOG_REL, None)["over"]
+                self.assertEqual(any("missing archive target" in item for item in over), not exists, name)
+
+    def test_pruning_stops_when_the_state_changed_meanwhile(self):
+        path = self.ws / resolve_lanes.WORKSPACE_STATE
+        (self.ws / resolve_lanes.WORKSPACE_PROFILE).write_text(
+            profile_text(authorized_lane(MODEL, "high", "codex")), encoding="utf-8")
+        path.write_text(json.dumps({"codex": fresh_state(iso())}), encoding="utf-8")
+        resolve_lanes.resolve_from_paths(workspace=self.ws, now=NOW, unit_size="m", unit="first")
+        newer = json.dumps({"codex": fresh_state(iso(30))}).encode()
+        original = session_audit._write_pending_backup
+
+        def backup(*args):
+            path.write_bytes(newer)
+            return original(*args)
+
+        with patch.object(session_audit, "_write_pending_backup", backup):
+            report = session_audit.inspect_or_prune_pending(
+                self.ws, prune=True, now=NOW + timedelta(hours=1), max_age_hours=0.01)
+        self.assertEqual((report["pruned"], report["backup"]), (0, None))
+        self.assertIn("changed during pruning", report["error"])
+        self.assertEqual(path.read_bytes(), newer)
+
+
+class SmallToolTests(Workspace):
+    def test_an_old_claim_path_never_names_a_new_claim(self):
+        names = [manager_lock._write_claim_file(self.ws, "sol", NOW, "t") for _ in range(2)]
+        (self.ws / manager_lock.CLAIMS_DIR / names[0]).unlink()
+        self.assertNotIn(manager_lock._write_claim_file(self.ws, "sol", NOW, "t"), names)
+
+    def test_parallel_update_checks_make_one_request(self):
+        started, finish = Event(), Event()
+
+        def slow():
+            started.set()
+            finish.wait(10)
+            raise OSError("offline")
+
+        def check(fetch, **options):
+            return check_updates.check_for_updates(
+                self.ws, installed_version="1.0.0", interval_hours=24, fetcher=fetch, **options)
+
+        with patch.dict(os.environ, ORCHESTRATION_NO_UPDATE_CHECK="0"), ThreadPoolExecutor() as executor:
+            first = executor.submit(check, slow)
+            self.assertTrue(started.wait(5))
+            try:
+                self.assertFalse(check(lambda: ("2.0.0", "u"))["checked_network"])
+                self.assertEqual(check(lambda: ("2.0.0", "u"), force=True)["status"], "checked")
+            finally:
+                finish.set()
+            self.assertEqual(first.result()["status"], "offline")
+            self.assertEqual(check(slow, cached_only=True)["latest_version"], "2.0.0")
+
+    def test_an_empty_id_field_is_a_field(self):
+        records = [{"": "a", "id": "b"}, {"": "b", "id": "a"}]
+        self.assertEqual(json_query.query_value(records, id_field="", id_val="a"), records[:1])
+        self.assertEqual(json_query.query_value(records, id_val="a"), records[1:])
+
+    def _scan(self, *options):
+        args = extract_transcripts.build_parser().parse_args(
+            ["--projects-dir", str(self.ws), "--out-dir", str(self.ws / "out"), "--project=p", *options])
+        return Path(extract_transcripts.extract_project(args)["summary_path"])
+
+    @staticmethod
+    def _row(number, uid=False):
+        return json.dumps({"type": "user", "timestamp": "2026-12-20T12:00:00Z",
+                           "message": {"content": f"Message {number}"}, **({"uuid": str(number)} if uid else {})}) + "\n"
+
+    def test_reviewed_messages_without_ids_stay_reviewed(self):
+        (self.ws / "p").mkdir()
+        log = self.ws / "p/s.jsonl"
+        log.write_text(self._row(1), encoding="utf-8")
+        extract_transcripts.close_run(self._scan("--since", "2026-12-19"))
+        with log.open("a", encoding="utf-8") as handle:
+            handle.write(self._row(2))
+        extract_transcripts.close_run(self._scan("--since", "2026-12-19"))
+        summary = self._scan()
+        self.assertNotIn("USER:", summary.read_text(encoding="utf-8"))
+        extract_transcripts.close_run(summary)
+        with log.open("a", encoding="utf-8") as handle:
+            handle.write(self._row(2))  # The same text in the same second is still a new message.
+        self.assertEqual(self._scan().read_text(encoding="utf-8").count("USER: Message 2"), 1)
+
+    def test_a_late_close_keeps_the_newer_scan_of_a_replaced_file(self):
+        old = {"offset": 90, "ino": 1, "mtime": 5, "scanned_at": 10}
+        new = {"offset": 10, "ino": 2, "mtime": 4, "scanned_at": 20}
+        merge = extract_transcripts.merge_cursor_files
+        self.assertEqual(merge({"a": old}, {"a": new}), {"a": new})
+        self.assertEqual(merge({"a": new}, {"a": old}), {"a": new})
+
+
+@unittest.skipUnless(POSIX and shutil.which("sh"), "needs a POSIX shell")
+class InstallerTests(Workspace):
+    def _install(self, dest, *options):
+        return subprocess.run(["sh", str(REPO / "install.sh"), "--dir", str(dest), "--source", str(REPO),
+                               "--skills", "memory-audit", *options], capture_output=True, text=True)
+
+    def test_a_symlinked_skill_can_be_rolled_back(self):
+        dest = self.ws / "skills"
+        dest.mkdir()
+        (self.ws / "local").mkdir()
+        (self.ws / "local/SKILL.md").write_text("mine", encoding="utf-8")
+        (dest / "memory-audit").symlink_to("../local")
+        self.assertEqual(self._install(dest).returncode, 0)
+        result = self._install(dest, "--rollback", "memory-audit")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((dest / "memory-audit").is_symlink())
+        self.assertEqual((dest / "memory-audit/SKILL.md").read_text(encoding="utf-8"), "mine")
+
+    def test_newlines_and_an_empty_rollback_name_are_refused(self):
+        (self.ws / "x").mkdir()
+        (self.ws / "x\n").mkdir()
+        (self.ws / "link").symlink_to("x\n")
+        for dest in ("x\n", "link", "link/new"):
+            self.assertEqual(self._install(self.ws / dest).returncode, 1, repr(dest))
+        self.assertEqual(list((self.ws / "x").iterdir()), [])
+        self.assertEqual(self._install(self.ws / "x", "--rollback", "").returncode, 1)
+
+    def test_an_interrupted_lock_is_released_and_clock_changes_keep_the_order(self):
+        from test_install_transactions import InstallerTransactionTests
+        case = InstallerTransactionTests()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.inject("mkdir", '[ "${2##*/}" = .lock ]',
+                    shlex.quote(shutil.which("mkdir")) + ' "$@" || exit 1\nkill -TERM "$PPID"\nexit 0')
+        self.assertEqual(case.update(case.alpha, injected=True).returncode, 143)
+        (case.bin / "mkdir").unlink()
+        for number, stamp in enumerate(("131100", "131100", "131000")):
+            case.inject("date", "true", f"echo 20261220T{stamp}Z\nexit 0")
+            (case.source / "skills/first/SKILL.md").write_text(f"v{number}", encoding="utf-8")
+            result = case.update(case.alpha, injected=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(case.run_installer(case.alpha, "--rollback", "first").returncode, 0)
+        self.assertEqual(case.marker(case.alpha, "first"), "v1")
+
+
+if __name__ == "__main__":
+    unittest.main()

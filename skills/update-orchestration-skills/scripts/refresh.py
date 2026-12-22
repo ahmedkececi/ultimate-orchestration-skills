@@ -107,6 +107,14 @@ def normalize(payload, *, strict_units=False):
     return data
 
 
+def canonical_provider(raw):
+    """Map every spelling the resolver accepts for a provider to its catalog ID."""
+    from resolve_lanes import normalize_pool  # resolve_lanes imports this module.
+
+    pool = normalize_pool(raw)
+    return PROVIDER_ALIASES.get(pool, pool)
+
+
 def merge(previous, incoming):
     merged = {}
     for group in KEYS:
@@ -116,7 +124,7 @@ def merge(previous, incoming):
             old = rows.get(key)
             if group in ("measurements", "benchmark_checks") and old and row["date"] < old["date"]:
                 continue
-            if group == "models" and old and row["provider"].lower() != old["provider"].lower():
+            if group == "models" and old and canonical_provider(row["provider"]) != canonical_provider(old["provider"]):
                 raise ValueError(f"Conflicting providers for {row['model']}. Use qualified model IDs.")
             if group == "models" and old and row["released"] is None:
                 row = {**row, "released": old["released"]}
@@ -335,7 +343,7 @@ def catalog_selection(args, providers, incoming):
 
 def unique_choices(values):
     choices = set(values or ())
-    if values and len(choices) != len(values):
+    if values and len({value.lower() for value in values}) != len(values):
         raise ValueError("The same model ID was selected more than once.")
     return choices
 
@@ -366,10 +374,9 @@ def validate_named_selection(args, providers, local, incoming):
 
     for model in incoming["models"]:
         provider_key = model["provider"].lower()
-        canonical_provider = PROVIDER_ALIASES.get(provider_key, provider_key)
         if entry is not None and entry["id"] != provider_key:
             raise ValueError(f"{model['model']} is not in the chosen provider scope.")
-        provider = entry or providers.get(canonical_provider)
+        provider = entry or providers.get(canonical_provider(provider_key))
         if provider and not official_url(model["url"], provider):
             raise ValueError(f"{model['model']} needs a release or model page from its provider.")
 

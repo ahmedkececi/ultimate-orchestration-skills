@@ -47,6 +47,7 @@ from pathlib import Path
 import re
 import stat
 import sys
+import time
 import tempfile
 
 
@@ -277,7 +278,7 @@ ANCHOR_BYTES = 256
 
 
 def _file_state(st) -> dict:
-    return {"size": st.st_size, "mtime": st.st_mtime, "ino": st.st_ino or None}
+    return {"size": st.st_size, "mtime": st.st_mtime, "ino": st.st_ino or None, "scanned_at": time.time()}
 
 
 def _anchor(stream, offset: int):
@@ -311,6 +312,57 @@ def _verified_prefix(stream, prior: dict):
     if isinstance(expected, str) and digest.hexdigest() != expected:
         return None
     return digest
+
+
+def _conversation_row(raw: bytes):
+    """Parse a transcript line into (record, type, timestamp text, datetime), or None when it is no message."""
+    try:
+        record = json.loads(raw.decode("utf-8", errors="replace"))
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(record, dict):
+        return None
+    ts = record.get("timestamp")
+    msg_type = record.get("type")
+    if (
+        not isinstance(ts, str)
+        or not ts
+        or msg_type not in ("user", "assistant")
+        or record.get("isSidechain")
+        or record.get("isMeta")
+        or record.get("isCompactSummary")
+    ):
+        return None
+    try:
+        return record, msg_type, ts, parse_iso_utc(ts)
+    except ValueError:
+        return None
+
+
+def _message_text(record: dict) -> str:
+    """Return the sanitized text of a message, or an empty string for hook and command output."""
+    message = record.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    cleaned = sanitize_text(extract_text(content))
+    return "" if cleaned.startswith("<") or cleaned.lower().startswith(HOOK_PREFIXES) else cleaned
+
+
+def _fingerprint_counts(file_path, end: int) -> dict:
+    """Count the messages without their own ID before `end`, so later ones keep a stable number."""
+    counts = {}
+    offset = 0
+    with _open_regular_binary(file_path) as stream:
+        for raw in stream:
+            offset += len(raw)
+            if offset > end:
+                break
+            row = _conversation_row(raw)
+            cleaned = _message_text(row[0]) if row else ""
+            if cleaned:
+                ident = message_id(row[0], file_path.name, row[1], row[2], cleaned)
+                if ident.startswith("fp:"):
+                    counts[ident] = counts.get(ident, 0) + 1
+    return counts
 
 
 def iter_messages(since: datetime, project: str, root=None, counters=None, state=None, pending=None):
@@ -350,7 +402,7 @@ def iter_messages(since: datetime, project: str, root=None, counters=None, state
 
         chunks = []
         ids = []
-        occurrences = {}
+        occurrences = None
         has_user = False
         start = 0
         saved_offset = 0
@@ -389,53 +441,30 @@ def iter_messages(since: datetime, project: str, root=None, counters=None, state
                 line_start = offset
                 offset += len(raw)
                 prefix.update(raw)
-                try:
-                    record = json.loads(raw.decode("utf-8", errors="replace"))
-                except (ValueError, RecursionError):
+                row = _conversation_row(raw)
+                if row is None:
                     continue
-                if not isinstance(record, dict):
-                    continue
-                ts = record.get("timestamp")
-                msg_type = record.get("type")
-                if (
-                    not isinstance(ts, str)
-                    or not ts
-                    or msg_type not in ("user", "assistant")
-                    or record.get("isSidechain")
-                    or record.get("isMeta")
-                    or record.get("isCompactSummary")
-                ):
-                    continue
-                try:
-                    msg_dt = parse_iso_utc(ts)
-                except ValueError:
-                    continue
+                record, msg_type, ts, msg_dt = row
                 is_new = line_start >= saved_offset and (incremental or msg_dt > since)
-                if not is_new and (msg_type == "assistant" or has_user):
+                has_own_id = not message_id(record, name, msg_type, ts, "").startswith("fp:")
+                if not is_new and has_own_id and (msg_type == "assistant" or has_user):
                     continue
-                message = record.get("message")
-                content = message.get("content") if isinstance(message, dict) else None
-                cleaned = sanitize_text(extract_text(content))
-                if not cleaned or cleaned.startswith("<") or cleaned.lower().startswith(HOOK_PREFIXES):
+                cleaned = _message_text(record)
+                if not cleaned:
                     continue
                 if msg_type == "user":
                     has_user = True
-                if not is_new:
-                    continue
                 ident = message_id(record, name, msg_type, ts, cleaned)
                 if ident.startswith("fp:"):
                     # Redaction can make different rows identical. Number occurrences
-                    # within a file, keeping the legacy ID for the first occurrence.
-                    base = ident
-                    occurrence = occurrences.get(base, 0) + 1
-                    if saved_offset and base not in occurrences:
-                        while ident in seen:
-                            occurrence += 1
-                            ident = f"{base}:{occurrence}"
-                    occurrences[base] = occurrence
+                    # from the start of the file, so that every scan gives a row the same ID.
+                    if occurrences is None:
+                        occurrences = _fingerprint_counts(file_path, start) if start else {}
+                    occurrence = occurrences.get(ident, 0) + 1
+                    occurrences[ident] = occurrence
                     if occurrence > 1:
-                        ident = f"{base}:{occurrence}"
-                if ident in seen:
+                        ident = f"{ident}:{occurrence}"
+                if not is_new or ident in seen:
                     continue
                 seen.add(ident)
                 ids.append(ident)
@@ -736,6 +765,13 @@ def merge_cursor_files(previous: dict, pending: dict) -> dict:
             new_position = (new_mtime, entry["offset"], bool(entry.get("prefix_sha256")), bool(entry.get("anchor")))
             if old_position > new_position:
                 continue  # An out-of-order close must preserve the newer or richer file position.
+        elif isinstance(old, dict) and old.get("ino") != entry.get("ino"):
+            # The file was replaced between two scans: keep the position of the later scan.
+            old_scan, new_scan = (
+                item.get("scanned_at", item.get("mtime")) for item in (old, entry)
+            )
+            if isinstance(old_scan, (int, float)) and isinstance(new_scan, (int, float)) and old_scan > new_scan:
+                continue
         merged[name] = entry
     return merged
 

@@ -153,7 +153,7 @@ def query_value(
     else:
         target = resolve_path(root, path)
     if id_val is not None:
-        target = filter_by_id(target, id_field or "id", id_val)
+        target = filter_by_id(target, "id" if id_field is None else id_field, id_val)
 
     is_list = isinstance(target, list)
     if count:

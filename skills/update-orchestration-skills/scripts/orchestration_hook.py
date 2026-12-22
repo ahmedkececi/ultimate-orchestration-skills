@@ -167,7 +167,7 @@ AUTONOMOUS_PUSH_MARKER_RE = re.compile(r"^\s*[-*]\s*\*\*AUTONOMOUS ACTIVE\*\*[^\
 AUTONOMOUS_BRANCH_RE = re.compile(r"(?:refs/heads/)?autonomous/\d{8}-\d{4}")
 AUTONOMOUS_PUSH_FLAGS = frozenset({"-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose", "--porcelain", "--progress"})
 
-LANE_LINE_RE = re.compile(r"(?:^|[\n\"'])[^\S\n]*(?:LANE|ŞERİT|SERIT):[^\n]*%")
+LANE_LINE_RE = re.compile(r"(?:^|[\n\"'])[^\S\n]*(?:LANE|ŞERİT|SERIT):[^\n]*(?:\d[^\S\n]*%|%[^\S\n]*\d)")
 BRIEF_FLAG_RE = re.compile(
     r"(?:^|[\s\"'`])--brief(?:[ \t]+|=)(?:\"([^\"\r\n]+)\"|'([^'\r\n]+)'|`([^`\r\n]+)`|([^\s\"'`<>;|&()]+))"
 )
@@ -256,6 +256,23 @@ def _extract_workspace(payload, override=None):
             if isinstance(entry, str) and entry.strip():
                 return Path(entry)
     return Path.cwd()
+
+
+def _project_root(directory):
+    """Return the folder whose `.orchestration/` applies when a client runs in a subdirectory."""
+    try:
+        start = Path(directory).resolve()
+        home = Path.home().resolve()
+    except (OSError, RuntimeError):
+        return Path(directory)
+    for folder in (start, *start.parents):
+        if folder != start and folder in (home, Path(folder.anchor)):
+            break
+        if (folder / ".orchestration").is_dir():
+            return folder
+        if (folder / ".git").exists():
+            break
+    return start
 
 
 def _extract_tool_call(payload):
@@ -441,6 +458,13 @@ def _split_shell_segments(command):
         return [fallback]
 
 
+def _program_name(word):
+    """Return a program's plain name for paths, letter case, Windows suffixes and Python versions."""
+    name = re.split(r"[\\/]", word)[-1].lower()
+    name = re.sub(r"\.(?:exe|cmd|bat|com)$", "", name)
+    return "python3" if re.fullmatch(r"py|pythonw?[\d.]*|pypy[\d.]*", name) else name
+
+
 def _unwrap_command(words):
     """Return (assignments, command words, `env -S` text) after shell keywords and wrapper programs."""
     idx = 0
@@ -454,7 +478,7 @@ def _unwrap_command(words):
         if tok in SHELL_KEYWORDS:
             idx += 1
             continue
-        base = os.path.basename(tok)
+        base = _program_name(tok)
         if base not in WRAPPER_PROGS:
             break
         idx += 1
@@ -479,11 +503,35 @@ class _ShellCommand:
 
     def __init__(self, assignments, words, segment):
         self.assignments = assignments
-        self.prog = os.path.basename(words[0]).lower() if words else ""
+        self.prog = _program_name(words[0]) if words else ""
         self.args = words[1:]
         self.redirs = segment.redirs
         self.bodies = segment.bodies
         self.piped = segment.piped
+
+
+def _shell_scripts(cmd):
+    """Return the script text that a shell such as `bash -c` runs."""
+    scripts = []
+    for pos, arg in enumerate(cmd.args):
+        if not arg.startswith(("-", "+")):
+            break
+        if not arg.startswith("--") and "c" in arg[1:]:
+            scripts.extend(cmd.args[pos + 1:pos + 2])
+            break
+    return scripts + list(cmd.bodies)
+
+
+def _script_only_reads(script):
+    """True when every command in a script without variables or substitutions only reads."""
+    if any(char in script for char in "$`") or "<(" in script:
+        return False
+    commands = _shell_commands(script)
+    return bool(commands) and all(
+        cmd.prog in SHELL_READ_ONLY_PROGS | {"cd"} and not cmd.assignments
+        and not any(">" in operator and target != "/dev/null" for operator, target in cmd.redirs)
+        for cmd in commands
+    )
 
 
 def _shell_commands(command, _depth=0):
@@ -497,13 +545,7 @@ def _shell_commands(command, _depth=0):
         if cmd.prog == "eval":
             scripts.append(" ".join(cmd.args))
         elif cmd.prog in SHELL_PROGS:
-            for pos, arg in enumerate(cmd.args):
-                if not arg.startswith(("-", "+")):
-                    break
-                if not arg.startswith("--") and "c" in arg[1:]:
-                    scripts.extend(cmd.args[pos + 1:pos + 2])
-                    break
-            scripts.extend(cmd.bodies)
+            scripts.extend(_shell_scripts(cmd))
         if _depth < MAX_SHELL_NESTING:
             for script in scripts:
                 commands.extend(_shell_commands(script, _depth + 1))
@@ -525,7 +567,7 @@ def _git_subcommand(args):
 
 def _git_pushes(command):
     """Return (assignments, push arguments) for each command that sends commits to a remote."""
-    if not isinstance(command, str) or "git" not in command or "push" not in command:
+    if not isinstance(command, str) or "git" not in command.lower() or "push" not in command:
         return []
     pushes = []
     for cmd in _shell_commands(command):
@@ -565,7 +607,7 @@ def _push_needs_approval(command, workspace):
         return True
     path = Path(workspace) / CHECKPOINT_REL
     try:
-        if path.is_symlink():
+        if path.is_symlink() or path.parent.is_symlink():
             return True
         checkpoint = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -577,8 +619,11 @@ def _is_restricted_path(raw_path):
     """Return a short matched rule if raw_path targets a secret/PII location, else None."""
     if not isinstance(raw_path, str) or not raw_path.strip():
         return None
-    cleaned = raw_path.strip().strip("\"'")
-    norm = cleaned.replace("\\", "/")
+    norm = raw_path.strip().strip("\"'").replace("\\", "/")
+    return _restricted_rule(norm) or _restricted_rule(posixpath.normpath(norm))
+
+
+def _restricted_rule(norm):
     parts = [p for p in norm.split("/") if p and p != "."]
     if not parts:
         return None
@@ -690,6 +735,9 @@ def _file_arguments(cmd):
             if tok in SHELL_PATTERN_FLAGS or tok in flags_with_arg:
                 idx += 2
                 continue
+            if tok.startswith(("--regexp=", "--expression=")):
+                idx += 1
+                continue
             if tok.startswith("-") or has_pattern:
                 kept.append(tok)
             else:
@@ -743,7 +791,9 @@ def _command_writes_protected_hook_path(command):
                     return hit
 
         if cmd.prog in SHELL_SCRIPT_PROGS:
-            script_text = " ".join(cmd.args + cmd.bodies).replace("\\", "/").lower()
+            parts = [part for part in cmd.args + cmd.bodies
+                     if not (cmd.prog in SHELL_PROGS and part in _shell_scripts(cmd) and _script_only_reads(part))]
+            script_text = " ".join(parts).replace("\\", "/").lower()
             for sub in PROTECTED_HOOK_SUBSTRINGS:
                 if sub in script_text:
                     return sub
@@ -762,6 +812,19 @@ def _command_writes_protected_hook_path(command):
         return protected_hit
 
     return None
+
+
+def _runs_worker(script, args):
+    """True for a wrapper's `run` subcommand, wherever its global options put it, unless it only prints help."""
+    own = args[:args.index("--")] if "--" in args else args
+    if {"--help", "-h"} & set(own):
+        return False
+    if script != "codex_pool.py":
+        return "run" in own
+    idx = 0
+    while idx < len(own) and own[idx].startswith("-"):
+        idx += 1 if "=" in own[idx] else 2  # Every global option of codex_pool.py takes a value.
+    return own[idx:idx + 1] == ["run"]
 
 
 def _command_runs_worker_dispatch(command):
@@ -812,9 +875,7 @@ def _command_runs_worker_dispatch(command):
                     continue
                 script_base = os.path.basename(tok).lower()
                 tail = rest[j + 1 :]
-                if script_base == "codex_pool.py" and any(a == "run" for a in tail[:3]):
-                    return True
-                if script_base == "agy.py" and any(a == "run" for a in tail[:3]):
+                if script_base in ("codex_pool.py", "agy.py") and _runs_worker(script_base, tail):
                     return True
                 break
         elif prog == "node":
@@ -830,7 +891,7 @@ def _command_runs_worker_dispatch(command):
                     continue
                 script_base = os.path.basename(tok).lower()
                 tail = rest[j + 1 :]
-                if script_base in ("agy.mjs", "codex-havuz.mjs") and any(a == "run" for a in tail[:3]):
+                if script_base in ("agy.mjs", "codex-havuz.mjs") and _runs_worker(script_base, tail):
                     return True
                 break
 
@@ -841,7 +902,7 @@ def _is_static_path(raw):
     return bool(raw) and raw != "-" and not raw.startswith("~") and not UNSAFE_DYNAMIC_PATH_RE.search(raw)
 
 
-def _evaluate_lane_gate(tool_lower, args, payload, workspace):
+def _evaluate_lane_gate(tool_lower, args, payload, workspace, project_root):
     """Opt-in LANE:/ŞERİT: dispatch gate (enabled when ORCHESTRATION_ENFORCE_LANE_GATE=1)."""
     if os.environ.get("ORCHESTRATION_ENFORCE_LANE_GATE") != "1":
         return None
@@ -927,10 +988,10 @@ def _evaluate_lane_gate(tool_lower, args, payload, workspace):
             continue
         try:
             brief_text = bpath.read_text(encoding="utf-8")
-        except OSError as exc:
+        except (OSError, UnicodeError) as exc:
             lint_errors.append(f"{bpath}: brief could not be read ({exc}).")
             continue
-        for err in brief_lint.structural_errors(brief_text, workspace=ws):
+        for err in brief_lint.structural_errors(brief_text, workspace=project_root):
             lint_errors.append(f"{bpath}: {err}")
 
     if lint_errors:
@@ -948,12 +1009,13 @@ def evaluate_pre_tool_use(payload, workspace=None):
     tool_name, args = _extract_tool_call(payload)
     tool_lower = tool_name.lower()
     ws = _extract_workspace(payload, workspace)
+    root = Path(workspace) if workspace else _project_root(ws)
     allow_hook_edit = os.environ.get("ORCHESTRATION_ALLOW_HOOK_EDIT") == "1"
 
     if tool_lower in SHELL_TOOLS:
         cmd = args.get("command") or args.get("CommandLine") or args.get("cmd") or ""
         if isinstance(cmd, str):
-            if _push_needs_approval(cmd, ws):
+            if _push_needs_approval(cmd, root):
                 return (
                     "ask",
                     "Blocked by orchestration safety hook: `git push` requires explicit operator "
@@ -1009,7 +1071,7 @@ def evaluate_pre_tool_use(payload, workspace=None):
                             f"path ({hook_hit}) is denied. Set ORCHESTRATION_ALLOW_HOOK_EDIT=1 to override.",
                         )
 
-    lane_decision = _evaluate_lane_gate(tool_lower, args, payload, ws)
+    lane_decision = _evaluate_lane_gate(tool_lower, args, payload, ws, root)
     if lane_decision is not None:
         return lane_decision
 
@@ -1019,7 +1081,7 @@ def evaluate_pre_tool_use(payload, workspace=None):
 def build_session_summary(workspace):
     """Build a lean startup summary wrapped in untrusted data delimiters and capped at 9600 UTF-8 bytes."""
     orch_dir = Path(workspace) / ".orchestration"
-    if not orch_dir.is_dir():
+    if not orch_dir.is_dir() or orch_dir.is_symlink():
         return None
 
     parts = []
@@ -1285,7 +1347,7 @@ def main(argv=None):
     if args.event == "user-prompt-submit":
         warning = build_context_warning(payload)
         return emit_session_start(args.client, warning)
-    workspace = _extract_workspace(payload, args.workspace)
+    workspace = args.workspace or _project_root(_extract_workspace(payload))
     summary = build_session_summary(workspace)
     return emit_session_start(args.client, summary)
 

@@ -38,6 +38,7 @@ from resolve_lanes import (  # noqa: E402
     _write_json_atomic,
     canonical_model_id,
     estimate_burn,
+    format_iso_precise,
     format_iso_utc,
     lane_key,
     normalize_pool,
@@ -186,6 +187,28 @@ def _read_busy_record(busy_path):
         return False, None
 
 
+def _is_held(record, check_alive):
+    """A seat stays busy while its launcher or the worker that outlived it is running."""
+    if not isinstance(record, dict):
+        return False
+    pids = (record.get("pid"), record.get("worker_pid"))
+    return any(type(pid) is int and pid > 0 and check_alive(pid) for pid in pids)
+
+
+def _record_worker(home_dir, record, worker_pid):
+    """Add the worker's PID to a held lock. Returns an error string, or None."""
+    root = Path(home_dir)
+    try:
+        with _file_mutex(root / MUTEX_FILENAME):
+            exists, current = _read_busy_record(root / BUSY_FILENAME)
+            if exists and current == record:
+                record["worker_pid"] = worker_pid
+                _write_json_atomic(root / BUSY_FILENAME, record)
+        return None
+    except (OSError, ValueError) as err:
+        return str(err)
+
+
 def check_busy(home_dir, *, is_alive=None):
     """Check whether home_dir has a live PID-verified .orchestration-busy.json lock.
 
@@ -202,8 +225,7 @@ def check_busy(home_dir, *, is_alive=None):
             exists, record = _read_busy_record(busy_path)
             if not exists:
                 return False, None
-            pid = record.get("pid") if isinstance(record, dict) else None
-            if type(pid) is int and pid > 0 and check_alive(pid):
+            if _is_held(record, check_alive):
                 return True, None
             try:
                 busy_path.unlink()
@@ -230,8 +252,7 @@ def acquire_lock(home_dir, record, *, is_alive=None):
         with _file_mutex(mutex_path):
             exists, current = _read_busy_record(busy_path)
             if exists:
-                pid = current.get("pid") if isinstance(current, dict) else None
-                if type(pid) is int and pid > 0 and check_alive(pid):
+                if _is_held(current, check_alive):
                     return False, "busy"
                 try:
                     busy_path.unlink()
@@ -590,8 +611,7 @@ def projected_quota_reasons(workspace, thresholds, home_key, raw, states, codex_
 
     def matches_args(snapshot):
         return (
-            (arg_model_id is None or canonical_model_id(snapshot["model"]).lower() == arg_model_id)
-            and (arg_effort is None or snapshot["effort"] == arg_effort)
+            canonical_model_id(snapshot["model"]).lower() == arg_model_id and snapshot["effort"] == arg_effort
         )
 
     own_unit_id = None
@@ -608,6 +628,11 @@ def projected_quota_reasons(workspace, thresholds, home_key, raw, states, codex_
                 return [f"pending unit '{unit}' belongs to a different seat ({own_snap['pool']})"], None
             if own_snap.get("finished_at") is not None:
                 return [f"pending unit '{unit}' is already finished"], None
+            if own_snap.get("started_at") is not None:
+                return [f"pending unit '{unit}' was already started; finish or cancel it and gate a new unit ID"], None
+            if arg_model is None or arg_effort is None:
+                return [f"pending unit '{unit}' requires Codex model (-m) and reasoning effort "
+                        "(-c model_reasoning_effort=...)"], None
             if not matches_args(own_snap):
                 return [f"unit {unit!r} model or effort does not match Codex arguments"], None
             if unit_size is not None and unit_size != own_snap["unit_size"]:
@@ -619,7 +644,8 @@ def projected_quota_reasons(workspace, thresholds, home_key, raw, states, codex_
     else:
         matching = (
             uid for uid, snapshot in pending.items()
-            if snapshot.get("finished_at") is None
+            if snapshot.get("finished_at") is None and snapshot.get("started_at") is None
+            and arg_model is not None and arg_effort is not None
             and (snapshot["pool"] == home_key or home_key in snapshot.get("reservations", {}))
             and matches_args(snapshot)
             and (unit_size is None or snapshot["unit_size"] == unit_size)
@@ -686,23 +712,39 @@ def projected_quota_reasons(workspace, thresholds, home_key, raw, states, codex_
     return reasons, own_unit_id
 
 
-def _mark_unit_finished(workspace, unit_id):
-    """Best-effort completion marker for the next quota observation."""
+def _update_unit(workspace, unit_id, change):
+    """Apply change(snapshot) to a pending unit under the state lock."""
     path = Path(workspace) / WORKSPACE_STATE
-    finished_at = format_iso_utc(datetime.now(timezone.utc))
+    with state_lock(path):
+        raw = _load_raw_state(workspace) or {}
+        pending = raw.get("_pending")
+        if not isinstance(pending, dict):
+            pending = {}
+        stored_id = next((uid for uid in reversed(pending) if uid.strip() == unit_id), None)
+        snapshot = pending.get(stored_id)
+        if not isinstance(snapshot, dict):
+            raise PoolError(f"pending unit '{unit_id}' not found")
+        change(snapshot)
+        _write_json_atomic(path, raw)
+
+
+def _mark_unit_started(workspace, unit_id):
+    """Claim a reservation before its worker starts, so no later run can start it again."""
+    def change(snapshot):
+        if snapshot.get("started_at") is not None or snapshot.get("finished_at") is not None:
+            raise PoolError(f"pending unit '{unit_id}' was already started")
+        snapshot["started_at"] = format_iso_precise(datetime.now(timezone.utc))
+    _update_unit(workspace, unit_id, change)
+
+
+def _mark_unit_finished(workspace, unit_id):
+    """Record completion for the next quota observation."""
+    finished_at = format_iso_precise(datetime.now(timezone.utc))
     try:
-        with state_lock(path):
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            pending = raw.get("_pending") if isinstance(raw, dict) else None
-            if not isinstance(pending, dict):
-                return
-            stored_id = next((uid for uid in reversed(pending) if uid.strip() == unit_id), None)
-            snapshot = pending.get(stored_id)
-            if isinstance(snapshot, dict) and snapshot.get("finished_at") is None:
-                snapshot["finished_at"] = finished_at
-                _write_json_atomic(path, raw)
-    except (OSError, ValueError, RecursionError):
-        pass
+        _update_unit(workspace, unit_id, lambda snapshot: snapshot.setdefault("finished_at", finished_at))
+    except (PoolError, OSError, ValueError, RecursionError) as err:
+        print(f"codex_pool: warning: could not record completion of unit '{unit_id}' ({err}). "
+              f"Run resolve_lanes.py --finish-unit {unit_id} --finished-at {finished_at}.", file=sys.stderr)
 
 
 def _confirm_recovery(workspace, home_key, account):
@@ -876,6 +918,11 @@ def run_with_candidates(
                 workspace, thresholds, seat, read_home_quota(seat, read_quota_override=read_quota_override),
                 codex_args, launch=True, probe=probe, unit=unit, unit_size=unit_size,
             )
+            if not new_reasons and own_unit_id is not None:
+                try:
+                    _mark_unit_started(workspace, own_unit_id)
+                except (PoolError, OSError, ValueError, RecursionError) as err:
+                    new_reasons = [f"could not claim unit '{own_unit_id}' ({err})"]
             if new_reasons:
                 seat["reasons"].extend(new_reasons)
                 continue
@@ -922,12 +969,18 @@ def run_with_candidates(
                             [resolved_bin, *codex_args], env=env, cwd=cwd,
                             stdin=subprocess.DEVNULL if probe else None,
                         )
-                    except FileNotFoundError as err:
-                        print(f"codex_pool: {codex_bin}: {err}", file=sys.stderr)
-                        return 127
                     except OSError as err:
                         print(f"codex_pool: {codex_bin}: {err}", file=sys.stderr)
-                        return 126
+                        if own_unit_id is not None:
+                            try:
+                                _update_unit(workspace, own_unit_id, lambda snapshot: snapshot.pop("started_at", None))
+                            except (PoolError, OSError, ValueError, RecursionError) as state_err:
+                                print(f"codex_pool: warning: unit '{own_unit_id}' stays marked as started "
+                                      f"({state_err}).", file=sys.stderr)
+                        return 127 if isinstance(err, FileNotFoundError) else 126
+                    worker_err = _record_worker(seat["path"], record, child.pid)
+                    if worker_err:
+                        print(f"codex_pool: warning: could not record the worker PID ({worker_err}).", file=sys.stderr)
 
                     while True:
                         try:

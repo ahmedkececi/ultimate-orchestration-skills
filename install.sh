@@ -113,6 +113,7 @@ while [ "$#" -gt 0 ]; do
       ROLLBACK=1
       if [ "$#" -ge 2 ]; then
         case "$2" in
+          "") fail "invalid skill name for --rollback: empty value" ;;
           -*)
             shift
             ;;
@@ -251,7 +252,11 @@ physical_path() (
     item=${item%/}
   done
   if [ -d "$item" ]; then
-    cd -P -- "$item" && pwd -P
+    cd -P -- "$item" || return 1
+    # Command substitution drops trailing newlines, which would name another directory.
+    case "$PWD" in *'
+'*) return 1 ;; esac
+    pwd -P
   elif [ -e "$item" ] || [ -L "$item" ]; then
     return 1
   else
@@ -286,6 +291,10 @@ if [ "$ROLLBACK" -eq 1 ] && [ -n "$ROLLBACK_SKILL" ]; then
   fi
 fi
 
+case "$TARGET_DIR" in
+  *'
+'*) fail "the skills path cannot contain a newline" ;;
+esac
 TARGET_PATH=$(physical_path "$TARGET_DIR") || fail "invalid destination: $TARGET_DIR"
 [ "$TARGET_PATH" != / ] || fail "the filesystem root cannot be a skills directory"
 case "$TARGET_PATH" in
@@ -317,7 +326,7 @@ warn_project_local() (
   old=$1
   new=$2
   [ -d "$new" ] || return 0
-  find "$old" \( -type f -o -type l \) -print | while IFS= read -r path; do
+  find -H "$old" \( -type f -o -type l \) -print | while IFS= read -r path; do
     rel=${path#"$old"/}
     if ! exists "$new/$rel"; then
       printf '  warning: project-local file not in upstream: %s\n' "$rel"
@@ -327,6 +336,25 @@ warn_project_local() (
 
 backup_group() (
   seq=1
+  # Names must keep sorting in activation order when the clock moves backwards.
+  last=""
+  LC_ALL=C
+  export LC_ALL
+  for group in "$BACKUP_ROOT/$1"????????T??????Z-*; do
+    ! exists "$group" || last=${group##*/}
+  done
+  if [ -n "$last" ]; then
+    last=${last#"$1"}
+    stamp=${last%%-*}
+    if [ "$(printf '%s\n%s\n' "$STAMP" "$stamp" | sort | tail -n 1)" = "$stamp" ]; then
+      number=${last#*-}
+      case "$number" in ""|*[!0-9]*) ;; *)
+        STAMP=$stamp
+        seq=$(expr "$number" + 1)
+        ;;
+      esac
+    fi
+  fi
   while :; do
     group=$(printf '%s%s-%06d' "$1" "$STAMP" "$seq")
     if ! exists "$BACKUP_ROOT/$group"; then
@@ -350,7 +378,8 @@ latest_backup_for() (
   export LC_ALL
   for group in "$BACKUP_ROOT"/????????T??????Z-*; do
     restorable_group "$group" || continue
-    [ -d "$group/$1" ] && [ ! -L "$group/$1" ] || continue
+    # A skill installed as a symlink is backed up as that link.
+    [ -d "$group/$1" ] || [ -L "$group/$1" ] || continue
     best="$group/$1"
   done
   printf '%s\n' "$best"
@@ -361,7 +390,7 @@ discover_backed_up_skills() (
   for group in "$BACKUP_ROOT"/????????T??????Z-*; do
     restorable_group "$group" || continue
     for folder in "$group"/*; do
-      [ -d "$folder" ] && [ ! -L "$folder" ] || continue
+      [ -d "$folder" ] || [ -L "$folder" ] || continue
       name=$(basename -- "$folder")
       case "$name" in ""|-*|*[!a-z0-9-]*) continue ;; esac
       case " $found " in
@@ -430,6 +459,11 @@ claim_lock() {
     [ ! -L "$directory" ] || fail "backup directory cannot be a symlink: $directory"
   done
   mkdir -p -- "$BACKUP_ROOT"
+  # Finish taking the lock before a signal can end the script, or no one could release it.
+  signal_status=0
+  trap 'signal_status=129' HUP
+  trap 'signal_status=130' INT
+  trap 'signal_status=143' TERM
   if ! mkdir -- "$LOCK_DIR" 2>/dev/null; then
     # Serialize reclaiming a dead owner's lock with other recovery attempts.
     reclaim="$BACKUP_ROOT/.recovery"
@@ -450,6 +484,10 @@ claim_lock() {
   fi
   LOCK_HELD=1
   printf '%s\n' "$$" > "$LOCK_DIR/pid"
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  [ "$signal_status" -eq 0 ] || exit "$signal_status"
 }
 
 filesystem_device() {

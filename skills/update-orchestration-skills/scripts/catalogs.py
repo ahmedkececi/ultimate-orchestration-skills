@@ -303,7 +303,7 @@ def verify_scan(report, providers):
             family = identifier(row["family"], "model family", SLUG)
             if family not in expected_anchors and family not in ("other", "unknown"):
                 raise ValueError(f"Unrecognized model family {pid}/{family}. Use other or unknown.")
-            if not official_url(row["url"], provider) or model in releases:
+            if not official_url(row["url"], provider) or model.lower() in {known.lower() for known in releases}:
                 raise ValueError(f"Release {model} needs a unique record and an official source.")
             released = row["released"]
             if released is not None and (not valid_date(released) or released > as_of):
@@ -320,7 +320,7 @@ def verify_scan(report, providers):
                 continue
             if released < cutoff:
                 continue
-            if model in selected:
+            if model.lower() in {known.lower() for known in selected}:
                 raise ValueError(f"Ambiguous model ID across providers: {model}. Use qualified IDs.")
             selected[model] = {"model": model, "provider": pid, "released": released, "url": row["url"]}
             count += 1

@@ -78,7 +78,9 @@ SEC0_HEADING_RE = re.compile(r"^##\s+(?:§\s*)?0(?=[.:\s]|$)")
 ANY_H2_RE = re.compile(r"^##\s+")
 H1_OR_H2_RE = re.compile(r"^#{1,2}\s+")
 AUTONOMOUS_ACTIVE_RE = re.compile(r"^\s*[-*]\s*\*\*AUTONOMOUS ACTIVE\*\*", re.MULTILINE)
-ARCHIVE_LINK_RE = re.compile(r"\.orchestration/archive/[A-Za-z0-9_./-]+")
+ARCHIVE_LINK_RE = re.compile(r"\.orchestration/archive/[^\s`\"'<>()\[\]{}*?|,;:!#“”‘’…]+")
+ARCHIVE_SPAN_RE = re.compile(r"`(\.orchestration/archive/[^`\n]+)`")
+PLAIN_DOC_PATH_RE = re.compile(r"[^\s`\"'*,;|()\[\]<>]+\.md(?![\w/-])")
 CLOSED_ITEM_RE = re.compile(r"^[ \t]*-\s*\[[xX]\](?=[ \t\r\n]|$)", re.MULTILINE)
 CHECKPOINT_DATE_LINE_RE = re.compile(
     r"^.*?\*\*(?:Last updated|Son güncelleme):?\*\*[ \t]*:?[ \t]*(.*)$",
@@ -166,23 +168,24 @@ def _safe_rel_path(workspace, raw_path):
     return rel
 
 
-def discover_configured_docs(workspace):
+def discover_configured_docs(workspace, *, profile_text=None):
     """Read Task backlog and Deferred verification queue paths from project-profile.md if configured."""
     backlog_rel = DEFAULT_BACKLOG_REL
     verify_rel = None
     profile_path = Path(workspace) / PROFILE_REL
-    if not (profile_path.is_file() and not profile_path.is_symlink()):
-        return backlog_rel, verify_rel
-
-    try:
-        text = profile_path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return backlog_rel, verify_rel
+    text = profile_text
+    if text is None:
+        if not (profile_path.is_file() and not profile_path.is_symlink()):
+            return backlog_rel, verify_rel
+        try:
+            text = profile_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return backlog_rel, verify_rel
 
     stripped_text = strip_fenced_code_blocks(text)
     for label, value in PROFILE_ROW_RE.findall(stripped_text):
         low = label.strip().lower()
-        candidates = BACKTICK_PATH_RE.findall(value)
+        candidates = BACKTICK_PATH_RE.findall(value) or PLAIN_DOC_PATH_RE.findall(value)
         if not candidates:
             continue
         if "backlog" in low or "task tracker" in low:
@@ -237,10 +240,17 @@ def _read_regular_file(path):
     return raw
 
 
-def _extract_archive_targets(text):
+def _extract_archive_targets(text, workspace="."):
     """Find `.orchestration/archive/...` links outside fenced code blocks."""
     cleaned = strip_fenced_code_blocks(text)
     targets = set()
+
+    def take_existing_span(match):
+        # A name with spaces is only recognizable as a whole when that file exists.
+        rel = _safe_rel_path(workspace, match.group(1).strip())
+        return " " if rel is not None and (Path(workspace) / rel).exists() else match.group(0)
+
+    cleaned = ARCHIVE_SPAN_RE.sub(take_existing_span, cleaned)
     for match in ARCHIVE_LINK_RE.finditer(cleaned):
         after = cleaned[match.end() : match.end() + 1]
         if after and after in "*{<[?":
@@ -401,7 +411,7 @@ def check_context_budget(workspace, backlog_rel, verify_rel):
             if raw is None:
                 continue
             text = raw.decode("utf-8", errors="replace")
-        for target in _extract_archive_targets(text):
+        for target in _extract_archive_targets(text, ws):
             safe_target = _safe_rel_path(ws, target)
             if safe_target is None or not (ws / safe_target).exists():
                 over.append(f"{rel_str}: missing archive target ({target})")
@@ -682,9 +692,13 @@ def _inspect_pending_file(workspace, state_path, now, age_delta, *, apply, dry_r
         else:
             if apply and stale:
                 backup_path = _write_pending_backup(workspace, original_bytes, now)
-                _write_json_atomic(state_path, data)
-                backup_rel = backup_path.relative_to(Path(workspace)).as_posix()
-                pruned_count = len(stale)
+                if state_path.is_symlink() or state_path.read_bytes() != original_bytes:
+                    backup_path.unlink(missing_ok=True)
+                    validation_error["error"] = "provider-state.json changed during pruning; run the audit again"
+                else:
+                    _write_json_atomic(state_path, data)
+                    backup_rel = backup_path.relative_to(Path(workspace)).as_posix()
+                    pruned_count = len(stale)
 
     return {
         "exists": True,
@@ -834,8 +848,9 @@ def compute_health_window(workspace, backlog_rel, verify_rel, rejects_reg, *, da
         since = now - timedelta(days=days)
     except OverflowError as exc:
         raise ValueError(f"--health-days is too large: {days}") from exc
-    since_day = since.strftime("%Y-%m-%d")
-    until_day = now.strftime("%Y-%m-%d")
+    # reject_tracker.py records local calendar days.
+    since_day = since.astimezone().strftime("%Y-%m-%d")
+    until_day = now.astimezone().strftime("%Y-%m-%d")
 
     out = _run_git(
         workspace,
@@ -1016,18 +1031,6 @@ def write_session_stamp(workspace, now):
     }
 
 
-def _extract_plan_fields(lines, labels):
-    alt = "|".join(re.escape(lbl) for lbl in labels)
-    bold_pat = re.compile(rf"^[ \t]*(?:[-*][ \t]+)?\*\*(?:{alt}):\*\*[ \t]*(.*)$", re.IGNORECASE)
-    plain_pat = re.compile(rf"^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?(?:{alt})(?:\*\*)?[ \t]*:[ \t]*(.*)$", re.IGNORECASE)
-    values = []
-    for line in lines:
-        m = bold_pat.match(line) or plain_pat.match(line)
-        if m:
-            values.append(m.group(1).strip())
-    return values
-
-
 def validate_autonomous_plan(workspace, plan_file):
     """Validate a single-target overnight autonomous plan against `.orchestration/target-rejects.json`."""
     ws = Path(workspace).resolve()
@@ -1049,7 +1052,7 @@ def validate_autonomous_plan(workspace, plan_file):
         return {"valid": False, "error": f"Could not read autonomous plan: {exc}"}
 
     lines = strip_fenced_code_blocks(text).splitlines()
-    targets = _extract_plan_fields(lines, ("Target", "Hedef"))
+    targets = reject_tracker.extract_field_values(lines, ("Target", "Hedef"))
     if len(targets) != 1 or not targets[0]:
         return {
             "valid": False,
@@ -1065,6 +1068,7 @@ def validate_autonomous_plan(workspace, plan_file):
     except ValueError as exc:
         return {"valid": False, "target": target, "error": f"target-rejects.json error: {exc}"}
 
+    target = reject_tracker.resolve_target(reg, target)
     entry = reg.get(target)
     # The plan is written by the agent being checked, so only the recorded approval counts.
     if reject_tracker.approval_missing(entry):

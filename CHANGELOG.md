@@ -67,6 +67,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Keep shared pool and model reservations until their own measurements arrive. Burn reports now list outstanding shared counters in `pending_scopes`.
 - Track overlap per quota window so a delayed counter contributes once to pool calibration. Keep untouched manual windows open.
 - Report incomplete quota setup when no pool has all supported counters and expose measurement freshness in startup audits.
+- `codex_pool.py run` records `started_at` before the worker starts, so a unit cannot run twice when the launcher is killed or its completion could not be saved. A seat stays busy while its worker runs. **Behaviour change:** a unit's launch must name its model (`-m`) and effort (`-c model_reasoning_effort=…`); a launch without them no longer uses up a reservation. `--cancel-unit --unstarted` is refused for a started unit.
+- Completion times keep fractions of a second, so a reading from earlier in the same second no longer releases reservations. A counter that drops below a unit's own baseline counts as a quota reset in overlapping units too.
+- `read_quota.py` ignores CodexBar records of another provider and windows that are neither five-hour nor weekly, reads nested `resets_at` values in Claude observations, treats a log counter without a reset time as expired after its window length, and counts a `session_meta` account as evidence of another account.
+- `resolve_lanes.py --advisory` ranks lanes without the project profile, and the simulator's advisory command uses it. A lane block inside a fenced example no longer authorizes lanes. Efforts that would produce an unreadable calibration key are refused.
+- `refresh.py` and the catalog compare providers as the resolver does, and refuse model IDs that differ only in letter case.
+- `reject_tracker.py reopen` refuses a target that is already open, which had reset its rejection count. Target names match regardless of letter case, and a `Target:` line is recognized in any Markdown style.
+- The hook applies the project's locked targets from subdirectories, finds `codex_pool.py run` behind any global options, checks briefs named at the end of a sentence or with non-ASCII names, requires a number in the `LANE:` percentage, recognizes `.exe` and upper-case program names and normalizes `..` in restricted paths. It no longer blocks `run --help`, `grep --regexp=…` or a read-only `bash -c`.
+- `brief_lint.py` requires each return field on its own line and accepts the acceptance heading of the bundled templates.
+- `records_commit_guard.py` reads the staged profile, and an aborted commit leaves the ledger byte for byte as it was. Backlog paths in the profile work without backticks, archive links may contain any letters, and pruning stops when the state file changed meanwhile.
+- `HEALTH-7D` uses the local days that `reject_tracker.py` records. Parallel update checks make one request. A manager claim never reuses an earlier claim's file name. `extract_transcripts.py` keeps reviewed messages without IDs reviewed, also when a transcript was replaced.
+- `install.sh` restores skills that were installed as symlinks, refuses paths that end in a newline and an empty `--rollback` name, releases its lock when interrupted, and picks the last backup even if the clock moved backwards.
 
 ## [2.0.0] - 2026-12-20
 

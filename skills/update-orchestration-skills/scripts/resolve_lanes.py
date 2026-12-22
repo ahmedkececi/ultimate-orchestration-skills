@@ -222,8 +222,31 @@ def lane_key(model, effort, pool):
     return canonical_model_id(model).lower(), effort.lower(), pool
 
 
+def _without_fenced_examples(text):
+    """Blank out fenced blocks that hold a lane marker, since those are documentation."""
+    lines = text.splitlines(keepends=True)
+    fence = None
+    start = 0
+    for idx, line in enumerate(lines):
+        match = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line.rstrip("\r\n"))
+        if not match:
+            continue
+        marker, info = match.groups()
+        if fence is None:
+            if not (marker[0] == "`" and "`" in info):
+                fence, start = marker, idx
+        elif marker[0] == fence[0] and len(marker) >= len(fence) and not info.strip():
+            if any(PROFILE_MARKER in item for item in lines[start:idx]):
+                lines[start:idx + 1] = ["\n"] * (idx + 1 - start)
+            fence = None
+    if fence is not None and any(PROFILE_MARKER in item for item in lines[start:]):
+        del lines[start:]
+    return "".join(lines)
+
+
 def parse_authorized_lanes(profile):
     """Read the explicit lane declarations from a project profile, if present."""
+    profile = _without_fenced_examples(profile)
     if PROFILE_MARKER not in profile:
         return None
     if profile.count(PROFILE_MARKER) != 1:
@@ -250,6 +273,8 @@ def parse_authorized_lanes(profile):
             pattern = POOL_ID if field == "pool" else LANE_ID
             if not isinstance(row[field], str) or not pattern.fullmatch(row[field]):
                 raise ValueError(f"Authorized lane {index} has an invalid {field} ID.")
+            if field == "effort" and "/" in row[field]:
+                raise ValueError(f"Authorized lane {index} has an invalid effort ID.")
         runner = row["runner"]
         if not isinstance(runner, str) or not runner.strip() or any(ord(char) < 32 or ord(char) == 127 for char in runner):
             raise ValueError(f"Authorized lane {index} requires a runner name on one line.")
@@ -321,6 +346,11 @@ def parse_iso_utc(raw, field_name="timestamp"):
 def format_iso_utc(dt):
     """Format a UTC datetime as YYYY-MM-DDTHH:MM:SSZ."""
     return dt.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def format_iso_precise(dt):
+    """Like format_iso_utc, but keep fractions so that events in the same second stay ordered."""
+    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def parse_number(cell):
@@ -1687,7 +1717,7 @@ def validate_pending_timestamps(pending):
         if not isinstance(entry, dict):
             continue
         label = f"{PENDING_KEY}.{uid}"
-        for field in ("created_at", "observed_at", "finished_at"):
+        for field in ("created_at", "observed_at", "started_at", "finished_at"):
             _check_opt_ts(entry.get(field), f"{label}.{field}")
         for field in ("observations", "window_endpoints"):
             for window, observation in object_field(entry, field, label).items():
@@ -2196,6 +2226,8 @@ def record_burn(
     mult = UNIT_SIZE_MULTIPLIERS[norm_size]
     weight = model_burn_weight(clean_model, norm_effort)
     lkey = calibration_lane_key(pool, clean_model, norm_effort)
+    if "/" in norm_effort or _parse_calibration_lane_key(lkey) != lkey:
+        raise ValueError(f"Model {clean_model!r} and effort {norm_effort!r} cannot form a calibration key.")
 
     # Capture prior estimates before updating calibration so max_ratio compares actual vs prior.
     prev_lane_est = estimate_burn(pool, clean_model, norm_effort, norm_size, calibration=cal)
@@ -2339,6 +2371,12 @@ def record_burn(
             )
             continue
         if overlap is not None and window not in overlap_pending:
+            # A drop below this unit's own baseline is a reset, even above the group's older baseline.
+            last = overlap.get("last_observation", {})
+            is_reset = is_reset or after_val < before_val or (
+                (_quota_time(last.get("source_time")) or eval_now) <= (_quota_time(end.get("source_time")) or eval_now)
+                and last.get("pct") is not None and after_val < last["pct"]
+            )
             start = overlap["observations"].get(window, start)
             before_val = start.get("pct")
             is_reset = is_reset or overlap.get("reset_occurred") or _window_reset(start, end)
@@ -2450,7 +2488,7 @@ def record_burn(
         save_finish = saved_finish is None
         pending_map[unit_id] = {**snap, "window_status": window_status}
         recorded_finish = pending_map[unit_id].get("finished_at") or (
-            finish.isoformat() if finish is not None else now_iso
+            format_iso_precise(finish if finish is not None else eval_now)
         )
         if save_finish:
             pending_map[unit_id]["finished_at"] = recorded_finish
@@ -3986,6 +4024,11 @@ def build_parser():
         help="Additional comma-separated provider/pool filter (e.g. claude,openai,google).",
     )
     parser.add_argument(
+        "--advisory",
+        action="store_true",
+        help="Rank every measured lane without the project profile. Nothing is dispatchable.",
+    )
+    parser.add_argument(
         "--restricted-data",
         action="store_true",
         help="Restrict eligible lanes to those explicitly authorized for restricted data in the project profile.",
@@ -4446,7 +4489,7 @@ def mark_unit_finished(state_path, *, unit, finished_at=None, now=None):
         raise ValueError(f"Completion time precedes creation of unit '{unit_id}'.")
     saved_finish, finish = _completion_boundary(snap, finished_at, eval_now)
     recorded_finish = snap.get("finished_at") or (
-        finish.isoformat() if finish is not None else format_iso_utc(eval_now)
+        format_iso_precise(finish if finish is not None else eval_now)
     )
     if saved_finish is None:
         raw_pending = raw_state[PENDING_KEY]
@@ -4468,6 +4511,8 @@ def cancel_unit(state_path, *, unit, now=None, unstarted=False):
     if unit_id not in pending:
         cancelled = _finished_units(raw_state).get(unit_id) == "cancelled"
         return {"mode": "cancel_unit", "unit": unit_id, "cancelled": cancelled, "reused": cancelled}
+    if unstarted and any(pending[unit_id].get(field) for field in ("started_at", "finished_at")):
+        raise ValueError(f"Unit '{unit_id}' was started. Cancel it without --unstarted.")
     eval_now = _evaluation_time(now)
     states, _ = parse_provider_state(raw_state, eval_now, DEFAULT_STALE_MINUTES)
     pending, _ = _reconcile_reservations(pending, states, eval_now, cancelled_unit=unit_id)
@@ -4532,6 +4577,7 @@ def resolve_from_paths(
     candidate_pool=None,
     account=None,
     unit=None,
+    advisory=False,
 ):
     """Load files from disk and return the structured lane resolution report dict."""
     _validate_stale_minutes(stale_minutes)
@@ -4545,9 +4591,13 @@ def resolve_from_paths(
         raise ValueError(f"Workspace directory does not exist: {ws}")
 
     p_path = Path(profile_path) if profile_path is not None else ws / WORKSPACE_PROFILE
+    if advisory and (profile_path is not None or unit_id is not None):
+        raise ValueError("advisory ranking ignores the project profile and cannot reserve a unit.")
     if profile_path is not None and not p_path.is_file():
         raise ValueError(f"Project profile does not exist: {p_path}")
-    authorized_lanes = parse_authorized_lanes(p_path.read_text(encoding="utf-8")) if p_path.is_file() else None
+    authorized_lanes = (
+        parse_authorized_lanes(p_path.read_text(encoding="utf-8")) if p_path.is_file() and not advisory else None
+    )
 
     if measurements_path is not None:
         m_path = Path(measurements_path)
@@ -4836,6 +4886,7 @@ def main(argv=None):
             candidate_pool=args.candidate_pool,
             account=args.account,
             unit=args.unit,
+            advisory=args.advisory,
         )
     except (ValueError, OSError, OverflowError, RecursionError) as err:
         parser.exit(1, f"Lane resolution failed: {err}\n")

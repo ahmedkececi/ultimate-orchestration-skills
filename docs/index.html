@@ -3764,6 +3764,8 @@
           cliParts.push("  --profile " + preset.profilePath);
         } else if (state.scope === "expanded") {
           cliParts.push("  --profile .orchestration/project-profile.md");
+        } else {
+          cliParts.push("  --advisory");
         }
         cliParts.push("  --state .orchestration/provider-state.json");
         cliParts.push("  --role " + state.role);

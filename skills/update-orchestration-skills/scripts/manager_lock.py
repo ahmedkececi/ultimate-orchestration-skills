@@ -246,7 +246,8 @@ def _write_claim_file(workspace, who, now_dt, token):
     if not ignore.exists() and not ignore.is_symlink():
         ignore.write_text("*\n", encoding="utf-8")
     slug = re.sub(r"[^a-z0-9]+", "-", who.lower()).strip("-")[:40].strip("-") or "manager"
-    base = f"{slug}-{now_dt.strftime('%Y%m%dt%H%M%Sz')}"
+    # The random part keeps an old session's path from naming a later session's claim.
+    base = f"{slug}-{now_dt.strftime('%Y%m%dt%H%M%Sz')}-{secrets.token_hex(4)}"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     for attempt in range(1, 100):
         name = f"{base}.claim" if attempt == 1 else f"{base}-{attempt}.claim"

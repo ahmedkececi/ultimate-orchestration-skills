@@ -23,6 +23,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import unicodedata
 
 # Isolated mode (python3 -I) leaves the script directory off sys.path; add it for sibling imports.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -76,6 +77,43 @@ def plain_target(value):
     while len(text) > 2 and text[0] == text[-1] and text[0] in "`*_\"'":
         text = text[1:-1].strip()
     return text
+
+
+def extract_field_values(lines, labels):
+    """Return the values of Markdown or plain `Label: value` lines, with bold on any part of the line."""
+    alt = "|".join(re.escape(label) for label in labels)
+    pattern = re.compile(
+        r"^[ \t>]*(?:#{1,6}[ \t]+)?(?:(?:[-*+]|\d+[.)])[ \t]+)?(?:\[[ xX]\][ \t]+)?"
+        rf"([*_`]{{1,3}})?(?:{alt})([*_`]{{1,3}})?[ \t]*:[ \t]*(.*)$",
+        re.IGNORECASE,
+    )
+    values = []
+    for line in lines:
+        match = pattern.match(line)
+        if not match:
+            continue
+        opened, closed, value = match.group(1), match.group(2), match.group(3).strip()
+        if opened and not closed:
+            if value.startswith(opened):
+                value = value[len(opened):]
+            elif value.endswith(opened):
+                value = value[:-len(opened)]
+        values.append(value.strip())
+    return values
+
+
+def resolve_target(registry, target):
+    """Return the registry key for a target, ignoring letter case and sentence punctuation."""
+    def fold(name):
+        return unicodedata.normalize("NFC", name).casefold()
+
+    for name in (target, target.rstrip(" .,;:")):
+        if name in registry:
+            return name
+        match = next((key for key in registry if fold(key) == fold(name)), None)
+        if match is not None:
+            return match
+    return target
 
 
 def is_locked_entry(entry):
@@ -252,6 +290,7 @@ def record_rejection(
         effective_type = reject_type
 
     reg = load_registry(workspace)
+    target = resolve_target(reg, target)
     entry = reg.setdefault(
         target,
         {
@@ -356,6 +395,7 @@ def set_lock_status(workspace, *, target, status, reason="", today=None):
         raise ValueError(f"Invalid date {day!r}; expected YYYY-MM-DD.")
 
     reg = load_registry(workspace)
+    target = resolve_target(reg, target)
     entry = reg.setdefault(
         target,
         {
@@ -383,6 +423,7 @@ def approve_target(workspace, *, target, approval_date=None):
     if not is_valid_date(day):
         raise ValueError(f"Invalid date {day!r}; expected YYYY-MM-DD.")
     reg = load_registry(workspace)
+    target = resolve_target(reg, target)
     if target not in reg:
         raise ValueError(f"Target {target!r} not found in {REJECTS_REL}.")
     entry = reg[target]
@@ -399,6 +440,7 @@ def reopen_target(workspace, *, target, approval_date=None):
     if not is_valid_date(day):
         raise ValueError(f"Invalid date {day!r}; expected YYYY-MM-DD.")
     reg = load_registry(workspace)
+    target = resolve_target(reg, target)
     if target not in reg:
         raise ValueError(f"Target {target!r} not found in {REJECTS_REL}.")
     entry = reg[target]
@@ -407,6 +449,9 @@ def reopen_target(workspace, *, target, approval_date=None):
             f"Target {target!r} is {entry['status']} without a recorded operator approval. "
             "Ask the operator, record the decision with `approve`, then run `reopen`."
         )
+    state = evaluate_entry(entry)
+    if not (state["locked"] or state["park_required"]):
+        raise ValueError(f"Target {target!r} is already open; its counted rejections stay as they are.")
     entry["cycle_start"] = len(entry["rejects"])
     entry["escalation"] = None
     entry["status"] = "open"

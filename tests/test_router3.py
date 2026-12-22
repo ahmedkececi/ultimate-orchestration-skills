@@ -100,7 +100,7 @@ class ResolverPhaseThreeTests(unittest.TestCase):
 
                 retry = lanes.record_burn(self.path, unit="a", now=stamp(61))
                 self.assertEqual(retry["confirmed_windows"], [])
-                expected_finish = (NOW + timedelta(seconds=60)).isoformat() if increase else stamp(60)
+                expected_finish = stamp(60)
                 self.assertEqual(burn["finished_at"], expected_finish)
                 self.assertEqual(retry["finished_at"], expected_finish)
                 next_unit = route(self.workspace, "b", seconds=61, **options)

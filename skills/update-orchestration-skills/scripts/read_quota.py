@@ -1,7 +1,7 @@
 """Read subscription quota from Codex logs/CodexBar, Claude OAuth/caches, Antigravity RPC, or manual input."""
 
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import http.client
 import json
 import math
@@ -27,6 +27,7 @@ from resolve_lanes import (  # noqa: E402
     WORKSPACE_STATE,
     _write_json_atomic,
     format_iso_utc,
+    normalize_pool,
     normalize_state_key,
     parse_iso_utc,
     parse_pending,
@@ -271,6 +272,7 @@ def _scan_codex_log(path, *, target_account=None, home_account=None):
                 acct = _extract_account_id(payload) or _extract_account_id(event)
                 if acct:
                     session_account = acct
+                    recorded_accounts.add(acct)
                 continue
             if ev_type != "event_msg" or not isinstance(payload, dict):
                 continue
@@ -419,6 +421,13 @@ def _read_codexbar_codex(cache_paths, now, *, account=None, explicit_cache=False
             raw_snaps = payload.get("snapshots")
             records = raw_snaps if isinstance(raw_snaps, dict) else None
 
+        if isinstance(records, dict):
+            # A shared cache labels each record; another provider's numbers are not Codex quota.
+            records = {
+                key: record for key, record in records.items()
+                if not isinstance(record, dict) or not isinstance(record.get("provider"), str)
+                or normalize_pool(record["provider"]) == "codex"
+            }
         if not isinstance(records, dict) or not records:
             if explicit_cache:
                 raise QuotaError(f"CodexBar cache at {path} contains no account snapshots.")
@@ -499,6 +508,9 @@ def _read_codexbar_codex(cache_paths, now, *, account=None, explicit_cache=False
                     slot = "five_hour"
                 elif int(round(mins)) == WEEKLY_MINUTES:
                     slot = "weekly"
+                else:
+                    warnings.append(f"Ignored a CodexBar {mins:g}-minute window; it is neither five-hour nor weekly.")
+                    continue
             pct = _pct(w.get("usedPercent"))
             if pct is not None:
                 raw_any_valid = True
@@ -666,12 +678,14 @@ def read_codex(
     five, weekly = _window_fields(limits)
     windows = {}
     raw_valid = False
-    for key, window in (("five_hour", five), ("weekly", weekly)):
+    for key, window, minutes in (("five_hour", five, FIVE_HOUR_MINUTES), ("weekly", weekly, WEEKLY_MINUTES)):
         pct = _pct(window.get("used_percent")) if window else None
         if pct is not None:
             raw_valid = True
         resets = _epoch_to_iso(window.get("resets_at")) if window else None
-        expired = bool(resets and parse_iso_utc(resets) <= now)
+        # Without a reset time, a counter cannot outlive its own window length.
+        ends = parse_iso_utc(resets) if resets else source_dt + timedelta(minutes=minutes)
+        expired = window is not None and ends <= now
         windows[key] = {"pct": pct, "resets_at": resets, "expired": expired}
 
     if not raw_valid:
@@ -692,8 +706,9 @@ def read_codex(
         )
     for key, w in windows.items():
         if w["expired"]:
+            when = f"reset at {w['resets_at']}" if w["resets_at"] else "has no reset time and its period ended"
             warnings.append(
-                f"{key} window reset at {w['resets_at']}, after the last log event; "
+                f"{key} window {when}, after the last log event; "
                 f"its percentage is unknown until Codex is used again."
             )
             w["pct"] = None
@@ -978,11 +993,16 @@ def _read_claude_observation(raw_observation, now):
         )
 
     warnings = []
-    five_reset_dt = _parse_timestamp_or_epoch(
-        payload.get("five_reset", payload.get("five_hour_resets_at"))
-    )
-    seven_reset_dt = _parse_timestamp_or_epoch(
-        payload.get("seven_reset", payload.get("weekly_resets_at", payload.get("seven_day_resets_at")))
+
+    def _extract_obs_reset(keys, nested_keys):
+        nested = [payload[k].get("resets_at") for k in nested_keys if isinstance(payload.get(k), dict)]
+        parsed = [_parse_timestamp_or_epoch(value) for value in (*(payload.get(k) for k in keys), *nested)]
+        return next((value for value in parsed if value is not None), None)
+
+    five_reset_dt = _extract_obs_reset(("five_reset", "five_hour_resets_at"), ("five", "five_hour_pct", "five_hour"))
+    seven_reset_dt = _extract_obs_reset(
+        ("seven_reset", "weekly_resets_at", "seven_day_resets_at"),
+        ("seven", "seven_day_pct", "weekly_pct", "weekly", "seven_day"),
     )
     five_reset_iso = format_iso_utc(five_reset_dt) if five_reset_dt is not None else None
     seven_reset_iso = format_iso_utc(seven_reset_dt) if seven_reset_dt is not None else None

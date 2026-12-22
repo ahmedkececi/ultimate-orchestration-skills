@@ -31,6 +31,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from resolve_lanes import _write_json_atomic, parse_iso_utc  # noqa: E402
+from state_lock import state_lock  # noqa: E402
 
 
 CACHE_REL = Path(".orchestration") / "update-check.json"
@@ -248,6 +249,33 @@ def build_notice(installed, latest, *, autonomous=False):
     )
 
 
+def _within_cooldown(cache, now, cooldown):
+    raw = cache.get("last_attempt_at") or cache.get("checked_at")
+    try:
+        return timedelta(0) <= now - parse_iso_utc(raw) < cooldown
+    except ValueError:
+        return False
+
+
+def _update_cache(cache_path, change):
+    """Apply change(cache) under a lock and return the resulting cache."""
+    if not cache_path.parent.is_dir():
+        cache = {}
+        change(cache)
+        return cache
+    try:
+        guard = state_lock(cache_path)
+        with guard:
+            cache = _load_cache(cache_path)[0] or {}
+            if change(cache) is not False:
+                _save_cache(cache_path, cache)
+            return cache
+    except (OSError, ValueError):
+        cache = _load_cache(cache_path)[0] or {}
+        change(cache)
+        return cache
+
+
 def check_for_updates(
     workspace=".",
     *,
@@ -295,45 +323,56 @@ def check_for_updates(
 
     cached_latest = cache.get("latest_version")
     cached_url = cache.get("release_url")
-    last_attempt_raw = cache.get("last_attempt_at") or cache.get("checked_at")
-    last_attempt_dt = None
-    if isinstance(last_attempt_raw, str):
-        try:
-            last_attempt_dt = parse_iso_utc(last_attempt_raw)
-        except ValueError:
-            last_attempt_dt = None
+    claimed = False
 
-    within_cooldown = (
-        not force
-        and last_attempt_dt is not None
-        and timedelta(0) <= (now_dt - last_attempt_dt) < cooldown_delta
-    )
+    def claim_attempt(current):
+        # Claim the check before the request, so that a parallel session does not repeat it.
+        nonlocal claimed
+        if not force and _within_cooldown(current, now_dt, cooldown_delta):
+            return False
+        claimed = True
+        current["last_attempt_at"] = format_iso_utc(now_dt)
+
+    if not cached_only:
+        cache = _update_cache(cache_path, claim_attempt)
+        cached_latest = cache.get("latest_version")
+        cached_url = cache.get("release_url")
 
     checked_network = False
     latest = cached_latest
     release_url = cached_url
     status = "cached"
 
-    if not cached_only and not within_cooldown:
+    if claimed:
         fetch_fn = fetcher or (lambda: fetch_latest_release(timeout=timeout))
         checked_network = True
-        updated_cache = dict(cache)
-        updated_cache["last_attempt_at"] = format_iso_utc(now_dt)
+        result = {}
         try:
             fetched_ver, fetched_url = fetch_fn()
             if parse_semver(fetched_ver) is None:
                 raise ValueError(f"Invalid or non-stable fetched version: {fetched_ver!r}")
             latest = str(fetched_ver).strip().lstrip("v")
             release_url = fetched_url
-            updated_cache["latest_version"] = latest
-            updated_cache["release_url"] = release_url
-            updated_cache["checked_at"] = format_iso_utc(now_dt)
-            updated_cache.pop("last_error", None)
+            result = {"latest_version": latest, "release_url": release_url, "checked_at": format_iso_utc(now_dt)}
             status = "checked"
         except (URLError, HTTPException, OSError, ValueError) as exc:
-            updated_cache["last_error"] = str(exc)[:160]
+            result = {"last_error": str(exc)[:160]}
             status = "offline"
-        _save_cache(cache_path, updated_cache)
+
+        def store_result(current):
+            checked_at = current.get("checked_at")
+            try:
+                if checked_at is not None and parse_iso_utc(checked_at) > now_dt:
+                    return False  # A later check already saved its result.
+            except ValueError:
+                pass
+            if "last_error" not in result:
+                current.pop("last_error", None)
+            current.update(result)
+
+        stored = _update_cache(cache_path, store_result)
+        if status == "offline":
+            latest, release_url = stored.get("latest_version"), stored.get("release_url")
     elif cached_only:
         status = "cached" if cached_latest else "uncached"
 

@@ -35,12 +35,16 @@ MAX_BRIEF_BYTES = 8 * 1024
 
 URL_RE = re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s`\"'<>]+", re.IGNORECASE)
 QUOTED_SPAN_RE = re.compile(r"`([^`\n]+)`|\"([^\"\n]+)\"|'([^'\n]+)'")
-QUOTED_PATH_RE = re.compile(r"^[A-Za-z0-9_.~+@%/\\ :-]+$")
+QUOTED_PATH_RE = re.compile(r"^[\w.~+@%/\\ :-]+$")
 LINE_SUFFIX_RE = re.compile(r":\d+(?::\d+)?$")
 SLASH_PATH_RE = re.compile(
-    r"(?<![A-Za-z0-9_.~+@/%$-])(?:/[A-Za-z0-9_.~+@%/-]+|(?:[A-Za-z0-9_.~+@%-]+/)+[A-Za-z0-9_.~+@%-]*)"
+    r"(?<![\w.~+@/%$-])(?:/[\w.~+@%/-]+|(?:[\w.~+@%-]+/)+[\w.~+@%-]*)"
 )
-BARE_FILE_RE = re.compile(r"(?<![A-Za-z0-9_.~+@/%$-])([A-Za-z0-9_.-]+\.[A-Za-z0-9_-]+)(?![A-Za-z0-9_./-])")
+BARE_FILE_RE = re.compile(r"(?<![\w.~+@/%$-])([\w.-]+\.[\w-]+)(?![\w/-]|\.\w)")
+THRESHOLD_LABEL_RE = re.compile(
+    r"^[\s>*_`#+-]*(?:Threshold|Acceptance|Eşik|Kabul)\b[^:\n]*:", re.IGNORECASE
+)
+NEXT_FIELD_RE = re.compile(r"^(?:#|[*_`]*[^\W\d][^:\n]{0,80}:(?:\s|[*_`]|$))")
 ESCALATION_RE = re.compile(r"^\S.*?\s+(?:—|–|--)\s+\S")
 
 
@@ -51,19 +55,6 @@ def _configure_stdio():
                 stream.reconfigure(encoding="utf-8", errors="replace")
             except (OSError, ValueError):
                 pass
-
-
-def extract_field_values(lines, labels):
-    """Extract stripped values for Markdown/plain `Label: value` lines."""
-    alt = "|".join(re.escape(lbl) for lbl in labels)
-    bold_pat = re.compile(rf"^[ \t]*(?:[-*][ \t]+)?\*\*(?:{alt}):\*\*[ \t]*(.*)$", re.IGNORECASE)
-    plain_pat = re.compile(rf"^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?(?:{alt})(?:\*\*)?[ \t]*:[ \t]*(.*)$", re.IGNORECASE)
-    values = []
-    for line in lines:
-        m = bold_pat.match(line) or plain_pat.match(line)
-        if m:
-            values.append(m.group(1).strip())
-    return values
 
 
 def is_claude_path(raw_path):
@@ -179,7 +170,7 @@ def structural_errors(text, workspace="."):
     lines = strip_fenced_code_blocks(text).splitlines()
     errors = []
 
-    targets = extract_field_values(lines, ("Target", "Hedef"))
+    targets = reject_tracker.extract_field_values(lines, ("Target", "Hedef"))
     if not targets:
         return errors
 
@@ -197,13 +188,14 @@ def structural_errors(text, workspace="."):
         errors.append(f"target-rejects.json error: {exc}")
         return errors
 
+    target = reject_tracker.resolve_target(reg, target)
     entry = reg.get(target)
     if entry is None:
         return errors
 
     ev = reject_tracker.evaluate_entry(entry)
     if ev["locked"] or ev["park_required"]:
-        approvals = extract_field_values(lines, ("Operator approval", "Kullanıcı onayı"))
+        approvals = reject_tracker.extract_field_values(lines, ("Operator approval", "Kullanıcı onayı"))
         if not any(reject_tracker.is_valid_date(val) for val in approvals):
             errors.append(
                 f"Target {target!r} is {entry.get('status')} (circuit breaker): "
@@ -216,7 +208,7 @@ def structural_errors(text, workspace="."):
                 "requires operator approval recorded with `reject_tracker.py approve`."
             )
     elif ev["escalation_allowed"]:
-        escalations = extract_field_values(lines, ("Escalation", "Tırmanma"))
+        escalations = reject_tracker.extract_field_values(lines, ("Escalation", "Tırmanma"))
         if not any(ESCALATION_RE.match(val) for val in escalations):
             errors.append(
                 f"Target {target!r} has an open 2nd-impl escalation: "
@@ -234,6 +226,22 @@ def _is_under(path, root):
         return False
 
 
+def _has_numeric_threshold(lines):
+    """Look for a number in a threshold field or in the list right below it."""
+    for idx, line in enumerate(lines):
+        label = THRESHOLD_LABEL_RE.match(line)
+        if not label:
+            continue
+        block = [line[label.end():]]
+        for following in lines[idx + 1:]:
+            if not following.strip() or NEXT_FIELD_RE.match(following):
+                break
+            block.append(re.sub(r"^\s*\d+[.)]\s", "", following))
+        if re.search(r"\d", "\n".join(block)):
+            return True
+    return False
+
+
 def lint_brief(text, *, runner, files=None, task=None, workspace="."):
     """Run all brief lint checks and return {'ok': bool, 'errors': [...], 'warnings': [...]}."""
     if runner not in RUNNERS:
@@ -243,7 +251,10 @@ def lint_brief(text, *, runner, files=None, task=None, workspace="."):
     errors = list(structural_errors(text, workspace=ws))
     warnings = []
 
-    missing_return = [field for field in RETURN_FIELDS if field not in text]
+    missing_return = [
+        field for field in RETURN_FIELDS
+        if not re.search(rf"^[ \t>*_`+-]*(?:\d+[.)][ \t]*)?[*_`]*{field[:-1]}[*_`]*[ \t]*:", text, re.MULTILINE)
+    ]
     if missing_return:
         errors.append(f"Missing 4-line return contract field(s): {' '.join(missing_return)}")
 
@@ -255,16 +266,12 @@ def lint_brief(text, *, runner, files=None, task=None, workspace="."):
         )
 
     lines = strip_fenced_code_blocks(text).splitlines()
-    targets = extract_field_values(lines, ("Target", "Hedef"))
+    targets = reject_tracker.extract_field_values(lines, ("Target", "Hedef"))
     if len(targets) == 1 and targets[0] and reject_tracker.plain_target(targets[0]).lower() not in ("none", "yok"):
-        stops = extract_field_values(lines, ("Stop condition", "Stop", "Durma"))
+        stops = reject_tracker.extract_field_values(lines, ("Stop condition", "Stop", "Durma"))
         if not any(stops):
             warnings.append("Target is set but `Stop condition:` is missing.")
-        thresholds = extract_field_values(
-            lines,
-            ("Threshold", "Acceptance", "Acceptance threshold", "Eşik", "Kabul"),
-        )
-        if not any(re.search(r"\d", val) for val in thresholds):
+        if not _has_numeric_threshold(lines):
             warnings.append(
                 "Target is set but a numeric acceptance threshold "
                 "(e.g., `Threshold:` or `Acceptance:` with a number) is missing."
