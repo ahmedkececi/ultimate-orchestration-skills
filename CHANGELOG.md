@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [2.1.0] - 2026-12-22
 
 ### Added
 
@@ -21,10 +21,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- Update Claude Opus and Sonnet reference models to 5.6, label Claude 5.5 routing scores and runtimes as proxies, and retain the 5.5 model aliases.
-
+- Update Claude Opus and Sonnet reference models to 5.6 and retain the 5.5 model aliases.
+- Claude Opus 5.6 and Sonnet 5.6 use their own measured Reasoning and Accuracy scores, and their raw test results are listed for every effort. Coding, Knowledge work and task time still carry over Claude 5.5 values.
+- GPT-6.3 Astra uses its own measured Reasoning and Accuracy scores, and its raw test results are listed for every effort. Coding, Knowledge work and task time still carry over GPT-6.2 Astra values.
 - **Behaviour change:** `reject_tracker.py reopen` now requires a recorded `approve` for a `PARKED`/`LOCKED` target, and `--autonomous-plan` accepts such a target only with that record. `Harm class: none` or a date typed in the plan no longer passes.
-- `resolve_lanes.py` adds a `proxy-score` flag to lanes ranked on scores carried over from an earlier model.
+- `resolve_lanes.py` adds a `proxy-score` flag to lanes whose score for the requested role is carried over from an earlier model.
 - `SECURITY.md` describes the `PreToolUse` checks as accident guards and states their limits.
 
 ### Fixed
@@ -117,9 +118,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A manual percentage without a reset time keeps the known reset time while that is still ahead, and a delayed manual write no longer lets an older reading of another account back in.
 - `resolve_lanes.py --record-burn` does not accept a reading taken before the worker started, and a unit that expires keeps the weight of the usage it already confirmed.
 - The review role names a direct review score as its basis when one was measured.
-- GPT-6.3 Astra uses its own measured Reasoning and Accuracy scores, and its raw test results are listed for every effort. Coding, Knowledge work and task time still carry over GPT-6.2 Astra values.
-- Claude Opus 5.6 and Sonnet 5.6 use their own measured Reasoning and Accuracy scores, and their raw test results are listed for every effort. Coding, Knowledge work and task time still carry over Claude 5.5 values.
-- The `proxy-score` flag appears only for roles whose score is carried over.
 - `brief_lint.py` finds a Windows path inside a quoted sentence without taking the whole sentence as the path.
 - The lane gate reads the quota percentage only from the `LANE:` line itself, and finds long or bold brief names with spaces.
 - A `Target:` line after any task mark, such as `[~]` or `[-]`, is recognised.

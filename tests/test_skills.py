@@ -888,7 +888,8 @@ class SkillIntegrityTests(unittest.TestCase):
         self.assertIn("<html", html.lower(), "docs/index.html must contain an <html> element")
         self.assertIn('href="icon.png"', html, "docs/index.html must reference canonical icon.png favicon")
         self.assertIn('src="icon.png"', html, "docs/index.html must render canonical icon.png brand logo")
-        self.assertIn("v2.0.0", html, "docs/index.html must display version v2.0.0")
+        version = (SKILLS_DIR / "update-orchestration-skills" / "VERSION").read_text(encoding="utf-8").strip()
+        self.assertIn(f'<span class="version-pill">v{version}</span>', html, "docs/index.html must display the released version")
         self.assertNotIn(
             "89 zero-dependency",
             html,

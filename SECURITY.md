@@ -46,8 +46,8 @@ Current checks:
 
 | Version | Supported |
 | --- | --- |
-| `2.0.x` | Yes |
-| `< 2.0.0` | No — please upgrade via `/update-ultimate-orchestration-skills` or [`install.sh`](install.sh) |
+| `2.1.x` | Yes |
+| `< 2.1.0` | No — please upgrade via `/update-ultimate-orchestration-skills` or [`install.sh`](install.sh) |
 
 ## Reporting a Vulnerability
 

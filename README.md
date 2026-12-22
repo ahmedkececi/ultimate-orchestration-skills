@@ -103,6 +103,16 @@ flowchart LR
 | Deterministic routing & safety guardrails | Rank authorized models offline with `resolve_lanes.py` from live measurements and quota state, while enforcing `BLOCKER`/`NIT` review circuit breakers (max 2 rounds), hung-lane timeout and compaction recovery, test integrity, and an external action gate (`git push`/publish forbidden for workers). |
 | Self-calibrating pre-dispatch quota guard | Checks live usage right before dispatching each unit and right after it finishes, projects consumption with `resolve_lanes.py --unit-size <xs\|s\|m\|l\|xl>` (`current + reserved + est_burn × safety_margin`), blocks `projected-overflow` units (e.g. an ~11% `l` task at 89% five-hour) before they hit a cap mid-work, and adapts automatically to your exact plan (Pro / Plus / Max / Team) via EWMA (`--record-burn`). |
 
+#### v2.1.0 highlights
+
+- **Measured scores for the newest models:** Claude Opus 5.6, Sonnet 5.6 and GPT-6.3 Astra are ranked on their own Reasoning and Accuracy results. Coding and Knowledge work are still carried over from the previous models, and `proxy-score` marks every lane ranked that way.
+- **Safer Codex launches:** `codex_pool.py run --unit <id>` checks the account, its quota and other open reservations under one lock, records when the worker starts and finishes, and refuses to start when any of them cannot be confirmed.
+- **Stricter overnight check:** `session_audit.py --autonomous` fails when no authorized lane could take work now.
+- **Approvals on record:** a parked or locked target reopens only after `reject_tracker.py approve`. A date typed in a brief no longer counts.
+- **Private manager token:** `manager_lock.py claim` keeps the token in an owner-only file and prints its path.
+
+Some of these change existing behaviour. See the entries marked **Behaviour change** in the [changelog](CHANGELOG.md).
+
 #### v2.0.0 highlights
 
 - **Live multi-pool quota reader (`read_quota.py --source all`):** Reads live Codex session logs (`--codex-account`), Claude OAuth usage (`api.anthropic.com`, `NoRedirect`, tokens never logged) with `--claude-observation` / `~/.claude.json` / CodexBar cache fallbacks, and Antigravity local loopback RPC (`127.0.0.1`, PII/CSRF stripped) in one command alongside `--source manual`.
@@ -369,6 +379,16 @@ flowchart LR
 | Yeni sürüm beklemeden güncelleme | Yenileme skill’i yeni çıkan modelleri ve ölçümlerini kaynaklarından doğrular. Bir sonraki yönlendirme kararı, çalışma alanındaki güncel veriyi kullanabilir. |
 | Deterministik yönlendirme ve güvenlik kuralları | Canlı ölçümler ve kota durumundan `resolve_lanes.py` ile yetkili modelleri çevrimdışı sıralar; `BLOCKER`/`NIT` inceleme devre kesicisini (en fazla 2 tur), zaman aşımı ve sıkıştırma kurtarmasını, test bütünlüğünü ve harici işlem kapısını (ajanlar için `git push`/yayınlama yasak) uygular. |
 | Kendini kalibre eden iş öncesi kota koruması | Her iş birimini başlatmadan hemen önce ve bitince canlı kotayı okur, `resolve_lanes.py --unit-size <xs\|s\|m\|l\|xl>` ile öngörülen tüketimi (`mevcut + tahmini_tüketim × güvenlik_payı`) hesaplar, `projected-overflow` birimlerini (örn. 5 saatlik %89’dayken ~%11 harcayan bir `l` görevi) yarıda limite takılmadan engeller ve EWMA (`--record-burn`) ile aboneliğinin gerçek hızına (Pro / Plus / Max / Team) otomatik uyum sağlar. |
+
+#### v2.1.0 yenilikleri
+
+- **Yeni modeller için ölçülmüş puanlar:** Claude Opus 5.6, Sonnet 5.6 ve GPT-6.3 Astra, muhakeme ve doğrulukta kendi ölçümleriyle sıralanır. Kodlama ve bilgi işi puanları hâlâ önceki modellerden taşınır; bu puanla sıralanan her seçenek `proxy-score` ile işaretlenir.
+- **Daha güvenli Codex başlatma:** `codex_pool.py run --unit <id>` hesabı, kotayı ve diğer açık rezervasyonları tek kilit altında denetler, işçinin başlangıç ve bitiş zamanını kaydeder. Bunlardan biri doğrulanamazsa işi başlatmaz.
+- **Daha sıkı gece çalışması denetimi:** Yetkili modellerden hiçbiri o anda iş alamıyorsa `session_audit.py --autonomous` hata verir.
+- **Kayıtlı onay:** Park edilmiş veya kilitli bir hedef yalnızca `reject_tracker.py approve` kaydından sonra yeniden açılır. Brife yazılan bir tarih artık yetmez.
+- **Gizli yönetici anahtarı:** `manager_lock.py claim` anahtarı yalnızca sahibinin okuyabildiği bir dosyada tutar ve dosyanın yolunu yazar.
+
+Bunların bir kısmı mevcut davranışı değiştirir. [Değişiklik günlüğünde](CHANGELOG.md) **Behaviour change** ile işaretli maddelere bak.
 
 #### v2.0.0 yenilikleri
 
