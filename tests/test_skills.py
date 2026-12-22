@@ -89,7 +89,7 @@ V120_INVARIANT_PATTERNS = (
     ("95% stop threshold", re.compile(r"95\s*%")),
     ("manager_lock.py", re.compile(r"manager_lock\.py")),
     ("manager-lock.json", re.compile(r"manager-lock\.json")),
-    ("manager lock --token", re.compile(r"--token")),
+    ("manager lock --claim-file", re.compile(r"--claim-file")),
     ("--candidate", re.compile(r"--candidate")),
     ("read_quota manual source", re.compile(r"--source\s+manual")),
     ("record-burn --unit", re.compile(r"--record-burn\s+--unit")),
@@ -440,6 +440,19 @@ class SkillIntegrityTests(unittest.TestCase):
                         LEGACY_QUOTA_RATIO_RE.search(doc_text),
                         f"{preset}/{rel_doc} still contains an unverified 2.5x/2.5× quota ratio claim",
                     )
+
+    def test_skills_carry_no_remote_shell_installs_or_lock_tokens(self):
+        banned = (
+            re.compile(r"\b(?:curl|wget)\b[^\n`]*\|\s*(?:ba|z)?sh\b"),
+            re.compile(r"\b(?:irm|iwr)\b[^\n`]*\|\s*iex\b"),
+            re.compile(r"npm\s+(?:install|i)\s+(?:-g|--global)"),
+            re.compile(r"token:\s*<hex>|--token\s+<"),
+        )
+        for path in sorted(SKILLS_DIR.rglob("*.md")):
+            text = path.read_text(encoding="utf-8")
+            for pattern in banned:
+                with self.subTest(path=str(path.relative_to(REPO_ROOT)), pattern=pattern.pattern):
+                    self.assertIsNone(pattern.search(text))
 
     def test_example_project_profiles_authorize_valid_lanes(self):
         state_path = REPO_ROOT / "examples" / "provider-state.json"

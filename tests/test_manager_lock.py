@@ -1,6 +1,7 @@
 """Tests for manager_lock.py (per-session token, same-label refusal, renewal, heartbeat, release, expiry, force, symlink guard)."""
 
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -50,7 +51,7 @@ class ManagerLockTests(unittest.TestCase):
 
     def test_same_label_twice_without_token_is_refused_and_renewal_with_token_succeeds(self):
         # First session claims in text mode: prints token on its own line
-        c1 = run("claim", "--who", "opus", "--workspace", str(self.ws), "--now", T0)
+        c1 = run("claim", "--show-token", "--who", "opus", "--workspace", str(self.ws), "--now", T0)
         self.assertEqual(c1.returncode, 0, c1.stderr)
         match = TOKEN_LINE_RE.search(c1.stdout)
         self.assertIsNotNone(match, f"Expected 'token: <hex>' line in stdout: {c1.stdout!r}")
@@ -68,21 +69,20 @@ class ManagerLockTests(unittest.TestCase):
         self.assertNotIn(token1, st.stdout)
 
         # Second session with the SAME --who label without --token is refused (exit 2)
-        c_dup = run("claim", "--who", "opus", "--workspace", str(self.ws), "--now", T10)
+        c_dup = run("claim", "--show-token", "--who", "opus", "--workspace", str(self.ws), "--now", T10)
         self.assertEqual(c_dup.returncode, 2)
         self.assertIn("opus", c_dup.stderr)
         self.assertIn("10.0", c_dup.stderr)
         self.assertNotIn(token1, c_dup.stderr)
 
         # Claim with a wrong token is also refused (exit 2)
-        c_wrong = run("claim", "--who", "opus", "--token", "0000000000000000", "--workspace", str(self.ws), "--now", T10)
+        c_wrong = run("claim", "--show-token", "--who", "opus", "--token", "0000000000000000", "--workspace", str(self.ws), "--now", T10)
         self.assertEqual(c_wrong.returncode, 2)
         self.assertIn("opus", c_wrong.stderr)
         self.assertIn("10.0", c_wrong.stderr)
 
         # Renewal with matching token succeeds (exit 0), keeps token and claimed_at
-        c_renew = run(
-            "claim",
+        c_renew = run("claim", "--show-token",
             "--who",
             "opus",
             "--token",
@@ -106,7 +106,7 @@ class ManagerLockTests(unittest.TestCase):
 
     def test_heartbeat_and_release_require_matching_token_and_force_takeover_rotates_token(self):
         # First manager claims lock (JSON)
-        c1 = run("claim", "--who", "opus", "--workspace", str(self.ws), "--now", T0, "--format", "json")
+        c1 = run("claim", "--show-token", "--who", "opus", "--workspace", str(self.ws), "--now", T0, "--format", "json")
         self.assertEqual(c1.returncode, 0, c1.stderr)
         d1 = json.loads(c1.stdout)
         self.assertTrue(d1["ok"])
@@ -118,13 +118,13 @@ class ManagerLockTests(unittest.TestCase):
         self.assertTrue(self.lock_path.is_file())
 
         # Second manager claim is refused with exit code 2, naming holder and age
-        c2 = run("claim", "--who", "sol", "--workspace", str(self.ws), "--now", T10)
+        c2 = run("claim", "--show-token", "--who", "sol", "--workspace", str(self.ws), "--now", T10)
         self.assertEqual(c2.returncode, 2)
         self.assertIn("opus", c2.stderr)
         self.assertIn("10.0", c2.stderr)
 
         # Second manager JSON refusal also returns exit code 2 without leaking token
-        c2_json = run("claim", "--who", "sol", "--workspace", str(self.ws), "--now", T10, "--format", "json")
+        c2_json = run("claim", "--show-token", "--who", "sol", "--workspace", str(self.ws), "--now", T10, "--format", "json")
         self.assertEqual(c2_json.returncode, 2)
         c2_data = json.loads(c2_json.stdout)
         self.assertFalse(c2_data["ok"])
@@ -147,7 +147,7 @@ class ManagerLockTests(unittest.TestCase):
         hb = run("heartbeat", "--who", "opus", "--token", token1, "--workspace", str(self.ws), "--now", T25, "--format", "json")
         self.assertEqual(hb.returncode, 0, hb.stderr)
         hb_data = json.loads(hb.stdout)
-        self.assertEqual(hb_data["token"], token1)
+        self.assertNotIn(token1, hb.stdout)
         self.assertEqual(hb_data["lock"]["claimed_at"], T0)
         self.assertEqual(hb_data["lock"]["heartbeat_at"], T25)
         self.assertEqual(hb_data["lock"]["expires_at"], "2026-11-26T10:55:00Z")
@@ -166,7 +166,7 @@ class ManagerLockTests(unittest.TestCase):
         self.assertTrue(self.lock_path.exists())
 
         # --force takeover succeeds (exit 0) and mints a NEW token distinct from token1
-        c_force = run("claim", "--who", "opus", "--force", "--ttl-minutes", "15", "--workspace", str(self.ws), "--now", T30, "--format", "json")
+        c_force = run("claim", "--show-token", "--who", "opus", "--force", "--ttl-minutes", "15", "--workspace", str(self.ws), "--now", T30, "--format", "json")
         self.assertEqual(c_force.returncode, 0, c_force.stderr)
         cf_data = json.loads(c_force.stdout)
         self.assertTrue(cf_data["forced"])
@@ -192,15 +192,97 @@ class ManagerLockTests(unittest.TestCase):
         self.assertEqual(rel_again.returncode, 0, rel_again.stderr)
         self.assertIn("already unlocked", rel_again.stdout)
 
+    def test_claim_file_renews_and_releases_without_printing_the_token(self):
+        ws = str(self.ws)
+        for fmt in ("text", "json"):
+            with self.subTest(format=fmt):
+                claim = run("claim", "--who", "Opus S1", "--workspace", ws, "--now", T0, "--format", fmt)
+                self.assertEqual(claim.returncode, 0, claim.stderr)
+                token = json.loads(self.lock_path.read_text(encoding="utf-8"))["token"]
+                if fmt == "json":
+                    claim_file = Path(json.loads(claim.stdout)["claim_file"])
+                else:
+                    claim_file = Path(claim.stdout.split("claim file: ", 1)[1].strip())
+                self.assertEqual(claim_file.read_text(encoding="utf-8").strip(), token)
+                if os.name == "posix":
+                    self.assertEqual(claim_file.stat().st_mode & 0o777, 0o600)
+
+                same_label = run("claim", "--who", "Opus S1", "--workspace", ws, "--now", T10)
+                self.assertEqual(same_label.returncode, 2)
+                owner = ("--claim-file", str(claim_file), "--workspace", ws, "--format", fmt)
+                beat = run("heartbeat", *owner, "--now", T10)
+                renew = run("claim", "--who", "Opus S1", *owner, "--now", T25)
+                status = run("status", "--workspace", ws, "--now", T25, "--format", fmt)
+                release = run("release", *owner, "--now", T30)
+                for result in (claim, same_label, beat, renew, status, release):
+                    self.assertNotIn(token, result.stdout + result.stderr)
+                for result in (beat, renew, status, release):
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn(claim_file.name, status.stdout)
+                self.assertFalse(self.lock_path.exists())
+                self.assertFalse(claim_file.exists())
+
+    def test_takeover_removes_the_previous_claim_file(self):
+        def claim(*extra):
+            result = run("claim", "--who", "opus", "--workspace", str(self.ws), "--now", T10, "--format", "json", *extra)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return Path(json.loads(result.stdout)["claim_file"])
+
+        old = claim()
+        new = claim("--force")
+        self.assertNotEqual(old, new)
+        self.assertFalse(old.exists())
+        self.assertTrue(new.is_file())
+        for command in ("heartbeat", "release"):
+            result = run(command, "--claim-file", str(old), "--workspace", str(self.ws), "--now", T25)
+            self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertTrue(self.lock_path.exists())
+
+    def test_claim_files_are_ignored_by_git_and_reported_if_tracked(self):
+        import session_audit
+
+        run("claim", "--who", "opus", "--workspace", str(self.ws), "--now", T0)
+        subprocess.run(["git", "init", "-q", str(self.ws)], check=True)
+        status = subprocess.run(
+            ["git", "-C", str(self.ws), "status", "--porcelain", "-uall"], capture_output=True, text=True, check=True
+        )
+        self.assertNotIn("manager-claims", status.stdout)
+        self.assertTrue(".orchestration/manager-claims/x.claim".startswith(session_audit.TRACKED_LOCAL_PREFIXES))
+
+    def test_unsafe_claim_files_are_rejected(self):
+        claim = run("claim", "--who", "opus", "--workspace", str(self.ws), "--now", T0, "--format", "json")
+        claim_file = Path(json.loads(claim.stdout)["claim_file"])
+        big = Path(self.ws) / "big"
+        big.write_text("x" * 5000, encoding="utf-8")
+        empty = Path(self.ws) / "empty"
+        empty.write_text("", encoding="utf-8")
+        bad = [big, empty, Path(self.ws)]
+        if os.name == "posix":
+            link = Path(self.ws) / "link"
+            link.symlink_to(claim_file)
+            bad.append(link)
+        for path in bad:
+            with self.subTest(path=path.name):
+                result = run("heartbeat", "--claim-file", str(path), "--workspace", str(self.ws), "--now", T10)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+        # A lock that names a file outside the claims directory must never lead to its removal.
+        lock = json.loads(self.lock_path.read_text(encoding="utf-8"))
+        lock["claim_file"] = "../../big"
+        self.lock_path.write_text(json.dumps(lock), encoding="utf-8")
+        result = run("release", "--force", "--workspace", str(self.ws), "--now", T10)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(big.exists())
+
     def test_release_force_without_token_is_allowed(self):
-        c1 = run("claim", "--who", "opus", "--workspace", str(self.ws), "--now", T0)
+        c1 = run("claim", "--show-token", "--who", "opus", "--workspace", str(self.ws), "--now", T0)
         self.assertEqual(c1.returncode, 0, c1.stderr)
         rel_force = run("release", "--who", "sol", "--force", "--workspace", str(self.ws), "--now", T10)
         self.assertEqual(rel_force.returncode, 0, rel_force.stderr)
         self.assertFalse(self.lock_path.exists())
 
     def test_expired_claim_can_be_claimed_without_token_or_force(self):
-        c1 = run("claim", "--who", "opus", "--ttl-minutes", "10", "--workspace", str(self.ws), "--now", T0, "--format", "json")
+        c1 = run("claim", "--show-token", "--who", "opus", "--ttl-minutes", "10", "--workspace", str(self.ws), "--now", T0, "--format", "json")
         self.assertEqual(c1.returncode, 0, c1.stderr)
         token1 = json.loads(c1.stdout)["token"]
 
@@ -213,7 +295,7 @@ class ManagerLockTests(unittest.TestCase):
         self.assertFalse(st_data["active"])
 
         # Anyone (even with the same or different label) can claim without --token or --force
-        c2 = run("claim", "--who", "neon", "--workspace", str(self.ws), "--now", T10, "--format", "json")
+        c2 = run("claim", "--show-token", "--who", "neon", "--workspace", str(self.ws), "--now", T10, "--format", "json")
         self.assertEqual(c2.returncode, 0, c2.stderr)
         d2 = json.loads(c2.stdout)
         self.assertFalse(d2["forced"])
@@ -241,15 +323,15 @@ class ManagerLockTests(unittest.TestCase):
         self.assertEqual(st_sym.returncode, 1)
         self.assertIn("symlink", st_sym.stderr.lower())
 
-        c_sym = run("claim", "--who", "opus", "--workspace", str(self.ws), "--now", T0)
+        c_sym = run("claim", "--show-token", "--who", "opus", "--workspace", str(self.ws), "--now", T0)
         self.assertEqual(c_sym.returncode, 1)
         self.assertIn("symlink", c_sym.stderr.lower())
         self.assertEqual(real.read_text(encoding="utf-8"), "{}")
 
     def test_rejects_invalid_who_and_ttl(self):
-        bad_ttl = run("claim", "--who", "opus", "--ttl-minutes", "0", "--workspace", str(self.ws), "--now", T0)
+        bad_ttl = run("claim", "--show-token", "--who", "opus", "--ttl-minutes", "0", "--workspace", str(self.ws), "--now", T0)
         self.assertNotEqual(bad_ttl.returncode, 0)
-        bad_who = run("claim", "--who", "   ", "--workspace", str(self.ws), "--now", T0)
+        bad_who = run("claim", "--show-token", "--who", "   ", "--workspace", str(self.ws), "--now", T0)
         self.assertEqual(bad_who.returncode, 1)
 
 
@@ -260,7 +342,7 @@ class ManagerLockInputTests(unittest.TestCase):
         self.ws = self._tmp.name
 
     def test_non_ascii_token_is_refused_not_a_crash(self):
-        self.assertEqual(run("claim", "--workspace", self.ws, "--who", "a", "--now", T0).returncode, 0)
+        self.assertEqual(run("claim", "--show-token", "--workspace", self.ws, "--who", "a", "--now", T0).returncode, 0)
         for command in ("heartbeat", "release"):
             res = run(command, "--workspace", self.ws, "--token", "\u00e9", "--now", T10)
             self.assertEqual(res.returncode, 2, res.stderr)
@@ -270,11 +352,11 @@ class ManagerLockInputTests(unittest.TestCase):
         path = Path(self.ws) / ".orchestration" / "manager-lock.json"
         path.parent.mkdir()
         path.write_text(json.dumps({"holder": "a", "heartbeat_at": T0, "token": "\u00e9"}), encoding="utf-8")
-        res = run("claim", "--workspace", self.ws, "--who", "b", "--force", "--now", T10)
+        res = run("claim", "--show-token", "--workspace", self.ws, "--who", "b", "--force", "--now", T10)
         self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_unrepresentable_ttl_is_an_error(self):
-        res = run("claim", "--workspace", self.ws, "--who", "a", "--ttl-minutes", "99999999999999")
+        res = run("claim", "--show-token", "--workspace", self.ws, "--who", "a", "--ttl-minutes", "99999999999999")
         self.assertEqual(res.returncode, 1)
         self.assertIn("TTL is too large", res.stderr)
         self.assertNotIn("Traceback", res.stderr)

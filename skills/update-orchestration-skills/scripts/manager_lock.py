@@ -6,7 +6,9 @@ import hmac
 import json
 import os
 from pathlib import Path
+import re
 import secrets
+import stat
 import sys
 
 # Isolated mode (python3 -I) leaves the script directory off sys.path; add it for sibling imports.
@@ -21,6 +23,9 @@ from resolve_lanes import (  # noqa: E402
 
 
 WORKSPACE_LOCK = Path(".orchestration/manager-lock.json")
+CLAIMS_DIR = Path(".orchestration/manager-claims")
+CLAIM_FILE_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,80}\.claim")
+MAX_CLAIM_FILE_BYTES = 256
 LOCK_VERSION = 1
 DEFAULT_TTL_MINUTES = 30
 MAX_WHO_LEN = 128
@@ -33,18 +38,20 @@ At session start run:
   python3 -I .../manager_lock.py status
   python3 -I .../manager_lock.py claim --who <label>
 
-`claim` creates a random per-session token, stores it in the lock file, and prints it
-(`token: <hex>` in text output; `token` field in JSON). Record the token in the
-checkpoint's manager line and pass `--token <hex>` to `heartbeat` (when updating the
-checkpoint) and `release` (at handoff or session end).
+`claim` creates a random per-session token and saves it in a private file under
+.orchestration/manager-claims/ (a directory that git-ignores itself). It prints only the
+path (`claim file: <path>`; `claim_file` in JSON), never the token. Pass
+`--claim-file <path>` to `heartbeat` (when updating the checkpoint), to `release` (at
+handoff or session end), and to `claim` when renewing. `--token <hex>` still works for
+claims made by an earlier version; `claim --show-token` prints the token on request.
 
 `--who` is a human-readable label (main loop + short session hint) shown in `status`
 and refusal messages; `--who` alone never counts as the same holder. A `claim` while
-a fresh claim exists is refused with exit code 2 unless the caller passes the matching
-`--token` (renewal) or `--force` (only with explicit operator approval). `heartbeat`
-and `release` require the matching `--token` (exit code 2 otherwise; `release --force`
+a fresh claim exists is refused with exit code 2 unless the caller passes its own
+claim file (renewal) or `--force` (only with explicit operator approval). `heartbeat`
+and `release` require the matching claim file (exit code 2 otherwise; `release --force`
 is allowed with operator approval). An expired claim can be taken by anyone without a
-token. A new session (even of the same model) must never reuse another session's token;
+claim file. A new session (even of the same model) must never use another session's file;
 if `claim` is refused, stop and ask the operator.
 """
 
@@ -152,6 +159,12 @@ def _load_lock(lock_path):
     else:
         stored_token = None
 
+    claim_file = data.get("claim_file")
+    if claim_file is not None and (
+        not isinstance(claim_file, str) or not CLAIM_FILE_RE.fullmatch(claim_file)
+    ):
+        raise LockError(f"Manager lock has invalid 'claim_file': {lock_path}")
+
     claimed_raw = data.get("claimed_at")
     heartbeat_raw = data.get("heartbeat_at") or claimed_raw
     if not heartbeat_raw:
@@ -168,6 +181,7 @@ def _load_lock(lock_path):
         "ttl_minutes": ttl,
         "expires_at": format_iso_utc(expires_dt),
         "_token": stored_token,
+        "_claim_file": claim_file,
         "_heartbeat_dt": heartbeat_dt,
         "_expires_dt": expires_dt,
     }
@@ -201,9 +215,9 @@ def _evaluate_lock(loaded, now_dt):
     }
 
 
-def _build_payload(holder, claimed_dt, heartbeat_dt, ttl_minutes, token):
+def _build_payload(holder, claimed_dt, heartbeat_dt, ttl_minutes, token, claim_file=None):
     expires_dt = _expiry(heartbeat_dt, ttl_minutes)
-    return {
+    payload = {
         "version": LOCK_VERSION,
         "holder": holder,
         "token": token,
@@ -212,6 +226,65 @@ def _build_payload(holder, claimed_dt, heartbeat_dt, ttl_minutes, token):
         "ttl_minutes": ttl_minutes,
         "expires_at": format_iso_utc(expires_dt),
     }
+    if claim_file is not None:
+        payload["claim_file"] = claim_file
+    return payload
+
+
+def _claims_dir(workspace):
+    directory = Path(workspace) / CLAIMS_DIR
+    if directory.is_symlink() or directory.parent.is_symlink():
+        raise LockError(f"Refusing to access manager claims through symlink: {directory}")
+    return directory
+
+
+def _write_claim_file(workspace, who, now_dt, token):
+    """Save the token in a new owner-only file and return its name."""
+    directory = _claims_dir(workspace)
+    directory.mkdir(parents=True, exist_ok=True)
+    ignore = directory / ".gitignore"
+    if not ignore.exists() and not ignore.is_symlink():
+        ignore.write_text("*\n", encoding="utf-8")
+    slug = re.sub(r"[^a-z0-9]+", "-", who.lower()).strip("-")[:40].strip("-") or "manager"
+    base = f"{slug}-{now_dt.strftime('%Y%m%dt%H%M%Sz')}"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    for attempt in range(1, 100):
+        name = f"{base}.claim" if attempt == 1 else f"{base}-{attempt}.claim"
+        try:
+            fd = os.open(str(directory / name), flags, 0o600)
+        except FileExistsError:
+            continue
+        with os.fdopen(fd, "w", encoding="ascii") as handle:
+            handle.write(token + "\n")
+        return name
+    raise LockError(f"Could not create a new claim file in {directory}")
+
+
+def _remove_claim_file(workspace, name):
+    """Remove a claim file named by the lock; the lock itself is already settled."""
+    if name is None:
+        return
+    try:
+        (_claims_dir(workspace) / name).unlink()
+    except (LockError, OSError):
+        pass
+
+
+def read_claim_file(path):
+    """Return the token saved by `claim`, or None when the file no longer exists."""
+    path = Path(path)
+    if path.is_symlink() or path.parent.is_symlink():
+        raise LockError(f"Refusing to read claim file through symlink: {path}")
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_CLAIM_FILE_BYTES:
+        raise LockError(f"Not a manager claim file: {path}")
+    token = path.read_bytes().decode("utf-8", "replace").strip()
+    if not token:
+        raise LockError(f"Manager claim file is empty: {path}")
+    return token
 
 
 def get_status(workspace=".", *, now=None):
@@ -246,8 +319,12 @@ def claim_lock(
     token=None,
     force=False,
     now=None,
+    save_claim=False,
 ):
-    """Acquire or renew the workspace manager lock. Returns (exit_code, result_dict)."""
+    """Acquire or renew the workspace manager lock. Returns (exit_code, result_dict).
+
+    With save_claim, the token is also saved in a claim file and the result names it.
+    """
     clean_who = _validate_who(who)
     ttl = _validate_ttl(ttl_minutes)
     now_dt = _resolve_now(now)
@@ -265,9 +342,9 @@ def claim_lock(
         expires = info["lock"]["expires_at"]
         has_token = isinstance(token, str) and bool(token.strip())
         reason = (
-            "provided --token does not match active claim"
+            "provided claim file or --token does not match active claim"
             if has_token
-            else "matching --token required to renew (--who alone does not match)"
+            else "matching --claim-file required to renew (--who alone does not match)"
         )
         message = (
             f"manager_lock: claim refused — held by '{holder}' "
@@ -299,11 +376,21 @@ def claim_lock(
             taken_over_from = loaded["holder"]
             forced = bool(force and info["active"])
 
-    payload = _build_payload(clean_who, claimed_dt, now_dt, ttl, claim_token)
+    old_file = loaded["_claim_file"] if loaded is not None else None
+    claim_file = old_file if renewed else None
+    if save_claim and (claim_file is None or not (_claims_dir(workspace) / claim_file).is_file()):
+        claim_file = _write_claim_file(workspace, clean_who, now_dt, claim_token)
+    payload = _build_payload(clean_who, claimed_dt, now_dt, ttl, claim_token, claim_file)
     try:
         _write_json_atomic(path, payload)
-    except ValueError as err:
+    except (ValueError, OSError) as err:
+        if claim_file != old_file:
+            _remove_claim_file(workspace, claim_file)
+        if isinstance(err, OSError):
+            raise
         raise LockError(str(err)) from err
+    if old_file != claim_file:
+        _remove_claim_file(workspace, old_file)
 
     return 0, {
         "action": "claim",
@@ -313,6 +400,7 @@ def claim_lock(
         "forced": forced,
         "taken_over_from": taken_over_from,
         "token": claim_token,
+        "claim_file": str(_claims_dir(workspace) / claim_file) if claim_file else None,
         "lock_path": str(path),
         "evaluated_at": format_iso_utc(now_dt),
         "state": "active",
@@ -343,7 +431,7 @@ def heartbeat_lock(workspace=".", *, who=None, token=None, ttl_minutes=None, now
         age = info["age_minutes"]
         holder_ttl = info["lock"]["ttl_minutes"]
         has_token = isinstance(token, str) and bool(token.strip())
-        reason = "provided --token does not match" if has_token else "missing --token"
+        reason = "provided claim file or --token does not match" if has_token else "missing or removed claim file"
         message = (
             f"manager_lock: heartbeat refused — {reason}; lock is held by '{holder}' "
             f"(age {age:.1f} min, TTL {holder_ttl} min)."
@@ -361,7 +449,7 @@ def heartbeat_lock(workspace=".", *, who=None, token=None, ttl_minutes=None, now
     eff_holder = clean_who if clean_who is not None else loaded["holder"]
     eff_ttl = ttl_override if ttl_override is not None else loaded["ttl_minutes"]
     claimed_dt = parse_iso_utc(loaded["claimed_at"], "claimed_at")
-    payload = _build_payload(eff_holder, claimed_dt, now_dt, eff_ttl, stored_token)
+    payload = _build_payload(eff_holder, claimed_dt, now_dt, eff_ttl, stored_token, loaded["_claim_file"])
     try:
         _write_json_atomic(path, payload)
     except ValueError as err:
@@ -412,7 +500,7 @@ def release_lock(workspace=".", *, who=None, token=None, force=False, now=None):
         age = info["age_minutes"]
         holder_ttl = info["lock"]["ttl_minutes"]
         has_token = isinstance(token, str) and bool(token.strip())
-        reason = "provided --token does not match" if has_token else "missing --token"
+        reason = "provided claim file or --token does not match" if has_token else "missing or removed claim file"
         message = (
             f"manager_lock: release refused — {reason}; held by '{holder}' "
             f"(age {age:.1f} min, TTL {holder_ttl} min). "
@@ -431,6 +519,7 @@ def release_lock(workspace=".", *, who=None, token=None, force=False, now=None):
 
     _check_no_symlink(path)
     path.unlink(missing_ok=True)
+    _remove_claim_file(workspace, loaded["_claim_file"])
     return 0, {
         "action": "release",
         "ok": True,
@@ -473,11 +562,15 @@ def render_text(result):
         elif result.get("taken_over_from"):
             how = "forced takeover" if result.get("forced") else "expired claim replaced"
             extra = f" · {how} from '{result['taken_over_from']}'"
-        return (
+        text = (
             f"manager_lock: claimed by '{lock['holder']}' · "
-            f"TTL {lock['ttl_minutes']} min (expires {lock['expires_at']}){extra}\n"
-            f"token: {result['token']}"
+            f"TTL {lock['ttl_minutes']} min (expires {lock['expires_at']}){extra}"
         )
+        if result.get("claim_file"):
+            text += f"\nclaim file: {result['claim_file']}"
+        if result.get("token"):
+            text += f"\ntoken: {result['token']}"
+        return text
     if action == "heartbeat":
         lock = result["lock"]
         return (
@@ -491,6 +584,14 @@ def render_text(result):
     return f"manager_lock: {action} ok"
 
 
+def _without_token(result):
+    """Copy a result for display, leaving the session token out."""
+    public = {key: value for key, value in result.items() if key != "token"}
+    if isinstance(public.get("lock"), dict):
+        public["lock"] = {key: value for key, value in public["lock"].items() if key != "token"}
+    return public
+
+
 def _parse_positive_int(raw):
     try:
         val = int(raw)
@@ -499,6 +600,12 @@ def _parse_positive_int(raw):
     if val < 1:
         raise argparse.ArgumentTypeError("value must be >= 1")
     return val
+
+
+def _add_owner_arguments(parser, claim_file_help):
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--claim-file", default=None, help=claim_file_help)
+    group.add_argument("--token", default=None, help="Session token, for claims made by an earlier version.")
 
 
 def build_parser():
@@ -519,10 +626,11 @@ def build_parser():
         required=True,
         help="Human-readable manager label (main loop + short session hint, e.g. opus, opus-s1, sol).",
     )
+    _add_owner_arguments(p_claim, "Claim file printed by this session's earlier `claim`, to renew it (omit for a new session).")
     p_claim.add_argument(
-        "--token",
-        default=None,
-        help="Matching session token to renew an existing active claim (omit for a new session).",
+        "--show-token",
+        action="store_true",
+        help="Also print the session token (off by default; the claim file is enough).",
     )
     p_claim.add_argument(
         "--ttl-minutes",
@@ -542,11 +650,7 @@ def build_parser():
         default=None,
         help="Optional human-readable manager label.",
     )
-    p_hb.add_argument(
-        "--token",
-        default=None,
-        help="Session token printed by `claim` (must match the stored token; exit 2 otherwise).",
-    )
+    _add_owner_arguments(p_hb, "Claim file printed by `claim` (must match the lock; exit 2 otherwise).")
     p_hb.add_argument(
         "--ttl-minutes",
         type=_parse_positive_int,
@@ -560,11 +664,7 @@ def build_parser():
         default=None,
         help="Optional human-readable manager label.",
     )
-    p_rel.add_argument(
-        "--token",
-        default=None,
-        help="Session token printed by `claim` (required unless `--force` with operator approval).",
-    )
+    _add_owner_arguments(p_rel, "Claim file printed by `claim` (required unless `--force` with operator approval).")
     p_rel.add_argument(
         "--force",
         action="store_true",
@@ -595,6 +695,9 @@ def main(argv=None):
         parser.error(str(err))
 
     try:
+        token = getattr(args, "token", None)
+        if getattr(args, "claim_file", None):
+            token = read_claim_file(args.claim_file)
         if args.command == "status":
             code, result = 0, get_status(args.workspace, now=now_dt)
         elif args.command == "claim":
@@ -602,15 +705,16 @@ def main(argv=None):
                 args.workspace,
                 who=args.who,
                 ttl_minutes=args.ttl_minutes,
-                token=args.token,
+                token=token,
                 force=args.force,
                 now=now_dt,
+                save_claim=True,
             )
         elif args.command == "heartbeat":
             code, result = heartbeat_lock(
                 args.workspace,
                 who=args.who,
-                token=args.token,
+                token=token,
                 ttl_minutes=args.ttl_minutes,
                 now=now_dt,
             )
@@ -618,7 +722,7 @@ def main(argv=None):
             code, result = release_lock(
                 args.workspace,
                 who=args.who,
-                token=args.token,
+                token=token,
                 force=args.force,
                 now=now_dt,
             )
@@ -628,6 +732,8 @@ def main(argv=None):
         print(f"manager_lock: {err}", file=sys.stderr)
         return 1
 
+    if not getattr(args, "show_token", False):
+        result = _without_token(result)
     if args.format == "json":
         print(json.dumps(result, indent=2, ensure_ascii=True))
         if code != 0 and result.get("message"):

@@ -122,7 +122,7 @@ Use the [workflow templates](../skills/sol-orchestration/workflow-templates.md) 
 
 ## What to type in chat
 
-After installing a coordinator skill, open your client in the project root and use the starter printed by `install.sh` or one of the prompts below. If `.orchestration/` does not exist yet, the coordinator checks which CLIs (`claude`, `codex`, `agy`) are installed and signed in, helps you install (with your approval) and sign in to the ones you want to use, and creates `.orchestration/` before starting.
+After installing a coordinator skill, open your client in the project root and use the starter printed by `install.sh` or one of the prompts below. If `.orchestration/` does not exist yet, the coordinator checks which CLIs (`claude`, `codex`, `agy`) are installed and signed in, links the official install page and guides sign-in for the ones you want to use, and creates `.orchestration/` before starting.
 
 1. **First-time setup & CLI check only (recommended starter prompt before your first task):**
    ```text
@@ -163,7 +163,7 @@ Once your workspace is initialized, use these zero-dependency helpers and skills
 
 ### Chate ne yazarak başlarsın?
 
-Koordinatör skill’ini kurduktan sonra istemcini proje dizininde aç. `install.sh` çıktısındaki başlangıç komutunu veya aşağıdaki mesajlardan birini kullan. `.orchestration/` klasörü henüz yoksa koordinatör hangi CLI’ların (`claude`, `codex`, `agy`) kurulu ve oturum açık olduğunu kontrol eder, kullanmak istediklerinin kurulumu (onayınla) ve oturum açması için seni yönlendirip `.orchestration/` dosyalarını oluşturur.
+Koordinatör skill’ini kurduktan sonra istemcini proje dizininde aç. `install.sh` çıktısındaki başlangıç komutunu veya aşağıdaki mesajlardan birini kullan. `.orchestration/` klasörü henüz yoksa koordinatör hangi CLI’ların (`claude`, `codex`, `agy`) kurulu ve oturum açık olduğunu kontrol eder, kullanmak istediklerinin resmi kurulum sayfasını verip oturum açman için seni yönlendirir ve `.orchestration/` dosyalarını oluşturur.
 
 1. **Yalnızca ilk kurulum ve CLI kontrolü (ilk görevden önce önerilen açılış promptu):**
    ```text

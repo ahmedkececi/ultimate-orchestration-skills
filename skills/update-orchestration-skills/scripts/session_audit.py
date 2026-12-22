@@ -93,7 +93,10 @@ TRACKED_LOCAL_EXACT = frozenset(
         SESSION_STAMP_REL.as_posix(),
     }
 )
-TRACKED_LOCAL_PREFIXES = (PENDING_BACKUPS_REL.as_posix() + "/",)
+TRACKED_LOCAL_PREFIXES = (
+    PENDING_BACKUPS_REL.as_posix() + "/",
+    manager_lock.CLAIMS_DIR.as_posix() + "/",
+)
 ALLOWED_ENV_SUFFIXES = (".example", ".sample", ".template")
 
 

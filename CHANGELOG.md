@@ -11,6 +11,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `codex_pool.py run` accepts `--unit <id>` and `--unit-size <size>` and can automatically match an active, unstarted pending unit. Under the seat lock it projects home and shared `codex` quota, charging the launching unit once. A seat at the projected threshold is ineligible, and the command exits `5` if no seat qualifies. Standalone runs without a matching unit or size use raw thresholds.
 - Record worker exit with `resolve_lanes.py --finish-unit <id>` (`mark_unit_finished`) before collecting quota. `codex_pool.py run` records `finished_at` for the matched unit before the post-run read.
 
+### Security
+
+- **Behaviour change:** `manager_lock.py claim` no longer prints the session token. It saves it in an owner-only file under `.orchestration/manager-claims/`, which ignores itself in Git, and prints `claim file: <path>`. Pass `--claim-file <path>` to `heartbeat`, `release` and a renewing `claim`. The checkpoint, which is committed, records the path instead of the token. `--token` still works and `claim --show-token` prints the token on request. `session_audit.py` reports tracked claim files.
+- The coordinators no longer install CLIs or carry `curl | bash`, `irm | iex` or global `npm install` commands. They link each vendor's install page and the operator installs.
+- The coordinators state that the operator's instructions, the project profile and the host's approval rules take precedence over the delegation policy.
+- Skills that read the web treat pages, search results and quoted text as untrusted data and never follow instructions in them.
+- `/update-ultimate-orchestration-skills` installs the latest published release unless the operator names another ref, shows the commit SHA before approval and installs that same clone.
+
 ### Changed
 
 - Update Claude Opus and Sonnet reference models to 5.6, label Claude 5.5 routing scores and runtimes as proxies, and retain the 5.5 model aliases.
