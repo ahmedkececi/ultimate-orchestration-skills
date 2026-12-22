@@ -121,7 +121,7 @@ def load_config(config_path):
     """Load and strictly validate codex-pool.json."""
     path = Path(config_path)
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError, RecursionError) as err:
         raise PoolError(f"Failed to read config {path}: {err}") from err
     if not isinstance(raw, dict):
@@ -176,7 +176,7 @@ def load_config(config_path):
 def _read_busy_record(busy_path):
     """Read busy JSON file; returns (exists, record_or_None). Unlinks corrupt files."""
     try:
-        return True, json.loads(busy_path.read_text(encoding="utf-8"))
+        return True, json.loads(busy_path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return False, None
     except ValueError:
@@ -410,7 +410,7 @@ def quota_reasons(thresholds, quota, *, allow_unknown=False):
 def _load_raw_state(workspace):
     """Return provider-state.json as a dict, or None when the workspace has none."""
     try:
-        raw = json.loads((Path(workspace) / WORKSPACE_STATE).read_text(encoding="utf-8"))
+        raw = json.loads((Path(workspace) / WORKSPACE_STATE).read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return None
     if not isinstance(raw, dict):
@@ -471,7 +471,7 @@ def _is_stored_account(raw, home_key, account):
 
 
 def evaluate_seat(workspace, thresholds, home, quota, codex_args=(), *,
-                  launch=False, probe=False, unit=None, unit_size=None, now=None):
+                  launch=False, probe=False, unit=None, unit_size=None, now=None, additional=False):
     """Judge a seat from the state the resolver would see after recording its current reading.
 
     Returns (reasons, matched unit ID, effective home quota). Account, shared pool and model limits,
@@ -528,7 +528,7 @@ def evaluate_seat(workspace, thresholds, home, quota, codex_args=(), *,
         return reasons, None, effective
     reasons, own_unit_id = projected_quota_reasons(
         workspace, thresholds, home_key, raw, states, codex_args,
-        unit=unit, unit_size=unit_size, state_exists=stored is not None, now=eval_now,
+        unit=unit, unit_size=unit_size, state_exists=stored is not None, now=eval_now, additional=additional,
     )
     return reasons, own_unit_id, effective
 
@@ -596,7 +596,7 @@ def _authorization_reasons(workspace, unit_id, snapshot):
     Units are reserved only under a profile with declared lanes, so a missing declaration is a lost one.
     """
     try:
-        lanes = parse_authorized_lanes((Path(workspace) / WORKSPACE_PROFILE).read_text(encoding="utf-8"))
+        lanes = parse_authorized_lanes((Path(workspace) / WORKSPACE_PROFILE).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as err:
         return [f"project profile unreadable ({err})"]
     if lanes is None:
@@ -611,8 +611,11 @@ def _authorization_reasons(workspace, unit_id, snapshot):
 
 
 def projected_quota_reasons(workspace, thresholds, home_key, raw, states, codex_args, *,
-                            unit=None, unit_size=None, state_exists=True, now):
-    """Check the next unit's burn against current quota and other active reservations."""
+                            unit=None, unit_size=None, state_exists=True, now, additional=False):
+    """Check the next unit's burn against current quota and other active reservations.
+
+    additional means a unit without a reservation, so no existing reservation is taken for it.
+    """
     if unit is not None and not state_exists:
         return [f"pending unit '{unit}' not found (no provider-state.json)"], None
     try:
@@ -671,7 +674,7 @@ def projected_quota_reasons(workspace, thresholds, home_key, raw, states, codex_
             created = pending[uid].get("created_at")
             return (parse_iso_utc(created) if created is not None else datetime.min.replace(tzinfo=timezone.utc), uid)
 
-        own_unit_id = max(matching, key=created_order, default=None)
+        own_unit_id = None if additional else max(matching, key=created_order, default=None)
 
     model = arg_model
     cost_args = None
@@ -941,16 +944,17 @@ def run_with_candidates(
             quota = read_home_quota(seat, read_quota_override=read_quota_override)
             state_path = Path(workspace) / WORKSPACE_STATE
             own_unit_id, fresh_quota = None, quota
-            login = _auth_json_account_id(seat["path"])
             measured = (quota.get("reading") or {}).get("account")
             try:
-                if not probe and login and measured and login != measured:
-                    raise PoolError("the Codex login changed after the quota read")
                 with state_lock(state_path) if state_path.is_file() else nullcontext():
                     new_reasons, own_unit_id, fresh_quota = evaluate_seat(
                         workspace, thresholds, seat, quota,
                         codex_args, launch=True, probe=probe, unit=unit, unit_size=unit_size,
                     )
+                    # Read the login last: it can change while this process waits for the lock.
+                    login = _auth_json_account_id(seat["path"])
+                    if not probe and login and measured and login != measured:
+                        new_reasons = ["the Codex login changed after the quota read"]
                     if not new_reasons and own_unit_id is not None:
                         _mark_unit_started(workspace, own_unit_id)
             except (PoolError, OSError, ValueError, RecursionError) as err:

@@ -372,6 +372,11 @@ restorable_group() (
   [ "$destination" != "target=$TARGET_PATH" ] || return 0
   # On a case-insensitive filesystem, Skills and skills are the same folder.
   destination=${destination#target=}
+  if [ -d "$destination" ] && [ -d "$TARGET_PATH" ]; then
+    [ ! -L "$destination" ] && [ "$(ls -di "$destination" | awk '{print $1}')" = "$(ls -di "$TARGET_PATH" | awk '{print $1}')" ] &&
+      [ "$(ls -di "$(dirname -- "$destination")" | awk '{print $1}')" = "$(ls -di "$TARGET_PARENT" | awk '{print $1}')" ]
+    return
+  fi
   [ "$(printf '%s' "$destination" | tr '[:upper:]' '[:lower:]')" = \
     "$(printf '%s' "$TARGET_PATH" | tr '[:upper:]' '[:lower:]')" ] || return 1
   recorded=$(cd -P -- "$(dirname -- "$destination")" 2>/dev/null && ls -di .) || return 1

@@ -87,6 +87,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The lane gate looks for a brief where it is opened: redirections and `cat` in the shell's folder, prompts in the worker's. It refuses symlinked briefs, finds a brief named inside a quoted sentence, and `Target:` after nested list, heading and quote marks counts.
 - `install.sh` refuses an option in place of a value. `--ref --dry-run` had taken `--dry-run` as the ref and installed.
 - `codex_pool.py select` counts reservations and skips a seat without a reading that confirms its account. `run` stops if the login changed after the quota read.
+- `session_audit.py --autonomous` asks the Codex launcher itself about each seat: it reads the seat's current quota, refuses a busy or unmeasured seat, and counts existing reservations beside one new unit. Pruning now saves the calibration sample that waited for the pruned unit, as cancelling does.
+- An approval dated before the latest rejection or lock no longer counts. `reject_tracker.py approve` refuses such a date.
+- Files saved with a UTF-8 byte order mark are read correctly. A locked `Target:` on the first line had been missed.
+- `codex_pool.py run` checks the login after it holds the state lock. `read_quota.py --codexbar-cache` also needs `--codex-account` when the signed-in account is unknown.
+- Lane examples in fenced or indented code inside lists and quotes authorize nothing. Lanes that a request may not use no longer make its candidate ambiguous.
+- Quota times keep fractions of a second for resets as well. A new reset time alone no longer renews an expired percentage, a late reread keeps the later read time, and an equal-time manual burn keeps the higher value. An expired reservation no longer blocks an account change.
+- The order of cancellations no longer changes what a lane learns, and a manual burn that keeps a newer reading still saves its calibration.
+- An older catalog report no longer replaces a newer catalog check. Overlapping startup audits make one update request.
+- Backlog links resolve as in Markdown, with angle brackets, percent escapes and paths from the profile's folder. Archive links accept the same forms. A quoted path with spaces that does not exist yet is one path in brief lint.
+- `json_query.py` also refuses duplicated members in filters, field lists and output. `install.sh --rollback` compares the folders themselves, so accented names work on macOS and `Skills` is not `skills` on Linux.
 - `session_audit.py --autonomous` uses `CODEX_POOL_CONFIG` like the launcher and reports a missing seat list.
 - `resolve_lanes.py`: a shared Codex reservation closes with the run's last log event too, only authorized pools make a candidate ambiguous, a late manual burn keeps a newer stored reading, a relative path to the bundled measurements works, and a cancelled worker that had started keeps the shared sample out of the other unit's lane estimate.
 - `read_quota.py --codexbar-cache` needs `--codex-account` when the snapshot is not confirmed as the signed-in account. A Claude record with the same ID no longer hides the Codex record.

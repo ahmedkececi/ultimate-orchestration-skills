@@ -122,7 +122,7 @@ def valid_url(value):
 
 
 def read_json(path):
-    return json.loads(sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8"))
+    return json.loads(sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8-sig"))
 
 
 def workspace_path(path):

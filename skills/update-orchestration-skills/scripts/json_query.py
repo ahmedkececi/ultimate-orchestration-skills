@@ -41,6 +41,10 @@ class QueryError(Exception):
     """Raised on usage, file, JSON parse, or path-resolution errors (exit 2)."""
 
 
+class AmbiguousMember(QueryError):
+    pass
+
+
 def _configure_stdio():
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -65,7 +69,7 @@ def _scalar_to_str(value):
 def load_json_file(file_path):
     path = Path(file_path)
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8-sig")
     except FileNotFoundError as exc:
         raise QueryError(f"File not found: {file_path}") from exc
     except (OSError, UnicodeError) as exc:
@@ -76,11 +80,20 @@ def load_json_file(file_path):
         raise QueryError(f"Invalid JSON in {file_path}: {exc}") from exc
 
 
+def _check_unique(value, name=None):
+    """Refuse a member that occurs more than once, or any such member below value when name is None."""
+    duplicates = getattr(value, "duplicates", ())
+    if name in duplicates or (name is None and duplicates):
+        raise AmbiguousMember(f"Ambiguous path: the object has more than one {name or min(duplicates)!r} member.")
+    if name is None and _is_container(value):
+        for item in value.values() if isinstance(value, dict) else value:
+            _check_unique(item)
+
+
 def _resolve_segments(root, segments, index_pattern=INT_RE):
     current = root
     for segment in segments:
-        if segment in getattr(current, "duplicates", ()):
-            raise QueryError(f"Ambiguous path: the object has more than one {segment!r} member.")
+        _check_unique(current, segment)
         if isinstance(current, dict) and segment in current:
             current = current[segment]
         elif isinstance(current, list) and index_pattern.match(segment):
@@ -105,6 +118,8 @@ def resolve_path(root, dot_path):
         raise QueryError("Path cannot be empty.")
     try:
         return resolve_segments(root, dot_path.split("."))
+    except AmbiguousMember:
+        raise
     except QueryError as exc:
         raise QueryError(f"Path not found: {dot_path}") from exc
 
@@ -129,11 +144,14 @@ def _validate_path_selectors(path, pointer, segments):
 def filter_by_id(target, field_name, wanted):
     if not _is_container(target):
         return []
+    for name in getattr(target, "duplicates", ()):
+        _check_unique(target, name)
     items = target if isinstance(target, list) else list(target.values())
     matched = []
     for item in items:
         if not isinstance(item, dict) or field_name not in item:
             continue
+        _check_unique(item, field_name)
         val = item[field_name]
         if _is_container(val):
             continue
@@ -145,6 +163,8 @@ def filter_by_id(target, field_name, wanted):
 def select_fields(item, fields):
     if not isinstance(item, dict):
         return {}
+    for field in fields:
+        _check_unique(item, field)
     return {field: item[field] for field in fields if field in item}
 
 
@@ -266,6 +286,7 @@ def main(argv=None):
             count=args.count,
             first=first,
         )
+        _check_unique(result)
         print(format_single_line(result, max_bytes=max_bytes))
         return 0
     except QueryError as exc:

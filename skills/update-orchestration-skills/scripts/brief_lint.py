@@ -76,6 +76,14 @@ def _clean_path_token(raw):
     return cleaned
 
 
+def _is_new_path(ws, text):
+    """True when quoted text with spaces is one path to create, not a sentence that names a file."""
+    words = [match.start() for match in re.finditer(r"\s", text)]
+    if any(re.search(r"\.[A-Za-z]\w{0,7}[.,;:]?$", text[:end]) or (ws / text[:end]).is_file() for end in words):
+        return False
+    return os.path.isabs(text) or (ws / text).parent.is_dir() and ("/" in text or "\\" in text)
+
+
 def extract_brief_paths(text, workspace="."):
     """Extract candidate file/directory paths referenced in a brief or prompt."""
     ws = Path(workspace).resolve()
@@ -106,7 +114,7 @@ def extract_brief_paths(text, workspace="."):
         )
         if not looks_like_path:
             return match.group(0)
-        if re.search(r"\s", cand) and not (ws / cand).exists():
+        if re.search(r"\s", cand) and not (ws / cand).exists() and not _is_new_path(ws, cand):
             # Probably a sentence that names a file. Scan its words instead.
             if "\\" in cand:
                 add(cand)
@@ -364,7 +372,7 @@ def main(argv=None):
             print(f"ERROR: {msg}", file=sys.stderr)
         return 1
     try:
-        text = brief_path.read_text(encoding="utf-8")
+        text = brief_path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError) as exc:
         msg = f"Could not read brief file {brief_path}: {exc}"
         if args.format == "json":

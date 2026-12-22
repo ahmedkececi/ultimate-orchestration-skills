@@ -139,7 +139,7 @@ def _load_lock(lock_path):
     if lock_path.is_dir():
         raise LockError(f"Manager lock path is a directory: {lock_path}")
     try:
-        data = json.loads(lock_path.read_text(encoding="utf-8"))
+        data = json.loads(lock_path.read_text(encoding="utf-8-sig"))
     except (json.JSONDecodeError, RecursionError) as err:
         raise LockError(f"Invalid JSON in {lock_path}: {err}") from err
     if not isinstance(data, dict):

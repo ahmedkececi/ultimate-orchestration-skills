@@ -63,8 +63,10 @@ SECRET_RE = re.compile(
 )
 # Tags that a client writes at the start of a record. A user's own HTML is part of the message.
 CLIENT_TAG_RE = re.compile(
-    r"</?(?:system|ide|command|local|bash|task|teammate|cross|user|persisted|tool|hook|function|new|session|agent|fork"
-    r"|channel)[-_]", re.IGNORECASE)
+    r"</?(?:system-reminder|command-(?:name|message|args|contents)|local-command-\w+|bash-(?:input|stdout|stderr)"
+    r"|task-notification|teammate-message|cross-session-message|agent-message|persisted-output|new-diagnostics"
+    r"|user-memory-input|side-sessions-event|ci-monitor-event|fork-boilerplate|[a-z-]+-hook|ide_\w+|tool_\w+"
+    r"|function_\w+)[\s>]")
 SYSTEM_REMINDER_RE = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
 TAG_RE = re.compile(r"<(ide_[a-z_]+|command-[a-z-]+|local-command-[a-z-]+)>.*?</\1>", re.S)
 HOOK_PREFIXES = (
@@ -522,7 +524,7 @@ def read_cursor(out_dir, project: str):
     if not _is_regular_file(path):
         raise AuditError(f"Cursor path is not a regular file; left untouched: {path}")
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError, RecursionError):
         data = None
     if (
@@ -676,7 +678,7 @@ def verify_run_dir(summary_path):
         if marker_path.lstat().st_uid != uid or run_dir.lstat().st_uid != uid:
             raise AuditError(f"Run directory is owned by another user; left untouched: {run_dir}")
     try:
-        marker = json.loads(marker_path.read_text(encoding="utf-8"))
+        marker = json.loads(marker_path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError, RecursionError):
         raise AuditError(f"Could not read run marker; left untouched: {marker_path}")
     actual_identity = dir_identity(run_dir)

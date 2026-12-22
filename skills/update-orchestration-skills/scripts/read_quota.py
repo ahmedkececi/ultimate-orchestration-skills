@@ -26,8 +26,8 @@ from resolve_lanes import (  # noqa: E402
     RESERVED_STATE_KEYS,
     WORKSPACE_STATE,
     _write_json_atomic,
+    _expired_pending,
     format_iso_precise,
-    format_iso_utc,
     normalize_pool,
     normalize_state_key,
     parse_iso_utc,
@@ -128,7 +128,7 @@ def _epoch_to_iso(value):
     if num is None:
         return None
     try:
-        return format_iso_utc(datetime.fromtimestamp(num, tz=timezone.utc))
+        return format_iso_precise(datetime.fromtimestamp(num, tz=timezone.utc))
     except (OverflowError, OSError, ValueError):
         return None
 
@@ -228,7 +228,7 @@ def _auth_json_account_id(codex_home):
     try:
         if auth_path.is_symlink() or not auth_path.is_file():
             return None
-        data = json.loads(auth_path.read_text(encoding="utf-8"))
+        data = json.loads(auth_path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError, RecursionError):
         return None
     if not isinstance(data, dict):
@@ -400,7 +400,7 @@ def _read_codexbar_codex(cache_paths, now, *, account=None, explicit_cache=False
         try:
             if path.is_symlink() or not path.is_file():
                 continue
-            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError, RecursionError):
             if explicit_cache:
                 raise QuotaError(f"Could not read CodexBar cache at {path}.")
@@ -510,7 +510,7 @@ def _read_codexbar_codex(cache_paths, now, *, account=None, explicit_cache=False
             if pct is not None:
                 raw_any_valid = True
             reset_dt = _parse_codexbar_timestamp(w.get("resetsAt" if swift else "resetAt"), swift=swift)
-            reset_iso = format_iso_utc(reset_dt) if reset_dt is not None else None
+            reset_iso = format_iso_precise(reset_dt) if reset_dt is not None else None
             expired = bool(reset_dt is not None and reset_dt <= now)
             if expired:
                 warnings.append(f"{slot} window reset at {reset_iso}; percentage is unknown until refreshed.")
@@ -550,7 +550,7 @@ def _read_codexbar_codex(cache_paths, now, *, account=None, explicit_cache=False
 
 def _require_signed_in_account(codex_home, reading):
     login = _auth_json_account_id(codex_home)
-    if login is not None and reading["account"] != login:
+    if reading["account"] != login:
         raise QuotaError(
             f"The CodexBar snapshot belongs to {reading['account']!r}, which is not confirmed as the "
             f"signed-in Codex account; specify --codex-account {reading['account']} to use it.",
@@ -766,7 +766,7 @@ def _read_claude_oauth_block(credentials_path):
         path = Path(credentials_path)
         if path.is_symlink() or not path.is_file():
             return {}
-        return _parse_claude_oauth_block(path.read_text(encoding="utf-8"))
+        return _parse_claude_oauth_block(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError, RecursionError):
         return {}
 
@@ -881,7 +881,7 @@ def _parse_claude_utilization(utilization, now):
             return None
         saw_any_window = True
         reset_dt = _parse_timestamp_or_epoch(raw_win.get("resets_at"))
-        reset_iso = format_iso_utc(reset_dt) if reset_dt is not None else None
+        reset_iso = format_iso_precise(reset_dt) if reset_dt is not None else None
         expired = bool(reset_dt is not None and reset_dt <= now)
         if expired:
             warnings.append(
@@ -936,7 +936,7 @@ def _read_claude_observation(raw_observation, now):
             path = Path(text)
             if path.is_symlink() or not path.is_file():
                 return None, f"claude observation file not found: {path}"
-            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload = json.loads(path.read_text(encoding="utf-8-sig"))
             origin_ref = str(path)
     except (OSError, ValueError, RecursionError) as err:
         return None, f"claude observation unreadable ({err})"
@@ -990,7 +990,7 @@ def _read_claude_observation(raw_observation, now):
             p = _pct(v.get("utilization"))
             if p is not None:
                 rdt = _parse_timestamp_or_epoch(v.get("resets_at"))
-                riso = format_iso_utc(rdt) if rdt is not None else None
+                riso = format_iso_precise(rdt) if rdt is not None else None
                 exp = bool(rdt is not None and rdt <= now)
                 extra_pcts.append(p)
                 extra_windows[k] = {"pct": None if exp else p, "resets_at": riso, "expired": exp}
@@ -1014,8 +1014,8 @@ def _read_claude_observation(raw_observation, now):
         ("seven_reset", "weekly_resets_at", "seven_day_resets_at"),
         ("seven", "seven_day_pct", "weekly_pct", "weekly", "seven_day"),
     )
-    five_reset_iso = format_iso_utc(five_reset_dt) if five_reset_dt is not None else None
-    seven_reset_iso = format_iso_utc(seven_reset_dt) if seven_reset_dt is not None else None
+    five_reset_iso = format_iso_precise(five_reset_dt) if five_reset_dt is not None else None
+    seven_reset_iso = format_iso_precise(seven_reset_dt) if seven_reset_dt is not None else None
     five_exp = bool(five_reset_dt is not None and five_reset_dt <= now)
     seven_exp = bool(seven_reset_dt is not None and seven_reset_dt <= now)
     if five_exp:
@@ -1057,7 +1057,7 @@ def _read_claude_json_cache(claude_json_path, now):
     try:
         if path.is_symlink() or not path.is_file():
             return None, f"Claude cache not found at {path}"
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError, RecursionError) as err:
         return None, f"could not read {path}: {err}"
 
@@ -1200,7 +1200,7 @@ def _parse_codexbar_claude_record(record, now, *, swift=False):
         reset_dt = _parse_codexbar_timestamp(
             w.get("resetsAt", w.get("resetAt", w.get("resets_at"))), swift=is_swift_win
         )
-        reset_iso = format_iso_utc(reset_dt) if reset_dt is not None else None
+        reset_iso = format_iso_precise(reset_dt) if reset_dt is not None else None
         expired = bool(reset_dt is not None and reset_dt <= now)
         if expired:
             warnings.append(f"{name} window reset at {reset_iso}; percentage is unknown until refreshed.")
@@ -1277,7 +1277,7 @@ def _read_codexbar_claude(codexbar_cache_path, now, *, shared=False):
         try:
             if path.is_symlink() or not path.is_file():
                 continue
-            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError, RecursionError) as err:
             last_reason = f"could not read CodexBar cache {path}: {err}"
             continue
@@ -1531,7 +1531,7 @@ def find_antigravity_hub(daemon_dir, *, is_alive=None):
         try:
             if entry.is_symlink() or not entry.is_file():
                 continue
-            data = json.loads(entry.read_text(encoding="utf-8"))
+            data = json.loads(entry.read_text(encoding="utf-8-sig"))
             if not isinstance(data, dict):
                 continue
             port = data.get("httpPort")
@@ -1663,7 +1663,7 @@ def extract_antigravity_pools(status, *, pool_map=None):
         if rf is None or rf < 0.0 or rf > 1.0:
             continue
         rt_dt = _parse_iso_optional(quota_info.get("resetTime"))
-        rt_iso = format_iso_utc(rt_dt) if rt_dt is not None else None
+        rt_iso = format_iso_precise(rt_dt) if rt_dt is not None else None
         pool_name = _antigravity_model_pool(cfg, quota_info, model_id, pool_map)
         entry = by_pool.get(pool_name)
         if entry is None:
@@ -1790,14 +1790,14 @@ def read_manual(
     future = []
     if five_hour_resets is not None:
         dt = parse_iso_utc(five_hour_resets, "--five-hour-resets")
-        five_r = format_iso_utc(dt)
+        five_r = format_iso_precise(dt)
         if dt > now:
             future.append(five_r)
         else:
             warnings.append(f"--five-hour-resets ({five_r}) is not in the future relative to observed_at.")
     if weekly_resets is not None:
         dt = parse_iso_utc(weekly_resets, "--weekly-resets")
-        week_r = format_iso_utc(dt)
+        week_r = format_iso_precise(dt)
         if dt > now:
             future.append(week_r)
         else:
@@ -1922,7 +1922,7 @@ def load_state(path):
     if path.is_dir():
         raise QuotaError(f"Provider state path is a directory: {path}")
     try:
-        state = json.loads(path.read_text(encoding="utf-8"))
+        state = json.loads(path.read_text(encoding="utf-8-sig"))
     except (json.JSONDecodeError, RecursionError) as err:
         raise QuotaError(f"Invalid JSON in {path}: {err}") from err
     if not isinstance(state, dict):
@@ -1956,7 +1956,9 @@ def _switch_codex_account(state, pool, entry, reading):
     if not new or reading.get("account_inferred"):
         # The current login cannot establish who produced an older, unlabelled log.
         raise QuotaError(f"Cannot verify the Codex account change for {pool}. Use an account-specific reading.")
-    if any(snap["pool"] == pool or pool in snap.get("reservations", {}) for snap in parse_pending(state).values()):
+    now = _parse_iso_optional(reading.get("observed_at")) or datetime.now(timezone.utc)
+    if any((snap["pool"] == pool or pool in snap.get("reservations", {})) and not _expired_pending(snap, now)
+           for snap in parse_pending(state).values()):
         raise QuotaError(
             f"Codex account changed for {pool} with outstanding reservations. "
             "Finish the prior account's units or use a separate pool key."
@@ -1992,6 +1994,9 @@ def _keep_window(entry, reading, window):
         return True
     if new > old or previous is None:
         return False
+    read = _parse_iso_optional(reading.get("observed_at"))
+    if read is not None and old_read is not None and read < old_read:
+        return True  # An earlier read of the same measurement finished later.
     # Tied counters can be reread, including an explicit clear or an expired period.
     current = reading[f"{window}_pct"]
     if current is None:
@@ -2081,6 +2086,13 @@ def apply_reading(state, reading):
             preserve_window_metadata(entry, window)
         if (window not in updated_windows and window not in ignored
                 and source == "manual" and reading.get(reset_key) is not None):
+            old_reset = _parse_iso_optional(entry.get(reset_key))
+            if entry.get(pct_key) is not None and old_reset and old_reset <= parse_iso_utc(reading["observed_at"]):
+                # The stored percentage belongs to the period that ended. A new reset time cannot renew it.
+                reading.setdefault("warnings", []).append(
+                    f"{target_pool}: {reset_key} not updated, because {pct_key} has not been measured since the last reset."
+                )
+                continue
             entry[reset_key] = reading[reset_key]
 
     supported_windows = entry.get("supported_windows")
@@ -2107,7 +2119,7 @@ def apply_reading(state, reading):
             if (reset := _parse_iso_optional(entry.get(f"{window}_resets_at"))) is not None
             and reset > observed
         ]
-        entry["resets_at"] = format_iso_utc(min(reset_times)) if reset_times else None
+        entry["resets_at"] = format_iso_precise(min(reset_times)) if reset_times else None
     entry.update(metadata)
     if source == "codex":
         new_account = reading.get("account")

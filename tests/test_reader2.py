@@ -141,7 +141,7 @@ class ReaderStateTests(unittest.TestCase):
         self.state.write_text("{}", encoding="utf-8")
         for hour in (14, 15):
             now = measured.replace(hour=hour)
-            timestamp = read_quota.format_iso_utc(now)
+            timestamp = read_quota.format_iso_precise(now)
             result = run("--source", "claude", "--claude-credentials", str(self.ws / "no-credentials"),
                          "--claude-json", str(cache), "--format", "json", "--write",
                          "--workspace", str(self.ws), "--now", timestamp)
@@ -154,7 +154,7 @@ class ReaderStateTests(unittest.TestCase):
             self.assertEqual(pool["weekly_source_time"], "2026-11-23T13:00:00Z")
             self.assertTrue(pool["weekly_source_stale"])
             self.assertFalse(self.candidate("claude-opus-5-6", "claude", now=timestamp)["dispatch_ok"])
-        patch_time = read_quota.format_iso_utc(now + timedelta(minutes=1))
+        patch_time = read_quota.format_iso_precise(now + timedelta(minutes=1))
         partial = run("--source", "manual", "--provider", "claude", "--five-hour", "10",
                       "--write", "--workspace", str(self.ws), "--now", patch_time)
         self.assertEqual(partial.returncode, 0, partial.stderr)
@@ -179,7 +179,7 @@ class ReaderStateTests(unittest.TestCase):
                 extra = ("--codex-home", missing, "--antigravity-daemon-dir", missing) if source == "all" else ()
                 result = run("--source", source, "--claude-json", str(cache), "--claude-credentials", missing,
                              "--codexbar-cache", missing, "--write", "--workspace", str(self.ws), "--format", "json",
-                             "--now", read_quota.format_iso_utc(now + timedelta(seconds=30)), *extra)
+                             "--now", read_quota.format_iso_precise(now + timedelta(seconds=30)), *extra)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("kept existing", result.stderr)
                 if source == "all":

@@ -94,7 +94,7 @@ def extract_field_values(lines, labels):
     )
     values = []
     for line in lines:
-        match = pattern.match(line)
+        match = pattern.match(line.lstrip("\ufeff"))
         if not match:
             continue
         opened, closed, value = match.group(1), match.group(2), match.group(3).strip()
@@ -178,10 +178,22 @@ def evaluate_entry(entry):
     }
 
 
+def _blocked_since(entry):
+    """Return the date of the latest counted rejection or lock, or an empty string."""
+    last = evaluate_entry(entry)["last_counted"] or {}
+    locks = [event.get("date") for event in entry.get("events") or []
+             if isinstance(event, dict) and event.get("type") in ("locked", "parked")]
+    return max((day for day in (last.get("date"), *locks[-1:]) if isinstance(day, str)), default="")
+
+
 def approval_missing(entry):
-    """Whether work on this target must wait for an approval recorded with `approve`."""
+    """Whether work on this target must wait for an approval recorded with `approve`.
+
+    An approval from before the latest rejection or lock belongs to an earlier cycle.
+    """
     state = evaluate_entry(entry)
-    return (state["locked"] or state["park_required"]) and entry.get("operator_approval") is None
+    approval = entry.get("operator_approval") if isinstance(entry, dict) else None
+    return (state["locked"] or state["park_required"]) and (approval is None or approval < _blocked_since(entry))
 
 
 def _check_not_symlink(path):
@@ -239,7 +251,7 @@ def load_registry(workspace):
     if not path.exists():
         return {}
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError, RecursionError) as exc:
         raise ValueError(f"Could not read {path}: {exc}") from exc
     return _validate_registry(raw)
@@ -432,6 +444,10 @@ def approve_target(workspace, *, target, approval_date=None):
     if target not in reg:
         raise ValueError(f"Target {target!r} not found in {REJECTS_REL}.")
     entry = reg[target]
+    if day < _blocked_since(entry):
+        raise ValueError(
+            f"The approval date {day} is before the latest rejection or lock of {target!r} ({_blocked_since(entry)})."
+        )
     entry["operator_approval"] = day
     entry["events"].append({"date": day, "type": "approved"})
     save_registry(workspace, reg)

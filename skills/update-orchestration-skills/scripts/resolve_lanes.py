@@ -224,19 +224,26 @@ def lane_key(model, effort, pool):
 
 
 def _without_fenced_examples(text):
-    """Blank out fenced blocks that hold a lane marker, since those are documentation."""
+    """Blank out code blocks that hold a lane marker, since those are documentation.
+
+    A block can be inside a list item or a quote, so its fence can follow their marks or any indentation.
+    """
     lines = text.splitlines(keepends=True)
     fence = None
-    start = 0
+    start = depth = 0
     for idx, line in enumerate(lines):
-        match = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line.rstrip("\r\n"))
+        match = re.match(r"^((?:[ \t]|>|(?:[-*+]|\d{1,9}[.)])[ \t])*)(`{3,}|~{3,})(.*)$", line.rstrip("\r\n"))
         if not match:
+            if fence is None and PROFILE_MARKER in line and re.match(r" {4}| {0,3}\t", line):
+                lines[idx] = "\n"  # Indented code.
             continue
-        marker, info = match.groups()
+        indent = len(match.group(1).expandtabs(4))
+        marker, info = match.group(2), match.group(3)
         if fence is None:
             if not (marker[0] == "`" and "`" in info):
-                fence, start = marker, idx
-        elif marker[0] == fence[0] and len(marker) >= len(fence) and not info.strip():
+                fence, start, depth = marker, idx, indent
+        elif (marker[0] == fence[0] and len(marker) >= len(fence) and not info.strip()
+                and indent <= depth + 3 and not re.search(r"[-*+.)]", match.group(1))):
             if any(PROFILE_MARKER in item for item in lines[start:idx]):
                 lines[start:idx + 1] = ["\n"] * (idx + 1 - start)
             fence = None
@@ -1725,6 +1732,7 @@ def validate_pending_timestamps(pending):
         if not isinstance(observation, dict):
             raise ValueError(f"{label} must be a JSON object.")
         _check_opt_ts(observation.get("source_time"), f"{label}.source_time")
+        _check_opt_ts(observation.get("read_at"), f"{label}.read_at")
         _check_opt_ts(observation.get("resets_at"), f"{label}.resets_at", allow_empty=True)
         if check_observed_at:
             _check_opt_ts(observation.get("observed_at"), f"{label}.observed_at")
@@ -2137,7 +2145,7 @@ def record_burn(
         if s_path.is_dir():
             raise ValueError(f"Provider state path is a directory: {s_path}")
         try:
-            raw_state = json.loads(s_path.read_text(encoding="utf-8"))
+            raw_state = json.loads(s_path.read_text(encoding="utf-8-sig"))
         except (json.JSONDecodeError, RecursionError) as err:
             raise ValueError(f"Invalid JSON in {s_path}: {err}") from err
         if not isinstance(raw_state, dict):
@@ -2482,8 +2490,11 @@ def record_burn(
         if window in manual_readings:
             stored = _quota_time(live_entry.get(f"{window}_source_time", live_entry.get("source_time")))
             read = _quota_time(live_entry.get(f"{window}_observed_at", live_entry.get("observed_at")))
-            if stored is not None and stored > eval_now and (read is None or stored <= read):
-                # A newer reading was saved meanwhile, e.g. while this command waited for the lock.
+            pct = live_entry.get(f"{window}_pct")
+            conflict = stored == eval_now and isinstance(pct, (int, float)) and pct > manual_readings[window]
+            if (stored is not None and (stored > eval_now or conflict) and (read is None or stored <= read)
+                    and not live_entry.get(f"{window}_source_stale", live_entry.get("source_stale"))):
+                # As in read_quota.py: a newer reading, or the higher one of the same time, stays.
                 warnings.append(f"Kept the newer stored {window}_pct reading of '{pool}'.")
                 del manual_readings[window]
                 continue
@@ -2572,7 +2583,7 @@ def record_burn(
         else:
             updated_state.pop(PENDING_KEY, None)
 
-    if observation_written or pending_changed:
+    if observation_written or pending_changed or valid_deltas:
         _write_json_atomic(s_path, updated_state)
 
     updated_est = estimate_burn(pool, clean_model, norm_effort, norm_size, calibration=cal)
@@ -2940,6 +2951,12 @@ def _is_unconfigured_placeholder(state):
     )
 
 
+NOT_AUTHORIZED = "model, effort and pool are not authorized for this role"
+NOT_RESTRICTED = "lane is not authorized for restricted data"
+NOT_ALLOWLISTED = "not in --providers allowlist"
+PERMISSION_REASONS = frozenset({NOT_AUTHORIZED, NOT_RESTRICTED, NOT_ALLOWLISTED})
+
+
 def _evaluate_candidate(candidate_spec, candidate_pool, eligible, excluded, *, authorized_lanes):
     """Inspect a specific MODEL:EFFORT lane without altering the overall ranking."""
     req_model, req_effort = parse_candidate_spec(candidate_spec)
@@ -2955,8 +2972,9 @@ def _evaluate_candidate(candidate_spec, candidate_pool, eligible, excluded, *, a
     authorized = authorized_lanes is not None
     pools = sorted({row["pool"] for row in eligible + excluded if matches(row)})
     if authorized and len(pools) > 1:
-        # Measurements can cover a pool that the profile does not use. Only authorized lanes compete.
-        allowed = [pool for pool in pools if lane_key(req_model, req_effort, pool) in authorized_lanes]
+        # Measurements can cover a pool that this request may not use. Only permitted lanes compete.
+        allowed = sorted({row["pool"] for row in eligible + excluded
+                          if matches(row) and PERMISSION_REASONS.isdisjoint(row.get("reasons", ()))})
         if len(allowed) == 1:
             candidate_pool, pools = allowed[0], allowed
     ambiguous = len(pools) > 1
@@ -3181,11 +3199,11 @@ def resolve_lanes(
 
         exclusion_reasons = []
         if authorized_lanes is not None and (lane is None or role not in lane["roles"]):
-            exclusion_reasons.append("model, effort and pool are not authorized for this role")
+            exclusion_reasons.append(NOT_AUTHORIZED)
         if restricted_data and (lane is None or not lane["restricted_data"]):
-            exclusion_reasons.append("lane is not authorized for restricted data")
+            exclusion_reasons.append(NOT_RESTRICTED)
         if allowed_set is not None and pool not in allowed_set:
-            exclusion_reasons.append("not in --providers allowlist")
+            exclusion_reasons.append(NOT_ALLOWLISTED)
 
         pstate = provider_states.get(pool)
         primary_state = pstate if lane_account is None else provider_states.get(lane_account)
@@ -4251,7 +4269,7 @@ def _reduce_overlap_weight(overlap, removed_weight, remaining_weight, *, solo):
     weight = max(remaining_weight, overlap["weight"] - removed_weight)
     # Completed members can still account for weight before a sample is recorded.
     if (solo and not overlap.get("sample_recorded") and not overlap.get("completed_weight")
-            and not overlap.get("unverified")
+            and not overlap.get("unverified") and not overlap.get("started_peer")
             and math.isclose(weight, remaining_weight)):
         return None
     return {**overlap, "weight": weight}
@@ -4335,6 +4353,7 @@ def remove_overlap_peer(pending, unit_id, *, unstarted=False):
     groups = _window_overlaps(removed)
     if not isinstance(groups, dict):
         return deferred_samples
+    started = _was_started(removed)
     for window, group in groups.items():
         if not isinstance(group, dict) or not isinstance(group.get("id"), str):
             continue
@@ -4347,13 +4366,15 @@ def remove_overlap_peer(pending, unit_id, *, unstarted=False):
             peer_group = _window_overlaps(all_peers[0])[window]
             if removed.get("account_unverified") or group.get("unverified"):
                 peer_group = {**peer_group, "unverified": True}
+            if started:
+                # It used quota too, so a unit that later remains alone cannot train its lane on the total.
+                peer_group = {**peer_group, "started_peer": True}
             group = peer_group
             drop_weight = unstarted or unit_id not in group.get("completed_units", [])
             reduced = _reduce_overlap_weight(
                 group, removed_weight if drop_weight else 0.0,
                 sum(_attempt_weight(peer) for peer in all_peers),
-                # A worker that started used quota too, so the remaining unit cannot train its lane alone.
-                solo=len(all_peers) == 1 and not _was_started(removed),
+                solo=len(all_peers) == 1,
             )
             for peer in all_peers:
                 _set_window_overlap(peer, window, reduced)
@@ -4530,7 +4551,7 @@ def mark_unit_finished(state_path, *, unit, finished_at=None, now=None):
     path = Path(state_path)
     if path.is_symlink() or path.parent.is_symlink():
         raise ValueError(f"Refusing to read or write provider state through symlink: {path}")
-    raw_state = json.loads(path.read_text(encoding="utf-8"))
+    raw_state = json.loads(path.read_text(encoding="utf-8-sig"))
     if not isinstance(raw_state, dict):
         raise ValueError("provider-state.json must contain a JSON object keyed by pool name.")
     pending = parse_pending(raw_state)
@@ -4555,12 +4576,49 @@ def mark_unit_finished(state_path, *, unit, finished_at=None, now=None):
     return {"mode": "finish_unit", "unit": unit_id, "finished_at": recorded_finish}
 
 
+def learn_deferred_samples(raw_state, pending, deferred_samples, eval_now):
+    """Record the pool samples that waited for a unit which was cancelled or pruned."""
+    if not deferred_samples:
+        return
+    cal = parse_calibration(raw_state)
+    sampled_windows = defaultdict(set)
+    for window, pool, group in deferred_samples:
+        start = group["observations"].get(window)
+        end = group["last_observation"]
+        if not isinstance(start, dict):
+            continue
+        before, after = start.get("pct"), end.get("pct")
+        if (type(before) not in (int, float) or type(after) not in (int, float)
+                or not 0 <= before <= after <= 100 or _window_reset(start, end)):
+            continue
+        delta = round(float(after) - float(before), 4)
+        pool_weight = float(group["completed_weight"])
+        pool_cal = cal["pools"].setdefault(pool, {
+            "samples": 0, "five_hour_per_m": None, "weekly_per_m": None, "max_ratio": 1.0,
+        })
+        per_m_field = f"{window}_per_m"
+        prior_per_m = pool_cal.get(per_m_field)
+        if delta == 0.0 and prior_per_m is None:
+            continue
+        if group["id"] not in sampled_windows and not group.get("sample_recorded"):
+            pool_cal["samples"] += 1
+        sampled_windows[group["id"]].add(window)
+        pool_cal["updated_at"] = format_iso_utc(eval_now)
+        _update_burn_estimate(pool_cal, per_m_field, delta / pool_weight, cal["alpha"])
+        defaults = DEFAULT_BURN_PER_M.get(pool, FALLBACK_BURN_PER_M)
+        expected = (prior_per_m if prior_per_m is not None else defaults[f"{window}_pct"]) * pool_weight
+        _update_max_ratio(pool_cal, delta, expected)
+    if sampled_windows:
+        raw_state[CALIBRATION_KEY] = cal
+        _mark_overlap_samples(pending, sampled_windows)
+
+
 @serialized_write(lambda state_path, **kwargs: state_path)
 def cancel_unit(state_path, *, unit, now=None, unstarted=False):
     """Release an attempt's reservations and finalize any deferred pool samples."""
     unit_id = _validate_unit_id(unit)
     path = Path(state_path)
-    raw_state = json.loads(path.read_text(encoding="utf-8"))
+    raw_state = json.loads(path.read_text(encoding="utf-8-sig"))
     if not isinstance(raw_state, dict):
         raise ValueError("provider-state.json must contain a JSON object keyed by pool name.")
     pending = parse_pending(raw_state)
@@ -4573,38 +4631,7 @@ def cancel_unit(state_path, *, unit, now=None, unstarted=False):
     states, _ = parse_provider_state(raw_state, eval_now, DEFAULT_STALE_MINUTES)
     pending, _ = _reconcile_reservations(pending, states, eval_now, cancelled_unit=unit_id)
     deferred_samples = remove_overlap_peer(pending, unit_id, unstarted=unstarted)
-    if deferred_samples:
-        cal = parse_calibration(raw_state)
-        sampled_windows = defaultdict(set)
-        for window, pool, group in deferred_samples:
-            start = group["observations"].get(window)
-            end = group["last_observation"]
-            if not isinstance(start, dict):
-                continue
-            before, after = start.get("pct"), end.get("pct")
-            if (type(before) not in (int, float) or type(after) not in (int, float)
-                    or not 0 <= before <= after <= 100 or _window_reset(start, end)):
-                continue
-            delta = round(float(after) - float(before), 4)
-            pool_weight = float(group["completed_weight"])
-            pool_cal = cal["pools"].setdefault(pool, {
-                "samples": 0, "five_hour_per_m": None, "weekly_per_m": None, "max_ratio": 1.0,
-            })
-            per_m_field = f"{window}_per_m"
-            prior_per_m = pool_cal.get(per_m_field)
-            if delta == 0.0 and prior_per_m is None:
-                continue
-            if group["id"] not in sampled_windows and not group.get("sample_recorded"):
-                pool_cal["samples"] += 1
-            sampled_windows[group["id"]].add(window)
-            pool_cal["updated_at"] = format_iso_utc(eval_now)
-            _update_burn_estimate(pool_cal, per_m_field, delta / pool_weight, cal["alpha"])
-            defaults = DEFAULT_BURN_PER_M.get(pool, FALLBACK_BURN_PER_M)
-            expected = (prior_per_m if prior_per_m is not None else defaults[f"{window}_pct"]) * pool_weight
-            _update_max_ratio(pool_cal, delta, expected)
-        if sampled_windows:
-            raw_state[CALIBRATION_KEY] = cal
-            _mark_overlap_samples(pending, sampled_windows)
+    learn_deferred_samples(raw_state, pending, deferred_samples, eval_now)
     if pending:
         raw_state[PENDING_KEY] = pending
     else:
@@ -4652,7 +4679,7 @@ def resolve_from_paths(
     if profile_path is not None and not p_path.is_file():
         raise ValueError(f"Project profile does not exist: {p_path}")
     authorized_lanes = (
-        parse_authorized_lanes(p_path.read_text(encoding="utf-8")) if p_path.is_file() and not advisory else None
+        parse_authorized_lanes(p_path.read_text(encoding="utf-8-sig")) if p_path.is_file() and not advisory else None
     )
 
     if measurements_path is not None:
@@ -4676,12 +4703,12 @@ def resolve_from_paths(
         if ws_state.is_file():
             resolved_state_path = ws_state
 
-    meas_text = m_path.read_text(encoding="utf-8")
+    meas_text = m_path.read_text(encoding="utf-8-sig")
     historical = parse_historical_candidates(meas_text)
     if (WORKSPACE_DELIMITER in meas_text or m_path.resolve() == BUNDLED_MEASUREMENTS) and BUNDLED_MEASUREMENTS.is_file():
         # The profile and the measurements can come from different releases. Fill only missing rows:
         # current reference models, and replaced ones that the profile still authorizes.
-        bundled = BUNDLED_MEASUREMENTS.read_text(encoding="utf-8")
+        bundled = BUNDLED_MEASUREMENTS.read_text(encoding="utf-8-sig")
         known = {lane_key(item["model"], item["effort"], item["pool"]) for item in historical}
         for item in parse_historical_candidates(bundled) + [
             item for item in parse_superseded_candidates(bundled)
@@ -4716,7 +4743,7 @@ def resolve_from_paths(
 
         if resolved_state_path is not None:
             try:
-                raw_state = json.loads(resolved_state_path.read_text(encoding="utf-8"))
+                raw_state = json.loads(resolved_state_path.read_text(encoding="utf-8-sig"))
             except (json.JSONDecodeError, RecursionError) as err:
                 raise ValueError(f"Invalid JSON in {resolved_state_path}: {err}") from err
             provider_states, state_warnings = parse_provider_state(raw_state, eval_now, stale_minutes)

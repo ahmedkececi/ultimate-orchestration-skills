@@ -17,6 +17,7 @@ import json
 import math
 import os
 from pathlib import Path
+import posixpath
 import re
 import shlex
 import subprocess
@@ -46,6 +47,7 @@ from resolve_lanes import (  # noqa: E402
     parse_iso_utc,
     parse_provider_state,
     record_unit_status,
+    learn_deferred_samples,
     remove_overlap_peer,
     resolve_from_paths,
     validate_pending_timestamps,
@@ -80,7 +82,7 @@ ANY_H2_RE = re.compile(r"^##\s+")
 H1_OR_H2_RE = re.compile(r"^#{1,2}\s+")
 AUTONOMOUS_ACTIVE_RE = re.compile(r"^\s*[-*]\s*\*\*AUTONOMOUS ACTIVE\*\*", re.MULTILINE)
 ARCHIVE_LINK_RE = re.compile(r"\.orchestration/archive/[^\s`\"'<>()\[\]{}*?|,;:!#“”‘’…]+")
-ARCHIVE_SPAN_RE = re.compile(r"`(\.orchestration/archive/[^`\n]+)`")
+ARCHIVE_SPAN_RE = re.compile(r"[`<](\.orchestration/archive/[^`<>\n]+)[`>]")
 PLAIN_DOC_PATH_RE = re.compile(r"[^\s`\"'*,;|()\[\]<>]+\.md(?![\w/-])")
 CLOSED_ITEM_RE = re.compile(r"^[ \t]*-\s*\[[xX]\](?=[ \t\r\n]|$)", re.MULTILINE)
 CHECKPOINT_DATE_LINE_RE = re.compile(
@@ -170,16 +172,29 @@ def _safe_rel_path(workspace, raw_path):
     return rel
 
 
-LOCAL_LINK_RE = re.compile(r"\[[^\]]*\]\(<?([^)>\s:#]+)(?:#[^)>\s]*)?>?(?:\s+[\"'][^)]*)?\)")
+LOCAL_LINK_RE = re.compile(
+    r"\[[^\]]*\]\(\s*(?:<([^<>\n]*)>|((?:[^\s()]|\([^\s()]*\))+))(?:\s+(?:\"[^\"]*\"|'[^']*'))?\s*\)")
 
 
-def _paths_in_cell(value):
+def _link_path(match, workspace):
+    """Return a Markdown link's destination as a code span with a path from the workspace root."""
+    path = unquote((match.group(1) or match.group(2) or "").split("#", 1)[0])
+    if not path or re.match(r"[A-Za-z][\w+.-]*:", path):
+        return " "
+    # Markdown resolves a link from the file it is in. A path from the root is accepted as well.
+    from_profile = posixpath.normpath(posixpath.join(PROFILE_REL.parent.as_posix(), path))
+    if path.startswith("../") or (not (workspace / path).exists() and (workspace / from_profile).exists()):
+        path = from_profile
+    return f"`{path}`"
+
+
+def _paths_in_cell(value, workspace="."):
     """Return the paths in a table cell, code spans and plain names alike.
 
     Paths inside parentheses are remarks, so they come last.
     """
     # A Markdown link names the file by its destination, not by its label.
-    value = LOCAL_LINK_RE.sub(lambda match: f"`{unquote(match.group(1))}`", value)
+    value = LOCAL_LINK_RE.sub(lambda match: _link_path(match, Path(workspace)), value)
     spans = [(match.start(), match.end(), match.group(1)) for match in BACKTICK_PATH_RE.finditer(value)]
     found = [(start, path) for start, _, path in spans]
     found.extend(
@@ -203,14 +218,14 @@ def discover_configured_docs(workspace, *, profile_text=None):
         if not (profile_path.is_file() and not profile_path.is_symlink()):
             return backlog_rel, verify_rel
         try:
-            text = profile_path.read_text(encoding="utf-8", errors="replace")
+            text = profile_path.read_text(encoding="utf-8-sig", errors="replace")
         except OSError:
             return backlog_rel, verify_rel
 
     stripped_text = strip_fenced_code_blocks(text)
     for label, value in PROFILE_ROW_RE.findall(stripped_text):
         low = label.strip().lower()
-        candidates = _paths_in_cell(value)
+        candidates = _paths_in_cell(value, workspace)
         if not candidates:
             continue
         if "backlog" in low or "task tracker" in low:
@@ -265,6 +280,12 @@ def _read_regular_file(path):
     return raw
 
 
+def _archive_target_exists(workspace, target):
+    """True when the target names an existing file, as written or percent-decoded as in a Markdown link."""
+    paths = (_safe_rel_path(workspace, name) for name in (target, unquote(target)))
+    return any(path is not None and (Path(workspace) / path).exists() for path in paths)
+
+
 def _extract_archive_targets(text, workspace="."):
     """Find `.orchestration/archive/...` links outside fenced code blocks."""
     cleaned = strip_fenced_code_blocks(text)
@@ -272,8 +293,7 @@ def _extract_archive_targets(text, workspace="."):
 
     def take_existing_span(match):
         # A name with spaces is only recognizable as a whole when that file exists.
-        rel = _safe_rel_path(workspace, match.group(1).strip())
-        return " " if rel is not None and (Path(workspace) / rel).exists() else match.group(0)
+        return " " if _archive_target_exists(workspace, match.group(1).strip()) else match.group(0)
 
     cleaned = ARCHIVE_SPAN_RE.sub(take_existing_span, cleaned)
     for match in ARCHIVE_LINK_RE.finditer(cleaned):
@@ -378,7 +398,7 @@ def check_context_budget(workspace, backlog_rel, verify_rel):
         if raw is None:
             continue
         size = len(raw)
-        text = raw.decode("utf-8", errors="replace")
+        text = raw.decode("utf-8-sig", errors="replace")
         budgeted = _quota_entry_bytes(raw) if rel == Path(WORKSPACE_STATE) else size
         line_count = len(text.splitlines())
         rel_str = rel.as_posix()
@@ -435,10 +455,9 @@ def check_context_budget(workspace, backlog_rel, verify_rel):
             raw = _read_regular_file(ws / rel)
             if raw is None:
                 continue
-            text = raw.decode("utf-8", errors="replace")
+            text = raw.decode("utf-8-sig", errors="replace")
         for target in _extract_archive_targets(text, ws):
-            safe_target = _safe_rel_path(ws, target)
-            if safe_target is None or not (ws / safe_target).exists():
+            if not _archive_target_exists(ws, target):
                 over.append(f"{rel_str}: missing archive target ({target})")
 
     # Total startup read: CLAUDE.md / AGENTS.md + project-profile.md + checkpoint + backlog §0
@@ -455,7 +474,7 @@ def check_context_budget(workspace, backlog_rel, verify_rel):
 
     backlog_raw = _read_regular_file(ws / backlog_rel)
     if backlog_raw is not None:
-        sec0 = _extract_section_zero(backlog_raw.decode("utf-8", errors="replace"))
+        sec0 = _extract_section_zero(backlog_raw.decode("utf-8-sig", errors="replace"))
         startup_parts[f"{backlog_rel.as_posix()} (§0)"] = len(sec0.encode("utf-8"))
 
     startup_total = sum(startup_parts.values())
@@ -487,28 +506,30 @@ def _quota_entry_bytes(raw):
     return len(json.dumps(data, indent=2).encode("utf-8")) + 1
 
 
-def _launcher_reasons(workspace, homes, thresholds, model, effort, account, now):
-    """Return why codex_pool.py would refuse every usable seat for the smallest unit, or []."""
+def _launcher_reasons(workspace, homes, thresholds, model, effort, account, now, measured):
+    """Return why codex_pool.py would refuse every usable seat for one more of the smallest units, or [].
+
+    measured caches the current reading of each seat.
+    """
     import codex_pool
 
     if not homes:
         return ["every seat in codex-pool.json has expired"]
-    raw = codex_pool._load_raw_state(workspace) or {}
-    states, _ = parse_provider_state(raw, now, DEFAULT_STALE_MINUTES)
     reasons = []
     for home in homes:
-        key = codex_pool._account_key(home)
-        if account is not None and key != account:
+        if account is not None and codex_pool._account_key(home) != account:
             continue
-        # The launcher measures a seat without a stored reading itself. The shared quota applies to it too.
-        scopes = [scope for scope in dict.fromkeys((key, "codex")) if scope in states]
-        if not scopes:
-            return []
-        refused = [reason for scope in scopes for reason in codex_pool._state_reasons(thresholds, states[scope])]
-        if not refused:
-            refused, _ = codex_pool.projected_quota_reasons(
-                workspace, thresholds, scopes[0], raw, states,
-                ["exec", "-m", model, "-c", f"model_reasoning_effort={effort}"], unit_size="xs", now=now,
+        busy, lock_error = codex_pool.check_busy(home["path"])
+        if busy or lock_error:
+            refused = ["busy" if busy else f"lock check failed ({lock_error})"]
+        else:
+            if home["path"] not in measured:
+                measured[home["path"]] = codex_pool.read_home_quota(home)
+            quota = measured[home["path"]]
+            refused, _, _ = codex_pool.evaluate_seat(
+                workspace, thresholds, home, quota, ["exec", "-m", model, "-c", f"model_reasoning_effort={effort}"],
+                launch=True, unit_size="xs", additional=True,
+                now=max(now, datetime.now(timezone.utc)) if quota.get("reading") else now,
             )
         if not refused:
             return []
@@ -524,7 +545,7 @@ def check_lanes(workspace, now, measurements=None):
         return {"error": str(exc), "unmeasured": []}
     if report["advisory"]:
         return {"error": f"{PROFILE_REL.as_posix()} declares no authorized lanes.", "unmeasured": []}
-    lanes = parse_authorized_lanes((Path(workspace) / PROFILE_REL).read_text(encoding="utf-8"))
+    lanes = parse_authorized_lanes((Path(workspace) / PROFILE_REL).read_text(encoding="utf-8-sig"))
     import codex_pool  # Lazy import: the commit guard loads this module on every commit.
 
     config = codex_pool.resolve_config_path(workspace)
@@ -547,7 +568,7 @@ def check_lanes(workspace, now, measurements=None):
     else:
         # Ask the resolver itself, as for the smallest unit. A check of its parts can pass on
         # facts from different lanes.
-        blocked = []
+        blocked, measured = [], {}
         for (model, effort, pool), lane in lanes.items():
             launcher = pool == "codex" and "codex_pool" in lane["runner"]
             if launcher and homes is None:
@@ -566,7 +587,7 @@ def check_lanes(workspace, now, measurements=None):
                 refused = gate["reasons"]
                 if gate["dispatch_ok"]:
                     refused = _launcher_reasons(
-                        workspace, homes, thresholds, model, effort, account, now) if launcher else []
+                        workspace, homes, thresholds, model, effort, account, now, measured) if launcher else []
                     if not refused:
                         break
                 reasons = reasons or refused
@@ -655,7 +676,7 @@ def _inspect_pending_file(workspace, state_path, now, age_delta, *, apply, dry_r
 
     try:
         original_bytes = state_path.read_bytes()
-        data = json.loads(original_bytes.decode("utf-8"))
+        data = json.loads(original_bytes.decode("utf-8-sig"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         return {**empty, "exists": True, "error": str(exc)}
     if not isinstance(data, dict):
@@ -811,7 +832,8 @@ def _prepare_pending_prune(data, pending, stale, kept, unknown_age, now):
 
     for uid in stale:
         remaining[uid] = pending[uid]
-        remove_overlap_peer(remaining, uid)
+        # As for a cancelled unit, a finished peer's sample may have waited for this one.
+        learn_deferred_samples(candidate, remaining, remove_overlap_peer(remaining, uid), now)
         try:
             _validate_unit_id(uid)
         except ValueError:
@@ -1027,7 +1049,7 @@ def read_session_stamp(workspace):
     if path.is_symlink() or path.parent.is_symlink():
         raise ValueError(f"Refusing symlinked session stamp: {path}")
     try:
-        stamp = json.loads(path.read_text(encoding="utf-8"))
+        stamp = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return None
     head = stamp.get("head") if isinstance(stamp, dict) else None
@@ -1114,7 +1136,7 @@ def validate_autonomous_plan(workspace, plan_file):
         return {"valid": False, "error": f"Autonomous plan file not found: {plan_path}"}
 
     try:
-        text = plan_path.read_text(encoding="utf-8")
+        text = plan_path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError) as exc:
         return {"valid": False, "error": f"Could not read autonomous plan: {exc}"}
 
@@ -1169,7 +1191,7 @@ def run_audit(
     now=None,
 ):
     ws = Path(workspace).resolve()
-    now = now or datetime.now(timezone.utc)
+    update_now, now = now, now or datetime.now(timezone.utc)  # The update check reads the clock under its own lock.
     backlog_rel, verify_rel = discover_configured_docs(ws)
 
     lock_report = None
@@ -1181,16 +1203,16 @@ def run_audit(
     if not autonomous:
         cp_raw = _read_regular_file(ws / CHECKPOINT_REL)
         if cp_raw is not None:
-            cp_text = cp_raw.decode("utf-8", errors="replace")
+            cp_text = cp_raw.decode("utf-8-sig", errors="replace")
             if AUTONOMOUS_ACTIVE_RE.search(strip_fenced_code_blocks(cp_text)):
                 autonomous = True
 
     # A --dry-run preview must not fetch or write update-check.json; read the cache only.
     if check_update and not dry_run:
-        update_report = check_updates.check_for_updates(ws, autonomous=autonomous, now=now)
+        update_report = check_updates.check_for_updates(ws, autonomous=autonomous, now=update_now)
     else:
         update_report = check_updates.check_for_updates(
-            ws, cached_only=True, autonomous=autonomous, now=now
+            ws, cached_only=True, autonomous=autonomous, now=update_now
         )
     pending = inspect_or_prune_pending(
         ws, max_age_hours=max_age_hours, prune=prune_pending, dry_run=dry_run, now=now

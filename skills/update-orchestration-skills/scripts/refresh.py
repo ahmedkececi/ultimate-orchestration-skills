@@ -278,8 +278,8 @@ def read_previous(path):
     The resolver adds reference models that a newer release bundles.
     """
     if not path.exists():
-        return BASELINE.read_text(encoding="utf-8"), normalize({}), None
-    baseline, separator, generated = path.read_text(encoding="utf-8").partition(DELIMITER)
+        return BASELINE.read_text(encoding="utf-8-sig"), normalize({}), None
+    baseline, separator, generated = path.read_text(encoding="utf-8-sig").partition(DELIMITER)
     if (
         not separator
         or OBSERVATIONS_MARKER_RE.search(baseline)
@@ -440,6 +440,9 @@ def main():
         with nullcontext() if args.preview else state_lock(output):
             baseline, previous, prior_audit = read_previous(output)
             data = merge(previous, incoming)
+            if audit is not None and prior_audit is not None and audit["checked_on"] < prior_audit["checked_on"]:
+                print(f"Kept the newer catalog check of {prior_audit['checked_on']}.", file=sys.stderr)
+                audit = prior_audit
             rendered = render(baseline, data, audit if audit is not None else prior_audit)
             if not args.preview:
                 write_atomic(output, rendered)

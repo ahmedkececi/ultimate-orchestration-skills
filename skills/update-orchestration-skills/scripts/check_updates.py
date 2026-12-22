@@ -96,7 +96,7 @@ def read_installed_version(script_dir=None, workspace=None):
     version_file = sdir.parent / "VERSION"
     if version_file.is_file() and not version_file.is_symlink():
         try:
-            text = version_file.read_text(encoding="utf-8").strip()
+            text = version_file.read_text(encoding="utf-8-sig").strip()
             if parse_semver(text) is not None:
                 return text.lstrip("v")
         except OSError:
@@ -110,7 +110,7 @@ def read_installed_version(script_dir=None, workspace=None):
     for plugin_json in candidates:
         if plugin_json.is_file() and not plugin_json.is_symlink():
             try:
-                data = json.loads(plugin_json.read_text(encoding="utf-8"))
+                data = json.loads(plugin_json.read_text(encoding="utf-8-sig"))
             except (OSError, ValueError, RecursionError):
                 continue
             ver = data.get("version") if isinstance(data, dict) else None
@@ -161,7 +161,7 @@ def _load_cache(cache_path):
     if not cache_path.is_file():
         return {}, None
     try:
-        data = json.loads(cache_path.read_text(encoding="utf-8"))
+        data = json.loads(cache_path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError, RecursionError):
         return {}, None
     return (data if isinstance(data, dict) else {}), None

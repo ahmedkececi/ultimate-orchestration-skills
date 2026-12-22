@@ -699,7 +699,7 @@ def _push_needs_approval(command, workspace):
     try:
         if path.is_symlink() or path.parent.is_symlink():
             return True
-        checkpoint = path.read_text(encoding="utf-8", errors="replace")
+        checkpoint = path.read_text(encoding="utf-8-sig", errors="replace")
     except OSError:
         return True
     return not AUTONOMOUS_PUSH_MARKER_RE.search(_strip_fenced_code_blocks(checkpoint))
@@ -801,6 +801,13 @@ def _shell_commands_with_directory(command, start=""):
             folders.extend(_git_folders(cmd.args))
         for folder in filter(None, folders):
             own, own_known = _enter_directory(own, own_known, folder)
+        redirs = [redir for redir in cmd.redirs if redir[0] != "<<<"]
+        if redirs and (own, own_known) != (directory, known):
+            # The shell opens redirections before `env -C` or `git -C` changes the directory.
+            opened = _ShellSegment(scope)
+            opened.redirs = redirs
+            yield _ShellCommand([], [":"], opened), directory, known
+            cmd.redirs = [redir for redir in cmd.redirs if redir[0] == "<<<"]
         yield cmd, own, own_known
 
         if cmd.prog not in ("cd", "pushd", "popd"):
@@ -1257,7 +1264,7 @@ def _evaluate_lane_gate(tool_lower, args, payload, workspace, project_root):
 
     for bpath in resolved_briefs:
         try:
-            brief_text = bpath.read_text(encoding="utf-8")
+            brief_text = bpath.read_text(encoding="utf-8-sig")
         except (OSError, UnicodeError) as exc:
             lint_errors.append(f"{bpath}: brief could not be read ({exc}).")
             continue
@@ -1372,7 +1379,7 @@ def build_session_summary(workspace):
     state_path = Path(workspace) / WORKSPACE_STATE
     if state_path.is_file() and not state_path.is_symlink():
         try:
-            raw = json.loads(state_path.read_text(encoding="utf-8"))
+            raw = json.loads(state_path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError, RecursionError):
             raw = None
         if isinstance(raw, dict):
@@ -1394,7 +1401,7 @@ def build_session_summary(workspace):
     rejects_path = Path(workspace) / REJECTS_REL
     if rejects_path.is_file() and not rejects_path.is_symlink():
         try:
-            rej_raw = json.loads(rejects_path.read_text(encoding="utf-8"))
+            rej_raw = json.loads(rejects_path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError, RecursionError):
             rej_raw = None
         if isinstance(rej_raw, dict):
@@ -1413,7 +1420,7 @@ def build_session_summary(workspace):
     if cp_path.is_file() and not cp_path.is_symlink():
         try:
             cp_raw = cp_path.read_bytes()
-            cp_text = cp_raw.decode("utf-8", errors="replace")
+            cp_text = cp_raw.decode("utf-8-sig", errors="replace")
             cp_lines = [ln.rstrip() for ln in cp_text.splitlines() if ln.strip()][:MAX_CHECKPOINT_LINES]
         except OSError:
             cp_raw = b""

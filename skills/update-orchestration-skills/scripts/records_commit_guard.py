@@ -59,7 +59,7 @@ def build_record_files(workspace):
     """Return the set of repo-relative paths treated as orchestration records."""
     # Judge a commit by the profile it contains, not by unstaged edits.
     staged = _git_bytes(workspace, "show", f":./{PROFILE_REL.as_posix()}")
-    profile_text = staged.stdout.decode("utf-8", "replace") if staged.returncode == 0 else ""
+    profile_text = staged.stdout.decode("utf-8-sig", "replace") if staged.returncode == 0 else ""
     backlog_rel, verify_rel = discover_configured_docs(workspace, profile_text=profile_text)
     record_files = {
         "CLAUDE.md",
@@ -187,7 +187,7 @@ def _attempts_path(root):
 
 def _read_attempts(path):
     try:
-        attempts = json.loads(path.read_text(encoding="utf-8"))
+        attempts = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return []
     except (ValueError, RecursionError):
@@ -307,7 +307,7 @@ def _append_ledger_exception(root, line):
     orch_dir.mkdir(parents=True, exist_ok=True)
     prefix = ""
     if ledger_path.exists():
-        existing = ledger_path.read_text(encoding="utf-8", errors="replace")
+        existing = ledger_path.read_text(encoding="utf-8-sig", errors="replace")
         if existing and not existing.endswith("\n"):
             prefix = "\n"
     with ledger_path.open("a", encoding="utf-8", errors="replace") as handle:
