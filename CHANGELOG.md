@@ -29,6 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- `/update-ultimate-orchestration-skills` no longer relies on a shell variable that is lost between tool calls, keeps its clone until every skills directory is updated, shows the backup paths the installer prints, and gives a rollback command that works after the clone is removed and uses the installed release. The README rollback command also works without a local `install.sh`.
 - Read the Claude login from the macOS Keychain when `~/.claude/.credentials.json` is absent, so live quota works on macOS.
 - Treat reset times within two minutes of each other as the same quota window. Providers recompute the value per response, and one-second drift discarded calibration samples.
 - `orchestration_hook.py` finds `git push`, restricted paths and settings writes in multi-line commands, subshells, substitutions, `bash -c`, `eval`, here-documents fed to a shell and more wrappers, and after `cd`. It checks `Grep` and `Glob`. It no longer blocks search patterns, echoed text, here-document text, `git rm --cached .env` or copying settings elsewhere.

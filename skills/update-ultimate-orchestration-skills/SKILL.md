@@ -16,7 +16,7 @@ Safely upgrade an existing installation of [`ahmedkececi/ultimate-orchestration-
 
 ## Hard safety invariants
 
-1. **Never delete existing skill folders with `rm -rf`.** Always let `install.sh` move each replaced folder to `<skills parent>/skill-backups/<skill>-<UTC timestamp>/` (outside `skills/`, so clients never load duplicates).
+1. **Never delete existing skill folders with `rm -rf`.** Always let `install.sh` move each replaced folder to `<skills parent>/skill-backups/` (outside `skills/`, so clients never load duplicates).
 2. **Never modify `.orchestration/`.** Preserve `.orchestration/project-profile.md`, `backlog.md`, `target-rejects.json`, `provider-state.json` (including `_calibration` and `_pending`), `orchestration-checkpoint.md`, `orchestration-ledger.md`, `model-measurements.md`, `provider-catalogs.json`, `manager-lock.json`, `manager-claims/`, `update-check.json`, `autonomous-*.md`, `session-stamp.json`, `codex-pool.json`, and `skill-local/` untouched.
 3. **Never overwrite user hook files automatically.** Do not overwrite `.codex/hooks.json` or `.agents/hooks.json` unless the operator explicitly asks to install or replace them. If upstream `hooks/hooks.json` or `examples/hooks/*.json` templates changed, require an explicit `trust_review` of the hook diff before adopting any updated hook template.
 4. **Always preview (`--dry-run`) and get explicit operator approval** before writing or moving files.
@@ -46,31 +46,41 @@ Determine the target ref (the tag or branch the operator named, otherwise the la
 Clone the target ref once into a fresh temporary directory and run upstream `install.sh --dry-run` against the **exact list of currently installed skills** (adding `update-ultimate-orchestration-skills` if it was not yet present):
 
 ```sh
-tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/uos-update.XXXXXXXX")
-git clone --depth 1 --branch "<ref>" https://github.com/ahmedkececi/ultimate-orchestration-skills.git "$tmp_dir/repo"
-git -C "$tmp_dir/repo" log -1 --format="%H %an %cI %s"
-sh "$tmp_dir/repo/install.sh" --source "$tmp_dir/repo" --dir "<detected_skills_dir>" \
+mktemp -d "${TMPDIR:-/tmp}/uos-update.XXXXXXXX"
+```
+
+Note the printed absolute path and write it in place of `<tmp_dir>` in every later command. Shell variables do not survive between separate tool calls.
+
+```sh
+git clone --depth 1 --branch "<ref>" https://github.com/ahmedkececi/ultimate-orchestration-skills.git "<tmp_dir>/repo"
+git -C "<tmp_dir>/repo" log -1 --format="%H %an %cI %s"
+sh "<tmp_dir>/repo/install.sh" --source "<tmp_dir>/repo" --dir "<detected_skills_dir>" \
   --skills "<detected_skills_list>" --ref "<ref>" --dry-run
 ```
 
 Show the operator:
 - Target ref, the full commit SHA that will be installed, and destination directory (`.agents/skills` or `.claude/skills`)
-- Exact skills to be updated and their backup destinations (`skill-backups/<skill>-<UTC>/`)
+- Exact skills to be updated and their backup destinations (copy the paths that `--dry-run` prints; the layout under `skill-backups/` depends on the release)
 - Any `warning: project-local file not in upstream:` lines reported by `--dry-run`
 - If upstream `hooks/hooks.json` or `examples/hooks/*.json` templates changed (or new optional hook templates are available and not yet configured), remind the operator to perform a `trust_review` of the diff as a separate optional step before adopting any hook changes.
 
-**Pause and wait for explicit operator approval before continuing.** If the operator declines, remove `$tmp_dir` and stop.
+**Pause and wait for explicit operator approval before continuing.** If the operator declines, remove `<tmp_dir>` and stop.
 
 ### 4. Apply the update safely
-Once approved, install from the same clone the operator approved (do not fetch again): check that `git -C "$tmp_dir/repo" rev-parse HEAD` still prints the approved SHA, run the same command without `--dry-run`, then clean up `$tmp_dir`:
+Once approved, install from the same clone the operator approved (do not fetch again): check that `git -C "<tmp_dir>/repo" rev-parse HEAD` still prints the approved SHA, then run the same command without `--dry-run`:
 
 ```sh
-sh "$tmp_dir/repo/install.sh" --source "$tmp_dir/repo" --dir "<detected_skills_dir>" \
+sh "<tmp_dir>/repo/install.sh" --source "<tmp_dir>/repo" --dir "<detected_skills_dir>" \
   --skills "<detected_skills_list>" --ref "<ref>"
-rm -rf -- "$tmp_dir"
 ```
 
 If both `.agents/skills` and `.claude/skills` contain installed copies in the same repository, preview and update each directory separately with its own installed skill list.
+
+When every directory is done, remove the temporary clone. Use the exact path that `mktemp` printed:
+
+```sh
+rm -rf -- "<tmp_dir>"
+```
 
 ### 5. Verify scripts & finish
 Run read-only isolated-mode smoke checks on the updated helper scripts (if `update-orchestration-skills` and/or `memory-audit` are installed):
@@ -92,9 +102,10 @@ python3 -I -B "<detected_skills_dir>/memory-audit/scripts/extract_transcripts.py
 Report:
 - Updated skill list, ref and commit SHA
 - Backup folder paths under `skill-backups/` (and any project-local files the operator may want to carry forward)
-- Instant rollback command if anything looks wrong (restores directly from `skill-backups/` without deleting anything):
+- Instant rollback command if anything looks wrong (restores directly from `skill-backups/` without deleting anything). The temporary clone is gone by then, so fetch the installer again into a new, empty directory. Use the same `<ref>` that was just installed, because an installer restores only the backup layout it writes:
   ```sh
-  sh install.sh --rollback --dir "<detected_skills_dir>"
+  git clone --depth 1 --branch "<ref>" https://github.com/ahmedkececi/ultimate-orchestration-skills.git "<new_dir>"
+  sh "<new_dir>/install.sh" --rollback --dir "<detected_skills_dir>"
   ```
 - Confirmation that `.orchestration/` was not modified
 - Reminder to **start a fresh chat session** so the client reloads the updated `SKILL.md` files.

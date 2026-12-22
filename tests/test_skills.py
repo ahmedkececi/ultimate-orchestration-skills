@@ -454,6 +454,15 @@ class SkillIntegrityTests(unittest.TestCase):
                 with self.subTest(path=str(path.relative_to(REPO_ROOT)), pattern=pattern.pattern):
                     self.assertIsNone(pattern.search(text))
 
+    def test_updater_commands_do_not_depend_on_lost_shell_state(self):
+        text = (SKILLS_DIR / "update-ultimate-orchestration-skills" / "SKILL.md").read_text(encoding="utf-8")
+        # Each tool call starts a new shell, so a variable set in one step is empty in the next.
+        self.assertNotIn("$tmp_dir", text)
+        self.assertNotRegex(text, r"(?m)^\s*sh install\.sh")
+        # The clone must outlive the last install that reads from it.
+        self.assertLess(text.rindex('--source "<tmp_dir>/repo"'), text.index('rm -rf -- "<tmp_dir>"'))
+        self.assertLess(text.index("update each directory separately"), text.index('rm -rf -- "<tmp_dir>"'))
+
     def test_example_project_profiles_authorize_valid_lanes(self):
         state_path = REPO_ROOT / "examples" / "provider-state.json"
         now = resolve_lanes.parse_iso_utc("2026-11-21T16:00:00Z")
