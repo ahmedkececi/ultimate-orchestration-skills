@@ -23,6 +23,7 @@ Zero-dependency helper supporting three lifecycle events:
 
 import argparse
 import fnmatch
+import itertools
 import json
 import os
 from pathlib import Path
@@ -142,11 +143,12 @@ SHELL_PATTERN_PROGS = {
     "jq": frozenset({"--indent"}),
 }
 SHELL_PATTERN_PROGS["egrep"] = SHELL_PATTERN_PROGS["fgrep"] = SHELL_PATTERN_PROGS["grep"]
-SHELL_PATTERN_FLAGS = frozenset({"-e", "--regexp", "--expression"})
 # Short options of these programs that take a value. `-e` and `-f` give a pattern or a pattern file.
 SHELL_SHORT_FLAGS_WITH_ARG = {
-    "grep": "ABCmdD", "egrep": "ABCmdD", "fgrep": "ABCmdD", "rg": "ABCEmtTjMrg", "sed": "il", "awk": "Fv",
+    "grep": "ABCmdD", "egrep": "ABCmdD", "fgrep": "ABCmdD", "rg": "ABCEmtTjMrgd", "sed": "il", "awk": "Fv", "jq": "L",
 }
+SHELL_GLOB_FLAGS = frozenset({"--glob", "--iglob", "--include"})  # The next argument names files to search.
+SHELL_LISTING_PROGS = frozenset({"ls", "tree", "find", "rg"})  # They read the current folder when given no path.
 SHELL_PATTERN_FILE_FLAGS = frozenset({"-f", "--file", "--from-file"})
 
 FIND_NAME_FLAGS = frozenset({"-name", "-iname", "-path", "-ipath", "-wholename", "-regex", "-iregex"})
@@ -159,7 +161,7 @@ WRAPPER_PROGS = frozenset(
 WRAPPER_FLAGS_WITH_ARG = {
     "env": frozenset({"-u", "--unset", "-C", "--chdir"}),
     "exec": frozenset({"-a"}),
-    "sudo": frozenset({"-u", "-g", "-C", "-p", "-h"}),
+    "sudo": frozenset({"-u", "-g", "-C", "-D", "--chdir", "-p", "-h"}),
     "nice": frozenset({"-n", "--adjustment"}),
     "timeout": frozenset({"-k", "--kill-after", "-s", "--signal"}),
     "gtimeout": frozenset({"-k", "--kill-after", "-s", "--signal"}),
@@ -167,6 +169,7 @@ WRAPPER_FLAGS_WITH_ARG = {
     "stdbuf": frozenset({"-i", "-o", "-e"}),
     "caffeinate": frozenset({"-t", "-w"}),
 }
+WRAPPER_CHDIR_FLAGS = {"env": "-C", "sudo": "-D"}
 ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 MAX_SHELL_NESTING = 4
 
@@ -298,13 +301,15 @@ def _extract_tool_call(payload):
 class _ShellSegment:
     """Words, redirections and here-document bodies of one simple command."""
 
-    __slots__ = ("words", "redirs", "bodies", "piped")
+    __slots__ = ("words", "redirs", "bodies", "piped", "isolated", "scope")
 
-    def __init__(self):
+    def __init__(self, scope=()):
         self.words = []
         self.redirs = []
         self.bodies = []
         self.piped = False
+        self.isolated = False  # Runs in a process of its own: part of a pipeline, or in the background.
+        self.scope = scope  # The subshells around it. `cd` in one does not reach the shell outside.
 
 
 class _ShellLexer:
@@ -314,9 +319,12 @@ class _ShellLexer:
     their own. Quoted text and here-document bodies stay data.
     """
 
-    def __init__(self, text):
+    _subshells = itertools.count()
+
+    def __init__(self, text, scope=()):
         self.text = text
         self.segments = []
+        self.scope = scope
 
     def run(self):
         self._parse(0, None)
@@ -324,13 +332,17 @@ class _ShellLexer:
 
     def _substitution(self, start):
         """Parse a substitution or subshell body and return the index after its parenthesis."""
-        return self._parse(start, ")")
+        outer = self.scope
+        self.scope = (*outer, next(self._subshells))
+        end = self._parse(start, ")")
+        self.scope = outer
+        return end
 
     def _backticks(self, start):
         end = start
         while end < len(self.text) and self.text[end] != "`":
             end += 2 if self.text[end] == "\\" else 1
-        inner = _ShellLexer(self.text[start:end].replace("\\`", "`"))
+        inner = _ShellLexer(self.text[start:end].replace("\\`", "`"), (*self.scope, next(self._subshells)))
         self.segments.extend(inner.run())
         return end + 1
 
@@ -368,7 +380,7 @@ class _ShellLexer:
     def _parse(self, i, until):
         text = self.text
         size = len(text)
-        segment = _ShellSegment()
+        segment = _ShellSegment(self.scope)
         word = None
         operator = None
         heredocs = []
@@ -388,14 +400,15 @@ class _ShellLexer:
                 segment.redirs.append((operator, value))
             operator = None
 
-        def end_segment(piped=False):
+        def end_segment(piped=False, background=False):
             nonlocal segment, operator
             end_word()
             operator = None
             if segment.words or segment.redirs:
                 segment.piped = piped
+                segment.isolated = piped or background
                 self.segments.append(segment)
-            segment = _ShellSegment()
+            segment = _ShellSegment(self.scope)
 
         while i < size:
             char = text[i]
@@ -445,7 +458,8 @@ class _ShellLexer:
                 if until == ")":
                     return i
             elif char in ";&|":
-                end_segment(piped=char == "|" and not text.startswith("||", i))
+                end_segment(piped=char == "|" and not text.startswith("||", i),
+                            background=char == "&" and not text.startswith("&&", i))
                 i += 2 if text[i:i + 2] in ("&&", "||", ";;", "|&") else 1
             else:
                 word = (word or []) + [char]
@@ -454,11 +468,11 @@ class _ShellLexer:
         return i
 
 
-def _split_shell_segments(command):
+def _split_shell_segments(command, scope=()):
     try:
-        return _ShellLexer(command).run()
+        return _ShellLexer(command, scope).run()
     except RecursionError:
-        fallback = _ShellSegment()
+        fallback = _ShellSegment(scope)
         fallback.words = command.split()
         return [fallback]
 
@@ -471,9 +485,13 @@ def _program_name(word):
 
 
 def _unwrap_command(words):
-    """Return (assignments, command words, `env -S` text) after shell keywords and wrapper programs."""
+    """Return (assignments, command words, `env -S` text, folder) after shell keywords and wrapper programs.
+
+    The folder is the one that `env -C` or `sudo -D` selects, or "".
+    """
     idx = 0
     assignments = []
+    folder = ""
     while idx < len(words):
         tok = words[idx]
         if ENV_ASSIGN_RE.match(tok):
@@ -488,6 +506,7 @@ def _unwrap_command(words):
             break
         idx += 1
         flags_with_arg = WRAPPER_FLAGS_WITH_ARG.get(base, frozenset())
+        chdir_flag = WRAPPER_CHDIR_FLAGS.get(base)
         while idx < len(words) and words[idx].startswith("-"):
             flag = words[idx]
             idx += 1
@@ -495,24 +514,33 @@ def _unwrap_command(words):
                 break
             if base == "env" and (flag.startswith("-S") or flag.startswith("--split-string")):
                 inline = flag.partition("=")[2] if flag.startswith("--") else flag[2:]
-                return assignments, [], " ".join(([inline] if inline else []) + words[idx:])
+                return assignments, [], " ".join(([inline] if inline else []) + words[idx:]), folder
+            if chdir_flag and flag in (chdir_flag, "--chdir"):
+                folder = posixpath.join(folder, words[idx] if idx < len(words) else "")
+            elif chdir_flag and flag.startswith("--chdir="):
+                folder = posixpath.join(folder, flag.partition("=")[2])
+            elif chdir_flag and flag.startswith(chdir_flag):
+                folder = posixpath.join(folder, flag[2:])
             if flag in flags_with_arg and idx < len(words):
                 idx += 1
         if base in ("timeout", "gtimeout"):
             idx += 1  # Duration.
-    return assignments, words[idx:], None
+    return assignments, words[idx:], None, folder
 
 
 class _ShellCommand:
-    __slots__ = ("assignments", "prog", "args", "redirs", "bodies", "piped")
+    __slots__ = ("assignments", "prog", "args", "redirs", "bodies", "piped", "isolated", "scope", "folder")
 
-    def __init__(self, assignments, words, segment):
+    def __init__(self, assignments, words, segment, folder=""):
         self.assignments = assignments
         self.prog = _program_name(words[0]) if words else ""
         self.args = words[1:]
         self.redirs = segment.redirs
         self.bodies = segment.bodies
         self.piped = segment.piped
+        self.isolated = segment.isolated
+        self.scope = segment.scope
+        self.folder = folder
 
 
 def _shell_scripts(cmd):
@@ -547,21 +575,23 @@ def _script_only_reads(script):
     )
 
 
-def _shell_commands(command, _depth=0):
+def _shell_commands(command, _depth=0, _scope=()):
     """Return every simple command in shell text, including `sh -c`, `eval` and `env -S` scripts."""
     commands = []
-    for segment in _split_shell_segments(command):
-        assignments, words, split_string = _unwrap_command(segment.words)
-        cmd = _ShellCommand(assignments, words, segment)
+    for segment in _split_shell_segments(command, _scope):
+        assignments, words, split_string, folder = _unwrap_command(segment.words)
+        cmd = _ShellCommand(assignments, words, segment, folder)
         commands.append(cmd)
         scripts = [split_string] if split_string else []
+        scope = cmd.scope
         if cmd.prog == "eval":
             scripts.append(" ".join(cmd.args))
         elif cmd.prog in SHELL_PROGS:
             scripts.extend(_shell_scripts(cmd))
+            scope = (*scope, next(_ShellLexer._subshells))  # A child shell keeps its own directory.
         if _depth < MAX_SHELL_NESTING:
             for script in scripts:
-                commands.extend(_shell_commands(script, _depth + 1))
+                commands.extend(_shell_commands(script, _depth + 1, scope))
     return commands
 
 
@@ -706,31 +736,55 @@ def _path_candidates(tok, directory=""):
 
 
 def _shell_commands_with_directory(command, start=""):
-    """Yield (command, directory), following `cd <dir>` so later relative paths can be resolved.
+    """Yield (command, directory, known), following `cd` so later relative paths can be resolved.
 
-    `start` is the shell's own directory inside the project.
+    `start` is the shell's own directory inside the project. `known` is False once a directory
+    cannot be read from the text; `directory` is then relative to the project root.
     """
-    directory = start
+    places = {(): (start, True, None, ())}  # Subshells -> directory, known, previous one, `pushd` stack.
     for cmd in _shell_commands(command):
-        own = directory
+        scope = cmd.scope
+        while scope not in places:
+            scope = scope[:-1]
+        directory, known, previous, stack = places[cmd.scope] = places[scope]
+
+        own, own_known = directory, known
+        folders = [cmd.folder]
         if cmd.prog == "git" and "-C" in cmd.args[:-1]:
-            own = posixpath.normpath(posixpath.join(directory, cmd.args[cmd.args.index("-C") + 1]))
-        yield cmd, own
-        if cmd.prog == "cd":
-            target = next((arg for arg in cmd.args if not arg.startswith("-")), "")
-            directory = posixpath.normpath(posixpath.join(directory, target)) if _is_static_path(target) else ""
+            folders.append(cmd.args[cmd.args.index("-C") + 1])
+        for folder in filter(None, folders):
+            own, own_known = _enter_directory(own, own_known, folder)
+        yield cmd, own, own_known
+
+        if cmd.isolated or cmd.prog not in ("cd", "pushd", "popd"):
+            continue
+        target = next((arg for arg in cmd.args if not arg.startswith("-") or arg == "-"), "")
+        here = (directory, known)
+        if cmd.prog == "popd":
+            there = stack[-1] if stack else ("", False)
+            stack = stack[:-1]
+        elif target == "-":
+            there = previous or ("", False)
+        else:
+            there = _enter_directory(directory, known, target)
+            if cmd.prog == "pushd":
+                stack = (*stack, here)
+        places[cmd.scope] = (*there, here, stack)
 
 
-def _attached_pattern(prog, tok):
-    """Return (flag, value) for a pattern joined to its short option, e.g. `-etoken` or `-rnetoken`."""
+def _enter_directory(directory, known, target):
+    if not _is_static_path(target):
+        return "", False
+    return posixpath.normpath(posixpath.join(directory, target)), known or posixpath.isabs(target)
+
+
+def _short_option(prog, tok):
+    """Return (option, joined value) for the option in a token such as `-rnetoken` that takes a value, or None."""
     if not tok.startswith("-") or tok.startswith("--") or prog not in SHELL_SHORT_FLAGS_WITH_ARG:
         return None
-    for pos, char in enumerate(tok[1:], 1):
-        if char in SHELL_SHORT_FLAGS_WITH_ARG[prog]:
-            return None
-        if char in "ef":
-            return (char, tok[pos + 1:]) if tok[pos + 1:] else None
-    return None
+    # `jq -e` sets the exit status; elsewhere `-e` gives a pattern.
+    with_value = SHELL_SHORT_FLAGS_WITH_ARG[prog] + ("f" if prog == "jq" else "ef")
+    return next(((char, tok[pos + 1:]) for pos, char in enumerate(tok[1:], 1) if char in with_value), None)
 
 
 def _file_arguments(cmd):
@@ -763,30 +817,46 @@ def _file_arguments(cmd):
     if cmd.prog in SHELL_PATTERN_PROGS:
         flags_with_arg = SHELL_PATTERN_PROGS[cmd.prog]
         has_pattern = any(
-            tok in SHELL_PATTERN_FLAGS or tok in SHELL_PATTERN_FILE_FLAGS or tok.startswith(("--regexp=", "--expression="))
-            or tok.startswith(("--file=", "--from-file=")) or _attached_pattern(cmd.prog, tok)
+            tok in ("--regexp", "--expression") or tok in SHELL_PATTERN_FILE_FLAGS
+            or tok.startswith(("--regexp=", "--expression=", "--file=", "--from-file="))
+            or (_short_option(cmd.prog, tok) or " ")[0] in "ef"
             for tok in args
         )
         kept = []
         idx = 0
         while idx < len(args):
             tok = args[idx]
-            if tok in SHELL_PATTERN_FLAGS or tok in flags_with_arg:
-                idx += 2
-                continue
-            attached = _attached_pattern(cmd.prog, tok)
-            if tok.startswith(("--regexp=", "--expression=")) or attached:
-                if attached and attached[0] == "f":
-                    kept.append(attached[1])
+            idx += 1
+            option, value = _short_option(cmd.prog, tok) or (None, "")
+            if option:
+                if not value and not (cmd.prog == "sed" and option == "i"):  # `sed -i` takes only a joined value.
+                    value = args[idx] if idx < len(args) else ""
+                    idx += 1
+                if value and (option == "f" or (cmd.prog == "rg" and option == "g")):
+                    kept.append(value)
+            elif tok in ("--regexp", "--expression") or tok in flags_with_arg:
                 idx += 1
+            elif tok in SHELL_GLOB_FLAGS:
+                kept.extend(args[idx:idx + 1])
+                idx += 1
+            elif tok.startswith(("--regexp=", "--expression=")):
                 continue
-            if tok.startswith("-") or has_pattern:
+            elif tok.startswith("-") or has_pattern:
                 kept.append(tok)
             else:
                 has_pattern = True
-            idx += 1
         return kept
     return args
+
+
+def _reads_current_directory(cmd):
+    """True for a listing or recursive search without a path, which then covers the current folder."""
+    recursive_grep = cmd.prog in ("grep", "egrep", "fgrep") and any(
+        tok in ("--recursive", "--dereference-recursive") or re.match(r"-[a-zA-Z]*[rR]", tok) for tok in cmd.args
+    )
+    if cmd.prog not in SHELL_LISTING_PROGS and not recursive_grep:
+        return False
+    return all(tok.startswith("-") for tok in _file_arguments(cmd))
 
 
 def _command_touches_restricted_path(command, start=""):
@@ -799,7 +869,11 @@ def _command_touches_restricted_path(command, start=""):
         if hit:
             return hit
 
-    for cmd, directory in _shell_commands_with_directory(command, start):
+    for cmd, directory, _ in _shell_commands_with_directory(command, start):
+        if _reads_current_directory(cmd):
+            hit = _is_restricted_path(directory)
+            if hit:
+                return hit
         # Inspect KEY=VAL values too (e.g. FILE=.env cmd).
         tokens = cmd.assignments + _file_arguments(cmd) + [
             target for operator, target in cmd.redirs if operator != "<<<"
@@ -850,7 +924,7 @@ def _command_writes_protected_hook_path(command, start=""):
     def protected(tok, directory):
         return next(filter(None, map(_is_protected_hook_path, _path_candidates(tok, directory))), None)
 
-    for cmd, directory in _shell_commands_with_directory(command, start):
+    for cmd, directory, _ in _shell_commands_with_directory(command, start):
         for operator, target in cmd.redirs:
             if ">" in operator:
                 hit = protected(target, directory)
@@ -881,7 +955,7 @@ def _command_writes_protected_hook_path(command, start=""):
         protected_hit = next(filter(None, (protected(tok, directory) for tok in args)), None)
         if protected_hit is None or cmd.prog in SHELL_READ_ONLY_PROGS or cmd.prog == "cd":
             continue
-        if cmd.prog == "sed" and not any(tok.startswith(("-i", "--in-place")) for tok in cmd.args):
+        if cmd.prog == "sed" and not any(re.match(r"--in-place|-[a-zA-Z]*?[iI]", tok) for tok in cmd.args):
             continue
         if cmd.prog == "git" and _git_subcommand(cmd.args)[0] not in GIT_WRITE_SUBCOMMANDS:
             continue
@@ -977,24 +1051,12 @@ def _worker_directories(command):
     A folder that cannot be known statically is None.
     """
     folders = []
-    directory = ""
-    for cmd in _shell_commands(command):
-        if cmd.prog == "cd":
-            target = next((arg for arg in cmd.args if not arg.startswith("-") or arg == "-"), "")
-            if not _is_static_path(target):
-                directory = None
-            elif directory is not None or posixpath.isabs(target):
-                directory = posixpath.join(directory or "", target)
-        elif _launches_worker(cmd):
-            folder = directory
-            if cmd.prog == "codex" or "codex_pool.py" in " ".join(cmd.args):
-                chosen = _codex_directory(cmd.args)
-                if chosen is not None:
-                    if not _is_static_path(chosen):
-                        folder = None
-                    elif directory is not None or posixpath.isabs(chosen):
-                        folder = posixpath.join(directory or "", chosen)
-            folders.append(folder)
+    for cmd, directory, known in _shell_commands_with_directory(command):
+        if _launches_worker(cmd):
+            chosen = _codex_directory(cmd.args) if cmd.prog == "codex" or "codex_pool.py" in " ".join(cmd.args) else None
+            if chosen is not None:
+                directory, known = _enter_directory(directory, known, chosen)
+            folders.append(directory if known else None)
     return folders
 
 
@@ -1168,6 +1230,8 @@ def evaluate_pre_tool_use(payload, workspace=None):
         search_glob = args.get(SEARCH_GLOB_ARG_KEYS.get(tool_lower))
         if isinstance(search_glob, str):
             target_paths.append(search_glob)
+        if not target_paths and tool_lower in SEARCH_GLOB_ARG_KEYS:
+            target_paths.append(".")  # The search covers the client's own directory.
         if start:
             target_paths.extend([posixpath.join(start, val.replace("\\", "/")) for val in target_paths])
 

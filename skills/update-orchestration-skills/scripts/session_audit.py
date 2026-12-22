@@ -494,12 +494,16 @@ def _launcher_reasons(workspace, homes, thresholds, model, effort, account, now)
         key = codex_pool._account_key(home)
         if account is not None and key != account:
             continue
-        if key not in states:
-            return []  # The launcher measures this seat itself.
-        refused, _ = codex_pool.projected_quota_reasons(
-            workspace, thresholds, key, raw, states,
-            ["exec", "-m", model, "-c", f"model_reasoning_effort={effort}"], unit_size="xs", now=now,
-        )
+        # The launcher measures a seat without a stored reading itself. The shared quota applies to it too.
+        scopes = [scope for scope in dict.fromkeys((key, "codex")) if scope in states]
+        if not scopes:
+            return []
+        refused = [reason for scope in scopes for reason in codex_pool._state_reasons(thresholds, states[scope])]
+        if not refused:
+            refused, _ = codex_pool.projected_quota_reasons(
+                workspace, thresholds, scopes[0], raw, states,
+                ["exec", "-m", model, "-c", f"model_reasoning_effort={effort}"], unit_size="xs", now=now,
+            )
         if not refused:
             return []
         reasons.extend(f"seat {home['name']}: {reason}" for reason in refused)

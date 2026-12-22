@@ -871,5 +871,82 @@ class InstallerTests(Workspace):
         self.assertEqual(case.marker(case.alpha, "first"), "v1")
 
 
+class NeonRoundThreeTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.ws = Path(tmp.name).resolve()
+        for folder in (".orchestration", ".claude", "secrets", "sub"):
+            (self.ws / folder).mkdir()
+
+    def _decide(self, command, cwd="", tool="Bash"):
+        args = {"command": command} if tool == "Bash" else command
+        with patch.dict(os.environ):
+            os.environ.pop("ORCHESTRATION_ALLOW_HOOK_EDIT", None)
+            return orchestration_hook.evaluate_pre_tool_use(
+                {"cwd": str(self.ws / cwd), "tool_name": tool, "tool_input": args})[0]
+
+    def test_a_directory_change_stays_in_its_own_shell(self):
+        remove = "rm settings.json"
+        for inner in ("(cd .. && ls)", "bash -c 'cd ..'", "x=$(cd ..; pwd)", "x=`cd ..`", "cd .. | cat", "((cd ..))"):
+            self.assertEqual(self._decide(f"cd .claude; {inner}; {remove}"), "deny", inner)
+        for command in (f"cd sub; cd ../.claude; cd ..; cd -; {remove}", f"pushd .claude; {remove}",
+                        f"cd .claude; pushd ..; popd; {remove}", f"(cd .claude; {remove})", f"env -C .claude {remove}",
+                        f"sudo --chdir=.claude {remove}", f"cd .claude; {{ cd ../sub; cd -; }}; {remove}"):
+            self.assertEqual(self._decide(command), "deny", command)
+        for command in (f"(cd .claude); {remove}", f"cd .claude; eval 'cd ..'; {remove}", f"pushd .claude; popd; {remove}"):
+            self.assertEqual(self._decide(command), "allow", command)
+        self.assertEqual(self._decide("(cd .. && ls) && cat token.txt", "secrets"), "deny")
+        self.assertEqual(orchestration_hook._worker_directories("(cd sub && true) && codex exec hi"), [""])
+        self.assertEqual(orchestration_hook._worker_directories("cd $X; cd sub; codex exec hi"), [None])
+
+    def test_combined_short_options_are_read_like_separate_ones(self):
+        for command in ("grep -nf .env README.md", "rg -nf .env x", "sed -nf .env x", "jq -rf .env x", "jq -e . .env",
+                        "rg -g .env token", "grep -r --include .env token", "grep -ne token .env"):
+            self.assertEqual(self._decide(command), "deny", command)
+        for command in ("grep -ne .env README.md", "grep -nm 1 .env README.md", "grep -nf patterns.txt README.md",
+                        "rg -g '!.env' token"):
+            self.assertEqual(self._decide(command), "allow", command)
+        for flags in ("-Ei", "-Ei ''", "-ri.bak", "-ni", "-I ''", "--in-place=.bak"):
+            self.assertEqual(self._decide(f"sed {flags} s/a/b/ .claude/settings.json"), "deny", flags)
+        self.assertEqual(self._decide("sed -nE s/a/b/p .claude/settings.json"), "allow")
+
+    def test_a_search_without_a_path_covers_the_current_directory(self):
+        for command in ("rg token", "grep -rn token", "ls -la"):
+            self.assertEqual(self._decide(command, "secrets"), "deny", command)
+            self.assertEqual(self._decide(command, "sub"), "allow", command)
+            self.assertEqual(self._decide(f"cd secrets && {command}"), "deny", command)
+        self.assertEqual(self._decide({"pattern": "token"}, "secrets", "Grep"), "deny")
+        self.assertEqual(self._decide({"pattern": "token"}, "sub", "Grep"), "allow")
+
+    def test_a_read_only_target_can_end_with_a_full_stop(self):
+        for value in ("none.", "None", "`none`.", "yok."):
+            self.assertIn(reject_tracker.plain_target(value).lower(), ("none", "yok"), value)
+
+    def test_the_audit_sees_seat_outages_and_shared_thresholds(self):
+        from test_codex_pool import CodexPoolTests, WORKER_ARGS
+        from test_resolve_lanes import authorized_lane, profile_text
+        case = CodexPoolTests()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        now = datetime.now(timezone.utc)
+        entry = {"status": "up", "five_hour_pct": 10, "weekly_pct": 10, "observed_at": now.isoformat()}
+        down = {**entry, "status": "down", "down_until": (now + timedelta(hours=1)).isoformat()}
+        (case.ws / ".orchestration/project-profile.md").write_text(profile_text(
+            {**authorized_lane("gpt-6.2-sol", "high", "codex"), "runner": "codex_pool.py run"}), encoding="utf-8")
+        for threshold, state, accepted in (
+            (90, {"codex": entry, "codex-work": entry}, True),
+            (90, {"codex": entry}, True),
+            (90, {"codex": entry, "codex-work": down}, False),
+            (50, {"codex": {**entry, "five_hour_pct": 60}}, False),
+        ):
+            with self.subTest(threshold=threshold, state=state):
+                case._setup_pool([{"name": "work", "quota": (10, 10)}], thresholds={"five_hour": threshold, "weekly": 90})
+                case.state_file.write_text(json.dumps(state), encoding="utf-8")
+                lanes = session_audit.check_lanes(case.ws, now, state)
+                self.assertEqual(lanes["error"] is None, accepted, lanes)
+                self.assertEqual(case._run("run", "--", *WORKER_ARGS).returncode == 0, accepted)
+
+
 if __name__ == "__main__":
     unittest.main()

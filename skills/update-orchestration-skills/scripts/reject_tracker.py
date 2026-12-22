@@ -80,7 +80,8 @@ def plain_target(value):
         if len(inner) <= 2 or inner[-1] != pairs[text[0]]:
             break
         text = inner[1:-1].strip()
-    return text
+    bare = text.rstrip(" .,;:")
+    return bare if bare.lower() in ("none", "yok") else text
 
 
 def extract_field_values(lines, labels):
