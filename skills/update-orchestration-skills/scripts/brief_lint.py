@@ -117,7 +117,8 @@ def extract_brief_paths(text, workspace="."):
             return match.group(0)
         if re.search(r"\s", cand) and not (ws / cand).exists() and not _is_new_path(ws, cand):
             # Probably a sentence that names a file. Scan its words instead.
-            if "\\" in cand:
+            words = (_clean_path_token(word) for word in cand.split() if "\\" in word)
+            if "\\" in cand and not any((ws / word.replace("\\", "/")).is_file() for word in words):
                 add(cand)
             return match.group(0)
         add(cand)

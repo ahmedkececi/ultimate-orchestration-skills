@@ -450,7 +450,7 @@ class TargetTests(Workspace):
             with self.subTest(line=line):
                 plan.write_text(line + "\n" + CONTRACT, encoding="utf-8")
                 self.assertFalse(session_audit.validate_autonomous_plan(self.ws, plan)["valid"])
-                self.assertFalse(brief_lint.lint_brief(plan.read_text(), runner="codex", workspace=self.ws)["ok"])
+                self.assertFalse(brief_lint.lint_brief(plan.read_text(encoding="utf-8"), runner="codex", workspace=self.ws)["ok"])
         self.assertTrue(brief_lint.lint_brief("Target: other\n" + CONTRACT, runner="codex", workspace=self.ws)["ok"])
 
     def test_punctuation_after_a_mark_does_not_hide_the_name_or_the_date(self):
@@ -1096,7 +1096,7 @@ class RoundFourTests(RoundHelpers):
         self.addCleanup(case.doCleanups)
         case._setup_pool([{"name": "work", "quota": (10, 10)}])
         quota_file = case.root / "homes/work/quota.json"
-        quota_file.write_text(json.dumps({**json.loads(quota_file.read_text()), "account": "A"}), encoding="utf-8")
+        quota_file.write_text(json.dumps({**json.loads(quota_file.read_text(encoding="utf-8")), "account": "A"}), encoding="utf-8")
         config = codex_pool.load_config(case.config_file)
         for login, launched in (("A", True), ("B", False)):
             seat = {**config["homes"][0], "reasons": []}
@@ -1299,7 +1299,9 @@ class RoundFiveTests(RoundHelpers):
             (f'Create "{self.ws}/new dir/some file.py"', [f"{self.ws}/new dir/some file.py"]),
             ('Create "docs/some file.py"', ["docs/some file.py"]),
             ('"Read docs/brief.md then run tests"', ["docs/brief.md"]),
-            (f'"{self.ws}/docs/brief.md is the brief"', [f"{self.ws}/docs/brief.md"]),
+            (f'"{self.ws}/docs/brief.md is the brief"', [f"{self.ws}/docs/brief.md".replace("\\", "/")]),
+            ('"Read docs\\brief.md then run tests"', ["docs/brief.md"]),
+            ('Create "docs\\some file.py"', ["docs\\some file.py"]),
         ):
             self.assertEqual(brief_lint.extract_brief_paths(text, self.ws), expected, text)
 
@@ -1351,7 +1353,7 @@ class RoundFiveTests(RoundHelpers):
         case._setup_pool([{"name": "work", "quota": (10, 10)}])
         case._reserve_work_unit(10)
         quota_file = case.root / "homes/work/quota.json"
-        quota_file.write_text(json.dumps({**json.loads(quota_file.read_text()), "account": "A"}), encoding="utf-8")
+        quota_file.write_text(json.dumps({**json.loads(quota_file.read_text(encoding="utf-8")), "account": "A"}), encoding="utf-8")
         config = codex_pool.load_config(case.config_file)
         seat = {**config["homes"][0], "reasons": []}
         login = ["A"]
