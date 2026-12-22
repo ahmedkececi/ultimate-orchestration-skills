@@ -1,6 +1,6 @@
 # Model measurements
 
-This file brings the historical benchmark scores and workload profile averages together. The bundled snapshot covers November 15 and 19, 2026, plus December 22, 2026 for Claude 5.6, and is attributed to [Artificial Analysis](https://artificialanalysis.ai/leaderboards/models) for Intelligence Index v5.0.1 and its component tests. It provides historical context. Use a fresh, comparable cohort for current routing.
+This file brings the historical benchmark scores and workload profile averages together. The bundled snapshot covers November 15 and 19, 2026, plus December 22, 2026 for Claude 5.6 and GPT-6.3 Astra, and is attributed to [Artificial Analysis](https://artificialanalysis.ai/leaderboards/models) for Intelligence Index v5.0.1 and its component tests. It provides historical context. Use a fresh, comparable cohort for current routing.
 
 ## Historical profile rubric
 
@@ -164,6 +164,26 @@ Reasoning and Accuracy use only unchanged tests, so they follow the November 15 
 | Sonnet 5.6 (Xhigh) | 83 | 74 |
 | Sonnet 5.6 (Max) | 87 | 77 |
 
+### GPT-6.3 Astra raw tests · December 22, 2026
+
+Read from the Artificial Analysis page for [GPT-6.3 Astra](https://artificialanalysis.ai/models/gpt-6-3-astra). The test editions and the limits on comparison are those of the Claude 5.6 table above.
+
+| Model (effort) | II v5.1 | FC2 | TB4.1 | TBS | CritPt | HLE-D | Omni acc | Non-hallucination | Briefcase | AutoB v1.5 | GDP.pdf v1.1 | s/task | USD/task |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| GPT-6.3 Astra (Low) | 38.6 | 23.3 | 48.5 | 41.9 | 58.0 | 45.9 | 58.7 | 48.8 | 1167 | 61.0 | 42.2 | 76 | 0.41 |
+| GPT-6.3 Astra (Medium) | 53.7 | 44.8 | 60.6 | 73.3 | 66.5 | 56.2 | 60.4 | 50.0 | 1486 | 71.3 | 45.2 | 183 | 1.20 |
+| GPT-6.3 Astra (High) | 57.6 | 45.0 | 64.1 | 78.1 | 70.5 | 66.0 | 62.8 | 47.0 | 1645 | 77.7 | 45.8 | 314 | 2.39 |
+| GPT-6.3 Astra (Xhigh) | 58.9 | 44.6 | 66.7 | 79.0 | 71.0 | 69.1 | 65.2 | 41.8 | 1687 | 80.0 | 47.0 | 461 | 3.37 |
+| GPT-6.3 Astra (Max) | 61.5 | 48.4 | 66.2 | 82.9 | 72.0 | 73.9 | 65.4 | 36.0 | 1748 | 82.4 | 47.6 | 1007 | 8.06 |
+
+| Model (effort) | Reasoning | Accuracy |
+| --- | ---: | ---: |
+| GPT-6.3 Astra (Low) | 64 | 60 |
+| GPT-6.3 Astra (Medium) | 85 | 62 |
+| GPT-6.3 Astra (High) | 93 | 61 |
+| GPT-6.3 Astra (Xhigh) | 95 | 59 |
+| GPT-6.3 Astra (Max) | 99 | 56 |
+
 ## Historical multi-source profile averages · November 19, 2026
 
 Each cell shows mean, number of entries, range and change from the AA value. The archived methodology normalized external results against a matching reference model, then averaged available values. It excluded overlapping tests and some vendor results. Some effort labels were assigned by the historical method when a source did not state the effort. Treat those comparisons as provisional. Refreshes keep unreported effort separate.
@@ -178,8 +198,8 @@ The Fable entries describe Fable only. This snapshot has no independently measur
 | opus-5.6/medium | 76.00 (n=1, 76.00–76.00, 0.00, AA only) | 89.00 (n=1, 89.00–89.00, 0.00, AA only) | 78.00 (n=1, 78.00–78.00, 0.00, AA only) | 78.00 (n=1, 78.00–78.00, 0.00, AA only) |
 | sonnet-5.6/high | 72.89 (n=3, 64.00–82.88, +8.89) | 77.00 (n=1, 77.00–77.00, 0.00, AA only) | 74.00 (n=1, 74.00–74.00, 0.00, AA only) | 77.79 (n=4, 62.98–85.86, −0.21) |
 | haiku-5.5/high | 57.37 (n=2, 41.00–73.75, +16.37) | 49.67 (n=2, 35.00–64.35, +14.67) | 52.12 (n=2, 50.24–54.00, −1.88) | 53.00 (n=1, 53.00–53.00, 0.00, AA only) |
-| gpt-6.3-astra/high | 95.00 (n=1, 95.00–95.00, 0.00, AA only) | 92.00 (n=1, 92.00–92.00, 0.00, AA only) | 60.00 (n=1, 60.00–60.00, 0.00, AA only) | 83.00 (n=1, 83.00–83.00, 0.00, AA only) |
-| gpt-6.3-astra/medium | 89.23 (n=2, 85.46–93.00, −3.77) | 78.77 (n=2, 71.53–86.00, −7.23) | 61.00 (n=1, 61.00–61.00, 0.00, AA only) | 82.61 (n=3, 73.00–89.02, +9.61) |
+| gpt-6.3-astra/high | 95.00 (n=1, 95.00–95.00, 0.00, AA only) | 93.00 (n=1, 93.00–93.00, 0.00, AA only) | 61.00 (n=1, 61.00–61.00, 0.00, AA only) | 83.00 (n=1, 83.00–83.00, 0.00, AA only) |
+| gpt-6.3-astra/medium | 89.23 (n=2, 85.46–93.00, −3.77) | 85.00 (n=1, 85.00–85.00, 0.00, AA only) | 62.00 (n=1, 62.00–62.00, 0.00, AA only) | 82.61 (n=3, 73.00–89.02, +9.61) |
 | gpt-6.2-sol/high | 82.42 (n=2, 77.84–87.00, −4.58) | 75.88 (n=2, 70.75–81.00, −5.12) | 56.00 (n=1, 56.00–56.00, 0.00, AA only) | 81.65 (n=3, 79.00–85.85, +2.65) |
 | gpt-6.2-sol/medium | 87.00 (n=1, 87.00–87.00, 0.00, AA only) | 76.00 (n=1, 76.00–76.00, 0.00, AA only) | 54.00 (n=1, 54.00–54.00, 0.00, AA only) | 77.00 (n=1, 77.00–77.00, 0.00, AA only) |
 | neon/high | 88.53 (n=3, 84.06–94.00, −5.47) | 84.00 (n=1, 84.00–84.00, 0.00, AA only) | 84.00 (n=1, 84.00–84.00, 0.00, AA only) | 91.95 (n=4, 85.88–97.39, +0.95) |
@@ -192,13 +212,13 @@ The Fable entries describe Fable only. This snapshot has no independently measur
 | gpt-6-luna/high | 30.00 (n=1, 30.00–30.00, 0.00, AA only) | 22.00 (n=1, 22.00–22.00, 0.00, AA only) | 41.20 (n=2, 29.00–53.41, +12.20) | 45.00 (n=1, 45.00–45.00, 0.00, AA only) |
 | deepseek-flash/max | 58.21 (n=2, 54.41–62.00, −3.79) | 28.00 (n=1, 28.00–28.00, 0.00, AA only) | 37.69 (n=2, 32.38–43.00, −5.31) | 71.00 (n=1, 71.00–71.00, 0.00, AA only) |
 
-> Note: The `gpt-6.3-astra/high` and `gpt-6.3-astra/medium` rows above carry over `gpt-6.2-astra` measurements as a proxy so the router can match the updated model ID; no verified `gpt-6.3-astra` sub-component breakdown exists yet. On a different cohort, [Artificial Analysis](https://artificialanalysis.ai) Intelligence Index v5.0.2 reports High 61 / Medium 57 / Max 64.
+> Note: The `gpt-6.3-astra/high` and `gpt-6.3-astra/medium` rows use measured 6.3 results for Reasoning and Accuracy. Coding and Knowledge work still carry over the `gpt-6.2-astra` values as proxies, because the tests behind them changed edition. See [GPT-6.3 Astra raw tests](#gpt-63-astra-raw-tests--december-22-2026).
 
 > Note: The `opus-5.6/high`, `opus-5.6/medium`, and `sonnet-5.6/high` rows use measured 5.6 results for Reasoning and Accuracy. Coding and Knowledge work still carry over the Claude 5.5 values as proxies, because the tests behind them changed edition. See [Claude 5.6 raw tests](#claude-56-raw-tests--december-22-2026). Anthropic released both models on December 21, 2026. [Anthropic release](https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6)
 
 ## Historical routing reference
 
-<!-- proxy-scores: claude-opus-5-6:coding+knowledge, claude-sonnet-5-6:coding+knowledge, gpt-6.3-astra -->
+<!-- proxy-scores: claude-opus-5-6:coding+knowledge, claude-sonnet-5-6:coding+knowledge, gpt-6.3-astra:coding+knowledge -->
 
 This is the compact reference behind the original failover ladders. It mixes
 the archived multi-source profile averages (rounded) with matching snapshots
@@ -213,8 +233,8 @@ use matching model variants, effort, task profiles and benchmark cohorts.
 | Opus 5.6 `high` | Anthropic / Claude | 51.8 | 81 | 93 | 79 | 85 | 566 |
 | Sonnet 5.6 `high` | Anthropic / Claude | 41.5 | 73 | 77 | 74 | 78 | 405 |
 | Haiku 5.5 `high` | Anthropic / Claude | 29.9 | 57 | 50 | 52 | 53 | 392 |
-| gpt-6.3-astra `high` | OpenAI / Codex | 60.1 | 95 | 92 | 60 | 83 | ~357 |
-| gpt-6.3-astra `medium` | OpenAI / Codex | 57.0 | 89 | 79 | 61 | 83 | 264 |
+| gpt-6.3-astra `high` | OpenAI / Codex | 60.1 | 95 | 93 | 61 | 83 | ~357 |
+| gpt-6.3-astra `medium` | OpenAI / Codex | 57.0 | 89 | 85 | 62 | 83 | 264 |
 | gpt-6.2-sol `xhigh` | OpenAI / Codex | 55.7 | 88 | 83 | 58 | 81 | 306* |
 | gpt-6.2-sol `high` | OpenAI / Codex | 54.9 | 82 | 76 | 56 | 82 | 258* |
 | gpt-6.2-sol `medium` | OpenAI / Codex | 52.7 | 87 | 76 | 54 | 77 | 186 |
@@ -229,7 +249,7 @@ use matching model variants, effort, task profiles and benchmark cohorts.
 | gemini-3.8-flash `high` | Google / agy | 30.8 | 43 | 40 | 54 | 52 | 876 |
 | deepseek-flash (V4.1 Flash, highest effort; scored as "1017") | DeepSeek | 32.6 | 58 | 28 | 38 | 71 | 832 |
 
-> Note: The `gpt-6.3-astra` rows above reuse `gpt-6.2-astra` measurements as a proxy so the router can resolve the updated model ID; no verified `gpt-6.3-astra` sub-component breakdown exists yet. On a different cohort, [Artificial Analysis](https://artificialanalysis.ai) Intelligence Index v5.0.2 reports High 61 / Medium 57 / Max 64.
+> Note: The `gpt-6.3-astra` rows use measured 6.3 results for Reasoning and Accuracy. Index, Coding, Knowledge work and task time still carry over the `gpt-6.2-astra` values as proxies, because the tests behind them changed edition. See [GPT-6.3 Astra raw tests](#gpt-63-astra-raw-tests--december-22-2026).
 
 > Note: The Opus 5.6 and Sonnet 5.6 rows use measured 5.6 results for Reasoning and Accuracy. Index, Coding, Knowledge work and task time still carry over the Claude 5.5 values as proxies, because the tests behind them changed edition. See [Claude 5.6 raw tests](#claude-56-raw-tests--december-22-2026). Anthropic released both models on December 21, 2026. [Anthropic release](https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6)
 

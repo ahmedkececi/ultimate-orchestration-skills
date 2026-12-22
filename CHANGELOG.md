@@ -117,6 +117,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A manual percentage without a reset time keeps the known reset time while that is still ahead, and a delayed manual write no longer lets an older reading of another account back in.
 - `resolve_lanes.py --record-burn` does not accept a reading taken before the worker started, and a unit that expires keeps the weight of the usage it already confirmed.
 - The review role names a direct review score as its basis when one was measured.
+- GPT-6.3 Astra uses its own measured Reasoning and Accuracy scores, and its raw test results are listed for every effort. Coding, Knowledge work and task time still carry over GPT-6.2 Astra values.
 - Claude Opus 5.6 and Sonnet 5.6 use their own measured Reasoning and Accuracy scores, and their raw test results are listed for every effort. Coding, Knowledge work and task time still carry over Claude 5.5 values.
 - The `proxy-score` flag appears only for roles whose score is carried over.
 - `brief_lint.py` finds a Windows path inside a quoted sentence without taking the whole sentence as the path.
