@@ -88,7 +88,7 @@ def extract_field_values(lines, labels):
     """Return the values of Markdown or plain `Label: value` lines, with bold on any part of the line."""
     alt = "|".join(re.escape(label) for label in labels)
     pattern = re.compile(
-        r"^[ \t>]*(?:#{1,6}[ \t]+)?(?:(?:[-*+]|\d+[.)])[ \t]+)?(?:\[[ xX]\][ \t]+)?"
+        r"^(?:[ \t>]|(?:#{1,6}|[-*+]|\d{1,9}[.)]|\[[ xX]\])[ \t])*"  # Quote, heading, list and task marks.
         rf"([*_`]{{1,3}})?(?:{alt})([*_`]{{1,3}})?[ \t]*:[ \t]*(.*)$",
         re.IGNORECASE,
     )

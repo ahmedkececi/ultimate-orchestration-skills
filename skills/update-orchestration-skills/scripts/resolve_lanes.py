@@ -2004,7 +2004,7 @@ def _reconcile_reservations(
             and _burn_window_status(pending[uid])[window] != "pending"
             and current_time is not None and current_time <= now
             and pending[uid].get("finished_at") is not None
-            and current_time >= parse_iso_utc(pending[uid]["finished_at"])
+            and _covers_completion(pending[uid], current, parse_iso_utc(pending[uid]["finished_at"]))
             and (prior_time is None or prior_time <= current_time)
             and _during_reservation(current_time, *starts[uid])
         }
@@ -2280,20 +2280,21 @@ def record_burn(
     deferred_overlaps = {}
     for window, group in list(overlaps.items()):
         expired_weight = 0.0
-        has_peer = False
+        has_peer = expired_started = False
         for uid, entry in pending_map.items():
             other = _window_overlaps(entry).get(window)
             if uid == unit_id or not other or other["id"] != group["id"]:
                 continue
             if _expired_pending(entry, eval_now):
                 expired_weight += _attempt_weight(entry)
+                expired_started = expired_started or _was_started(entry)
             else:
                 has_peer = True
                 if _burn_window_status(entry)[window] == "pending":
                     overlap_pending.add(window)
         if expired_weight:
             # Pruning adjusts stored weights separately.
-            group = _reduce_overlap_weight(group, expired_weight, mult * weight, solo=not has_peer)
+            group = _reduce_overlap_weight(group, expired_weight, mult * weight, solo=not (has_peer or expired_started))
             if group:
                 overlaps[window] = group
             else:
@@ -2479,6 +2480,13 @@ def record_burn(
     for window in QUOTA_WINDOWS:
         preserve_window_metadata(live_entry, window)
         if window in manual_readings:
+            stored = _quota_time(live_entry.get(f"{window}_source_time", live_entry.get("source_time")))
+            read = _quota_time(live_entry.get(f"{window}_observed_at", live_entry.get("observed_at")))
+            if stored is not None and stored > eval_now and (read is None or stored <= read):
+                # A newer reading was saved meanwhile, e.g. while this command waited for the lock.
+                warnings.append(f"Kept the newer stored {window}_pct reading of '{pool}'.")
+                del manual_readings[window]
+                continue
             live_entry[f"{window}_pct"] = manual_readings[window]
             live_entry[f"{window}_observed_at"] = now_iso
             live_entry[f"{window}_source_time"] = now_iso
@@ -2932,7 +2940,7 @@ def _is_unconfigured_placeholder(state):
     )
 
 
-def _evaluate_candidate(candidate_spec, candidate_pool, eligible, excluded, *, authorized):
+def _evaluate_candidate(candidate_spec, candidate_pool, eligible, excluded, *, authorized_lanes):
     """Inspect a specific MODEL:EFFORT lane without altering the overall ranking."""
     req_model, req_effort = parse_candidate_spec(candidate_spec)
     target_model_key = canonical_model_id(req_model).lower()
@@ -2944,7 +2952,13 @@ def _evaluate_candidate(candidate_spec, candidate_pool, eligible, excluded, *, a
             and (candidate_pool is None or row["pool"] == candidate_pool)
         )
 
+    authorized = authorized_lanes is not None
     pools = sorted({row["pool"] for row in eligible + excluded if matches(row)})
+    if authorized and len(pools) > 1:
+        # Measurements can cover a pool that the profile does not use. Only authorized lanes compete.
+        allowed = [pool for pool in pools if lane_key(req_model, req_effort, pool) in authorized_lanes]
+        if len(allowed) == 1:
+            candidate_pool, pools = allowed[0], allowed
     ambiguous = len(pools) > 1
     for row in eligible if not ambiguous else ():
         if matches(row):
@@ -3529,7 +3543,7 @@ def resolve_lanes(
         warnings.extend(top_lane["state_reasons"])
 
     candidate_report = (
-        _evaluate_candidate(candidate, candidate_pool, eligible, excluded, authorized=authorized_lanes is not None)
+        _evaluate_candidate(candidate, candidate_pool, eligible, excluded, authorized_lanes=authorized_lanes)
         if candidate is not None
         else None
     )
@@ -4293,6 +4307,19 @@ def _retain_overlap_observation(group, unit_id, weight, end, *, is_reset, accoun
     return group
 
 
+def _was_started(entry):
+    return entry.get("started_at") is not None or entry.get("finished_at") is not None
+
+
+def _dropped_below_baseline(entry, window, end):
+    """True when a later reading is below the unit's own baseline, which only a quota reset explains."""
+    start = entry.get("observations", {}).get(window) or _quota_observation(entry, window)
+    began, ended = _quota_time(start.get("source_time")), _quota_time(end.get("source_time"))
+    return _window_reset(start, end) or (
+        None not in (began, ended, start.get("pct"), end.get("pct")) and began < ended and end["pct"] < start["pct"]
+    )
+
+
 def remove_overlap_peer(pending, unit_id, *, unstarted=False):
     """Drop a cancelled or pruned unit's weight and return eligible deferred samples."""
     deferred_samples = []
@@ -4324,7 +4351,9 @@ def remove_overlap_peer(pending, unit_id, *, unstarted=False):
             drop_weight = unstarted or unit_id not in group.get("completed_units", [])
             reduced = _reduce_overlap_weight(
                 group, removed_weight if drop_weight else 0.0,
-                sum(_attempt_weight(peer) for peer in all_peers), solo=len(all_peers) == 1,
+                sum(_attempt_weight(peer) for peer in all_peers),
+                # A worker that started used quota too, so the remaining unit cannot train its lane alone.
+                solo=len(all_peers) == 1 and not _was_started(removed),
             )
             for peer in all_peers:
                 _set_window_overlap(peer, window, reduced)
@@ -4333,6 +4362,7 @@ def remove_overlap_peer(pending, unit_id, *, unstarted=False):
             and not group.get("reset_occurred") and not group.get("unverified")
             and not removed.get("account_unverified")
             and float(group.get("completed_weight", 0.0)) > 0.0 and isinstance(group.get("last_observation"), dict)
+            and not _dropped_below_baseline(removed, window, group["last_observation"])
         ):
             deferred_samples.append((window, removed["pool"], group))
     return deferred_samples
@@ -4648,7 +4678,7 @@ def resolve_from_paths(
 
     meas_text = m_path.read_text(encoding="utf-8")
     historical = parse_historical_candidates(meas_text)
-    if (WORKSPACE_DELIMITER in meas_text or m_path == BUNDLED_MEASUREMENTS) and BUNDLED_MEASUREMENTS.is_file():
+    if (WORKSPACE_DELIMITER in meas_text or m_path.resolve() == BUNDLED_MEASUREMENTS) and BUNDLED_MEASUREMENTS.is_file():
         # The profile and the measurements can come from different releases. Fill only missing rows:
         # current reference models, and replaced ones that the profile still authorizes.
         bundled = BUNDLED_MEASUREMENTS.read_text(encoding="utf-8")

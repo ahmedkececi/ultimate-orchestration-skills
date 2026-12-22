@@ -59,7 +59,7 @@ def build_record_files(workspace):
     """Return the set of repo-relative paths treated as orchestration records."""
     # Judge a commit by the profile it contains, not by unstaged edits.
     staged = _git_bytes(workspace, "show", f":./{PROFILE_REL.as_posix()}")
-    profile_text = staged.stdout.decode("utf-8", "replace") if staged.returncode == 0 else None
+    profile_text = staged.stdout.decode("utf-8", "replace") if staged.returncode == 0 else ""
     backlog_rel, verify_rel = discover_configured_docs(workspace, profile_text=profile_text)
     record_files = {
         "CLAUDE.md",

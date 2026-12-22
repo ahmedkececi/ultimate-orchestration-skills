@@ -23,6 +23,20 @@ POINTER_INDEX_RE = re.compile(r"(?:0|[1-9][0-9]*)\Z")
 INVALID_POINTER_ESCAPE_RE = re.compile(r"~(?![01])")
 
 
+class _Object(dict):
+    """A JSON object that remembers which member names occurred more than once."""
+
+    duplicates = frozenset()
+
+
+def _build_object(pairs):
+    result = _Object(pairs)
+    if len(result) != len(pairs):
+        seen = set()
+        result.duplicates = frozenset(name for name, _ in pairs if name in seen or seen.add(name))
+    return result
+
+
 class QueryError(Exception):
     """Raised on usage, file, JSON parse, or path-resolution errors (exit 2)."""
 
@@ -57,7 +71,7 @@ def load_json_file(file_path):
     except (OSError, UnicodeError) as exc:
         raise QueryError(f"Could not read file {file_path}: {exc}") from exc
     try:
-        return json.loads(text)
+        return json.loads(text, object_pairs_hook=_build_object)
     except (ValueError, RecursionError) as exc:
         raise QueryError(f"Invalid JSON in {file_path}: {exc}") from exc
 
@@ -65,6 +79,8 @@ def load_json_file(file_path):
 def _resolve_segments(root, segments, index_pattern=INT_RE):
     current = root
     for segment in segments:
+        if segment in getattr(current, "duplicates", ()):
+            raise QueryError(f"Ambiguous path: the object has more than one {segment!r} member.")
         if isinstance(current, dict) and segment in current:
             current = current[segment]
         elif isinstance(current, list) and index_pattern.match(segment):

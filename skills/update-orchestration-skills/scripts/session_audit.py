@@ -21,6 +21,7 @@ import re
 import shlex
 import subprocess
 import sys
+from urllib.parse import unquote
 
 # Isolated mode (python3 -I) leaves the script directory off sys.path; add it for sibling imports.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -169,11 +170,16 @@ def _safe_rel_path(workspace, raw_path):
     return rel
 
 
+LOCAL_LINK_RE = re.compile(r"\[[^\]]*\]\(<?([^)>\s:#]+)(?:#[^)>\s]*)?>?(?:\s+[\"'][^)]*)?\)")
+
+
 def _paths_in_cell(value):
     """Return the paths in a table cell, code spans and plain names alike.
 
     Paths inside parentheses are remarks, so they come last.
     """
+    # A Markdown link names the file by its destination, not by its label.
+    value = LOCAL_LINK_RE.sub(lambda match: f"`{unquote(match.group(1))}`", value)
     spans = [(match.start(), match.end(), match.group(1)) for match in BACKTICK_PATH_RE.finditer(value)]
     found = [(start, path) for start, _, path in spans]
     found.extend(
@@ -521,7 +527,7 @@ def check_lanes(workspace, now, measurements=None):
     lanes = parse_authorized_lanes((Path(workspace) / PROFILE_REL).read_text(encoding="utf-8"))
     import codex_pool  # Lazy import: the commit guard loads this module on every commit.
 
-    config = Path(workspace) / codex_pool.DEFAULT_CONFIG_REL
+    config = codex_pool.resolve_config_path(workspace)
     homes, thresholds = None, None
     seats = {name for name in measurements or {} if _is_codex_account(name)}
     if config.is_file():
@@ -543,7 +549,10 @@ def check_lanes(workspace, now, measurements=None):
         # facts from different lanes.
         blocked = []
         for (model, effort, pool), lane in lanes.items():
-            launcher = homes is not None and pool == "codex" and "codex_pool" in lane["runner"]
+            launcher = pool == "codex" and "codex_pool" in lane["runner"]
+            if launcher and homes is None:
+                blocked.append(f"{model}:{effort} ({pool}): codex_pool.py has no seat list at {config}")
+                continue
             gates = (
                 (account, resolve_from_paths(
                     workspace=workspace, now=now, candidate=f"{model}:{effort}", candidate_pool=pool,

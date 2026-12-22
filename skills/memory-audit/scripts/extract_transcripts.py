@@ -59,8 +59,12 @@ SECRET_RE = re.compile(
     r"|AIza[0-9A-Za-z_-]{30,}"
     r"|AKIA[0-9A-Z]{16}"
     r"|xox[abpr]-[A-Za-z0-9-]{10,}"
-    r"|\b\d{6,}\b)"
+    r"|\d{6,})"
 )
+# Tags that a client writes at the start of a record. A user's own HTML is part of the message.
+CLIENT_TAG_RE = re.compile(
+    r"</?(?:system|ide|command|local|bash|task|teammate|cross|user|persisted|tool|hook|function|new|session|agent|fork"
+    r"|channel)[-_]", re.IGNORECASE)
 SYSTEM_REMINDER_RE = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
 TAG_RE = re.compile(r"<(ide_[a-z_]+|command-[a-z-]+|local-command-[a-z-]+)>.*?</\1>", re.S)
 HOOK_PREFIXES = (
@@ -344,7 +348,7 @@ def _message_text(record: dict) -> str:
     message = record.get("message")
     content = message.get("content") if isinstance(message, dict) else None
     cleaned = sanitize_text(extract_text(content))
-    return "" if cleaned.startswith("<") or cleaned.lower().startswith(HOOK_PREFIXES) else cleaned
+    return "" if CLIENT_TAG_RE.match(cleaned) or cleaned.lower().startswith(HOOK_PREFIXES) else cleaned
 
 
 def _fingerprint_counts(file_path, end: int) -> dict:

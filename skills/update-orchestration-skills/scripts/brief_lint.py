@@ -106,6 +106,11 @@ def extract_brief_paths(text, workspace="."):
         )
         if not looks_like_path:
             return match.group(0)
+        if re.search(r"\s", cand) and not (ws / cand).exists():
+            # Probably a sentence that names a file. Scan its words instead.
+            if "\\" in cand:
+                add(cand)
+            return match.group(0)
         add(cand)
         return " " * len(match.group(0))
 

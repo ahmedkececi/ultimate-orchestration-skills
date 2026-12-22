@@ -71,17 +71,17 @@ fail() {
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --client)
-      [ -n "${2:-}" ] || fail "--client requires a value"
+      case "${2:-}" in ""|-*) fail "--client requires a value" ;; esac
       CLIENT="$2"
       shift 2
       ;;
     --preset)
-      [ -n "${2:-}" ] || fail "--preset requires a value"
+      case "${2:-}" in ""|-*) fail "--preset requires a value" ;; esac
       PRESET="$2"
       shift 2
       ;;
     --skills)
-      [ -n "${2:-}" ] || fail "--skills requires a value"
+      case "${2:-}" in ""|-*) fail "--skills requires a value" ;; esac
       CUSTOM_SKILLS="$2"
       shift 2
       ;;
@@ -90,18 +90,19 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     --dir|--target)
-      [ -n "${2:-}" ] || fail "$1 requires a value"
+      case "${2:-}" in ""|-*) fail "$1 requires a value" ;; esac
       TARGET_DIR="$2"
       TARGET_DIR_EXPLICIT=1
       shift 2
       ;;
     --ref)
       [ "$#" -ge 2 ] || fail "--ref requires a value"
+      case "$2" in -*) fail "--ref requires a value" ;; esac
       REF="$2"
       shift 2
       ;;
     --source)
-      [ -n "${2:-}" ] || fail "--source requires a value"
+      case "${2:-}" in ""|-*) fail "--source requires a value" ;; esac
       SOURCE_DIR="$2"
       shift 2
       ;;

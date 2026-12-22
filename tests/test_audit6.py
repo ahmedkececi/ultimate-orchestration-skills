@@ -948,5 +948,238 @@ class NeonRoundThreeTests(unittest.TestCase):
                 self.assertEqual(case._run("run", "--", *WORKER_ARGS).returncode == 0, accepted)
 
 
+class RoundFourTests(unittest.TestCase):
+    CONTRACT = "\nSTATUS: a\nRESULT: b\nEVIDENCE: c\nNOT DONE: d\n"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.ws = Path(tmp.name).resolve()
+        for folder in (".orchestration", ".claude", "secrets", "sub"):
+            (self.ws / folder).mkdir()
+
+    def _decide(self, command, cwd="", gate=False):
+        with patch.dict(os.environ):
+            os.environ.pop("ORCHESTRATION_ALLOW_HOOK_EDIT", None)
+            os.environ["ORCHESTRATION_ENFORCE_LANE_GATE"] = "1" if gate else "0"
+            return orchestration_hook.evaluate_pre_tool_use(
+                {"cwd": str(self.ws / cwd), "tool_name": "Bash", "tool_input": {"command": command}})[0]
+
+    def _router_case(self):
+        from test_router3 import ResolverPhaseThreeTests
+        case = ResolverPhaseThreeTests()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        return case
+
+    def test_background_jobs_and_pipelines_keep_the_shells_directory(self):
+        for inner in ("cd .. && true & wait", "{ cd ..; true; } & wait", "true | cd ..", "{ cd ..; true; } | cat",
+                      "true |\n cd ..", "if true; then cd ..; fi | cat"):
+            self.assertEqual(self._decide(f"cd .claude; {inner}; rm settings.json"), "deny", inner)
+        for inner in ("cd .. && true", "{ cd ..; }", "if true; then cd ..; fi", "true | true; cd .."):
+            self.assertEqual(self._decide(f"cd .claude; {inner}; rm settings.json"), "allow", inner)
+        for command in ("env -C .claude bash -c 'rm settings.json'", "sudo --chdir=secrets sh -c 'cat token.txt'",
+                        "env -S '-C .claude rm settings.json'", "git -C sub -C ../.claude rm settings.json"):
+            self.assertEqual(self._decide(command), "deny", command)
+
+    def test_briefs_are_read_where_the_shell_or_the_worker_opens_them(self):
+        reject_tracker.set_lock_status(self.ws, target="billing", status="LOCKED")
+        (self.ws / "sub/brief.md").write_text("Target: billing" + self.CONTRACT, encoding="utf-8")
+        (self.ws / "brief.md").write_text("Target: none" + self.CONTRACT, encoding="utf-8")
+        lane = "LANE: codex 5h 20%"
+        for command, verdict in (
+            (f"cd sub; codex exec -C .. '{lane}' < brief.md", "deny"),
+            (f"codex exec -C sub '{lane}' < brief.md", "allow"),
+            (f"cat brief.md | codex exec -C sub '{lane}'", "allow"),
+            (f'cd sub; codex exec -C .. "{lane} $(cat brief.md)"', "deny"),
+            (f"echo '{lane} Read brief.md' | codex exec -C sub -", "deny"),
+            (f"codex exec -C sub - <<EOF\n{lane}\nRead brief.md\nEOF", "deny"),
+            (f"codex exec '{lane} Read sub/brief.md then run tests'", "deny"),
+            (f"codex exec '{lane} Read brief.md then run tests'", "allow"),
+            (f"agy --brief sub/brief.md -p '{lane}'", "deny"),
+        ):
+            self.assertEqual(self._decide(command, gate=True), verdict, command)
+        (self.ws / "brief-link.md").symlink_to("brief.md")
+        self.assertEqual(self._decide(f"codex exec '{lane} Read brief-link.md'", gate=True), "deny")
+        for prefix in ("- ### ", "- > ", "> 1. [ ] "):
+            errors = brief_lint.structural_errors(prefix + "Target: billing" + self.CONTRACT, workspace=self.ws)
+            self.assertTrue(errors, prefix)
+        started = time.monotonic()
+        reject_tracker.extract_field_values(["- " * 5000 + "x", "-" + " " * 5000 + "x"], ("Target",))
+        self.assertLess(time.monotonic() - started, 2)
+
+    def test_searches_without_a_path_and_bsd_sed(self):
+        for command in ("grep -rf /tmp/patterns.txt", "rg -f /tmp/patterns.txt", "find -newer /tmp/stamp", "tree -L 2",
+                        "rg --type py token"):
+            self.assertEqual(self._decide(command, "secrets"), "deny", command)
+            self.assertEqual(self._decide(command, "sub"), "allow", command)
+        for command in ("sed -i '' 's/secrets/x/' README.md", "sed -Ei .bak 's/a/.env/' README.md"):
+            self.assertEqual(self._decide(command), "allow", command)
+        self.assertEqual(self._decide("sed -i '' 's/a/b/' .env"), "deny")
+        with tempfile.TemporaryDirectory() as tmp:
+            for folder in (".git", "secrets"):
+                (Path(tmp) / folder).mkdir()
+            self.assertEqual(self._decide("cat token.txt", Path(tmp) / "secrets"), "deny")
+
+    def test_an_option_in_place_of_an_installer_value_is_refused(self):
+        for option in ("--ref", "--dir", "--source", "--skills", "--client", "--preset"):
+            result = subprocess.run(["sh", str(REPO / "install.sh"), "--dry-run", option, "--dry-run"],
+                                    cwd=self.ws, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1, option)
+            self.assertIn(f"{option} requires a value", result.stderr)
+
+    def test_the_audit_uses_the_launchers_seat_list(self):
+        from test_resolve_lanes import authorized_lane, profile_text
+        case = pool_tests.CodexPoolTests()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        now = datetime.now(timezone.utc)
+        state = {"codex": {"status": "up", "five_hour_pct": 20, "weekly_pct": 20, "observed_at": now.isoformat()}}
+        (case.ws / ".orchestration/project-profile.md").write_text(profile_text(
+            {**authorized_lane("gpt-6.2-sol", "high", "codex"), "runner": "codex_pool.py run"}), encoding="utf-8")
+        case._setup_pool([{"name": "work", "quota": (20, 20)}])
+        case.state_file.write_text(json.dumps(state), encoding="utf-8")
+        config = json.loads(case.config_file.read_text(encoding="utf-8"))
+        config["thresholds"]["five_hour"] = 15
+        other = case.root / "other.json"
+        other.write_text(json.dumps(config), encoding="utf-8")
+        with patch.dict(os.environ):
+            os.environ.pop("CODEX_POOL_CONFIG", None)
+            self.assertIsNone(session_audit.check_lanes(case.ws, now, state)["error"])
+            os.environ["CODEX_POOL_CONFIG"] = str(other)
+            self.assertIn("threshold", session_audit.check_lanes(case.ws, now, state)["error"])
+            os.environ.pop("CODEX_POOL_CONFIG")
+            case.config_file.unlink()
+            self.assertIn("no seat list", session_audit.check_lanes(case.ws, now, state)["error"])
+
+    def test_an_unstaged_profile_does_not_widen_the_record_files(self):
+        subprocess.run(["git", "init", "-q", str(self.ws)], check=True, capture_output=True)
+        profile = self.ws / ".orchestration/project-profile.md"
+        profile.write_text("| Task backlog | docs/PLAN.md |\n", encoding="utf-8")
+        self.assertNotIn("docs/PLAN.md", records_commit_guard.build_record_files(self.ws))
+        subprocess.run(["git", "-C", str(self.ws), "add", str(profile)], check=True, capture_output=True)
+        self.assertIn("docs/PLAN.md", records_commit_guard.build_record_files(self.ws))
+
+    def test_a_link_names_the_backlog_by_its_destination(self):
+        for cell, expected in (("[TODO.md](docs/TODO.md)", "docs/TODO.md"), ("[`A.md`](docs/B.md#now)", "docs/B.md"),
+                               ("[x](docs/My%20List.md)", "docs/My List.md"), ("`TASKS.md`", "TASKS.md")):
+            found = session_audit._paths_in_cell(cell)
+            self.assertEqual(found, [expected], cell)
+
+    def test_seat_choice_counts_reservations_and_needs_a_confirmed_account(self):
+        seats = [{"tier": "business", "name": name, "five_hour_pct": pct, "weekly_pct": 5, "five_hour_reserved_pct": held}
+                 for name, pct, held in (("a", 75, 13.3), ("b", 80, 0.0))]
+        self.assertEqual([seat["name"] for seat in codex_pool.sort_candidates(seats)], ["b", "a"])
+        case = pool_tests.CodexPoolTests()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case._setup_pool([{"name": "work", "quota": (82, 10)}], thresholds={"five_hour": 85, "weekly": 90})
+        self.assertEqual(case._run("select", "--json").returncode, 0)
+        case._reserve_work_unit()
+        self.assertIn("projected 5h at/above threshold", case._run("select", "--json").stdout)
+        home = codex_pool.load_config(case.config_file)["homes"][0]
+        case._edit_state(codex_work={"account": "test-a"})
+        reasons, _, _ = codex_pool.evaluate_seat(case.ws, {"five_hour": 85, "weekly": 90}, home, {})
+        self.assertIn("no reading that confirms its account", " ".join(reasons))
+
+    def test_a_login_change_after_the_quota_read_stops_the_launch(self):
+        case = pool_tests.CodexPoolTests()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case._setup_pool([{"name": "work", "quota": (10, 10)}])
+        quota_file = case.root / "homes/work/quota.json"
+        quota_file.write_text(json.dumps({**json.loads(quota_file.read_text()), "account": "A"}), encoding="utf-8")
+        config = codex_pool.load_config(case.config_file)
+        for login, launched in (("A", True), ("B", False)):
+            seat = {**config["homes"][0], "reasons": []}
+            with patch.object(codex_pool, "_auth_json_account_id", return_value=login):
+                code = codex_pool.run_with_candidates([seat], config["thresholds"], case.fake_bin, WORKER_ARGS, case.ws,
+                                                      read_quota_override=str(case.fake_rq))
+            self.assertEqual(code == 0, launched, seat["reasons"])
+
+    def test_only_authorized_pools_make_a_candidate_ambiguous(self):
+        row = {"model": "gpt-6.2-sol", "effort": "high", "deprioritized": False, "stale": False, "quota_unknown": False,
+               "account": None, "family": "gpt", "cross_family": False, "score": 1, "pool_state": "up", "headroom": 1,
+               "reasons": ["x"]}
+        rows = [{**row, "pool": pool} for pool in ("codex", "other")]
+        key = resolve_lanes.lane_key("gpt-6.2-sol", "high", "codex")
+        for lanes, flag in (({key: {}}, "excluded"), (None, "ambiguous")):
+            report = resolve_lanes._evaluate_candidate("gpt-6.2-sol:high", None, [], rows, authorized_lanes=lanes)
+            self.assertIn(flag, report["flags"])
+
+    def test_a_late_manual_burn_keeps_the_newer_reading(self):
+        from test_router3 import route
+        case = self._router_case()
+        route(case.workspace, "a")
+        state = case.state()
+        state["codex"].update({"five_hour_pct": 99, "weekly_pct": 12, "observed_at": iso(60), "source_time": iso(60)})
+        case.put(state)
+        burn = resolve_lanes.record_burn(case.path, unit="a", before_5h=10, after_5h=11, now=NOW + timedelta(seconds=30))
+        self.assertEqual(case.state()["codex"]["five_hour_pct"], 99)
+        self.assertTrue(any("newer stored" in warning for warning in burn["warnings"]), burn["warnings"])
+
+    def test_a_started_peer_that_was_cancelled_keeps_the_sample_out_of_the_lane(self):
+        from test_router3 import route
+        for started in (True, False):
+            with self.subTest(started=started):
+                case = self._router_case()
+                route(case.workspace, "a")
+                route(case.workspace, "b", seconds=1)
+                state = case.state()
+                if started:
+                    state["_pending"]["b"]["started_at"] = iso(2)
+                case.put(state)
+                resolve_lanes.cancel_unit(case.path, unit="b", now=NOW + timedelta(seconds=30))
+                state = case.state()
+                state["codex"].update({"five_hour_pct": 23, "weekly_pct": 14, "observed_at": iso(60), "source_time": iso(60)})
+                case.put(state)
+                burn = resolve_lanes.record_burn(case.path, unit="a", finished_at=iso(59), now=NOW + timedelta(seconds=61))
+                self.assertEqual(burn["pool_only"], started)
+
+    def test_records_of_another_provider_do_not_hide_the_codex_record(self):
+        cache = self.ws / "snapshots.json"
+        stamp = NOW.timestamp() - read_quota.SWIFT_REF_EPOCH
+        records = [{"id": "default", "provider": provider, "snapshot": {
+            "updatedAt": stamp - 60, "primary": {"usedPercent": pct, "windowMinutes": 300, "resetsAt": stamp + 3600}}}
+            for provider, pct in (("codex", 25), ("claude", 40))]
+        for order in (records, records[::-1]):
+            cache.write_text(json.dumps({"version": 1, "records": order}), encoding="utf-8")
+            reading = read_quota.read_codex(self.ws / "none", NOW, codexbar_cache=cache, codexbar_shared=True)
+            self.assertEqual(reading["five_hour_pct"], 25)
+
+    def test_transcripts_keep_markup_and_redact_every_long_number(self):
+        def text(content):
+            return extract_transcripts._message_text({"message": {"content": content}})
+        self.assertEqual(text("<button>Save</button> must stay."), "<button>Save</button> must stay.")
+        for noise in ("<task-notification>x", "<bash-stdout>x</bash-stdout>", "</system-reminder> x"):
+            self.assertEqual(text(noise), "", noise)
+        self.assertEqual(text("customer_123456"), "customer_[REDACTED]")
+
+    def test_locks_updates_and_json_queries_at_their_edges(self):
+        start = datetime(2026, 1, 1, 0, 0, 0, 900000, tzinfo=timezone.utc)
+        manager_lock.claim_lock(self.ws, who="first", ttl_minutes=1, now=start)
+        self.assertEqual(manager_lock.claim_lock(self.ws, who="second", now=start + timedelta(seconds=59.5))[0], 2)
+        calls = []
+
+        def check(version="2.0.0"):
+            check_updates.check_for_updates(self.ws, installed_version=version, interval_hours=24,
+                                            fetcher=lambda: (calls.append(1), ("3.0.0", "x"))[1])
+
+        def slow_version(**_):
+            check()
+            return "2.0.0"
+
+        with patch.dict(os.environ, {"ORCHESTRATION_NO_UPDATE_CHECK": "0"}), \
+                patch.object(check_updates, "read_installed_version", slow_version):
+            check(None)
+        self.assertEqual(len(calls), 1)
+        path = self.ws / "data.json"
+        path.write_text('{"a": 1, "a": 2, "b": 3}', encoding="utf-8")
+        data = json_query.load_json_file(path)
+        self.assertEqual(json_query.resolve_pointer(data, "/b"), 3)
+        with self.assertRaisesRegex(json_query.QueryError, "more than one"):
+            json_query.resolve_pointer(data, "/a")
+
+
 if __name__ == "__main__":
     unittest.main()

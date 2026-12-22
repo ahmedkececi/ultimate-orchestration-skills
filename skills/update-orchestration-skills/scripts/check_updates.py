@@ -327,7 +327,9 @@ def check_for_updates(
 
     def claim_attempt(current):
         # Claim the check before the request, so that a parallel session does not repeat it.
-        nonlocal claimed
+        nonlocal claimed, now_dt
+        if now is None:
+            now_dt = datetime.now(timezone.utc)  # Another check can finish while this one waits for the lock.
         if not force and _within_cooldown(current, now_dt, cooldown_delta):
             return False
         claimed = True

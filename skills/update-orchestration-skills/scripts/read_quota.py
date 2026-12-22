@@ -411,25 +411,27 @@ def _read_codexbar_codex(cache_paths, now, *, account=None, explicit_cache=False
                 raise QuotaError(f"Invalid CodexBar cache format in {path}.")
             continue
 
+        def is_codex(record):
+            # A shared cache labels each record; another provider's numbers are not Codex quota.
+            if not isinstance(record, dict):
+                return True
+            if isinstance(record.get("provider"), str):
+                return normalize_pool(record["provider"]) == "codex"
+            return not (shared and _is_claude_cache(path))
+
         swift = isinstance(payload.get("records"), list) and payload.get("version") == 1
         if swift:
             records = {
                 r["id"]: r
                 for r in payload["records"]
-                if isinstance(r, dict) and isinstance(r.get("id"), str) and r["id"].strip()
+                if isinstance(r, dict) and isinstance(r.get("id"), str) and r["id"].strip() and is_codex(r)
             }
         else:
             raw_snaps = payload.get("snapshots")
             records = raw_snaps if isinstance(raw_snaps, dict) else None
 
         if isinstance(records, dict):
-            # A shared cache labels each record; another provider's numbers are not Codex quota.
-            records = {
-                key: record for key, record in records.items()
-                if not isinstance(record, dict)
-                or (normalize_pool(record["provider"]) == "codex" if isinstance(record.get("provider"), str)
-                    else not (shared and _is_claude_cache(path)))
-            }
+            records = {key: record for key, record in records.items() if is_codex(record)}
         if not isinstance(records, dict) or not records:
             if explicit_cache:
                 raise QuotaError(f"CodexBar cache at {path} contains no account snapshots.")
@@ -546,6 +548,16 @@ def _read_codexbar_codex(cache_paths, now, *, account=None, explicit_cache=False
     return None
 
 
+def _require_signed_in_account(codex_home, reading):
+    login = _auth_json_account_id(codex_home)
+    if login is not None and reading["account"] != login:
+        raise QuotaError(
+            f"The CodexBar snapshot belongs to {reading['account']!r}, which is not confirmed as the "
+            f"signed-in Codex account; specify --codex-account {reading['account']} to use it.",
+            kind="account_not_found",
+        )
+
+
 def read_codex(
     codex_home,
     now,
@@ -571,6 +583,8 @@ def read_codex(
     if codexbar_cache is not None:
         reading = _read_codexbar_codex([codexbar_cache], now, account=account, explicit_cache=True,
                                         shared=codexbar_shared)
+        if account is None:
+            _require_signed_in_account(codex_home, reading)
         reading["provider"] = pool or "codex"
         return reading
 
@@ -584,14 +598,8 @@ def read_codex(
     if not sessions.is_dir():
         if not explicit_codex_home and account is None:
             cached = _read_codexbar_codex(_codexbar_codex_paths(), now, account=None, explicit_cache=False)
-            login = _auth_json_account_id(codex_home)
-            if cached is not None and login is not None and cached["account"] != login:
-                raise QuotaError(
-                    f"The CodexBar snapshot belongs to {cached['account']!r}, which is not confirmed as the "
-                    f"signed-in Codex account; specify --codex-account {cached['account']} to use it.",
-                    kind="account_not_found",
-                )
             if cached is not None:
+                _require_signed_in_account(codex_home, cached)
                 return cached
         kind = "error" if sessions.exists() else "quota_unavailable"
         raise QuotaError(f"No Codex sessions directory at {sessions}.", kind=kind)

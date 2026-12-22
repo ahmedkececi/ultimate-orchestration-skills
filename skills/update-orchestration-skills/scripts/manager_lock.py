@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from state_lock import serialized_write  # noqa: E402
 from resolve_lanes import (  # noqa: E402
     _write_json_atomic,
+    format_iso_precise,
     format_iso_utc,
     parse_iso_utc,
 )
@@ -176,10 +177,10 @@ def _load_lock(lock_path):
     return {
         "version": data.get("version", LOCK_VERSION),
         "holder": holder.strip(),
-        "claimed_at": format_iso_utc(claimed_dt),
-        "heartbeat_at": format_iso_utc(heartbeat_dt),
+        "claimed_at": format_iso_precise(claimed_dt),
+        "heartbeat_at": format_iso_precise(heartbeat_dt),
         "ttl_minutes": ttl,
-        "expires_at": format_iso_utc(expires_dt),
+        "expires_at": format_iso_precise(expires_dt),
         "_token": stored_token,
         "_claim_file": claim_file,
         "_heartbeat_dt": heartbeat_dt,
@@ -221,10 +222,10 @@ def _build_payload(holder, claimed_dt, heartbeat_dt, ttl_minutes, token, claim_f
         "version": LOCK_VERSION,
         "holder": holder,
         "token": token,
-        "claimed_at": format_iso_utc(claimed_dt),
-        "heartbeat_at": format_iso_utc(heartbeat_dt),
+        "claimed_at": format_iso_precise(claimed_dt),
+        "heartbeat_at": format_iso_precise(heartbeat_dt),
         "ttl_minutes": ttl_minutes,
-        "expires_at": format_iso_utc(expires_dt),
+        "expires_at": format_iso_precise(expires_dt),
     }
     if claim_file is not None:
         payload["claim_file"] = claim_file

@@ -648,7 +648,11 @@ class CodexParserRegressionTests(unittest.TestCase):
             ),
             encoding="utf-8",
         )
-        swift_res = run("--source", "codex", "--codexbar-cache", str(cb_swift), "--format", "json", "--now", NOW)
+        unconfirmed = run("--source", "codex", "--codexbar-cache", str(cb_swift), "--format", "json", "--now", NOW)
+        self.assertEqual(unconfirmed.returncode, 1)
+        self.assertIn("not confirmed as the signed-in Codex account", unconfirmed.stderr)
+        swift_res = run("--source", "codex", "--codexbar-cache", str(cb_swift), "--codex-account", "mac1",
+                        "--format", "json", "--now", NOW)
         self.assertEqual(swift_res.returncode, 0, swift_res.stderr)
         swift_data = json.loads(swift_res.stdout)
         self.assertEqual(swift_data["five_hour_pct"], 28.0)

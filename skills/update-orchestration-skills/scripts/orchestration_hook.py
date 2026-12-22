@@ -145,14 +145,22 @@ SHELL_PATTERN_PROGS = {
 SHELL_PATTERN_PROGS["egrep"] = SHELL_PATTERN_PROGS["fgrep"] = SHELL_PATTERN_PROGS["grep"]
 # Short options of these programs that take a value. `-e` and `-f` give a pattern or a pattern file.
 SHELL_SHORT_FLAGS_WITH_ARG = {
-    "grep": "ABCmdD", "egrep": "ABCmdD", "fgrep": "ABCmdD", "rg": "ABCEmtTjMrgd", "sed": "il", "awk": "Fv", "jq": "L",
+    "grep": "ABCmdD", "egrep": "ABCmdD", "fgrep": "ABCmdD", "rg": "ABCEmtTjMrgd", "sed": "iIl", "awk": "Fv", "jq": "L",
 }
 SHELL_GLOB_FLAGS = frozenset({"--glob", "--iglob", "--include"})  # The next argument names files to search.
+SHELL_LONG_FLAGS_WITH_ARG = frozenset({
+    "--after-context", "--before-context", "--context", "--max-count", "--max-depth", "--threads", "--type", "--type-not",
+    "--replace", "--sort", "--sortr", "--color", "--colors", "--max-filesize", "--max-columns", "--encoding", "--engine",
+    "--exclude", "--exclude-dir", "--label", "--binary-files", "--directories", "--devices",
+})
+SHELL_LISTING_FLAGS_WITH_ARG = {"ls": frozenset({"-I", "-w", "-T"}), "tree": frozenset({"-L", "-I", "-P", "-o", "-H", "-T"})}
 SHELL_LISTING_PROGS = frozenset({"ls", "tree", "find", "rg"})  # They read the current folder when given no path.
 SHELL_PATTERN_FILE_FLAGS = frozenset({"-f", "--file", "--from-file"})
 
 FIND_NAME_FLAGS = frozenset({"-name", "-iname", "-path", "-ipath", "-wholename", "-regex", "-iregex"})
 
+SHELL_BLOCK_STARTS = frozenset({"{", "if", "while", "until", "for", "case", "select"})
+SHELL_BLOCK_ENDS = frozenset({"}", "fi", "done", "esac"})
 SHELL_KEYWORDS = frozenset({"if", "then", "elif", "else", "while", "until", "do", "!", "{", "coproc"})
 WRAPPER_PROGS = frozenset(
     {"env", "command", "builtin", "exec", "sudo", "nohup", "nice", "time", "timeout", "gtimeout", "xargs", "stdbuf",
@@ -279,7 +287,7 @@ def _project_root(directory):
         if (folder / ".orchestration").is_dir():
             return folder
         if (folder / ".git").exists():
-            break
+            return folder
     return start
 
 
@@ -301,15 +309,16 @@ def _extract_tool_call(payload):
 class _ShellSegment:
     """Words, redirections and here-document bodies of one simple command."""
 
-    __slots__ = ("words", "redirs", "bodies", "piped", "isolated", "scope")
+    __slots__ = ("words", "redirs", "bodies", "piped", "scope")
 
     def __init__(self, scope=()):
         self.words = []
         self.redirs = []
         self.bodies = []
         self.piped = False
-        self.isolated = False  # Runs in a process of its own: part of a pipeline, or in the background.
-        self.scope = scope  # The subshells around it. `cd` in one does not reach the shell outside.
+        # The processes around it: subshells, pipeline parts and background jobs. `cd` in one of them
+        # does not reach the shell outside.
+        self.scope = scope
 
 
 class _ShellLexer:
@@ -384,6 +393,15 @@ class _ShellLexer:
         word = None
         operator = None
         heredocs = []
+        list_start = len(self.segments)  # Where the current `a && b` list begins.
+        fed = False  # The segment reads from a pipe.
+        groups = []  # List starts of the open `{`, `if`, `while`, `for` and `case` blocks.
+
+        def isolate(start):
+            depth = len(self.scope)
+            shell = (*self.scope, next(self._subshells))
+            for item in self.segments[start:]:
+                item.scope = shell + item.scope[depth:]
 
         def end_word():
             nonlocal word, operator
@@ -401,13 +419,24 @@ class _ShellLexer:
             operator = None
 
         def end_segment(piped=False, background=False):
-            nonlocal segment, operator
+            nonlocal segment, operator, list_start, fed
             end_word()
             operator = None
             if segment.words or segment.redirs:
+                first = segment.words[0] if segment.words else ""
+                start = len(self.segments)
                 segment.piped = piped
-                segment.isolated = piped or background
                 self.segments.append(segment)
+                if first in SHELL_BLOCK_STARTS:
+                    groups.append((list_start, start, fed))
+                    fed = False
+                elif first in SHELL_BLOCK_ENDS and groups:
+                    list_start, start, fed = groups.pop()
+                if piped or fed:
+                    isolate(start)
+            fed = piped
+            if background:
+                isolate(list_start)
             segment = _ShellSegment(self.scope)
 
         while i < size:
@@ -434,7 +463,10 @@ class _ShellLexer:
                 end = text.find("\n", i)
                 i = size if end < 0 else end
             elif char == "\n":
-                end_segment()
+                if word is not None or segment.words or segment.redirs:
+                    end_segment()
+                if not re.search(r"(?:&&|\|)[ \t]*\Z", text[max(0, i - 80):i]):
+                    list_start = len(self.segments)
                 i += 1
                 for delimiter, strip_tabs, owner in heredocs:
                     i = self._heredoc(i, delimiter, strip_tabs, owner)
@@ -460,6 +492,8 @@ class _ShellLexer:
             elif char in ";&|":
                 end_segment(piped=char == "|" and not text.startswith("||", i),
                             background=char == "&" and not text.startswith("&&", i))
+                if char == ";" or (char == "&" and not text.startswith("&&", i)):
+                    list_start = len(self.segments)
                 i += 2 if text[i:i + 2] in ("&&", "||", ";;", "|&") else 1
             else:
                 word = (word or []) + [char]
@@ -529,7 +563,7 @@ def _unwrap_command(words):
 
 
 class _ShellCommand:
-    __slots__ = ("assignments", "prog", "args", "redirs", "bodies", "piped", "isolated", "scope", "folder")
+    __slots__ = ("assignments", "prog", "args", "redirs", "bodies", "piped", "scope", "folder")
 
     def __init__(self, assignments, words, segment, folder=""):
         self.assignments = assignments
@@ -538,7 +572,6 @@ class _ShellCommand:
         self.redirs = segment.redirs
         self.bodies = segment.bodies
         self.piped = segment.piped
-        self.isolated = segment.isolated
         self.scope = segment.scope
         self.folder = folder
 
@@ -582,13 +615,16 @@ def _shell_commands(command, _depth=0, _scope=()):
         assignments, words, split_string, folder = _unwrap_command(segment.words)
         cmd = _ShellCommand(assignments, words, segment, folder)
         commands.append(cmd)
-        scripts = [split_string] if split_string else []
+        scripts = [f"env {split_string}"] if split_string else []
         scope = cmd.scope
         if cmd.prog == "eval":
             scripts.append(" ".join(cmd.args))
         elif cmd.prog in SHELL_PROGS:
             scripts.extend(_shell_scripts(cmd))
             scope = (*scope, next(_ShellLexer._subshells))  # A child shell keeps its own directory.
+        if scripts and folder:
+            scope = (*scope, next(_ShellLexer._subshells))
+            commands.append(_ShellCommand([], ["cd", folder], _ShellSegment(scope)))
         if _depth < MAX_SHELL_NESTING:
             for script in scripts:
                 commands.extend(_shell_commands(script, _depth + 1, scope))
@@ -606,6 +642,17 @@ def _git_subcommand(args):
         else:
             return args[idx], args[idx + 1:]
     return "", []
+
+
+def _git_folders(args):
+    """Return the folders of git's own `-C` options. A subcommand's `-C` means something else."""
+    folders = []
+    idx = 0
+    while idx < len(args) and args[idx].startswith("-"):
+        if args[idx] == "-C":
+            folders.extend(args[idx + 1:idx + 2])
+        idx += 2 if args[idx] in GIT_FLAGS_WITH_ARG else 1
+    return folders
 
 
 def _git_pushes(command):
@@ -750,13 +797,13 @@ def _shell_commands_with_directory(command, start=""):
 
         own, own_known = directory, known
         folders = [cmd.folder]
-        if cmd.prog == "git" and "-C" in cmd.args[:-1]:
-            folders.append(cmd.args[cmd.args.index("-C") + 1])
+        if cmd.prog == "git":
+            folders.extend(_git_folders(cmd.args))
         for folder in filter(None, folders):
             own, own_known = _enter_directory(own, own_known, folder)
         yield cmd, own, own_known
 
-        if cmd.isolated or cmd.prog not in ("cd", "pushd", "popd"):
+        if cmd.prog not in ("cd", "pushd", "popd"):
             continue
         target = next((arg for arg in cmd.args if not arg.startswith("-") or arg == "-"), "")
         here = (directory, known)
@@ -787,8 +834,11 @@ def _short_option(prog, tok):
     return next(((char, tok[pos + 1:]) for pos, char in enumerate(tok[1:], 1) if char in with_value), None)
 
 
-def _file_arguments(cmd):
-    """Drop arguments that are text, patterns or commit messages rather than files."""
+def _file_arguments(cmd, *, searched_only=False):
+    """Drop arguments that are text, patterns or commit messages rather than files.
+
+    searched_only also drops the files that options of a search program name, such as a pattern file.
+    """
     args = cmd.args
     if cmd.prog in SHELL_TEXT_PROGS:
         # Piped text may become file names, e.g. `echo .env | xargs cat`.
@@ -829,15 +879,21 @@ def _file_arguments(cmd):
             idx += 1
             option, value = _short_option(cmd.prog, tok) or (None, "")
             if option:
-                if not value and not (cmd.prog == "sed" and option == "i"):  # `sed -i` takes only a joined value.
+                if cmd.prog == "sed" and option in "iI":
+                    # GNU sed takes a backup suffix only joined to the option; BSD sed takes the next argument.
+                    if not value and re.fullmatch(r"(?:\.[\w~-]+)?", "x" if idx >= len(args) else args[idx]):
+                        idx += 1
+                    continue
+                if not value:
                     value = args[idx] if idx < len(args) else ""
                     idx += 1
-                if value and (option == "f" or (cmd.prog == "rg" and option == "g")):
+                if value and not searched_only and (option == "f" or (cmd.prog == "rg" and option == "g")):
                     kept.append(value)
-            elif tok in ("--regexp", "--expression") or tok in flags_with_arg:
+            elif tok in ("--regexp", "--expression") or tok in flags_with_arg or tok in SHELL_LONG_FLAGS_WITH_ARG:
                 idx += 1
-            elif tok in SHELL_GLOB_FLAGS:
-                kept.extend(args[idx:idx + 1])
+            elif tok in SHELL_GLOB_FLAGS or tok in SHELL_PATTERN_FILE_FLAGS:
+                if not searched_only:
+                    kept.extend(args[idx:idx + 1])
                 idx += 1
             elif tok.startswith(("--regexp=", "--expression=")):
                 continue
@@ -856,7 +912,13 @@ def _reads_current_directory(cmd):
     )
     if cmd.prog not in SHELL_LISTING_PROGS and not recursive_grep:
         return False
-    return all(tok.startswith("-") for tok in _file_arguments(cmd))
+    if cmd.prog == "find":
+        args = itertools.dropwhile(lambda tok: tok in ("-H", "-L", "-P", "-E", "-X", "-x", "-s"), cmd.args)
+        return next(args, "-").startswith(("-", "(", "!"))
+    if cmd.prog in SHELL_LISTING_FLAGS_WITH_ARG:
+        with_value = SHELL_LISTING_FLAGS_WITH_ARG[cmd.prog]
+        return all(tok.startswith("-") or previous in with_value for previous, tok in zip(["", *cmd.args], cmd.args))
+    return all(tok.startswith("-") for tok in _file_arguments(cmd, searched_only=True))
 
 
 def _command_touches_restricted_path(command, start=""):
@@ -1045,6 +1107,15 @@ def _launches_worker(cmd):
     return False
 
 
+def _worker_folder(cmd, directory, known):
+    """Return (folder, known) for the relative paths in a worker's own prompt."""
+    if cmd.prog == "codex" or "codex_pool.py" in " ".join(cmd.args):
+        chosen = _codex_directory(cmd.args)
+        if chosen is not None:
+            return _enter_directory(directory, known, chosen)
+    return directory, known
+
+
 def _worker_directories(command):
     """Return the folders in which a shell command's workers read relative paths, or [] when it starts none.
 
@@ -1053,11 +1124,38 @@ def _worker_directories(command):
     folders = []
     for cmd, directory, known in _shell_commands_with_directory(command):
         if _launches_worker(cmd):
-            chosen = _codex_directory(cmd.args) if cmd.prog == "codex" or "codex_pool.py" in " ".join(cmd.args) else None
-            if chosen is not None:
-                directory, known = _enter_directory(directory, known, chosen)
-            folders.append(directory if known else None)
+            folder, known = _worker_folder(cmd, directory, known)
+            folders.append(folder if known else None)
     return folders
+
+
+def _shell_prompt_parts(command):
+    """Return (texts, files) through which a shell command can hand a brief to its workers.
+
+    texts holds (text, folders) for prompts, which the worker reads in its own folder. files holds
+    (path, folder) for arguments and redirections that the shell opens in its current directory.
+    A folder that cannot be known statically is None.
+    """
+    workers = _worker_directories(command)
+    texts, files = [], []
+    for cmd, directory, known in _shell_commands_with_directory(command):
+        here = directory if known else None
+        files.extend((target, here) for operator, target in cmd.redirs if operator == "<")
+        prompts = cmd.assignments + cmd.bodies + [target for operator, target in cmd.redirs if operator == "<<<"]
+        folders = workers
+        if _launches_worker(cmd):
+            folder, known = _worker_folder(cmd, directory, known)
+            folders = [folder if known else None]
+            prompts.extend(f'--brief "{after}"' if tok == "--brief" else tok
+                           for tok, after in zip(cmd.args, [*cmd.args[1:], ""]))
+        elif cmd.prog in SHELL_TEXT_PROGS:
+            prompts.extend(cmd.args)
+        elif cmd.prog in SHELL_PROGS or cmd.prog == "eval":
+            prompts = []  # The commands inside are inspected one by one.
+        else:
+            files.extend((tok, here) for tok in cmd.args)
+        texts.extend((text, folders) for text in prompts)
+    return texts, files
 
 
 def _codex_directory(args):
@@ -1111,32 +1209,33 @@ def _evaluate_lane_gate(tool_lower, args, payload, workspace, project_root):
     import brief_lint  # Lazy import so normal tool calls stay fast.
 
     ws = Path(workspace).resolve()
-    bases = [ws]
-    if is_shell:
+    texts, files = _shell_prompt_parts(prompt) if is_shell else ([(prompt, [""])], [])
+    candidates = []  # (path as written, folders it can be relative to)
+
+    for text, folders in texts:
         bases = list(dict.fromkeys((ws / folder).resolve() for folder in folders if folder is not None))
 
-    prompt_norm = prompt.replace("\\n", "\n")
-    candidates = []
-
-    def _collect_brief_flag(match):
-        d_q, s_q, bt_q, bare = match.groups()
-        if is_shell and bt_q is not None:
+        def _collect_brief_flag(match, bases=bases):
+            val = next(filter(None, match.groups()), None)
+            if val:
+                candidates.append((val, bases))
             return " "
-        val = d_q or s_q or bt_q or bare
-        if val:
-            candidates.append(val)
-        return " "
 
-    remainder = BRIEF_FLAG_RE.sub(_collect_brief_flag, prompt_norm)
-    for base_dir in bases or [ws]:
-        for found_path in brief_lint.extract_brief_paths(remainder, base_dir):
-            base = os.path.basename(found_path.replace("\\", "/"))
-            if BRIEF_BASENAME_RE.match(base) and found_path not in candidates:
-                candidates.append(found_path)
+        remainder = BRIEF_FLAG_RE.sub(_collect_brief_flag, text.replace("\\n", "\n"))
+        for base_dir in bases or [ws]:
+            for found_path in brief_lint.extract_brief_paths(remainder, base_dir):
+                if BRIEF_BASENAME_RE.match(os.path.basename(found_path.replace("\\", "/"))):
+                    candidates.append((found_path, bases))
+    for name, folder in files:
+        if BRIEF_BASENAME_RE.match(os.path.basename(name.replace("\\", "/"))) and folder is not None:
+            path = ws / folder / name
+            if path.is_file() or path.is_symlink():
+                candidates.append((str(path), [ws]))
 
     resolved_briefs = []
+    lint_errors = []
     seen = set()
-    for raw_cand in candidates:
+    for raw_cand, bases in candidates:
         if not _is_static_path(raw_cand):
             continue
         if Path(raw_cand).is_absolute():
@@ -1146,16 +1245,17 @@ def _evaluate_lane_gate(tool_lower, args, payload, workspace, project_root):
             # With several workers, the brief belongs to the folder that has it.
             named = [path for path in named if path.exists()] or named[:1]
         for cand_path in named:
+            if str(cand_path) in seen:
+                continue
+            seen.add(str(cand_path))
+            if cand_path.is_symlink():
+                lint_errors.append(f"{cand_path}: refusing symlinked brief file.")
+                continue
             cand_path = cand_path.resolve()
-            if str(cand_path) not in seen:
-                seen.add(str(cand_path))
+            if cand_path not in resolved_briefs:
                 resolved_briefs.append(cand_path)
 
-    lint_errors = []
     for bpath in resolved_briefs:
-        if bpath.is_symlink():
-            lint_errors.append(f"{bpath}: refusing symlinked brief file.")
-            continue
         try:
             brief_text = bpath.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:

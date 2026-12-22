@@ -488,6 +488,8 @@ def evaluate_seat(workspace, thresholds, home, quota, codex_args=(), *,
         raw = stored if stored is not None else {}
         if launch and not probe and not _is_stored_account(raw, home_key, (reading or {}).get("account")):
             return [f"{home_key} account changed or unverified. Refresh quota and repeat the gate."], None, quota
+        if reading is None and not probe and not _is_stored_account(raw, home_key, None):
+            return [f"{home_key} has no reading that confirms its account"], None, quota
         raw = _state_with_reading(raw, home_key, reading, strict=not probe)
         states, _ = parse_provider_state(raw, eval_now, DEFAULT_STALE_MINUTES)
     except QuotaError as err:
@@ -511,7 +513,18 @@ def evaluate_seat(workspace, thresholds, home, quota, codex_args=(), *,
         reasons.append("quota already measured")
     if shared is not None and home_key != "codex":
         reasons.extend(f"shared codex quota: {reason}" for reason in _state_reasons(thresholds, shared, probe=probe))
-    if reasons or not launch or probe:
+    if reasons or probe:
+        return reasons, None, effective
+    if not launch:
+        # Other units' reservations count for the choice of a seat as they do for its launch.
+        reasons, _ = projected_quota_reasons(
+            workspace, thresholds, home_key, raw, states, (), state_exists=stored is not None, now=eval_now)
+        if not reasons:
+            _, outstanding = _reconcile_reservations(parse_pending(raw), states, eval_now)
+            effective.update({
+                f"{window}_reserved_pct": round(outstanding.get(home_key, {}).get(window, 0.0), 2)
+                for window, _, _ in QUOTA_LIMITS
+            })
         return reasons, None, effective
     reasons, own_unit_id = projected_quota_reasons(
         workspace, thresholds, home_key, raw, states, codex_args,
@@ -811,11 +824,13 @@ def inspect_home(home, codex_bin, today, thresholds, workspace, *, read_quota_ov
 
 
 def sort_candidates(seats):
-    """Prioritize business over personal, then lowest measured max(5h, weekly), then name."""
+    """Prioritize business over personal, then lowest max(5h, weekly) including reservations, then name."""
     def key(seat):
         tier_rank = 0 if seat["tier"] == "business" else 1
         five, weekly = seat["five_hour_pct"], seat["weekly_pct"]
-        usage = max(five, weekly) if five is not None and weekly is not None else math.inf
+        usage = math.inf
+        if five is not None and weekly is not None:
+            usage = max(five + seat.get("five_hour_reserved_pct", 0.0), weekly + seat.get("weekly_reserved_pct", 0.0))
         return (tier_rank, usage, seat["name"].lower(), seat["name"])
 
     return sorted(seats, key=key)
@@ -926,7 +941,11 @@ def run_with_candidates(
             quota = read_home_quota(seat, read_quota_override=read_quota_override)
             state_path = Path(workspace) / WORKSPACE_STATE
             own_unit_id, fresh_quota = None, quota
+            login = _auth_json_account_id(seat["path"])
+            measured = (quota.get("reading") or {}).get("account")
             try:
+                if not probe and login and measured and login != measured:
+                    raise PoolError("the Codex login changed after the quota read")
                 with state_lock(state_path) if state_path.is_file() else nullcontext():
                     new_reasons, own_unit_id, fresh_quota = evaluate_seat(
                         workspace, thresholds, seat, quota,
@@ -950,7 +969,6 @@ def run_with_candidates(
             )
 
             env = {**os.environ, "CODEX_HOME": seat["path"]}
-            login = _auth_json_account_id(seat["path"])
             child = None
             prev_handlers = {}
 
@@ -1035,6 +1053,11 @@ def run_with_candidates(
                 )
 
     return None
+
+
+def resolve_config_path(workspace):
+    """Return the seat list that applies without --config."""
+    return Path(os.environ.get("CODEX_POOL_CONFIG") or Path(workspace) / DEFAULT_CONFIG_REL)
 
 
 def _build_parser():
@@ -1141,15 +1164,7 @@ def main(argv=None):
 
     workspace = Path(getattr(args, "workspace", ".")).resolve()
     raw_config = getattr(args, "config", None)
-    config_path = (
-        Path(raw_config)
-        if raw_config is not None
-        else (
-            Path(os.environ["CODEX_POOL_CONFIG"])
-            if os.environ.get("CODEX_POOL_CONFIG")
-            else workspace / DEFAULT_CONFIG_REL
-        )
-    )
+    config_path = Path(raw_config) if raw_config is not None else resolve_config_path(workspace)
 
     try:
         cfg = load_config(config_path)
