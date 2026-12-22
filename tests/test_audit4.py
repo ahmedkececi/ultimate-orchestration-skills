@@ -1,6 +1,6 @@
 """Phase four session provenance, tracked local state, and startup readiness checks."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import subprocess
@@ -118,8 +118,10 @@ class AuditStartupTests(unittest.TestCase):
             self.assertEqual(not_ignored.returncode, 1, not_ignored.stderr)
 
     def test_combined_autonomous_plan_and_audit_report_all_gates(self):
-        self.state_path.write_text('{"codex":{"status":"up","five_hour_pct":10,"weekly_pct":20}}\n',
-                                   encoding="utf-8")
+        self.state_path.write_text(json.dumps({"codex": {
+            "status": "up", "five_hour_pct": 10, "weekly_pct": 20,
+            "observed_at": datetime.now(timezone.utc).isoformat(),
+        }}), encoding="utf-8")
         plan = self.orch / "autonomous-example.md"
         options = ("--autonomous", "--autonomous-plan", str(plan), "--no-stamp", "--format", "json")
         plan.write_text("# Plan\nTarget: none\n", encoding="utf-8")
@@ -153,7 +155,8 @@ class AuditStartupTests(unittest.TestCase):
         for state, expected in (
             ({"codex": {}}, 1),
             ({"codex": {"five_hour_pct": 0}}, 1),
-            ({"codex": {}, "gemini": {"supported_windows": ["five_hour"], "five_hour_pct": 0}}, 0),
+            ({"codex": {}, "gemini": {"supported_windows": ["five_hour"], "five_hour_pct": 0,
+                                      "observed_at": datetime.now(timezone.utc).isoformat()}}, 0),
         ):
             with self.subTest(state=state):
                 self.state_path.write_text(json.dumps(state), encoding="utf-8")

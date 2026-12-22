@@ -629,6 +629,36 @@ class CodexPoolTests(unittest.TestCase):
                     proc = self._run("run", "--home", "work", "--unit", "trial", "--", *WORKER_ARGS)
                     self.assertEqual(proc.returncode, 0 if probe_allowed else codex_pool.EXIT_NO_SEAT, proc.stderr)
 
+    def test_a_probe_under_another_account_keeps_the_outage(self):
+        for login, reserved, status in (("test-b", True, "down"), ("test-a", True, "up"), ("test-b", False, "up")):
+            with self.subTest(login=login, reserved=reserved):
+                self._setup_pool([{"name": "work", "quota": (10, 10)}])
+                self.state_file.write_text("{}", encoding="utf-8")
+                self._reserve_work_unit(10)
+                now = datetime.now(timezone.utc)
+                self._edit_state(codex_work={
+                    "account": "test-a", "status": "down", "down_until": (now - timedelta(minutes=1)).isoformat(),
+                })
+                if not reserved:
+                    state = json.loads(self.state_file.read_bytes())
+                    del state["_pending"]
+                    self.state_file.write_text(json.dumps(state), encoding="utf-8")
+                home = self.root / "homes" / "work"
+                (home / "auth.json").write_text(json.dumps({"account_id": login}), encoding="utf-8")
+                (home / "sessions").mkdir(exist_ok=True)
+                window = {"used_percent": 10, "resets_at": int(now.timestamp()) + 1800}
+                (home / "sessions" / "activity.jsonl").write_text("".join(json.dumps({
+                    "timestamp": now.isoformat(), "type": "event_msg",
+                    "payload": {"type": "token_count", "rate_limits": {
+                        "account_id": account, "primary": {**window, "window_minutes": 300},
+                        "secondary": {**window, "window_minutes": 10080},
+                    }},
+                }) + "\n" for account in ("test-a", "test-b")), encoding="utf-8")
+                probe = self._run("probe", "--home", "work", env={"CODEX_POOL_READ_QUOTA": ""})
+                self.assertEqual(probe.returncode, 0, probe.stderr)
+                entry = json.loads(self.state_file.read_bytes())["codex-work"]
+                self.assertEqual((entry["status"], entry["account"]), (status, "test-a" if reserved else login))
+
     def test_a_failed_probe_keeps_the_outage(self):
         self._setup_pool([{"name": "work", "quota": (10, 10)}])
         now = datetime.now(timezone.utc)
@@ -701,14 +731,21 @@ class CodexPoolTests(unittest.TestCase):
         profile = self.ws / resolve_lanes.WORKSPACE_PROFILE
         for text, reason in (
             (profile_text(authorized_lane("gpt-6.2-sol", "xhigh", "codex")), "no longer authorizes"),
+            (None, "project profile unreadable"),
+            ("# Project profile\n", "declares no authorized lanes"),
+            (profile_text(), "no longer authorizes"),
             ("<!-- orchestration-lanes:v1 -->\n```json\n[{}]\n```\n", "project profile unreadable"),
         ):
             with self.subTest(reason=reason):
                 self._setup_pool([{"name": "work", "quota": (10, 10)}])
                 self.state_file.write_text("{}", encoding="utf-8")
                 self._reserve_work_unit(10)
-                profile.write_text(text, encoding="utf-8")
+                if text is None:
+                    profile.unlink()
+                else:
+                    profile.write_text(text, encoding="utf-8")
                 proc = self._run("run", "--home", "work", "--unit", "trial", "--", *WORKER_ARGS)
+                self.assertNotIn("finished_at", json.loads(self.state_file.read_bytes())["_pending"]["trial"])
                 self.assertEqual((proc.returncode, proc.stdout), (codex_pool.EXIT_NO_SEAT, ""), proc.stderr)
                 self.assertIn(reason, proc.stderr)
 

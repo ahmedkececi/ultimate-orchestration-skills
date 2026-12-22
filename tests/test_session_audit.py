@@ -646,7 +646,7 @@ class AuditInputTests(unittest.TestCase):
             ([self.LANE, self.LANE], "Duplicate authorized lane"),
             ([], "authorizes no lane with measurements"),
             ([{**self.LANE, "model": "claude-unmeasured-9"}], "authorizes no lane with measurements"),
-            ([{**self.LANE, "model": "gpt-6.2-sol", "pool": "codex"}], "No quota readings for an authorized pool (codex)"),
+            ([{**self.LANE, "model": "gpt-6.2-sol", "pool": "codex"}], "No authorized lane can take work now. gpt-6.2-sol:high (codex)"),
         ):
             with self.subTest(reason=reason):
                 self._write_profile(lanes)
@@ -667,6 +667,40 @@ class AuditInputTests(unittest.TestCase):
         measurements.unlink()
         (self.ws / ".orchestration" / "codex-pool.json").write_text("{", encoding="utf-8")
         self.assertIn("Failed to read config", run_cli(self.ws, "--autonomous").stderr)
+
+    def test_autonomous_audit_needs_one_lane_that_can_take_work(self):
+        now = datetime.now(timezone.utc)
+        good = {"five_hour_pct": 10, "weekly_pct": 10, "observed_at": now.isoformat()}
+        codex = {**self.LANE, "model": "gpt-6.2-sol", "pool": "codex", "runner": "codex"}
+        unmeasured = {**self.LANE, "model": "claude-unmeasured-9"}
+        for name, lanes, state, code in (
+            ("healthy", [codex], {"codex": good}, 0),
+            ("split facts", [codex, unmeasured], {"claude": good}, 1),
+            ("outage", [codex], {"codex": {**good, "status": "down", "down_until": (now + timedelta(hours=1)).isoformat()}}, 1),
+            ("limit", [codex], {"codex": {**good, "weekly_pct": 98}}, 1),
+            ("no room for a unit", [codex], {"codex": {**good, "weekly_pct": 89.99}}, 1),
+            ("stale", [codex], {"codex": {**good, "observed_at": (now - timedelta(hours=1)).isoformat()}}, 1),
+            ("second lane works", [codex, self.LANE], {"codex": {**good, "weekly_pct": 98}, "claude": good}, 0),
+            ("review only", [{**codex, "roles": ["review"]}], {"codex": good}, 0),
+        ):
+            with self.subTest(name=name):
+                self._write_profile(lanes)
+                (self.ws / ".orchestration" / "provider-state.json").write_text(json.dumps(state), encoding="utf-8")
+                res = run_cli(self.ws, "--autonomous")
+                self.assertEqual(res.returncode, code, res.stdout + res.stderr)
+
+    def test_autonomous_audit_considers_only_configured_seats(self):
+        self._write_profile([{**self.LANE, "model": "gpt-6.2-sol", "pool": "codex", "runner": "codex"}])
+        entry = {"five_hour_pct": 10, "weekly_pct": 10, "observed_at": datetime.now(timezone.utc).isoformat()}
+        (self.ws / ".orchestration" / "codex-pool.json").write_text(json.dumps({
+            "thresholds": {"five_hour": 90, "weekly": 90},
+            "homes": [{"name": "Work", "path": str(self.ws / "home"), "tier": "business"}],
+        }), encoding="utf-8")
+        for seat, code in (("codex-work", 0), ("codex-removed", 1)):
+            with self.subTest(seat=seat):
+                (self.ws / ".orchestration" / "provider-state.json").write_text(json.dumps({seat: entry}), encoding="utf-8")
+                res = run_cli(self.ws, "--autonomous")
+                self.assertEqual(res.returncode, code, res.stdout + res.stderr)
 
     def test_autonomous_audit_agrees_with_the_resolver_about_measured_pools(self):
         self._write_profile([{**self.LANE, "model": "gpt-6.2-sol", "pool": "codex", "runner": "codex"}])

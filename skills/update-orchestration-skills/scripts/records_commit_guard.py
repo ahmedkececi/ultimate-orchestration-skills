@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import secrets
 import subprocess
 import sys
 
@@ -271,10 +272,12 @@ def _record_exception(root, reason, now):
     """Write the reason to the ledger and this commit, and remember it until the commit lands."""
     attempts_path = _attempts_path(root)
     attempts = _read_attempts(attempts_path)
-    attempt = {"line": _exception_line(reason, now).rstrip("\n"), "head": _run_git(root, ["rev-parse", "HEAD"]).strip(),
+    # A unique mark tells this line from one that an earlier commit took in the same second.
+    line = _exception_line(f"{reason} [{secrets.token_hex(4)}]", now)
+    attempt = {"line": line.rstrip("\n"), "head": _run_git(root, ["rev-parse", "HEAD"]).strip(),
                "staged": True}
     _write_attempts(attempts_path, [*attempts, attempt])
-    warning = _stage_ledger_line(root, _append_ledger_exception(root, reason, now))
+    warning = _stage_ledger_line(root, _append_ledger_exception(root, line))
     if warning is not None:
         attempt["staged"] = False
         _write_attempts(attempts_path, [*attempts, attempt])
@@ -285,7 +288,7 @@ def _exception_line(reason, now):
     return f"- {format_iso_utc(now)} · RECORDS_COMMIT_EXCEPTION: {reason}\n"
 
 
-def _append_ledger_exception(root, reason, now):
+def _append_ledger_exception(root, line):
     orch_dir = root / ".orchestration"
     ledger_path = root / LEDGER_REL
     if orch_dir.is_symlink() or ledger_path.is_symlink():
@@ -296,7 +299,6 @@ def _append_ledger_exception(root, reason, now):
         existing = ledger_path.read_text(encoding="utf-8", errors="replace")
         if existing and not existing.endswith("\n"):
             prefix = "\n"
-    line = _exception_line(reason, now)
     with ledger_path.open("a", encoding="utf-8", errors="replace") as handle:
         handle.write(prefix + line)
         handle.flush()

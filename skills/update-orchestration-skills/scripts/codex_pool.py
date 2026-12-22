@@ -21,7 +21,7 @@ if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
 from state_lock import file_mutex as _file_mutex  # noqa: E402
-from read_quota import QuotaError, apply_reading, is_pid_alive  # noqa: E402
+from read_quota import _auth_json_account_id, QuotaError, apply_reading, is_pid_alive  # noqa: E402
 from resolve_lanes import (  # noqa: E402
     CODEX_SEAT_ID,
     DEFAULT_STALE_MINUTES,
@@ -554,15 +554,16 @@ def _parse_codex_model_effort(codex_args):
 
 
 def _authorization_reasons(workspace, unit_id, snapshot):
-    """A reserved lane must still be authorized when its worker starts."""
+    """A reserved lane must still be authorized when its worker starts.
+
+    Units are reserved only under a profile with declared lanes, so a missing declaration is a lost one.
+    """
     try:
         lanes = parse_authorized_lanes((Path(workspace) / WORKSPACE_PROFILE).read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return []
     except (OSError, ValueError) as err:
         return [f"project profile unreadable ({err})"]
     if lanes is None:
-        return []
+        return ["project profile declares no authorized lanes"]
     request = snapshot.get("request", {})
     lane = lanes.get(lane_key(snapshot["model"], snapshot["effort"], normalize_pool(snapshot.get("route_pool") or "codex")))
     if lane is None or request.get("role", lane["roles"][0]) not in lane["roles"]:
@@ -704,15 +705,21 @@ def _mark_unit_finished(workspace, unit_id):
         pass
 
 
-def _confirm_recovery(workspace, home_key):
-    """Mark the seat and the shared pool up after a successful probe, if their cooldown has expired."""
+def _confirm_recovery(workspace, home_key, account):
+    """Mark the seat and the shared pool up after a successful probe, if their cooldown has expired.
+
+    An outage recorded for another account stays: this probe says nothing about it.
+    """
     path = Path(workspace) / WORKSPACE_STATE
     with state_lock(path):
         raw = _load_raw_state(workspace)
         if raw is None:
             return
         states, _ = parse_provider_state(raw, datetime.now(timezone.utc), DEFAULT_STALE_MINUTES)
-        recovered = {key for key in (home_key, "codex") if key in states and states[key]["probe_due"]}
+        recovered = {
+            key for key in (home_key, "codex")
+            if key in states and states[key]["probe_due"] and _is_stored_account(raw, key, account)
+        }
         for key, entry in raw.items():
             if normalize_state_key(key) in recovered:
                 entry.update(status="up", down_until=None, limit=None)
@@ -882,6 +889,7 @@ def run_with_candidates(
             )
 
             env = {**os.environ, "CODEX_HOME": seat["path"]}
+            login = _auth_json_account_id(seat["path"])
             child = None
             prev_handlers = {}
 
@@ -937,13 +945,14 @@ def run_with_candidates(
                     except (ValueError, OSError):
                         pass
 
-            if probe and exit_code == 0:
-                try:
-                    _confirm_recovery(workspace, _account_key(seat))
-                except (OSError, ValueError, OverflowError, RecursionError) as err:
-                    print(f"codex_pool: warning: could not mark {seat['name']} up ({err}).", file=sys.stderr)
             try:
                 record_post_run_quota(seat, workspace, read_quota_override=read_quota_override)
+                if probe and exit_code == 0:
+                    # Only after the writer has settled which account this seat belongs to.
+                    reading = read_home_quota(seat, read_quota_override=read_quota_override).get("reading") or {}
+                    if _auth_json_account_id(seat["path"]) != login:
+                        raise PoolError("the Codex login changed during the probe")
+                    _confirm_recovery(workspace, _account_key(seat), reading.get("account"))
             except (PoolError, OSError, subprocess.TimeoutExpired) as err:
                 print(
                     f"codex_pool: warning: failed to record quota for {seat['name']} ({err}).",

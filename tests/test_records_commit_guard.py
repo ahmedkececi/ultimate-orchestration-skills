@@ -219,6 +219,23 @@ class RecordsCommitGuardTests(unittest.TestCase):
                         self.assertEqual(on_disk, previous and previous.encode())
                         self.assertNotIn("ledger", _git(ws, "diff", "--cached", "--name-only").stdout)
 
+    def test_equal_reasons_in_the_same_second_are_told_apart(self):
+        now = datetime(2026, 12, 22, 12, tzinfo=timezone.utc)
+        ledger = ".orchestration/orchestration-ledger.md"
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            cp = self._repo_after_records_commit(ws, "one\n")
+            for text, reason, commits in (("two\n", "handoff", True), ("three\n", "handoff", False),
+                                          ("three\n", "different", True)):
+                cp.write_text(text, encoding="utf-8")
+                _git(ws, "add", str(cp))
+                code, message = check_records_commit(ws, env={"RECORDS_COMMIT_REASON": reason}, now=now)
+                self.assertEqual(code, 0, message)
+                if commits:
+                    _git(ws, "commit", "-q", "--no-verify", "-m", "records")
+            saved = _git(ws, "show", f"HEAD:{ledger}").stdout
+            self.assertEqual((saved.count("handoff"), saved.count("different")), (1, 1))
+
     def test_a_damaged_attempt_file_does_not_block_product_commits(self):
         for content in ("{", "[1]", '{"line": "x"}', '[{"line": ""}]'):
             with self.subTest(content=content), tempfile.TemporaryDirectory() as tmp:
@@ -330,7 +347,8 @@ class LedgerEncodingTests(unittest.TestCase):
     def test_reason_with_undecodable_bytes_is_recorded(self):
         with tempfile.TemporaryDirectory() as tmp:
             records_commit_guard._append_ledger_exception(
-                Path(tmp), "caf\udce9 handoff", datetime(2026, 12, 20, tzinfo=timezone.utc)
+                Path(tmp),
+                records_commit_guard._exception_line("caf\udce9 handoff", datetime(2026, 12, 20, tzinfo=timezone.utc)),
             )
             ledger = (Path(tmp) / records_commit_guard.LEDGER_REL).read_text(encoding="utf-8")
         self.assertIn("RECORDS_COMMIT_EXCEPTION: caf? handoff", ledger)

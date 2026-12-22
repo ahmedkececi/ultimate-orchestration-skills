@@ -461,25 +461,44 @@ def check_lanes(workspace, now, measurements=None):
     if report["advisory"]:
         return {"error": f"{PROFILE_REL.as_posix()} declares no authorized lanes.", "unmeasured": []}
     lanes = parse_authorized_lanes((Path(workspace) / PROFILE_REL).read_text(encoding="utf-8"))
+    import codex_pool  # Lazy import: the commit guard loads this module on every commit.
+
+    config = Path(workspace) / codex_pool.DEFAULT_CONFIG_REL
+    seats = {name for name in measurements or {} if _is_codex_account(name)}
+    if config.is_file():
+        try:
+            homes = codex_pool.load_config(config)["homes"]
+        except (codex_pool.PoolError, OSError, ValueError) as exc:
+            return {"error": str(exc), "unmeasured": []}
+        seats &= {codex_pool._account_key(home) for home in homes}
     unmeasured = [warning for warning in report["warnings"] if "has no measurements" in warning]
     error = None
     if len(unmeasured) == len(lanes):
         error = "The project profile authorizes no lane with measurements."
-    elif measurements:
-        measured = {
-            "codex" if _is_codex_account(name) else name for name, state in measurements.items() if not state["missing"]
-        }
-        pools = {pool for _, _, pool in lanes}
-        if measured and not measured & pools:
-            error = f"No quota readings for an authorized pool ({', '.join(sorted(pools))})."
-    import codex_pool  # Lazy import: the commit guard loads this module on every commit.
-
-    config = Path(workspace) / codex_pool.DEFAULT_CONFIG_REL
-    if error is None and config.is_file():
-        try:
-            codex_pool.load_config(config)
-        except (codex_pool.PoolError, OSError, ValueError) as exc:
-            error = str(exc)
+    else:
+        # Ask the resolver itself, as for the smallest unit. A check of its parts can pass on
+        # facts from different lanes.
+        blocked = []
+        for (model, effort, pool), lane in lanes.items():
+            gates = (
+                resolve_from_paths(
+                    workspace=workspace, now=now, candidate=f"{model}:{effort}", candidate_pool=pool,
+                    account=account, role=role, unit_size="xs",
+                )["candidate"]
+                for role in lane["roles"]
+                for account in (None, *(sorted(seats) if pool == "codex" else ()))
+            )
+            reasons = []
+            for gate in gates:
+                if gate["dispatch_ok"]:
+                    break
+                reasons = reasons or gate["reasons"]
+            else:
+                blocked.append(f"{model}:{effort} ({pool}): {'; '.join(reasons) or 'not dispatchable'}")
+                continue
+            break
+        else:
+            error = "No authorized lane can take work now. " + " · ".join(blocked)
     return {"error": error, "unmeasured": unmeasured}
 
 
