@@ -40,6 +40,7 @@ import records_commit_guard  # noqa: E402
 import refresh  # noqa: E402
 import reject_tracker  # noqa: E402
 import session_audit  # noqa: E402
+from state_lock import file_mutex  # noqa: E402
 
 NOW = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
 MODEL = "gpt-6.2-sol"
@@ -120,6 +121,58 @@ class UnitClaimTests(pool_tests.CodexPoolTests):
         self.assertEqual(codex_pool.acquire_lock(home, {"pid": 3}, is_alive=lambda pid: pid == 222), (False, "busy"))
         self.assertEqual(codex_pool.check_busy(home, is_alive=lambda pid: False), (False, None))
 
+    def test_a_reading_stored_during_the_check_blocks_the_launch(self):
+        self._setup_pool([{"name": "work", "quota": (10, 10)}])
+        self._reserve_work_unit(10)
+        read_home_quota = codex_pool.read_home_quota
+        calls = []
+
+        def read_then_store(*args, **kwargs):
+            quota = read_home_quota(*args, **kwargs)
+            calls.append(quota)
+            if len(calls) == 2:  # The launch check, after the seat was selected.
+                state = json.loads(self.state_file.read_bytes())
+                reading = read_quota.read_manual("codex", five_hour=99, weekly=10, now=datetime.now(timezone.utc))
+                self.state_file.write_text(json.dumps(read_quota.apply_reading(state, reading)), encoding="utf-8")
+            return quota
+
+        argv = ["--workspace", str(self.ws), "--bin", self.fake_bin, "--today", pool_tests.TODAY,
+                "run", "--home", "work", "--unit", "trial", "--", *WORKER_ARGS]
+        held = []
+        evaluate = codex_pool.evaluate_seat
+
+        def evaluate_locked(*args, **kwargs):
+            if kwargs.get("launch"):
+                with self.assertRaises(TimeoutError):
+                    with file_mutex(self.state_file.with_name(f".{self.state_file.name}.lock"), timeout_sec=0):
+                        pass
+                held.append(True)
+            return evaluate(*args, **kwargs)
+
+        with patch.dict(os.environ, self._env()), patch.object(codex_pool, "read_home_quota", read_then_store), \
+                patch.object(codex_pool, "evaluate_seat", evaluate_locked), patch("sys.stderr"):
+            self.assertEqual(codex_pool.main(argv), 5)
+        self.assertEqual(held, [True])
+        self.assertNotIn("started_at", self._pending())
+
+    def test_the_audit_asks_the_launcher_about_seats(self):
+        today = datetime.now().date()
+        for expires, limit, passes in (
+            (today + timedelta(days=9), 90, True), (today - timedelta(days=1), 90, False),
+            (today + timedelta(days=9), 50, False),
+        ):
+            with self.subTest(expires=expires, limit=limit):
+                self._setup_pool([{"name": "work", "quota": (60, 10), "expires": expires.isoformat()}],
+                                 thresholds={"five_hour": limit, "weekly": 90})
+                lane = {**authorized_lane(MODEL, "high", "codex"), "runner": "codex_pool.py run"}
+                (self.ws / ".orchestration/project-profile.md").write_text(profile_text(lane), encoding="utf-8")
+                self.state_file.write_text(json.dumps({"codex-work": {
+                    "five_hour_pct": 60, "weekly_pct": 10, "observed_at": datetime.now(timezone.utc).isoformat(),
+                }}), encoding="utf-8")
+                error = session_audit.check_lanes(
+                    self.ws, datetime.now(timezone.utc), {"codex-work": {}})["error"]
+                self.assertEqual(error is None, passes, error)
+
     def test_a_lost_completion_is_reported_with_the_repair_command(self):
         self._setup_pool([{"name": "work", "quota": (10, 10)}])
         self._reserve_work_unit(10)
@@ -173,6 +226,20 @@ class QuotaEvidenceTests(Workspace):
                 burn = resolve_lanes.record_burn(case.path, unit="b", now=stamp(30))
                 self.assertEqual(burn["window_status"]["five_hour"], status)
 
+    def test_a_reset_seen_by_one_unit_counts_for_the_whole_group(self):
+        from test_router3 import ResolverPhaseThreeTests, route, stamp
+        for readings, status in (((15, 20, 22), "learned"), ((30, 20, 22), "skipped")):
+            with self.subTest(readings=readings):
+                case = ResolverPhaseThreeTests()
+                case.setUp()
+                self.addCleanup(case.doCleanups)
+                for unit in "abc":
+                    route(case.workspace, unit)
+                for unit, seconds, pct in zip("abc", (10, 20, 30), readings):
+                    case.update(pct, 12, seconds=seconds)
+                    burn = resolve_lanes.record_burn(case.path, unit=unit, now=stamp(seconds))
+                self.assertEqual(burn["window_status"], {"five_hour": status, "weekly": "learned"})
+
     def _codex_home(self, *events):
         home = self.ws / "home"
         (home / "sessions").mkdir(parents=True, exist_ok=True)
@@ -192,6 +259,14 @@ class QuotaEvidenceTests(Workspace):
                 home = self._codex_home(self._tokens(-hours * 3600))
                 reading = read_quota.read_codex(codex_home=home, now=NOW)
                 self.assertEqual((reading["five_hour_pct"], reading["weekly_pct"]), (five, week))
+
+    def test_the_resolver_expires_a_log_counter_with_its_window(self):
+        entry = {"origin": "session_log", "five_hour_pct": 10, "weekly_pct": 10, "source_time": iso(-5 * 3600 + 30),
+                 "observed_at": iso(), "source_stale": False}
+        for seconds, five in ((0, 10), (60, None)):
+            states, _ = resolve_lanes.parse_provider_state({"codex": entry}, NOW + timedelta(seconds=seconds), 30)
+            self.assertEqual(
+                (states["codex"]["five_hour_usable_pct"], states["codex"]["weekly_usable_pct"]), (five, 10))
 
     def test_session_account_without_a_quota_event_is_conflicting_evidence(self):
         home = self._codex_home(
@@ -213,6 +288,43 @@ class QuotaEvidenceTests(Workspace):
         self.assertIsNone(cache("codex", 86400)["five_hour_pct"])
         with self.assertRaises(read_quota.QuotaError):
             cache("claude", 18000)
+
+    def test_codexbar_claude_records_follow_the_same_rules(self):
+        path = self.ws / "codex-accounts" / "snapshots.json"
+        path.parent.mkdir()
+
+        def record(provider, seconds=18000):
+            return {**({"provider": provider} if provider else {}), "updatedAt": iso(-60),
+                    "primaryWindow": {"usedPercent": 5, "limitWindowSeconds": seconds},
+                    "secondaryWindow": {"usedPercent": 6, "limitWindowSeconds": 604800}}
+
+        def read(payload, shared=False):
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            parsed, _ = read_quota._read_codexbar_claude(path, NOW, shared=shared)
+            return parsed and (parsed["five_hour_pct"], parsed["weekly_pct"])
+
+        self.assertEqual(read(record("claude")), (5, 6))
+        self.assertEqual(read(record("claude", 86400)), (None, 6))
+        self.assertIsNone(read(record("codex")))
+        self.assertEqual(read({"snapshots": {"a": record(None)}}), (5, 6))
+        # One file for every provider: an unlabelled record is Codex, not also Claude.
+        self.assertIsNone(read({"snapshots": {"a": record(None)}}, shared=True))
+        self.assertEqual(read({"snapshots": {"a": record("claude")}}, shared=True), (5, 6))
+
+    def test_an_unconfirmed_codexbar_account_is_not_the_login(self):
+        path = self.ws / "snapshots.json"
+        for seat, accepted in (("A", True), ("B", False)):
+            path.write_text(json.dumps({"snapshots": {seat: {
+                "updatedAt": iso(-60), "primaryWindow": {"usedPercent": 5}, "secondaryWindow": {"usedPercent": 6},
+            }}}), encoding="utf-8")
+            with patch.object(read_quota, "_auth_json_account_id", return_value="A"), \
+                    patch.object(read_quota, "_codexbar_codex_paths", return_value=[path]):
+                if accepted:
+                    self.assertEqual(read_quota.read_codex(self.ws, NOW)["account"], "A")
+                else:
+                    with self.assertRaises(read_quota.QuotaError):
+                        read_quota.read_codex(self.ws, NOW)
+                self.assertEqual(read_quota.read_codex(self.ws, NOW, account=seat)["account"], seat)
 
     def test_observation_reads_nested_reset_times(self):
         reading, error = read_quota._read_claude_observation(json.dumps({
@@ -264,6 +376,21 @@ class CatalogTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Conflicting providers"):
             refresh.merge(data("codex"), data("claude"))
 
+    def test_a_reference_model_is_not_new_in_another_letter_case(self):
+        provider = catalogs.registry(REPO)[0]["openai"]
+        url = provider["catalogs"][0]
+        for model in (MODEL, MODEL.upper()):
+            scan = {
+                "id": "openai",
+                "sources": [{"url": source, "status": "read", "seen": [model]}
+                            for source in provider["catalogs"] + provider["release_notes"]],
+                "anchors": [{"family": family, "model": name, "released": "2026-11-20", "url": url}
+                            for family, name in provider["anchors"].items()],
+                "releases": [{"model": model, "family": "sol", "released": "2026-12-01", "url": url}],
+            }
+            result = catalogs.verify_scan({"checked_on": "2026-12-20", "providers": [scan]}, {"openai": provider})
+            self.assertEqual((result["models"], result["audit"]["complete"]), ([], True), model)
+
     def test_selection_refuses_ids_that_differ_only_in_case(self):
         with self.assertRaises(ValueError):
             refresh.unique_choices(["M1", "m1"])
@@ -285,6 +412,12 @@ class TargetTests(Workspace):
                 self.assertFalse(session_audit.validate_autonomous_plan(self.ws, plan)["valid"])
                 self.assertFalse(brief_lint.lint_brief(plan.read_text(), runner="codex", workspace=self.ws)["ok"])
         self.assertTrue(brief_lint.lint_brief("Target: other\n" + CONTRACT, runner="codex", workspace=self.ws)["ok"])
+
+    def test_status_finds_a_target_in_any_letter_case(self):
+        reject_tracker.set_lock_status(self.ws, target="Billing", status="LOCKED")
+        proc = run_script("reject_tracker.py", "--workspace", str(self.ws), "status", "--target", "billing")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("LOCKED", proc.stdout)
 
     def test_reopen_keeps_the_count_of_an_open_target(self):
         for kind in ("scope", "impl"):
@@ -359,6 +492,47 @@ class HookTests(Workspace):
         (self.ws / "brief.md").write_bytes("Target: x\nRésumé\n".encode("cp1252"))
         self.assertEqual(self._agent("LANE: 20%\nUse brief.md"), "deny")
 
+    def test_the_brief_is_read_from_the_workers_directory(self):
+        reject_tracker.set_lock_status(self.ws, target="billing", status="LOCKED")
+        (self.ws / "src").mkdir()
+        (self.ws / "src/brief.md").write_text("Target: billing\n" + CONTRACT, encoding="utf-8")
+        (self.ws / "brief.md").write_text("Target: open\n" + CONTRACT, encoding="utf-8")
+        text = "'LANE: 20%\nRead brief.md'"
+        for command, expected in (
+            (f"codex exec {text}", "allow"), (f"cd src && codex exec {text}", "deny"),
+            (f"cd src\ncodex exec {text}", "deny"), (f"cd src; codex exec {text}", "deny"),
+            (f"codex -C src exec {text}", "deny"), (f"codex exec --cd=src {text}", "deny"),
+            (f"python3 scripts/codex_pool.py run -- exec -C src {text}", "deny"),
+            (f"cd src && cd .. && codex exec {text}", "allow"),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self._shell(command), expected)
+
+    def test_shell_details_do_not_hide_protected_paths(self):
+        for name in (".claude", "secrets", "config"):
+            (self.ws / name).mkdir()
+        for command, expected in (
+            ("grep -etoken .env", "deny"), ("grep -rnetoken .env", "deny"), ("rg -n -eTODO .env.local", "deny"),
+            ("grep -e.env README.md", "allow"), ("grep -A3 x README.md", "allow"), ("grep -f.env README.md", "deny"),
+            ("cp config/settings.json .claude/", "deny"), ("cp config/settings.json .claude", "deny"),
+            ("cp -t .claude config/settings.json", "deny"), ("mv config/settings.json .claude/", "deny"),
+            ("cp config/notes.md .claude/", "allow"), ("cp .claude/settings.json config/", "allow"),
+            ("git -C .claude rm settings.json", "deny"), ("git -C config rm settings.json", "allow"),
+            ("find . -name .env", "allow"), ("find . -name .env -exec cat {} +", "deny"),
+            ("find . -name .env | xargs cat", "deny"), ("rm -rf .claude", "deny"), ("rm -rf config", "allow"),
+            ("bash -o pipefail -c 'git push origin main'", "ask"), ("bash -euo pipefail -c 'cat .env'", "deny"),
+            ("bash -o pipefail -c 'ls'", "allow"),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self._shell(command), expected)
+        for folder, command, expected in (
+            (".claude", "rm settings.json", "deny"), (".claude", "cat settings.json", "allow"),
+            ("secrets", "cat token.txt", "deny"), ("config", "cat token.txt", "allow"),
+            ("secrets", "cat ../config/x", "allow"),
+        ):
+            with self.subTest(folder=folder, command=command):
+                self.assertEqual(self._shell(command, self.ws / folder), expected)
+
     def test_lane_needs_a_number(self):
         for quota, expected in (("unknown", "deny"), ("?%", "deny"), ("20%", "allow"), ("%20", "allow")):
             self.assertEqual(self._agent(f"LANE: codex {quota}\nReview"), expected, quota)
@@ -427,6 +601,19 @@ class RecordsTests(Workspace):
         self.assertEqual(records_commit_guard.check_records_commit(self.ws, env={})[0], 1)
         profile.write_text("| Task backlog | `TODO.md` |\n", encoding="utf-8")
         self.assertEqual(records_commit_guard.check_records_commit(self.ws, env={})[0], 1)
+
+    def test_a_plain_backlog_path_wins_over_a_remark(self):
+        for cell, expected in (
+            ("docs/TODO.md (see `§0`)", "docs/TODO.md"), ("docs/TODO.md (was `docs/old.md`)", "docs/TODO.md"),
+            ("`docs/my todo.md`", "docs/my todo.md"), ("*(optional, e.g. `docs/a.md`)*", "docs/a.md"),
+        ):
+            backlog, _ = session_audit.discover_configured_docs(self.ws, profile_text=f"| Task backlog | {cell} |\n")
+            self.assertEqual(backlog.as_posix(), expected)
+
+    def test_memory_audit_files_are_local(self):
+        self.assertTrue(session_audit._is_tracked_local_or_secret(".orchestration/memory-audit/state/p.json"))
+        for suffix in orchestration_hook.ALLOWED_ENV_SUFFIXES:
+            self.assertFalse(session_audit._is_tracked_local_or_secret(".env" + suffix))
 
     def test_an_aborted_reason_leaves_the_ledger_as_it_was(self):
         self._repo()
@@ -511,6 +698,20 @@ class SmallToolTests(Workspace):
             self.assertEqual(first.result()["status"], "offline")
             self.assertEqual(check(slow, cached_only=True)["latest_version"], "2.0.0")
 
+    def test_a_slow_check_does_not_replace_a_newer_result(self):
+        def check(when, fetch):
+            return check_updates.check_for_updates(
+                self.ws, installed_version="1.0.0", interval_hours=24, now=when, force=True, fetcher=fetch)
+
+        def slow():
+            check(NOW + timedelta(milliseconds=200), lambda: ("2.2.0", "u"))
+            return "2.1.0", "u"
+
+        with patch.dict(os.environ, ORCHESTRATION_NO_UPDATE_CHECK="0"):
+            check(NOW, slow)
+            cached = check_updates.check_for_updates(self.ws, now=NOW, cached_only=True)
+        self.assertEqual(cached["latest_version"], "2.2.0")
+
     def test_an_empty_id_field_is_a_field(self):
         records = [{"": "a", "id": "b"}, {"": "b", "id": "a"}]
         self.assertEqual(json_query.query_value(records, id_field="", id_val="a"), records[:1])
@@ -565,6 +766,17 @@ class InstallerTests(Workspace):
         result = self._install(dest, "--rollback", "memory-audit")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((dest / "memory-audit").is_symlink())
+        self.assertEqual((dest / "memory-audit/SKILL.md").read_text(encoding="utf-8"), "mine")
+
+    def test_letter_case_of_the_path_does_not_hide_a_backup(self):
+        dest = self.ws / "skills"
+        (dest / "memory-audit").mkdir(parents=True)
+        (dest / "memory-audit/SKILL.md").write_text("mine", encoding="utf-8")
+        if not (self.ws / "Skills").exists():
+            self.skipTest("needs a case-insensitive filesystem")
+        self.assertEqual(self._install(dest).returncode, 0)
+        result = self._install(self.ws / "Skills", "--rollback", "memory-audit")
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((dest / "memory-audit/SKILL.md").read_text(encoding="utf-8"), "mine")
 
     def test_newlines_and_an_empty_rollback_name_are_refused(self):

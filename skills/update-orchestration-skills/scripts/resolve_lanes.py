@@ -36,6 +36,7 @@ FIVE_HOUR_MOVE_PCT = 90.0
 FIVE_HOUR_STOP_PCT = 95.0
 DEFAULT_STALE_MINUTES = 5
 QUOTA_WINDOWS = ("five_hour", "weekly")
+QUOTA_PERIODS = {"five_hour": timedelta(hours=5), "weekly": timedelta(days=7)}
 PENDING_TTL = timedelta(hours=48)
 RESET_TIME_JITTER = timedelta(minutes=2)
 # Lists models whose baseline rows repeat an earlier model's scores until they are measured.
@@ -2361,8 +2362,16 @@ def record_burn(
         if snap is not None:
             window_status[window] = "skipped"
         overlap = overlaps.get(window)
+        if overlap is not None:
+            # A drop below this unit's own baseline, or below a reading that a peer already
+            # confirmed, is a reset even when it stays above the group's older baseline.
+            last = overlap.get("last_observation", {})
+            is_reset = is_reset or (before_val is not None and after_val < before_val) or (
+                (_quota_time(last.get("source_time")) or eval_now) <= (_quota_time(end.get("source_time")) or eval_now)
+                and last.get("pct") is not None and after_val < last["pct"]
+            )
         if overlap is not None and (window in overlap_pending or account_unverified):
-            deferred_reset = is_reset or (before_val is not None and after_val < before_val)
+            deferred_reset = is_reset
             deferred_overlaps[window] = (end, deferred_reset)
         if account_unverified or (overlap is not None and overlap.get("unverified")):
             skipped_windows.append(pct_field)
@@ -2371,12 +2380,6 @@ def record_burn(
             )
             continue
         if overlap is not None and window not in overlap_pending:
-            # A drop below this unit's own baseline is a reset, even above the group's older baseline.
-            last = overlap.get("last_observation", {})
-            is_reset = is_reset or after_val < before_val or (
-                (_quota_time(last.get("source_time")) or eval_now) <= (_quota_time(end.get("source_time")) or eval_now)
-                and last.get("pct") is not None and after_val < last["pct"]
-            )
             start = overlap["observations"].get(window, start)
             before_val = start.get("pct")
             is_reset = is_reset or overlap.get("reset_occurred") or _window_reset(start, end)
@@ -2657,6 +2660,8 @@ def _evaluate_window(entry, observation, pool, window, now, stale_delta, active_
                 return age, f"invalid source_time: {err}"
             if source_time > now:
                 return age, "source_time is in the future"
+            if not resets_at and source_time + QUOTA_PERIODS[window] <= now:
+                return age, "the log has no reset time and its quota period ended"
     elif observed_at is not None:
         try:
             parse_iso_utc(observed_at, f"{label}.observed_at")

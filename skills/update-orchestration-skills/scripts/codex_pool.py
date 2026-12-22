@@ -712,29 +712,35 @@ def projected_quota_reasons(workspace, thresholds, home_key, raw, states, codex_
     return reasons, own_unit_id
 
 
+def _change_unit(workspace, unit_id, change):
+    """Apply change(snapshot) to a pending unit. The caller holds the state lock."""
+    raw = _load_raw_state(workspace) or {}
+    pending = raw.get("_pending")
+    if not isinstance(pending, dict):
+        pending = {}
+    stored_id = next((uid for uid in reversed(pending) if uid.strip() == unit_id), None)
+    snapshot = pending.get(stored_id)
+    if not isinstance(snapshot, dict):
+        raise PoolError(f"pending unit '{unit_id}' not found")
+    change(snapshot)
+    _write_json_atomic(Path(workspace) / WORKSPACE_STATE, raw)
+
+
 def _update_unit(workspace, unit_id, change):
-    """Apply change(snapshot) to a pending unit under the state lock."""
-    path = Path(workspace) / WORKSPACE_STATE
-    with state_lock(path):
-        raw = _load_raw_state(workspace) or {}
-        pending = raw.get("_pending")
-        if not isinstance(pending, dict):
-            pending = {}
-        stored_id = next((uid for uid in reversed(pending) if uid.strip() == unit_id), None)
-        snapshot = pending.get(stored_id)
-        if not isinstance(snapshot, dict):
-            raise PoolError(f"pending unit '{unit_id}' not found")
-        change(snapshot)
-        _write_json_atomic(path, raw)
+    with state_lock(Path(workspace) / WORKSPACE_STATE):
+        _change_unit(workspace, unit_id, change)
 
 
 def _mark_unit_started(workspace, unit_id):
-    """Claim a reservation before its worker starts, so no later run can start it again."""
+    """Claim a reservation before its worker starts, so no later run can start it again.
+
+    The caller holds the state lock from the quota check on, so the claim rests on the state it checked.
+    """
     def change(snapshot):
         if snapshot.get("started_at") is not None or snapshot.get("finished_at") is not None:
             raise PoolError(f"pending unit '{unit_id}' was already started")
         snapshot["started_at"] = format_iso_precise(datetime.now(timezone.utc))
-    _update_unit(workspace, unit_id, change)
+    _change_unit(workspace, unit_id, change)
 
 
 def _mark_unit_finished(workspace, unit_id):
@@ -914,15 +920,20 @@ def run_with_candidates(
             continue
 
         try:
-            new_reasons, own_unit_id, fresh_quota = evaluate_seat(
-                workspace, thresholds, seat, read_home_quota(seat, read_quota_override=read_quota_override),
-                codex_args, launch=True, probe=probe, unit=unit, unit_size=unit_size,
-            )
-            if not new_reasons and own_unit_id is not None:
-                try:
-                    _mark_unit_started(workspace, own_unit_id)
-                except (PoolError, OSError, ValueError, RecursionError) as err:
-                    new_reasons = [f"could not claim unit '{own_unit_id}' ({err})"]
+            quota = read_home_quota(seat, read_quota_override=read_quota_override)
+            state_path = Path(workspace) / WORKSPACE_STATE
+            own_unit_id, fresh_quota = None, quota
+            try:
+                with state_lock(state_path) if state_path.is_file() else nullcontext():
+                    new_reasons, own_unit_id, fresh_quota = evaluate_seat(
+                        workspace, thresholds, seat, quota,
+                        codex_args, launch=True, probe=probe, unit=unit, unit_size=unit_size,
+                    )
+                    if not new_reasons and own_unit_id is not None:
+                        _mark_unit_started(workspace, own_unit_id)
+            except (PoolError, OSError, ValueError, RecursionError) as err:
+                new_reasons = [f"could not claim unit '{own_unit_id}' ({err})" if own_unit_id is not None
+                               else f"quota state unreadable ({err})"]
             if new_reasons:
                 seat["reasons"].extend(new_reasons)
                 continue

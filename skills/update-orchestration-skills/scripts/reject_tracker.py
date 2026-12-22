@@ -528,6 +528,7 @@ def main(argv=None):
             reg = load_registry(args.workspace)
             if args.target:
                 validate_target_name(args.target)
+                args.target = resolve_target(reg, args.target)
                 if args.target not in reg:
                     raise ValueError(f"Target {args.target!r} not found.")
                 payload = {args.target: {"entry": reg[args.target], "summary": evaluate_entry(reg[args.target])}}

@@ -102,8 +102,9 @@ TRACKED_LOCAL_EXACT = frozenset(
 TRACKED_LOCAL_PREFIXES = (
     PENDING_BACKUPS_REL.as_posix() + "/",
     manager_lock.CLAIMS_DIR.as_posix() + "/",
+    ".orchestration/memory-audit/",
 )
-ALLOWED_ENV_SUFFIXES = (".example", ".sample", ".template")
+ALLOWED_ENV_SUFFIXES = (".example", ".sample", ".template", ".dist", ".schema")  # Same as the hook's.
 
 
 def _configure_stdio():
@@ -168,6 +169,24 @@ def _safe_rel_path(workspace, raw_path):
     return rel
 
 
+def _paths_in_cell(value):
+    """Return the paths in a table cell, code spans and plain names alike.
+
+    Paths inside parentheses are remarks, so they come last.
+    """
+    spans = [(match.start(), match.end(), match.group(1)) for match in BACKTICK_PATH_RE.finditer(value)]
+    found = [(start, path) for start, _, path in spans]
+    found.extend(
+        (match.start(), match.group()) for match in PLAIN_DOC_PATH_RE.finditer(value)
+        if not any(start <= match.start() < end for start, end, _ in spans)
+    )
+    return [
+        path for _, path in sorted(
+            found, key=lambda item: (value.count("(", 0, item[0]) > value.count(")", 0, item[0]), item[0])
+        )
+    ]
+
+
 def discover_configured_docs(workspace, *, profile_text=None):
     """Read Task backlog and Deferred verification queue paths from project-profile.md if configured."""
     backlog_rel = DEFAULT_BACKLOG_REL
@@ -185,7 +204,7 @@ def discover_configured_docs(workspace, *, profile_text=None):
     stripped_text = strip_fenced_code_blocks(text)
     for label, value in PROFILE_ROW_RE.findall(stripped_text):
         low = label.strip().lower()
-        candidates = BACKTICK_PATH_RE.findall(value) or PLAIN_DOC_PATH_RE.findall(value)
+        candidates = _paths_in_cell(value)
         if not candidates:
             continue
         if "backlog" in low or "task tracker" in low:
@@ -462,6 +481,31 @@ def _quota_entry_bytes(raw):
     return len(json.dumps(data, indent=2).encode("utf-8")) + 1
 
 
+def _launcher_reasons(workspace, homes, thresholds, model, effort, account, now):
+    """Return why codex_pool.py would refuse every usable seat for the smallest unit, or []."""
+    import codex_pool
+
+    if not homes:
+        return ["every seat in codex-pool.json has expired"]
+    raw = codex_pool._load_raw_state(workspace) or {}
+    states, _ = parse_provider_state(raw, now, DEFAULT_STALE_MINUTES)
+    reasons = []
+    for home in homes:
+        key = codex_pool._account_key(home)
+        if account is not None and key != account:
+            continue
+        if key not in states:
+            return []  # The launcher measures this seat itself.
+        refused, _ = codex_pool.projected_quota_reasons(
+            workspace, thresholds, key, raw, states,
+            ["exec", "-m", model, "-c", f"model_reasoning_effort={effort}"], unit_size="xs", now=now,
+        )
+        if not refused:
+            return []
+        reasons.extend(f"seat {home['name']}: {reason}" for reason in refused)
+    return reasons
+
+
 def check_lanes(workspace, now, measurements=None):
     """Confirm that the resolver and the Codex launcher accept this workspace's configuration."""
     try:
@@ -474,12 +518,17 @@ def check_lanes(workspace, now, measurements=None):
     import codex_pool  # Lazy import: the commit guard loads this module on every commit.
 
     config = Path(workspace) / codex_pool.DEFAULT_CONFIG_REL
+    homes, thresholds = None, None
     seats = {name for name in measurements or {} if _is_codex_account(name)}
     if config.is_file():
         try:
-            homes = codex_pool.load_config(config)["homes"]
+            pool_config = codex_pool.load_config(config)
         except (codex_pool.PoolError, OSError, ValueError) as exc:
             return {"error": str(exc), "unmeasured": []}
+        # A seat past its expiry date cannot launch, whatever its quota says.
+        today = datetime.now().date().isoformat()
+        homes = [home for home in pool_config["homes"] if home["expires"] is None or home["expires"] >= today]
+        thresholds = pool_config["thresholds"]
         seats &= {codex_pool._account_key(home) for home in homes}
     unmeasured = [warning for warning in report["warnings"] if "has no measurements" in warning]
     error = None
@@ -490,19 +539,24 @@ def check_lanes(workspace, now, measurements=None):
         # facts from different lanes.
         blocked = []
         for (model, effort, pool), lane in lanes.items():
+            launcher = homes is not None and pool == "codex" and "codex_pool" in lane["runner"]
             gates = (
-                resolve_from_paths(
+                (account, resolve_from_paths(
                     workspace=workspace, now=now, candidate=f"{model}:{effort}", candidate_pool=pool,
                     account=account, role=role, unit_size="xs",
-                )["candidate"]
+                )["candidate"])
                 for role in lane["roles"]
                 for account in (None, *(sorted(seats) if pool == "codex" else ()))
             )
             reasons = []
-            for gate in gates:
+            for account, gate in gates:
+                refused = gate["reasons"]
                 if gate["dispatch_ok"]:
-                    break
-                reasons = reasons or gate["reasons"]
+                    refused = _launcher_reasons(
+                        workspace, homes, thresholds, model, effort, account, now) if launcher else []
+                    if not refused:
+                        break
+                reasons = reasons or refused
             else:
                 blocked.append(f"{model}:{effort} ({pool}): {'; '.join(reasons) or 'not dispatchable'}")
                 continue

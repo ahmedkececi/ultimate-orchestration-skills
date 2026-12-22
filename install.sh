@@ -368,7 +368,13 @@ backup_group() (
 restorable_group() (
   [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/manifest" ] || return 1
   IFS= read -r destination < "$1/manifest" || return 1
-  [ "$destination" = "target=$TARGET_PATH" ]
+  [ "$destination" != "target=$TARGET_PATH" ] || return 0
+  # On a case-insensitive filesystem, Skills and skills are the same folder.
+  destination=${destination#target=}
+  [ "$(printf '%s' "$destination" | tr '[:upper:]' '[:lower:]')" = \
+    "$(printf '%s' "$TARGET_PATH" | tr '[:upper:]' '[:lower:]')" ] || return 1
+  recorded=$(cd -P -- "$(dirname -- "$destination")" 2>/dev/null && ls -di .) || return 1
+  [ "$recorded" = "$(cd -P -- "$TARGET_PARENT" && ls -di .)" ]
 )
 
 latest_backup_for() (

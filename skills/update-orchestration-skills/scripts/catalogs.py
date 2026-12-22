@@ -263,6 +263,7 @@ def verify_scan(report, providers):
         expected_urls = set(provider["catalogs"] + provider["release_notes"])
         expected_anchors = provider["anchors"]
         baseline_ids = set(expected_anchors.values())
+        baseline_keys = {model.lower() for model in baseline_ids}
         sources = {}
         seen = set()
         for source in rows(scan["sources"], "Sources"):
@@ -280,7 +281,7 @@ def verify_scan(report, providers):
             if status == "unavailable" and ids:
                 raise ValueError(f"Unavailable source {url} cannot report observed IDs.")
             sources[url] = status
-            seen.update(ids - baseline_ids)
+            seen.update(model for model in ids if model.lower() not in baseline_keys)
 
         anchors = {}
         anchor_evidence = []
@@ -309,10 +310,10 @@ def verify_scan(report, providers):
             if released is not None and (not valid_date(released) or released > as_of):
                 raise ValueError(f"Invalid release date for {model}.")
             releases[model] = row
-            if model in baseline_ids:
+            if model.lower() in baseline_keys:
                 continue
             cutoff = anchors.get(family) if family in expected_anchors else provider["since"]
-            if model not in seen or family == "unknown" or cutoff is None or released is None:
+            if model.lower() not in {known.lower() for known in seen} or family == "unknown" or cutoff is None or released is None:
                 unresolved.add(model)
                 continue
             if released == cutoff:
@@ -327,7 +328,8 @@ def verify_scan(report, providers):
 
         missing_sources = sorted(url for url in expected_urls if sources.get(url) != "read")
         missing_anchors = sorted(baseline_ids - {expected_anchors[family] for family in anchors})
-        unresolved.update(seen - releases.keys())
+        released_keys = {model.lower() for model in releases}
+        unresolved.update(model for model in seen if model.lower() not in released_keys)
         scanned[pid] = {
             "id": pid,
             "complete": not (missing_sources or missing_anchors or unresolved),

@@ -30,7 +30,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 # Isolated mode (python3 -I) leaves the script directory off sys.path; add it for sibling imports.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from resolve_lanes import _write_json_atomic, parse_iso_utc  # noqa: E402
+from resolve_lanes import _write_json_atomic, format_iso_precise, parse_iso_utc  # noqa: E402
 from state_lock import state_lock  # noqa: E402
 
 
@@ -331,7 +331,7 @@ def check_for_updates(
         if not force and _within_cooldown(current, now_dt, cooldown_delta):
             return False
         claimed = True
-        current["last_attempt_at"] = format_iso_utc(now_dt)
+        current["last_attempt_at"] = format_iso_precise(now_dt)
 
     if not cached_only:
         cache = _update_cache(cache_path, claim_attempt)
@@ -353,7 +353,7 @@ def check_for_updates(
                 raise ValueError(f"Invalid or non-stable fetched version: {fetched_ver!r}")
             latest = str(fetched_ver).strip().lstrip("v")
             release_url = fetched_url
-            result = {"latest_version": latest, "release_url": release_url, "checked_at": format_iso_utc(now_dt)}
+            result = {"latest_version": latest, "release_url": release_url, "checked_at": format_iso_precise(now_dt)}
             status = "checked"
         except (URLError, HTTPException, OSError, ValueError) as exc:
             result = {"last_error": str(exc)[:160]}

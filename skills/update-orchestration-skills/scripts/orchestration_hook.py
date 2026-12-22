@@ -129,6 +129,8 @@ SHELL_READ_ONLY_PROGS = frozenset(
 GIT_WRITE_SUBCOMMANDS = frozenset({"checkout", "restore", "rm", "mv", "clean", "apply", "reset"})
 # Only the last argument of these programs is written.
 SHELL_COPY_PROGS = frozenset({"cp", "install", "ln"})
+# Settings folders that hold protected files; removing or moving one takes the files with it.
+PROTECTED_HOOK_DIRS = frozenset({".claude", ".codex", ".agents"})
 SHELL_PROGS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 SHELL_TEXT_PROGS = frozenset({"echo", "printf"})
 # Programs whose first positional argument is a pattern or script rather than a file.
@@ -141,7 +143,13 @@ SHELL_PATTERN_PROGS = {
 }
 SHELL_PATTERN_PROGS["egrep"] = SHELL_PATTERN_PROGS["fgrep"] = SHELL_PATTERN_PROGS["grep"]
 SHELL_PATTERN_FLAGS = frozenset({"-e", "--regexp", "--expression"})
+# Short options of these programs that take a value. `-e` and `-f` give a pattern or a pattern file.
+SHELL_SHORT_FLAGS_WITH_ARG = {
+    "grep": "ABCmdD", "egrep": "ABCmdD", "fgrep": "ABCmdD", "rg": "ABCEmtTjMrg", "sed": "il", "awk": "Fv",
+}
 SHELL_PATTERN_FILE_FLAGS = frozenset({"-f", "--file", "--from-file"})
+
+FIND_NAME_FLAGS = frozenset({"-name", "-iname", "-path", "-ipath", "-wholename", "-regex", "-iregex"})
 
 SHELL_KEYWORDS = frozenset({"if", "then", "elif", "else", "while", "until", "do", "!", "{", "coproc"})
 WRAPPER_PROGS = frozenset(
@@ -170,9 +178,6 @@ AUTONOMOUS_PUSH_FLAGS = frozenset({"-u", "--set-upstream", "-q", "--quiet", "-v"
 LANE_LINE_RE = re.compile(r"(?:^|[\n\"'])[^\S\n]*(?:LANE|ŞERİT|SERIT):[^\n]*(?:\d[^\S\n]*%|%[^\S\n]*\d)")
 BRIEF_FLAG_RE = re.compile(
     r"(?:^|[\s\"'`])--brief(?:[ \t]+|=)(?:\"([^\"\r\n]+)\"|'([^'\r\n]+)'|`([^`\r\n]+)`|([^\s\"'`<>;|&()]+))"
-)
-CD_PREFIX_RE = re.compile(
-    r"^\s*cd[ \t]+(?:--[ \t]+)?(?:(?:\"([^\"]+)\")|(?:'([^']+)')|([^\s\"'`;|&()<>]+))[ \t]*&&"
 )
 UNSAFE_DYNAMIC_PATH_RE = re.compile(r"[$*?<>`]")
 BRIEF_BASENAME_RE = re.compile(r"^brief[^/]*\.md$", re.IGNORECASE)
@@ -511,14 +516,22 @@ class _ShellCommand:
 
 
 def _shell_scripts(cmd):
-    """Return the script text that a shell such as `bash -c` runs."""
+    """Return the script text that a shell such as `bash -o pipefail -c` runs."""
     scripts = []
-    for pos, arg in enumerate(cmd.args):
-        if not arg.startswith(("-", "+")):
+    runs_text = False
+    idx = 0
+    while idx < len(cmd.args) and cmd.args[idx].startswith(("-", "+")):
+        arg = cmd.args[idx]
+        idx += 1
+        if arg in ("-", "--"):
             break
-        if not arg.startswith("--") and "c" in arg[1:]:
-            scripts.extend(cmd.args[pos + 1:pos + 2])
-            break
+        if arg.startswith("--"):
+            idx += arg in ("--rcfile", "--init-file")
+            continue
+        runs_text = runs_text or (arg[0] == "-" and "c" in arg[1:])
+        idx += arg[1:].count("o") + arg[1:].count("O")  # Each takes an option name.
+    if runs_text:
+        scripts.extend(cmd.args[idx:idx + 1])
     return scripts + list(cmd.bodies)
 
 
@@ -692,14 +705,32 @@ def _path_candidates(tok, directory=""):
     return candidates
 
 
-def _shell_commands_with_directory(command):
-    """Yield (command, directory), following `cd <dir>` so later relative paths can be resolved."""
-    directory = ""
+def _shell_commands_with_directory(command, start=""):
+    """Yield (command, directory), following `cd <dir>` so later relative paths can be resolved.
+
+    `start` is the shell's own directory inside the project.
+    """
+    directory = start
     for cmd in _shell_commands(command):
-        yield cmd, directory
+        own = directory
+        if cmd.prog == "git" and "-C" in cmd.args[:-1]:
+            own = posixpath.normpath(posixpath.join(directory, cmd.args[cmd.args.index("-C") + 1]))
+        yield cmd, own
         if cmd.prog == "cd":
             target = next((arg for arg in cmd.args if not arg.startswith("-")), "")
             directory = posixpath.normpath(posixpath.join(directory, target)) if _is_static_path(target) else ""
+
+
+def _attached_pattern(prog, tok):
+    """Return (flag, value) for a pattern joined to its short option, e.g. `-etoken` or `-rnetoken`."""
+    if not tok.startswith("-") or tok.startswith("--") or prog not in SHELL_SHORT_FLAGS_WITH_ARG:
+        return None
+    for pos, char in enumerate(tok[1:], 1):
+        if char in SHELL_SHORT_FLAGS_WITH_ARG[prog]:
+            return None
+        if char in "ef":
+            return (char, tok[pos + 1:]) if tok[pos + 1:] else None
+    return None
 
 
 def _file_arguments(cmd):
@@ -708,6 +739,9 @@ def _file_arguments(cmd):
     if cmd.prog in SHELL_TEXT_PROGS:
         # Piped text may become file names, e.g. `echo .env | xargs cat`.
         return args if cmd.piped else []
+    if cmd.prog == "find" and not cmd.piped and not any(tok.startswith(("-exec", "-ok", "-delete")) for tok in args):
+        # A name to look for is not opened.
+        return [tok for idx, tok in enumerate(args) if not idx or args[idx - 1] not in FIND_NAME_FLAGS]
     if cmd.prog == "git":
         name, rest = _git_subcommand(args)
         if name == "check-ignore" or (name == "rm" and "--cached" in rest):
@@ -726,6 +760,7 @@ def _file_arguments(cmd):
         flags_with_arg = SHELL_PATTERN_PROGS[cmd.prog]
         has_pattern = any(
             tok in SHELL_PATTERN_FLAGS or tok in SHELL_PATTERN_FILE_FLAGS or tok.startswith(("--regexp=", "--expression="))
+            or _attached_pattern(cmd.prog, tok)
             for tok in args
         )
         kept = []
@@ -735,7 +770,10 @@ def _file_arguments(cmd):
             if tok in SHELL_PATTERN_FLAGS or tok in flags_with_arg:
                 idx += 2
                 continue
-            if tok.startswith(("--regexp=", "--expression=")):
+            attached = _attached_pattern(cmd.prog, tok)
+            if tok.startswith(("--regexp=", "--expression=")) or attached:
+                if attached and attached[0] == "f":
+                    kept.append(attached[1])
                 idx += 1
                 continue
             if tok.startswith("-") or has_pattern:
@@ -747,7 +785,7 @@ def _file_arguments(cmd):
     return args
 
 
-def _command_touches_restricted_path(command):
+def _command_touches_restricted_path(command, start=""):
     """Return matched restricted rule if a shell command references a restricted path token."""
     if not isinstance(command, str) or not command.strip():
         return None
@@ -757,7 +795,7 @@ def _command_touches_restricted_path(command):
         if hit:
             return hit
 
-    for cmd, directory in _shell_commands_with_directory(command):
+    for cmd, directory in _shell_commands_with_directory(command, start):
         # Inspect KEY=VAL values too (e.g. FILE=.env cmd).
         tokens = cmd.assignments + _file_arguments(cmd) + [
             target for operator, target in cmd.redirs if operator != "<<<"
@@ -770,7 +808,32 @@ def _command_touches_restricted_path(command):
     return None
 
 
-def _command_writes_protected_hook_path(command):
+def _copied_paths(args):
+    """Return the paths that `cp`, `mv`, `ln`, `install` or `rsync` may write, for a file or a folder target."""
+    target, sources, idx = None, [], 0
+    while idx < len(args):
+        tok = args[idx]
+        idx += 1
+        if tok in ("-t", "--target-directory"):
+            target = args[idx] if idx < len(args) else None
+            idx += 1
+        elif tok.startswith("--target-directory="):
+            target = tok.split("=", 1)[1]
+        elif re.fullmatch(r"-t.+", tok):
+            target = tok[2:]
+        elif not tok.startswith("-"):
+            sources.append(tok)
+    if target is None:
+        if not sources:
+            return []
+        target = sources.pop()
+    return [target, *(
+        posixpath.join(target.replace("\\", "/"), posixpath.basename(source.replace("\\", "/").rstrip("/")))
+        for source in sources
+    )]
+
+
+def _command_writes_protected_hook_path(command, start=""):
     """Return matched protected hook/settings rule if a shell command writes to one, else None."""
     if not isinstance(command, str) or not command.strip():
         return None
@@ -783,7 +846,7 @@ def _command_writes_protected_hook_path(command):
     def protected(tok, directory):
         return next(filter(None, map(_is_protected_hook_path, _path_candidates(tok, directory))), None)
 
-    for cmd, directory in _shell_commands_with_directory(command):
+    for cmd, directory in _shell_commands_with_directory(command, start):
         for operator, target in cmd.redirs:
             if ">" in operator:
                 hit = protected(target, directory)
@@ -799,8 +862,18 @@ def _command_writes_protected_hook_path(command):
                     return sub
 
         args = _file_arguments(cmd)
-        if cmd.prog in SHELL_COPY_PROGS and not any(tok.startswith(("-t", "--target-directory")) for tok in args):
-            args = args[-1:]
+        if cmd.prog in SHELL_COPY_PROGS or cmd.prog in ("mv", "rsync"):
+            named = _copied_paths(args)
+            hit = next(filter(None, (protected(tok, directory) for tok in named)), None)
+            if hit:
+                return hit
+            if cmd.prog in SHELL_COPY_PROGS:
+                continue
+        if cmd.prog in ("rm", "mv"):
+            for tok in args:
+                name = posixpath.basename(posixpath.normpath(posixpath.join(directory, tok.replace("\\", "/")))).lower()
+                if not tok.startswith("-") and name in PROTECTED_HOOK_DIRS:
+                    return f"{name}/"
         protected_hit = next(filter(None, (protected(tok, directory) for tok in args)), None)
         if protected_hit is None or cmd.prog in SHELL_READ_ONLY_PROGS or cmd.prog == "cd":
             continue
@@ -827,75 +900,110 @@ def _runs_worker(script, args):
     return own[idx:idx + 1] == ["run"]
 
 
-def _command_runs_worker_dispatch(command):
-    """Return True if shell command launches `codex exec`, `agy`, or `codex_pool.py run`."""
-    if not isinstance(command, str) or not command.strip():
-        return False
+def _launches_worker(cmd):
+    """Return True if one command launches `codex exec`, `agy`, or `codex_pool.py run`."""
+    prog = cmd.prog
+    rest = cmd.args
 
-    for cmd in _shell_commands(command):
-        prog = cmd.prog
-        rest = cmd.args
-
-        if prog == "codex":
-            flags_with_arg = {
-                "-C", "-c", "-m", "-p", "-s", "-a", "--model", "--profile", "--cd", "--config", "--sandbox",
-                "--ask-for-approval", "--add-dir", "--enable", "--disable",
-            }
-            j = 0
-            while j < len(rest):
-                tok = rest[j]
-                if tok == "--":
-                    break
-                if tok in flags_with_arg:
-                    j += 2
-                    continue
-                if tok.startswith("-"):
-                    j += 1
-                    continue
-                if tok in ("exec", "e"):
-                    return True
+    if prog == "codex":
+        flags_with_arg = {
+            "-C", "-c", "-m", "-p", "-s", "-a", "--model", "--profile", "--cd", "--config", "--sandbox",
+            "--ask-for-approval", "--add-dir", "--enable", "--disable",
+        }
+        j = 0
+        while j < len(rest):
+            tok = rest[j]
+            if tok == "--":
                 break
-        elif prog == "agy":
-            if rest and rest[0] in ("--help", "-h", "--version", "-v"):
+            if tok in flags_with_arg:
+                j += 2
                 continue
-            return True
-        elif prog in ("python", "python3"):
-            flags_with_arg = {"-W", "-X", "--check-hash-based-pycs"}
-            j = 0
-            while j < len(rest):
-                tok = rest[j]
-                if tok in ("-c", "-m"):
-                    j = len(rest)
-                    break
-                if tok in flags_with_arg:
-                    j += 2
-                    continue
-                if tok.startswith("-"):
-                    j += 1
-                    continue
-                script_base = os.path.basename(tok).lower()
-                tail = rest[j + 1 :]
-                if script_base in ("codex_pool.py", "agy.py") and _runs_worker(script_base, tail):
-                    return True
+            if tok.startswith("-"):
+                j += 1
+                continue
+            if tok in ("exec", "e"):
+                return True
+            break
+    elif prog == "agy":
+        if rest and rest[0] in ("--help", "-h", "--version", "-v"):
+            return False
+        return True
+    elif prog in ("python", "python3"):
+        flags_with_arg = {"-W", "-X", "--check-hash-based-pycs"}
+        j = 0
+        while j < len(rest):
+            tok = rest[j]
+            if tok in ("-c", "-m"):
+                j = len(rest)
                 break
-        elif prog == "node":
-            flags_with_arg = {"-e", "--eval", "-r", "--require", "-C", "--conditions"}
-            j = 0
-            while j < len(rest):
-                tok = rest[j]
-                if tok in flags_with_arg:
-                    j += 2
-                    continue
-                if tok.startswith("-"):
-                    j += 1
-                    continue
-                script_base = os.path.basename(tok).lower()
-                tail = rest[j + 1 :]
-                if script_base in ("agy.mjs", "codex-havuz.mjs") and _runs_worker(script_base, tail):
-                    return True
-                break
+            if tok in flags_with_arg:
+                j += 2
+                continue
+            if tok.startswith("-"):
+                j += 1
+                continue
+            script_base = os.path.basename(tok).lower()
+            tail = rest[j + 1 :]
+            if script_base in ("codex_pool.py", "agy.py") and _runs_worker(script_base, tail):
+                return True
+            break
+    elif prog == "node":
+        flags_with_arg = {"-e", "--eval", "-r", "--require", "-C", "--conditions"}
+        j = 0
+        while j < len(rest):
+            tok = rest[j]
+            if tok in flags_with_arg:
+                j += 2
+                continue
+            if tok.startswith("-"):
+                j += 1
+                continue
+            script_base = os.path.basename(tok).lower()
+            tail = rest[j + 1 :]
+            if script_base in ("agy.mjs", "codex-havuz.mjs") and _runs_worker(script_base, tail):
+                return True
+            break
 
     return False
+
+
+def _worker_directories(command):
+    """Return the folders in which a shell command's workers read relative paths, or [] when it starts none.
+
+    A folder that cannot be known statically is None.
+    """
+    folders = []
+    directory = ""
+    for cmd in _shell_commands(command):
+        if cmd.prog == "cd":
+            target = next((arg for arg in cmd.args if not arg.startswith("-") or arg == "-"), "")
+            if not _is_static_path(target):
+                directory = None
+            elif directory is not None or posixpath.isabs(target):
+                directory = posixpath.join(directory or "", target)
+        elif _launches_worker(cmd):
+            folder = directory
+            if cmd.prog == "codex" or "codex_pool.py" in " ".join(cmd.args):
+                chosen = _codex_directory(cmd.args)
+                if chosen is not None:
+                    if not _is_static_path(chosen):
+                        folder = None
+                    elif directory is not None or posixpath.isabs(chosen):
+                        folder = posixpath.join(directory or "", chosen)
+            folders.append(folder)
+    return folders
+
+
+def _codex_directory(args):
+    """Return the folder that `codex -C <dir>` or `--cd <dir>` selects, or None."""
+    for idx, tok in enumerate(args):
+        if tok in ("-C", "--cd"):
+            return args[idx + 1] if idx + 1 < len(args) else None
+        if tok.startswith("--cd="):
+            return tok[len("--cd="):]
+        if re.fullmatch(r"-C.+", tok):
+            return tok[2:].lstrip("=")
+    return None
 
 
 def _is_static_path(raw):
@@ -913,7 +1021,8 @@ def _evaluate_lane_gate(tool_lower, args, payload, workspace, project_root):
         prompt = args.get("prompt") if isinstance(args.get("prompt"), str) else ""
     elif tool_lower in SHELL_TOOLS:
         cmd = args.get("command") or args.get("CommandLine") or args.get("cmd") or ""
-        if not isinstance(cmd, str) or not _command_runs_worker_dispatch(cmd):
+        folders = _worker_directories(cmd) if isinstance(cmd, str) else []
+        if not folders:
             return None
         is_shell = True
         raw_text = cmd
@@ -936,15 +1045,9 @@ def _evaluate_lane_gate(tool_lower, args, payload, workspace, project_root):
     import brief_lint  # Lazy import so normal tool calls stay fast.
 
     ws = Path(workspace).resolve()
-    cwd = ws
+    bases = [ws]
     if is_shell:
-        cd_m = CD_PREFIX_RE.match(prompt)
-        if cd_m:
-            cd_dir = cd_m.group(1) or cd_m.group(2) or cd_m.group(3)
-            if cd_dir and _is_static_path(cd_dir):
-                cwd = (ws / cd_dir).resolve()
-            else:
-                cwd = None
+        bases = list(dict.fromkeys((ws / folder).resolve() for folder in folders if folder is not None))
 
     prompt_norm = prompt.replace("\\n", "\n")
     candidates = []
@@ -959,27 +1062,28 @@ def _evaluate_lane_gate(tool_lower, args, payload, workspace, project_root):
         return " "
 
     remainder = BRIEF_FLAG_RE.sub(_collect_brief_flag, prompt_norm)
-    for found_path in brief_lint.extract_brief_paths(remainder, cwd or ws):
-        base = os.path.basename(found_path.replace("\\", "/"))
-        if BRIEF_BASENAME_RE.match(base):
-            candidates.append(found_path)
+    for base_dir in bases or [ws]:
+        for found_path in brief_lint.extract_brief_paths(remainder, base_dir):
+            base = os.path.basename(found_path.replace("\\", "/"))
+            if BRIEF_BASENAME_RE.match(base) and found_path not in candidates:
+                candidates.append(found_path)
 
     resolved_briefs = []
     seen = set()
     for raw_cand in candidates:
         if not _is_static_path(raw_cand):
             continue
-        cand_path = Path(raw_cand)
-        if not cand_path.is_absolute():
-            if cwd is None:
-                continue
-            cand_path = (cwd / cand_path).resolve()
+        if Path(raw_cand).is_absolute():
+            named = [Path(raw_cand)]
         else:
+            named = [base_dir / raw_cand for base_dir in bases]
+            # With several workers, the brief belongs to the folder that has it.
+            named = [path for path in named if path.exists()] or named[:1]
+        for cand_path in named:
             cand_path = cand_path.resolve()
-        key = str(cand_path)
-        if key not in seen:
-            seen.add(key)
-            resolved_briefs.append(cand_path)
+            if str(cand_path) not in seen:
+                seen.add(str(cand_path))
+                resolved_briefs.append(cand_path)
 
     lint_errors = []
     for bpath in resolved_briefs:
@@ -1004,6 +1108,15 @@ def _evaluate_lane_gate(tool_lower, args, payload, workspace, project_root):
     return None
 
 
+def _directory_in_project(directory, root):
+    """Return the client's directory relative to the project root, or "" at the root itself."""
+    try:
+        relative = Path(directory).resolve().relative_to(Path(root).resolve()).as_posix()
+    except (OSError, RuntimeError, ValueError):
+        return ""
+    return "" if relative == "." else relative
+
+
 def evaluate_pre_tool_use(payload, workspace=None):
     """Inspect a PreToolUse payload and return (action, reason) where action is allow|deny|ask."""
     tool_name, args = _extract_tool_call(payload)
@@ -1011,6 +1124,7 @@ def evaluate_pre_tool_use(payload, workspace=None):
     ws = _extract_workspace(payload, workspace)
     root = Path(workspace) if workspace else _project_root(ws)
     allow_hook_edit = os.environ.get("ORCHESTRATION_ALLOW_HOOK_EDIT") == "1"
+    start = _directory_in_project(ws, root)
 
     if tool_lower in SHELL_TOOLS:
         cmd = args.get("command") or args.get("CommandLine") or args.get("cmd") or ""
@@ -1022,7 +1136,7 @@ def evaluate_pre_tool_use(payload, workspace=None):
                     "approval and is forbidden for automated worker turns. Run it manually, or start the "
                     "client with ORCHESTRATION_ALLOW_PUSH=1 in its environment for an approved push.",
                 )
-            restricted_hit = _command_touches_restricted_path(cmd)
+            restricted_hit = _command_touches_restricted_path(cmd, start)
             if restricted_hit:
                 return (
                     "deny",
@@ -1030,7 +1144,7 @@ def evaluate_pre_tool_use(payload, workspace=None):
                     f"secret/PII path ({restricted_hit}). Keep secrets out of agent briefs and tool calls.",
                 )
             if not allow_hook_edit:
-                hook_hit = _command_writes_protected_hook_path(cmd)
+                hook_hit = _command_writes_protected_hook_path(cmd, start)
                 if hook_hit:
                     return (
                         "deny",
@@ -1050,6 +1164,8 @@ def evaluate_pre_tool_use(payload, workspace=None):
         search_glob = args.get(SEARCH_GLOB_ARG_KEYS.get(tool_lower))
         if isinstance(search_glob, str):
             target_paths.append(search_glob)
+        if start:
+            target_paths.extend([posixpath.join(start, val.replace("\\", "/")) for val in target_paths])
 
         for val in target_paths:
             hit = _is_restricted_path(val)

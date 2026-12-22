@@ -391,7 +391,7 @@ def _parse_codexbar_timestamp(value, *, swift=False):
     return _parse_timestamp_or_epoch(value)
 
 
-def _read_codexbar_codex(cache_paths, now, *, account=None, explicit_cache=False):
+def _read_codexbar_codex(cache_paths, now, *, account=None, explicit_cache=False, shared=False):
     """Read Codex quota from a CodexBar snapshot cache, enforcing account isolation."""
     found_any_file = False
     for raw_path in cache_paths:
@@ -425,8 +425,9 @@ def _read_codexbar_codex(cache_paths, now, *, account=None, explicit_cache=False
             # A shared cache labels each record; another provider's numbers are not Codex quota.
             records = {
                 key: record for key, record in records.items()
-                if not isinstance(record, dict) or not isinstance(record.get("provider"), str)
-                or normalize_pool(record["provider"]) == "codex"
+                if not isinstance(record, dict)
+                or (normalize_pool(record["provider"]) == "codex" if isinstance(record.get("provider"), str)
+                    else not (shared and _is_claude_cache(path)))
             }
         if not isinstance(records, dict) or not records:
             if explicit_cache:
@@ -499,18 +500,9 @@ def _read_codexbar_codex(cache_paths, now, *, account=None, explicit_cache=False
             w = source.get(src_key)
             if not isinstance(w, dict):
                 continue
-            mins = _finite_number(w.get("windowMinutes")) if swift else _finite_number(w.get("limitWindowSeconds"))
-            if mins is not None and not swift:
-                mins /= 60.0
-            slot = default_slot
-            if mins is not None:
-                if int(round(mins)) == FIVE_HOUR_MINUTES:
-                    slot = "five_hour"
-                elif int(round(mins)) == WEEKLY_MINUTES:
-                    slot = "weekly"
-                else:
-                    warnings.append(f"Ignored a CodexBar {mins:g}-minute window; it is neither five-hour nor weekly.")
-                    continue
+            slot = _codexbar_slot(w, default_slot, warnings)
+            if slot is None:
+                continue
             pct = _pct(w.get("usedPercent"))
             if pct is not None:
                 raw_any_valid = True
@@ -561,6 +553,7 @@ def read_codex(
     codexbar_cache=None,
     explicit_codex_home=False,
     pool=None,
+    codexbar_shared=False,
 ):
     """Read Codex quota from a dated session event or a CodexBar snapshot."""
     if account is not None:
@@ -575,7 +568,8 @@ def read_codex(
         account = account or home_account
 
     if codexbar_cache is not None:
-        reading = _read_codexbar_codex([codexbar_cache], now, account=account, explicit_cache=True)
+        reading = _read_codexbar_codex([codexbar_cache], now, account=account, explicit_cache=True,
+                                        shared=codexbar_shared)
         reading["provider"] = pool or "codex"
         return reading
 
@@ -589,6 +583,13 @@ def read_codex(
     if not sessions.is_dir():
         if not explicit_codex_home and account is None:
             cached = _read_codexbar_codex(_codexbar_codex_paths(), now, account=None, explicit_cache=False)
+            login = _auth_json_account_id(codex_home)
+            if cached is not None and login is not None and cached["account"] != login:
+                raise QuotaError(
+                    f"The CodexBar snapshot belongs to {cached['account']!r}, which is not confirmed as the "
+                    f"signed-in Codex account; specify --codex-account {cached['account']} to use it.",
+                    kind="account_not_found",
+                )
             if cached is not None:
                 return cached
         kind = "error" if sessions.exists() else "quota_unavailable"
@@ -1094,6 +1095,20 @@ def _read_claude_json_cache(claude_json_path, now):
     )
 
 
+def _codexbar_slot(window, default_slot, warnings):
+    """Map a CodexBar window by its declared duration. Position counts only without one."""
+    mins = _finite_number(window.get("windowMinutes"))
+    if mins is None:
+        seconds = _finite_number(window.get("limitWindowSeconds"))
+        mins = seconds / 60.0 if seconds is not None else None
+    if mins is None:
+        return default_slot
+    slot = {FIVE_HOUR_MINUTES: "five_hour", WEEKLY_MINUTES: "weekly"}.get(int(round(mins)))
+    if slot is None:
+        warnings.append(f"Ignored a CodexBar {mins:g}-minute window; it is neither five-hour nor weekly.")
+    return slot
+
+
 def _parse_codexbar_claude_record(record, now, *, swift=False):
     if not isinstance(record, dict):
         return None, "invalid CodexBar Claude record"
@@ -1190,12 +1205,12 @@ def _parse_codexbar_claude_record(record, now, *, swift=False):
     if secondary_key not in source and "secondary" in source:
         secondary_key = "secondary"
 
-    p_win = ingest_cb_window("five_hour", source.get(primary_key), is_swift_win=swift)
-    if p_win is not None:
-        core["five_hour"] = p_win
-    s_win = ingest_cb_window("weekly", source.get(secondary_key), is_swift_win=swift)
-    if s_win is not None:
-        core["weekly"] = s_win
+    for key, default_slot in ((primary_key, "five_hour"), (secondary_key, "weekly")):
+        window = source.get(key)
+        slot = _codexbar_slot(window, default_slot, warnings) if isinstance(window, dict) else None
+        parsed_window = ingest_cb_window(slot, window, is_swift_win=swift) if slot is not None else None
+        if parsed_window is not None:
+            core[slot] = parsed_window
 
     extra_container = source.get("extraWindows") or source.get("extra_windows")
     if isinstance(extra_container, dict):
@@ -1234,8 +1249,18 @@ def _parse_codexbar_claude_record(record, now, *, swift=False):
     )
 
 
-def _read_codexbar_claude(codexbar_cache_path, now):
-    """Fallback 3: read Claude usage from CodexBar local cache."""
+def _is_claude_cache(path):
+    """True when the cache's own file or folder name says that it holds Claude data."""
+    return any("claude" in part.lower() for part in Path(path).parts[-2:])
+
+
+def _read_codexbar_claude(codexbar_cache_path, now, *, shared=False):
+    """Fallback 3: read Claude usage from CodexBar local cache.
+
+    An unlabelled record in a named cache counts as Claude, except in an all-provider read
+    (shared), where the same file also answers for Codex.
+    """
+    assume_claude = codexbar_cache_path is not None and not shared
     paths = [codexbar_cache_path] if codexbar_cache_path is not None else _codexbar_claude_paths()
     last_reason = "no CodexBar Claude cache found"
     for raw_path in paths:
@@ -1268,7 +1293,7 @@ def _read_codexbar_claude(codexbar_cache_path, now):
                 if isinstance(r, dict)
                 and (
                     str(r.get("provider", "")).lower() == "claude"
-                    or (r.get("provider") is None and (codexbar_cache_path is not None or "claude" in path.name.lower()))
+                    or (r.get("provider") is None and (assume_claude or _is_claude_cache(path)))
                 )
             ]
             if len(claude_recs) == 1:
@@ -1288,7 +1313,7 @@ def _read_codexbar_claude(codexbar_cache_path, now):
                 if isinstance(rec, dict)
                 and (
                     str(rec.get("provider", "")).lower() == "claude"
-                    or (rec.get("provider") is None and (codexbar_cache_path is not None or "claude" in str(path).lower()))
+                    or (rec.get("provider") is None and (assume_claude or _is_claude_cache(path)))
                 )
             ]
             if len(claude_snaps) == 1:
@@ -1303,6 +1328,10 @@ def _read_codexbar_claude(codexbar_cache_path, now):
 
         # Form 4: direct record object when path explicitly provided
         if codexbar_cache_path is not None:
+            label = payload.get("provider")
+            if (str(label).lower() != "claude") if label is not None else not (assume_claude or _is_claude_cache(path)):
+                last_reason = f"CodexBar cache {path} does not hold a Claude record"
+                continue
             parsed, err = _parse_codexbar_claude_record(payload, now, swift=False)
             if parsed is not None:
                 parsed["cache_file"] = str(path)
@@ -1319,6 +1348,7 @@ def read_claude(
     observation=None,
     claude_json_path=None,
     codexbar_cache_path=None,
+    codexbar_shared=False,
     http_opener=None,
     timeout=CLAUDE_HTTP_TIMEOUT,
 ):
@@ -1424,7 +1454,7 @@ def read_claude(
         fallback_notes.append(cache_err)
 
     # Fallback 3: CodexBar local cache
-    cb_parsed, cb_err = _read_codexbar_claude(codexbar_cache_path, now)
+    cb_parsed, cb_err = _read_codexbar_claude(codexbar_cache_path, now, shared=codexbar_shared)
     if cb_parsed is not None:
         warnings = [
             f"{live_reason or 'live OAuth unavailable'}; using CodexBar local cache fallback.",
@@ -2148,6 +2178,7 @@ def read_all(
             codexbar_cache=codexbar_cache if (codexbar_cache is not None and not explicit_codex_home) else None,
             explicit_codex_home=explicit_codex_home,
             pool=codex_pool,
+            codexbar_shared=True,
         ),
     )
     run_one(
@@ -2158,6 +2189,7 @@ def read_all(
             observation=claude_observation,
             claude_json_path=claude_json,
             codexbar_cache_path=codexbar_cache,
+            codexbar_shared=True,
         ),
     )
     run_one(

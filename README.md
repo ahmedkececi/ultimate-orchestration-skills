@@ -245,6 +245,7 @@ All runtime artifacts live under `.orchestration/`:
 | `.orchestration/session-stamp.json` | **Ignore** | Local session `HEAD` stamp written by `session_audit.py` for `records_commit_guard.py` |
 | `.orchestration/autonomous-*.md` | **Ignore** | Local overnight autonomous plans and scratch notes |
 | `.orchestration/pending-backups/` | **Ignore** | Pre-prune `0o600` backups of `provider-state.json` created by `session_audit.py --prune-pending` |
+| `.orchestration/memory-audit/` | **Ignore** | Review notes and transcript cursors of `/memory-audit`, which contain excerpts from your sessions |
 | `.orchestration/codex-pool.json` | **Ignore (local-optional)** | Multi-seat `CODEX_HOME` pool config for `codex_pool.py` (ignore when paths/expiry dates are machine-local; commit only if portable) |
 | `.orchestration/orchestration-checkpoint.md` | **Commit** (recommended: the handover history survives across clients; ignore only if you keep handovers local) | Active session handoff state; the coordinator commits it before a handover |
 | `.orchestration/orchestration-ledger.md` | **Commit** (recommended: the handover history survives across clients; ignore only if you keep handovers local) | Sanitized routing history |
@@ -261,6 +262,7 @@ Add the machine-local quota, lock, cache, autonomous-plan, and pre-prune backup 
 .orchestration/session-stamp.json
 .orchestration/autonomous-*.md
 .orchestration/pending-backups/
+.orchestration/memory-audit/
 # Optional: ignore if codex-pool.json holds machine-local CODEX_HOME paths
 .orchestration/codex-pool.json
 ```
@@ -510,6 +512,7 @@ Tüm çalışma zamanı dosyaları `.orchestration/` altında tutulur:
 | `.orchestration/session-stamp.json` | **Yoksay** | `session_audit.py` tarafından `records_commit_guard.py` için yazılan yerel oturum `HEAD` damgası |
 | `.orchestration/autonomous-*.md` | **Yoksay** | Yerel gece boyu otonom plan ve çalışma notları |
 | `.orchestration/pending-backups/` | **Yoksay** | `session_audit.py --prune-pending` öncesi alınan `0o600` `provider-state.json` yedekleri |
+| `.orchestration/memory-audit/` | **Yoksay** | `/memory-audit` inceleme notları ve transkript imleçleri; oturumlarınızdan alıntılar içerir |
 | `.orchestration/codex-pool.json` | **Yoksay (yerel-isteğe bağlı)** | `codex_pool.py` için çoklu `CODEX_HOME` havuz yapılandırması (yollar/süreler makineye özelse yoksay; yalnızca taşınabilirse commit et) |
 | `.orchestration/orchestration-checkpoint.md` | **Commit et** (önerilir: devir geçmişi istemciler arasında korunur; yalnızca devirleri yerelde tutuyorsan yoksay) | Aktif oturum devir kaydı; koordinatör devirden önce commit eder |
 | `.orchestration/orchestration-ledger.md` | **Commit et** (önerilir: devir geçmişi istemciler arasında korunur; yalnızca devirleri yerelde tutuyorsan yoksay) | Temizlenmiş yönlendirme geçmişi |
@@ -526,6 +529,7 @@ Makineye özel kota, yönetici kilidi, önbellek, otonom plan ve budama yedeği 
 .orchestration/session-stamp.json
 .orchestration/autonomous-*.md
 .orchestration/pending-backups/
+.orchestration/memory-audit/
 # İsteğe bağlı: codex-pool.json makineye özel CODEX_HOME yolları içeriyorsa yoksay
 .orchestration/codex-pool.json
 ```
