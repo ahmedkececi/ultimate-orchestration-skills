@@ -1491,7 +1491,9 @@ class RoundSixTests(RoundHelpers):
         reject_tracker.set_lock_status(self.ws, target="billing", status="LOCKED")
         for name in ("brief-review.md", "brief review.md"):
             (self.ws / name).write_text("Target: billing\n", encoding="utf-8")
-            self.assertEqual(self._hook(f'echo "LANE: codex 10%" && codex exec "{name}"'), "deny", name)
+            for prompt in (name, f"Read {name} and do it", f"Read ({name})."):
+                self.assertEqual(self._hook(f'echo "LANE: codex 10%" && codex exec "{prompt}"'), "deny", prompt)
+        self.assertEqual(self._hook('echo "LANE: codex 10%" && codex exec "Read brief other.md"'), "allow")
 
     def test_help_does_not_start_a_worker(self):
         for command, decision in (

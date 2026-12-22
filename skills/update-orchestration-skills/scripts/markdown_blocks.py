@@ -49,6 +49,7 @@ def classify_lines(lines, *, unindented_blocks=False):
     With unindented_blocks, such a block continues if its closing fence follows.
     """
     result = []
+    last_closing = {}  # Per fence marker, the index of the last line that could close it.
     containers = []  # The content width of a list item, or None for a quote.
     fence = None  # (marker, index of its first line)
     paragraph = comment = False
@@ -58,7 +59,9 @@ def classify_lines(lines, *, unindented_blocks=False):
         if matched < len(containers):
             # A block ends together with the list item or quote that holds it.
             comment = False
-            if fence is not None and not (unindented_blocks and any(_closes(line, fence[0]) for line in lines[idx:])):
+            if fence is not None and unindented_blocks and fence[0] not in last_closing:
+                last_closing[fence[0]] = max((n for n, line in enumerate(lines) if _closes(line, fence[0])), default=-1)
+            if fence is not None and last_closing.get(fence[0], -1) < idx:
                 fence = None
         if fence is not None:
             result.append((FENCED, fence[1]))

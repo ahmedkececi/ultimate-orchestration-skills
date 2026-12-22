@@ -98,7 +98,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Backlog links resolve as in Markdown, with angle brackets, percent escapes and paths from the profile's folder. Archive links accept the same forms. A quoted path with spaces that does not exist yet is one path in brief lint.
 - `json_query.py` also refuses duplicated members in filters, field lists and output. `install.sh --rollback` compares the folders themselves, so accented names work on macOS and `Skills` is not `skills` on Linux.
 - One scanner now finds Markdown code blocks for the audit, the brief linter, the hooks, the commit guard and the lane parser, including blocks inside list items and quotes. A listed example no longer hides a locked `Target:` after it, an indented example in a list authorizes nothing, and `--strict` fails for a profile that holds only an example lane block.
-- The lane gate checks a brief whose quoted file name contains a space, and allows `codex exec --help`.
+- The lane gate checks a brief whose file name contains a space, and allows `codex exec --help`.
 - An approval must follow the latest rejection or lock by date, even when records were added out of order.
 - `session_audit.py --prune-pending` learns one sample from units that are pruned together, as separate cancellations do.
 - `session_audit.py --autonomous` refuses a signed-out Codex seat and leaves the seat's folder unchanged. A login in the system keyring cannot be checked and counts as signed in.

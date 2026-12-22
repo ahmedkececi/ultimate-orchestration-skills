@@ -1161,6 +1161,21 @@ def _shell_prompt_parts(command):
     return texts, files
 
 
+def _brief_names_with_spaces(text):
+    """Yield every run of words that could be the name of a brief with a space in its path.
+
+    Without quotes, or after the shell removed them, only an existing file shows where such a name begins.
+    """
+    for line in text.replace("\\n", "\n").splitlines():
+        for end in re.finditer(r"\.md(?![\w-])", line, re.IGNORECASE):
+            before = line[max(0, end.start() - 300):end.start()]
+            starts = [match.start() for match in re.finditer(r"(?<![^\s\"'`(\[<=:])\S", before)]
+            for start in starts[-12:]:
+                name = before[start:] + end.group(0)
+                if " " in name and BRIEF_BASENAME_RE.match(os.path.basename(name.replace("\\", "/"))):
+                    yield name
+
+
 def _codex_directory(args):
     """Return the folder that `codex -C <dir>` or `--cd <dir>` selects, or None."""
     for idx, tok in enumerate(args):
@@ -1224,10 +1239,9 @@ def _evaluate_lane_gate(tool_lower, args, payload, workspace, project_root):
                 candidates.append((val, bases))
             return " "
 
-        # A shell argument can be the name itself. Its quotes are gone, so spaces no longer show its extent.
-        if BRIEF_BASENAME_RE.match(os.path.basename(text.strip())) and len(text) < 1024 and "\n" not in text:
-            if any((base_dir / text.strip()).is_file() for base_dir in bases or [ws]):
-                candidates.append((text.strip(), bases))
+        for name in _brief_names_with_spaces(text):
+            if any((base_dir / name).is_file() for base_dir in bases or [ws]):
+                candidates.append((name, bases))
 
         remainder = BRIEF_FLAG_RE.sub(_collect_brief_flag, text.replace("\\n", "\n"))
         for base_dir in bases or [ws]:
