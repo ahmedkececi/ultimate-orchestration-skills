@@ -514,17 +514,18 @@ def parse_superseded_candidates(markdown_text):
     """Parse reference rows of replaced models. They count only for profiles that still authorize them."""
     for heading, headers, rows in extract_markdown_tables(markdown_text.split(WORKSPACE_DELIMITER, 1)[0]):
         if "superseded reference" in heading.lower():
-            return [{**item, "proxy_score": False} for item in _table_candidates(headers, rows)]
+            return [{**item, "proxy_score": frozenset()} for item in _table_candidates(headers, rows)]
     return []
 
 
 def parse_historical_candidates(markdown_text):
     """Parse historical routing/profile tables from model-measurements.md."""
     baseline_part = markdown_text.split("<!-- workspace-measurements:v1 -->", 1)[0]
-    proxy_models = {
-        canonical_model_id(name).lower()
-        for names in PROXY_SCORES_RE.findall(baseline_part) for name in names.split(",")
-    }
+    proxy_profiles = {}  # model -> profiles carried over from an earlier model; a bare name means all of them
+    for names in PROXY_SCORES_RE.findall(baseline_part):
+        for name in names.split(","):
+            model, _, profiles = name.strip().partition(":")
+            proxy_profiles[canonical_model_id(model).lower()] = frozenset(profiles.split("+") if profiles else ROLES)
     tables = extract_markdown_tables(baseline_part)
 
     # Prefer the compact 'Historical routing reference' table when present because it
@@ -548,7 +549,7 @@ def parse_historical_candidates(markdown_text):
         parsed = _table_candidates(headers, rows)
         if parsed:
             for item in parsed:
-                item["proxy_score"] = canonical_model_id(item["model"]).lower() in proxy_models
+                item["proxy_score"] = proxy_profiles.get(canonical_model_id(item["model"]).lower(), frozenset())
             return parsed
     return []
 
@@ -3366,7 +3367,7 @@ def resolve_lanes(
                 "latency_s": cand["latency_s"],
                 "index": cand["index"],
                 "source": cand["source"],
-                "proxy_score": cand.get("proxy_score", False),
+                "proxy_score": cand.get("proxy_score", frozenset()),
                 "same_family": same_family,
                 "cross_family": cross_family,
                 "state_reasons": state_reasons,
@@ -3437,7 +3438,8 @@ def resolve_lanes(
                 item["tier"] = "below (+1 verification)"
                 flags.append("below (+1 verification)")
 
-        if item.pop("proxy_score") and item["score"] is not None and item["source"] == "historical":
+        used = {"accuracy", "reasoning", "knowledge"} if role == "review" else {role}
+        if item.pop("proxy_score") & used and item["score"] is not None and item["source"] == "historical":
             flags.append("proxy-score")
         if item["same_family"]:
             flags.append("same-family")

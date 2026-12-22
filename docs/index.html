@@ -1886,9 +1886,9 @@
 
       const BUNDLED_CANDIDATES = [
         { model: "claude-fable-5-2", display: "Fable 5.2", effort: "medium", pool: "claude", family: "claude", index: 56.4, profiles: { coding: 85, reasoning: 77, accuracy: 65, knowledge: 84 }, latency_s: 447, latency_kind: "measured" },
-        { model: "claude-opus-5-6", display: "Opus 5.6", effort: "medium", pool: "claude", family: "claude", index: 48.2, profiles: { coding: 76, reasoning: 65, accuracy: 53, knowledge: 78 }, latency_s: 414, latency_kind: "measured", proxy_source: "Claude 5.5" },
-        { model: "claude-opus-5-6", display: "Opus 5.6", effort: "high", pool: "claude", family: "claude", index: 51.8, profiles: { coding: 81, reasoning: 72, accuracy: 55, knowledge: 85 }, latency_s: 566, latency_kind: "measured", proxy_source: "Claude 5.5" },
-        { model: "claude-sonnet-5-6", display: "Sonnet 5.6", effort: "high", pool: "claude", family: "claude", index: 41.5, profiles: { coding: 73, reasoning: 62, accuracy: 46, knowledge: 78 }, latency_s: 405, latency_kind: "measured", proxy_source: "Claude 5.5" },
+        { model: "claude-opus-5-6", display: "Opus 5.6", effort: "medium", pool: "claude", family: "claude", index: 48.2, profiles: { coding: 76, reasoning: 89, accuracy: 78, knowledge: 78 }, latency_s: 414, latency_kind: "measured", proxy_source: "Claude 5.5", proxy_profiles: ["coding", "knowledge"] },
+        { model: "claude-opus-5-6", display: "Opus 5.6", effort: "high", pool: "claude", family: "claude", index: 51.8, profiles: { coding: 81, reasoning: 93, accuracy: 79, knowledge: 85 }, latency_s: 566, latency_kind: "measured", proxy_source: "Claude 5.5", proxy_profiles: ["coding", "knowledge"] },
+        { model: "claude-sonnet-5-6", display: "Sonnet 5.6", effort: "high", pool: "claude", family: "claude", index: 41.5, profiles: { coding: 73, reasoning: 77, accuracy: 74, knowledge: 78 }, latency_s: 405, latency_kind: "measured", proxy_source: "Claude 5.5", proxy_profiles: ["coding", "knowledge"] },
         { model: "claude-haiku-5-5", display: "Haiku 5.5", effort: "high", pool: "claude", family: "claude", index: 29.9, profiles: { coding: 57, reasoning: 50, accuracy: 52, knowledge: 53 }, latency_s: 392, latency_kind: "measured" },
         { model: "gpt-6.3-astra", display: "gpt-6.3-astra", effort: "high", pool: "codex", family: "openai", index: 60.1, profiles: { coding: 95, reasoning: 92, accuracy: 60, knowledge: 83 }, latency_s: 357, latency_kind: "measured", proxy_source: "Astra 6.2" },
         { model: "gpt-6.3-astra", display: "gpt-6.3-astra", effort: "medium", pool: "codex", family: "openai", index: 57.0, profiles: { coding: 89, reasoning: 79, accuracy: 61, knowledge: 83 }, latency_s: 264, latency_kind: "measured", proxy_source: "Astra 6.2" },
@@ -2113,6 +2113,7 @@
           recRunner: "Runner",
           recScore: "Score",
           proxyNote: "Score and reference runtime ({seconds} s) use {source} data as a proxy.",
+          proxyRuntimeNote: "Reference runtime ({seconds} s) uses {source} data as a proxy.",
           recHeadroom: "Headroom",
           recProjHeadroom: "Proj. Headroom",
           recDelta: "Δ Top",
@@ -2330,6 +2331,7 @@
           recRunner: "Çalıştırıcı",
           recScore: "Skor",
           proxyNote: "Skor ve referans süre ({seconds} sn), {source} ölçümlerinden alınan yaklaşık değerlerdir.",
+          proxyRuntimeNote: "Referans süre ({seconds} sn), {source} ölçümlerinden alınan yaklaşık değerdir.",
           recHeadroom: "Kalan Kota",
           recProjHeadroom: "Öngörü Kalan",
           recDelta: "Δ Zirve",
@@ -3426,7 +3428,9 @@
       function renderProxyNote(lane) {
         const reference = lane._cand;
         if (!reference || !reference.proxy_source) return "";
-        return `<div class="cell-sub-note">${esc(t("proxyNote", { source: reference.proxy_source, seconds: fmtNum(reference.latency_s) }))}</div>`;
+        const used = state.role === "review" ? ["accuracy", "reasoning", "knowledge"] : [state.role];
+        const proxied = !reference.proxy_profiles || used.some(name => reference.proxy_profiles.includes(name));
+        return `<div class="cell-sub-note">${esc(t(proxied ? "proxyNote" : "proxyRuntimeNote", { source: reference.proxy_source, seconds: fmtNum(reference.latency_s) }))}</div>`;
       }
 
       function renderSimulator() {

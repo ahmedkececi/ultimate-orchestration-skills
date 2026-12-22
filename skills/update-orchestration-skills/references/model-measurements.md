@@ -1,6 +1,6 @@
 # Model measurements
 
-This file brings the historical benchmark scores and workload profile averages together. The bundled snapshot covers November 15 and 19, 2026 and is attributed to [Artificial Analysis](https://artificialanalysis.ai/leaderboards/models) for Intelligence Index v5.0.1 and its component tests. It provides historical context. Use a fresh, comparable cohort for current routing.
+This file brings the historical benchmark scores and workload profile averages together. The bundled snapshot covers November 15 and 19, 2026, plus December 22, 2026 for Claude 5.6, and is attributed to [Artificial Analysis](https://artificialanalysis.ai/leaderboards/models) for Intelligence Index v5.0.1 and its component tests. It provides historical context. Use a fresh, comparable cohort for current routing.
 
 ## Historical profile rubric
 
@@ -130,6 +130,40 @@ The table contains Intelligence Index (II), profile scores, raw test percentages
 | GPT-6.1 Sol → 6.2 Sol (Medium) | +6.4 | +14 | +10 | −9 | +9 |
 | GPT-6.1 Sol → 6.2 Sol (Low) | +5.8 | +17 | +7 | −12 | +11 |
 
+### Claude 5.6 raw tests · December 22, 2026
+
+Read from the Artificial Analysis pages for [Opus 5.6](https://artificialanalysis.ai/models/claude-opus-5-6) and [Sonnet 5.6](https://artificialanalysis.ai/models/claude-sonnet-5-6) one day after release. The source labels every row "Default Fallback", so a fallback model may have answered some requests.
+
+Three tests changed edition after the November snapshots: Terminal-Bench 4.1, AutomationBench-AA v1.5 and GDP.pdf v1.1. Those columns, the Intelligence Index v5.1 (II), task time and task price are not comparable with the tables above. FrontierCode-AA 2.0, Terminal-Bench-Science, CritPt v2 Hard, HLE-Diamond and AA-Omniscience kept their editions, and the source still shows the November values for the earlier models.
+
+| Model (effort) | II v5.1 | FC2 | TB4.1 | TBS | CritPt | HLE-D | Omni acc | Non-hallucination | Briefcase | AutoB v1.5 | GDP.pdf v1.1 | s/task | USD/task |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Opus 5.6 (Low) | 58.7 | 54.3 | 64.6 | 65.7 | 72.5 | 68.6 | 74.2 | 63.7 | 1615 | 79.4 | 42.0 | 254 | 1.44 |
+| Opus 5.6 (Medium) | 58.9 | 52.9 | 66.2 | 62.4 | 72.0 | 70.9 | 74.2 | 64.8 | 1646 | 82.1 | 41.0 | 275 | 1.62 |
+| Opus 5.6 (High) | 61.2 | 53.2 | 67.7 | 71.9 | 70.5 | 73.4 | 74.9 | 65.3 | 1677 | 83.7 | 42.2 | 346 | 2.20 |
+| Opus 5.6 (Xhigh) | 62.0 | 53.2 | 68.7 | 72.9 | 73.5 | 74.8 | 76.1 | 63.9 | 1700 | 85.7 | 41.8 | 527 | 3.48 |
+| Opus 5.6 (Max) | 64.8 | 50.9 | 73.2 | 77.6 | 70.5 | 75.9 | 76.2 | 69.0 | 1757 | 91.8 | 42.0 | 1551 | 11.56 |
+| Sonnet 5.6 (Low) | 45.9 | 44.6 | 46.0 | 38.1 | 57.5 | 51.0 | 69.1 | 58.3 | 1427 | 73.6 | 39.6 | 162 | 0.56 |
+| Sonnet 5.6 (Medium) | 49.1 | 48.2 | 52.0 | 43.3 | 60.0 | 53.8 | 69.7 | 57.3 | 1496 | 74.1 | 40.2 | 211 | 0.74 |
+| Sonnet 5.6 (High) | 54.2 | 52.4 | 57.1 | 55.2 | 62.5 | 60.5 | 70.6 | 60.8 | 1604 | 79.0 | 38.8 | 353 | 1.42 |
+| Sonnet 5.6 (Xhigh) | 57.4 | 51.1 | 61.6 | 65.2 | 63.5 | 63.9 | 71.1 | 61.1 | 1665 | 80.0 | 40.2 | 619 | 2.83 |
+| Sonnet 5.6 (Max) | 59.1 | 48.9 | 62.6 | 70.5 | 66.0 | 65.7 | 71.6 | 65.4 | 1731 | 83.4 | 39.2 | 1310 | 7.89 |
+
+Reasoning and Accuracy use only unchanged tests, so they follow the November 15 rubric. Coding and Knowledge work need the changed tests and stay unknown.
+
+| Model (effort) | Reasoning | Accuracy |
+| --- | ---: | ---: |
+| Opus 5.6 (Low) | 90 | 77 |
+| Opus 5.6 (Medium) | 89 | 78 |
+| Opus 5.6 (High) | 93 | 79 |
+| Opus 5.6 (Xhigh) | 96 | 78 |
+| Opus 5.6 (Max) | 97 | 82 |
+| Sonnet 5.6 (Low) | 64 | 71 |
+| Sonnet 5.6 (Medium) | 69 | 71 |
+| Sonnet 5.6 (High) | 77 | 74 |
+| Sonnet 5.6 (Xhigh) | 83 | 74 |
+| Sonnet 5.6 (Max) | 87 | 77 |
+
 ## Historical multi-source profile averages · November 19, 2026
 
 Each cell shows mean, number of entries, range and change from the AA value. The archived methodology normalized external results against a matching reference model, then averaged available values. It excluded overlapping tests and some vendor results. Some effort labels were assigned by the historical method when a source did not state the effort. Treat those comparisons as provisional. Refreshes keep unreported effort separate.
@@ -140,9 +174,9 @@ The Fable entries describe Fable only. This snapshot has no independently measur
 
 | Model / effort | Coding | Reasoning | Accuracy | Knowledge work |
 | --- | ---: | ---: | ---: | ---: |
-| opus-5.6/high | 81.00 (n=3, 81.00–81.00, 0.00) | 72.00 (n=4, 72.00–72.00, 0.00) | 55.00 (n=4, 55.00–55.00, 0.00) | 85.00 (n=5, 85.00–85.00, 0.00) |
-| opus-5.6/medium | 76.00 (n=1, 76.00–76.00, 0.00, AA only) | 65.00 (n=1, 65.00–65.00, 0.00, AA only) | 53.00 (n=1, 53.00–53.00, 0.00, AA only) | 78.00 (n=1, 78.00–78.00, 0.00, AA only) |
-| sonnet-5.6/high | 72.89 (n=3, 64.00–82.88, +8.89) | 61.77 (n=2, 52.00–71.53, +9.77) | 46.17 (n=3, 35.42–55.09, −1.83) | 77.79 (n=4, 62.98–85.86, −0.21) |
+| opus-5.6/high | 81.00 (n=3, 81.00–81.00, 0.00) | 93.00 (n=1, 93.00–93.00, 0.00, AA only) | 79.00 (n=1, 79.00–79.00, 0.00, AA only) | 85.00 (n=5, 85.00–85.00, 0.00) |
+| opus-5.6/medium | 76.00 (n=1, 76.00–76.00, 0.00, AA only) | 89.00 (n=1, 89.00–89.00, 0.00, AA only) | 78.00 (n=1, 78.00–78.00, 0.00, AA only) | 78.00 (n=1, 78.00–78.00, 0.00, AA only) |
+| sonnet-5.6/high | 72.89 (n=3, 64.00–82.88, +8.89) | 77.00 (n=1, 77.00–77.00, 0.00, AA only) | 74.00 (n=1, 74.00–74.00, 0.00, AA only) | 77.79 (n=4, 62.98–85.86, −0.21) |
 | haiku-5.5/high | 57.37 (n=2, 41.00–73.75, +16.37) | 49.67 (n=2, 35.00–64.35, +14.67) | 52.12 (n=2, 50.24–54.00, −1.88) | 53.00 (n=1, 53.00–53.00, 0.00, AA only) |
 | gpt-6.3-astra/high | 95.00 (n=1, 95.00–95.00, 0.00, AA only) | 92.00 (n=1, 92.00–92.00, 0.00, AA only) | 60.00 (n=1, 60.00–60.00, 0.00, AA only) | 83.00 (n=1, 83.00–83.00, 0.00, AA only) |
 | gpt-6.3-astra/medium | 89.23 (n=2, 85.46–93.00, −3.77) | 78.77 (n=2, 71.53–86.00, −7.23) | 61.00 (n=1, 61.00–61.00, 0.00, AA only) | 82.61 (n=3, 73.00–89.02, +9.61) |
@@ -160,11 +194,11 @@ The Fable entries describe Fable only. This snapshot has no independently measur
 
 > Note: The `gpt-6.3-astra/high` and `gpt-6.3-astra/medium` rows above carry over `gpt-6.2-astra` measurements as a proxy so the router can match the updated model ID; no verified `gpt-6.3-astra` sub-component breakdown exists yet. On a different cohort, [Artificial Analysis](https://artificialanalysis.ai) Intelligence Index v5.0.2 reports High 61 / Medium 57 / Max 64.
 
-> Note: The `opus-5.6/high`, `opus-5.6/medium`, and `sonnet-5.6/high` rows carry over the corresponding Claude 5.5 measurements as proxies. Anthropic released both models on December 21, 2026. A full 10-component v5.0.1 breakdown remains unverified. The Artificial Analysis Intelligence Index v5.1 reports Opus 5.6 at Max 65 / Xhigh 62 and Sonnet 5.6 at 59. [Anthropic release](https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6) · [Artificial Analysis Intelligence Index](https://artificialanalysis.ai/models/creators/anthropic)
+> Note: The `opus-5.6/high`, `opus-5.6/medium`, and `sonnet-5.6/high` rows use measured 5.6 results for Reasoning and Accuracy. Coding and Knowledge work still carry over the Claude 5.5 values as proxies, because the tests behind them changed edition. See [Claude 5.6 raw tests](#claude-56-raw-tests--december-22-2026). Anthropic released both models on December 21, 2026. [Anthropic release](https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6)
 
 ## Historical routing reference
 
-<!-- proxy-scores: claude-opus-5-6, claude-sonnet-5-6, gpt-6.3-astra -->
+<!-- proxy-scores: claude-opus-5-6:coding+knowledge, claude-sonnet-5-6:coding+knowledge, gpt-6.3-astra -->
 
 This is the compact reference behind the original failover ladders. It mixes
 the archived multi-source profile averages (rounded) with matching snapshots
@@ -175,9 +209,9 @@ use matching model variants, effort, task profiles and benchmark cohorts.
 | Model (effort) | Provider / client | Index | Coding | Reasoning | Accuracy | Knowledge work | s/task |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Fable 5.2 `medium` | Anthropic / Claude | 56.4 | 85 | 77 | 65 | 84 | 447 |
-| Opus 5.6 `medium` | Anthropic / Claude | 48.2 | 76 | 65 | 53 | 78 | 414 |
-| Opus 5.6 `high` | Anthropic / Claude | 51.8 | 81 | 72 | 55 | 85 | 566 |
-| Sonnet 5.6 `high` | Anthropic / Claude | 41.5 | 73 | 62 | 46 | 78 | 405 |
+| Opus 5.6 `medium` | Anthropic / Claude | 48.2 | 76 | 89 | 78 | 78 | 414 |
+| Opus 5.6 `high` | Anthropic / Claude | 51.8 | 81 | 93 | 79 | 85 | 566 |
+| Sonnet 5.6 `high` | Anthropic / Claude | 41.5 | 73 | 77 | 74 | 78 | 405 |
 | Haiku 5.5 `high` | Anthropic / Claude | 29.9 | 57 | 50 | 52 | 53 | 392 |
 | gpt-6.3-astra `high` | OpenAI / Codex | 60.1 | 95 | 92 | 60 | 83 | ~357 |
 | gpt-6.3-astra `medium` | OpenAI / Codex | 57.0 | 89 | 79 | 61 | 83 | 264 |
@@ -197,7 +231,7 @@ use matching model variants, effort, task profiles and benchmark cohorts.
 
 > Note: The `gpt-6.3-astra` rows above reuse `gpt-6.2-astra` measurements as a proxy so the router can resolve the updated model ID; no verified `gpt-6.3-astra` sub-component breakdown exists yet. On a different cohort, [Artificial Analysis](https://artificialanalysis.ai) Intelligence Index v5.0.2 reports High 61 / Medium 57 / Max 64.
 
-> Note: The Opus 5.6 and Sonnet 5.6 rows carry over the corresponding Claude 5.5 scores and task times as proxies. Anthropic released both models on December 21, 2026. A full 10-component v5.0.1 breakdown remains unverified. The Artificial Analysis Intelligence Index v5.1 reports Opus 5.6 at Max 65 / Xhigh 62 and Sonnet 5.6 at 59. [Anthropic release](https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6) · [Artificial Analysis Intelligence Index](https://artificialanalysis.ai/models/creators/anthropic)
+> Note: The Opus 5.6 and Sonnet 5.6 rows use measured 5.6 results for Reasoning and Accuracy. Index, Coding, Knowledge work and task time still carry over the Claude 5.5 values as proxies, because the tests behind them changed edition. See [Claude 5.6 raw tests](#claude-56-raw-tests--december-22-2026). Anthropic released both models on December 21, 2026. [Anthropic release](https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6)
 
 ### Superseded reference rows
 

@@ -308,6 +308,11 @@ class ProxyScoreTests(unittest.TestCase):
         flagged = {row["model"] for row in ranked if "proxy-score" in row["flags"]}
         self.assertEqual(flagged, {"Opus 5.6", "Sonnet 5.6", "gpt-6.3-astra"})
         self.assertTrue(all("proxy_score" not in row for row in ranked))
+        # Claude 5.6 has its own reasoning and accuracy results; only its other profiles are carried over.
+        for role, models in (("reasoning", {"gpt-6.3-astra"}), ("accuracy", {"gpt-6.3-astra"}), ("review", flagged)):
+            rows = resolve_lanes.resolve_lanes(
+                resolve_lanes.parse_historical_candidates(text), {}, role=role)["ranked"]
+            self.assertEqual({row["model"] for row in rows if "proxy-score" in row["flags"]}, models, role)
         # Every model named in a carry-over note is listed in the machine-readable marker.
         for model in flagged:
             self.assertRegex(text, rf"(?s)> Note: The [^>]*{model}[^>]*prox")
