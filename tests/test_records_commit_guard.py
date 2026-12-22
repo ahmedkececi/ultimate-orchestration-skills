@@ -184,6 +184,41 @@ class RecordsCommitGuardTests(unittest.TestCase):
             self.assertNotIn("private draft", staged)
             self.assertIn("private draft", (ws / ledger).read_text(encoding="utf-8"))
 
+    def test_an_aborted_commit_leaves_no_exception_reason(self):
+        ledger = ".orchestration/orchestration-ledger.md"
+        for previous in (None, "- earlier\n", "- no newline"):
+            for follow_up in ("reason", "no reason", "product", "nothing"):
+                with self.subTest(previous=previous, follow_up=follow_up), tempfile.TemporaryDirectory() as tmp:
+                    ws = Path(tmp)
+                    cp = self._repo_after_records_commit(ws, "one\n")
+                    if previous is not None:
+                        (ws / ledger).write_bytes(previous.encode())
+                        _git(ws, "add", ledger)
+                        _git(ws, "commit", "-q", "-m", "ledger")
+                    cp.write_text("two\n", encoding="utf-8")
+                    _git(ws, "add", str(cp))
+                    # The guard allows the commit, then Git aborts it.
+                    self.assertEqual(run_guard(ws, env_extra={"RECORDS_COMMIT_REASON": "aborted"}).returncode, 0)
+                    self.assertIn("aborted", _git(ws, "show", f":{ledger}").stdout)
+                    if follow_up == "product":
+                        (ws / "app.py").write_text("x = 2\n", encoding="utf-8")
+                        _git(ws, "add", "app.py")
+                    extra = {"RECORDS_COMMIT_REASON": "final"} if follow_up == "reason" else None
+                    res = run_guard(ws, env_extra=extra)
+                    self.assertEqual(res.returncode, 1 if follow_up in ("no reason", "nothing") else 0, res.stderr)
+                    on_disk = (ws / ledger).read_bytes() if (ws / ledger).exists() else None
+                    self.assertNotIn(b"aborted", on_disk or b"")
+                    if follow_up == "reason":
+                        _git(ws, "commit", "-q", "-m", "done")
+                        saved = _git(ws, "show", f"HEAD:{ledger}").stdout
+                        self.assertNotIn("aborted", saved)
+                        self.assertEqual(saved.count("final"), 1)
+                        self.assertEqual(run_guard(ws).returncode, 0)  # Nothing staged; the landed line stays.
+                        self.assertIn(b"final", (ws / ledger).read_bytes())
+                    else:
+                        self.assertEqual(on_disk, previous and previous.encode())
+                        self.assertNotIn("ledger", _git(ws, "diff", "--cached", "--name-only").stdout)
+
     def test_exception_reason_respects_an_ignored_ledger(self):
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp)

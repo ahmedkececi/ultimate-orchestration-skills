@@ -198,3 +198,16 @@ use matching model variants, effort, task profiles and benchmark cohorts.
 > Note: The `gpt-6.3-astra` rows above reuse `gpt-6.2-astra` measurements as a proxy so the router can resolve the updated model ID; no verified `gpt-6.3-astra` sub-component breakdown exists yet. On a different cohort, [Artificial Analysis](https://artificialanalysis.ai) Intelligence Index v5.0.2 reports High 61 / Medium 57 / Max 64.
 
 > Note: The Opus 5.6 and Sonnet 5.6 rows carry over the corresponding Claude 5.5 scores and task times as proxies. Anthropic released both models on December 21, 2026. A full 10-component v5.0.1 breakdown remains unverified. The Artificial Analysis Intelligence Index v5.1 reports Opus 5.6 at Max 65 / Xhigh 62 and Sonnet 5.6 at 59. [Anthropic release](https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6) · [Artificial Analysis Intelligence Index](https://artificialanalysis.ai/models/creators/anthropic)
+
+### Superseded reference rows
+
+Rows of models that a newer release replaced above. The resolver uses them only
+when the project profile still authorizes the exact model and effort.
+
+| Model (effort) | Provider / client | Index | Coding | Reasoning | Accuracy | Knowledge work | s/task |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Opus 5.5 `medium` | Anthropic / Claude | 48.2 | 76 | 65 | 53 | 78 | 414 |
+| Opus 5.5 `high` | Anthropic / Claude | 51.8 | 81 | 72 | 55 | 85 | 566 |
+| Sonnet 5.5 `high` | Anthropic / Claude | 41.5 | 73 | 62 | 46 | 78 | 405 |
+| gpt-6.2-astra `high` | OpenAI / Codex | 60.1 | 95 | 92 | 60 | 83 | ~357 |
+| gpt-6.2-astra `medium` | OpenAI / Codex | 57.0 | 89 | 79 | 61 | 83 | 264 |

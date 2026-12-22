@@ -30,7 +30,7 @@ Prompt rules guide agents; **lifecycle hooks check tool calls against fixed rule
 | **Claude Code** | Bundled automatically when installed via `/plugin install ultimate-orchestration-skills --marketplace ahmedkececi/ultimate-orchestration-skills` | [`hooks/hooks.json`](../hooks/hooks.json) |
 | **Codex CLI** | Copy the template to `.codex/hooks.json` in your repo root, then review & trust it with `/hooks` inside Codex | [`examples/hooks/codex-hooks.json`](hooks/codex-hooks.json) |
 | **Antigravity (`agy`)** | Copy the template to `.agents/hooks.json` in your repo root (Antigravity resolves `./skills/...` relative to `.agents/`) | [`examples/hooks/antigravity-hooks.json`](hooks/antigravity-hooks.json) |
-| **Git pre-commit (optional)** | Copy to `.git/hooks/pre-commit` (`chmod +x`) to cap records-only commits to 1 per session. The commit that removes `AUTONOMOUS ACTIVE` is always allowed; override others with `RECORDS_COMMIT_REASON="..."`, which is added to the ledger in the same commit | [`examples/hooks/pre-commit-records-guard.sh`](hooks/pre-commit-records-guard.sh) |
+| **Git pre-commit (optional)** | Copy to `.git/hooks/pre-commit` (`chmod +x`) to cap records-only commits to 1 per session. The commit that removes `AUTONOMOUS ACTIVE` is always allowed; override others with `RECORDS_COMMIT_REASON="..."`, which is added to the ledger in the same commit. If Git aborts that commit, the next run removes the line | [`examples/hooks/pre-commit-records-guard.sh`](hooks/pre-commit-records-guard.sh) |
 
 Quick smoke test locally (zero side effects):
 
@@ -181,7 +181,7 @@ Prompt kuralları ajana yol gösterir; **yaşam döngüsü kancaları (hooks) is
 | **Claude Code** | `/plugin install ultimate-orchestration-skills --marketplace ahmedkececi/ultimate-orchestration-skills` ile kurulduğunda otomatik gelir | [`hooks/hooks.json`](../hooks/hooks.json) |
 | **Codex CLI** | Şablonu repo kökünde `.codex/hooks.json` olarak kopyala, ardından Codex içinde `/hooks` ile inceleyip onayla | [`examples/hooks/codex-hooks.json`](hooks/codex-hooks.json) |
 | **Antigravity (`agy`)** | Şablonu repo kökünde `.agents/hooks.json` olarak kopyala (Antigravity `./skills/...` yolunu `.agents/` dizinine göre çözer) | [`examples/hooks/antigravity-hooks.json`](hooks/antigravity-hooks.json) |
-| **Git pre-commit (isteğe bağlı)** | Oturum başına yalnızca-kayıt commit’lerini 1 ile sınırlamak için `.git/hooks/pre-commit` olarak kopyala (`chmod +x`; `AUTONOMOUS ACTIVE` işaretini kaldıran commit’e her zaman izin verilir; diğerleri için `RECORDS_COMMIT_REASON="..."` kullan, gerekçe aynı commit’teki ledger’a eklenir) | [`examples/hooks/pre-commit-records-guard.sh`](hooks/pre-commit-records-guard.sh) |
+| **Git pre-commit (isteğe bağlı)** | Oturum başına yalnızca-kayıt commit’lerini 1 ile sınırlamak için `.git/hooks/pre-commit` olarak kopyala (`chmod +x`; `AUTONOMOUS ACTIVE` işaretini kaldıran commit’e her zaman izin verilir; diğerleri için `RECORDS_COMMIT_REASON="..."` kullan, gerekçe aynı commit’teki ledger’a eklenir; Git o commit’i iptal ederse satır sonraki çalıştırmada kaldırılır) | [`examples/hooks/pre-commit-records-guard.sh`](hooks/pre-commit-records-guard.sh) |
 
 Yerel hızlı deneme (yan etkisiz):
 

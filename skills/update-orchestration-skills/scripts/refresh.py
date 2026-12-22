@@ -264,9 +264,10 @@ def validate_audit(audit):
 
 
 def read_previous(path):
-    """Return the bundled archive plus the workspace's own observations and audit.
+    """Return the file's archive, observations and audit.
 
-    The archive copy in an older workspace file is replaced, so upgraded reference models appear.
+    The archive stays as it was: a profile kept from an earlier release can still authorize its models.
+    The resolver adds reference models that a newer release bundles.
     """
     if not path.exists():
         return BASELINE.read_text(encoding="utf-8"), normalize({}), None
@@ -287,7 +288,7 @@ def read_previous(path):
     audit = stored.pop("catalog_audit", None)
     if audit is not None:
         audit = validate_audit(audit)
-    return BASELINE.read_text(encoding="utf-8"), normalize(stored), audit
+    return baseline, normalize(stored), audit
 
 
 def render_audit(audit):

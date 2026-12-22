@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import nullcontext
+import copy
 from datetime import datetime, timedelta, timezone
 import json
 import math
@@ -20,23 +21,28 @@ if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
 from state_lock import file_mutex as _file_mutex  # noqa: E402
-from read_quota import is_pid_alive  # noqa: E402
+from read_quota import QuotaError, apply_reading, is_pid_alive  # noqa: E402
 from resolve_lanes import (  # noqa: E402
     CODEX_SEAT_ID,
     DEFAULT_STALE_MINUTES,
     FIVE_HOUR_MOVE_PCT,
     WEEKLY_MOVE_PCT,
+    WORKSPACE_PROFILE,
     WORKSPACE_STATE,
     _expired_pending,
     _finished_units,
     _is_unconfigured_placeholder,
+    _reconcile_reservations,
     _validate_unit_id,
     _validate_unit_size,
     _write_json_atomic,
     canonical_model_id,
     estimate_burn,
     format_iso_utc,
+    lane_key,
+    normalize_pool,
     normalize_state_key,
+    parse_authorized_lanes,
     parse_calibration,
     parse_iso_utc,
     parse_pending,
@@ -332,8 +338,22 @@ def read_home_quota(home, *, read_quota_override=None):
             stale = stale or age < timedelta(0)
             if data.get("origin") != "session_log":
                 stale = stale or age > timedelta(minutes=DEFAULT_STALE_MINUTES)
+        observed_at = data.get("observed_at") or datetime.now(timezone.utc).isoformat()
         return {
-            "provider_account": data.get("account"),
+            # The reading as read_quota.py --write would store it for this seat.
+            "reading": {
+                "source": "codex",
+                "origin": data.get("origin"),
+                "account": data.get("account"),
+                "five_hour_pct": five,
+                "weekly_pct": weekly,
+                "five_hour_resets_at": data.get("five_hour_resets_at"),
+                "weekly_resets_at": data.get("weekly_resets_at"),
+                "resets_at": data.get("resets_at"),
+                "observed_at": observed_at,
+                "source_time": data.get("source_time") or observed_at,
+                "stale": stale,
+            },
             "five_hour_pct": float(five) if five is not None else None,
             "weekly_pct": float(weekly) if weekly is not None else None,
             "five_hour_resets_at": data.get("five_hour_resets_at"),
@@ -365,48 +385,115 @@ def quota_reasons(thresholds, quota, *, allow_unknown=False):
     return reasons
 
 
-def home_quota_reasons(thresholds, quota, *, probe):
-    reasons = quota_reasons(thresholds, quota, allow_unknown=probe)
-    has_measurement = not quota["quota_stale"] and None not in (quota["five_hour_pct"], quota["weekly_pct"])
-    if probe and not reasons and has_measurement:
-        reasons.append("quota already measured")
-    return reasons
-
-
-def shared_quota_reasons(workspace, thresholds, *, probe=False, home_key=None, home_account=None):
-    """Evaluate a configured shared Codex quota separately from home quota."""
-    path = Path(workspace) / WORKSPACE_STATE
+def _load_raw_state(workspace):
+    """Return provider-state.json as a dict, or None when the workspace has none."""
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict):
-            raise ValueError("expected a JSON object")
-        if home_key is not None and not probe:
-            for key, entry in raw.items():
-                if normalize_state_key(key) != home_key:
-                    continue
-                if not isinstance(entry, dict):
-                    raise ValueError(f"invalid state for {home_key}")
-                if entry.get("account") and entry["account"] != home_account:
-                    return [f"{home_key} account changed or unverified. Refresh quota and repeat the gate."]
-        entries = {key: entry for key, entry in raw.items() if normalize_state_key(key) == "codex"}
-        if not entries:
-            return []
-        states, _ = parse_provider_state(entries, datetime.now(timezone.utc), DEFAULT_STALE_MINUTES)
+        raw = json.loads((Path(workspace) / WORKSPACE_STATE).read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return []
-    except (OSError, ValueError, RecursionError) as err:
-        return [f"shared codex quota unreadable ({err})"]
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("expected a JSON object")
+    return raw
 
-    state = states["codex"]
-    if state["status"] == "down":
-        return [f"shared codex quota: {reason}" for reason in state["reasons"]]
-    reasons = quota_reasons(thresholds, {
+
+def _state_with_reading(raw, home_key, reading, *, launch):
+    """Apply a seat's reading in memory with the state writer's own rules.
+
+    A newer measurement already on disk survives, exactly as in read_quota.py --write.
+    """
+    state = copy.deepcopy(raw)
+    if reading is not None:
+        reading = {**reading, "provider": home_key}
+        try:
+            apply_reading(state, reading)
+        except QuotaError:
+            if launch:
+                raise
+            state = copy.deepcopy(raw)
+            if not _is_stored_account(raw, home_key, reading["account"]):
+                # The stored numbers belong to another account. Keep an outage, drop the rest.
+                key = next(name for name in state if normalize_state_key(name) == home_key)
+                state[key] = {
+                    field: state[key][field] for field in ("status", "down_until", "limit") if field in state[key]
+                }
+                apply_reading(state, reading)
+    if not any(normalize_state_key(name) == home_key for name in state):
+        state[home_key] = {"status": "up"}
+    return state
+
+
+def _state_quota(state):
+    return {
         "five_hour_pct": state["five_hour_usable_pct"],
         "weekly_pct": state["weekly_usable_pct"],
         "quota_stale": state["stale"],
         "supported_windows": state["supported_windows"],
-    }, allow_unknown=probe)
-    return [f"shared codex quota: {reason}" for reason in reasons]
+    }
+
+
+def _state_reasons(thresholds, state, *, probe=False):
+    """Apply the resolver's verdict on one constraint, then the pool's configured thresholds."""
+    if state["status"] == "down" and not (probe and state["probe_due"]):
+        return list(state["reasons"])
+    return quota_reasons(thresholds, _state_quota(state), allow_unknown=probe)
+
+
+def _is_stored_account(raw, home_key, account):
+    for key, entry in raw.items():
+        if normalize_state_key(key) == home_key:
+            if not isinstance(entry, dict):
+                raise ValueError(f"invalid state for {home_key}")
+            if entry.get("account") and entry["account"] != account:
+                return False
+    return True
+
+
+def evaluate_seat(workspace, thresholds, home, quota, codex_args=(), *,
+                  launch=False, probe=False, unit=None, unit_size=None, now=None):
+    """Judge a seat from the state the resolver would see after recording its current reading.
+
+    Returns (reasons, matched unit ID, effective home quota). Account, shared pool and model limits,
+    outages, freshness and reservations all come from the resolver's own functions, so the launcher
+    cannot start work that the gate rejects. Nothing is written.
+    """
+    eval_now = now if now is not None else datetime.now(timezone.utc)
+    home_key = _account_key(home)
+    reading = quota.get("reading")
+    if quota.get("quota_error"):
+        return [f"quota unreadable ({quota['quota_error']})"], None, quota
+    try:
+        stored = _load_raw_state(workspace)
+        raw = stored if stored is not None else {}
+        if launch and not probe and not _is_stored_account(raw, home_key, (reading or {}).get("account")):
+            return [f"{home_key} account changed or unverified. Refresh quota and repeat the gate."], None, quota
+        raw = _state_with_reading(raw, home_key, reading, launch=launch and not probe)
+        states, _ = parse_provider_state(raw, eval_now, DEFAULT_STALE_MINUTES)
+    except (OSError, ValueError, OverflowError, RecursionError, QuotaError) as err:
+        return [f"quota state unreadable ({err})"], None, quota
+
+    account, shared = states[home_key], states.get("codex")
+    effective = {
+        **quota,
+        "five_hour_pct": account["five_hour_usable_pct"],
+        "weekly_pct": account["weekly_usable_pct"],
+        "quota_stale": account["stale"],
+        **{f"{window}_resets_at": account["observations"].get(window, {}).get("resets_at", quota[f"{window}_resets_at"])
+           for window, _, _ in QUOTA_LIMITS},
+    }
+    reasons = _state_reasons(thresholds, account, probe=probe)
+    recovering = account["probe_due"] or (shared is not None and shared["probe_due"])
+    if (probe and not reasons and not recovering and not account["stale"]
+            and None not in (account["five_hour_usable_pct"], account["weekly_usable_pct"])):
+        reasons.append("quota already measured")
+    if shared is not None and home_key != "codex":
+        reasons.extend(f"shared codex quota: {reason}" for reason in _state_reasons(thresholds, shared, probe=probe))
+    if reasons or not launch or probe:
+        return reasons, None, effective
+    reasons, own_unit_id = projected_quota_reasons(
+        workspace, thresholds, home_key, raw, states, codex_args,
+        unit=unit, unit_size=unit_size, state_exists=stored is not None, now=eval_now,
+    )
+    return reasons, own_unit_id, effective
 
 
 def _resolve_codex_bin(codex_bin):
@@ -466,57 +553,35 @@ def _parse_codex_model_effort(codex_args):
     return model or config_model, effort
 
 
-def _model_quota_state(raw, model, home_key, now):
-    """Return a model's own quota entry, which can be tighter than its account and pool."""
-    key = normalize_state_key(model)
-    if key in ("codex", home_key):
-        return None
-    entries = {name: entry for name, entry in raw.items() if normalize_state_key(name) == key}
-    if not entries:
-        return None
-    state = parse_provider_state(entries, now, DEFAULT_STALE_MINUTES)[0][key]
-    return None if _is_unconfigured_placeholder(state) else state
-
-
-def _model_quota_reasons(thresholds, state, model):
-    if state is None:
-        return []
-    reasons = state["reasons"] if state["status"] == "down" else quota_reasons(thresholds, {
-        "five_hour_pct": state["five_hour_usable_pct"],
-        "weekly_pct": state["weekly_usable_pct"],
-        "quota_stale": state["stale"],
-        "supported_windows": state["supported_windows"],
-    })
-    return [f"model '{model}' quota: {reason}" for reason in reasons]
-
-
-def projected_quota_reasons(workspace, thresholds, seat, fresh_quota, codex_args, *,
-                            unit=None, unit_size=None, now=None):
-    """Check the next unit's burn against fresh quota and other active reservations."""
-    path = Path(workspace) / WORKSPACE_STATE
-    eval_now = now if now is not None else datetime.now(timezone.utc)
-    home_key = _account_key(seat)
+def _authorization_reasons(workspace, unit_id, snapshot):
+    """A reserved lane must still be authorized when its worker starts."""
     try:
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            if unit is not None:
-                return [f"pending unit '{unit}' not found (no provider-state.json)"], None
-            if unit_size is None:
-                return [], None
-            raw = {}
-        if not isinstance(raw, dict):
-            raise ValueError("expected a JSON object")
-        pending = {
-            uid: snapshot for uid, snapshot in parse_pending(raw).items()
-            if not _expired_pending(snapshot, eval_now)
-        }
+        lanes = parse_authorized_lanes((Path(workspace) / WORKSPACE_PROFILE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as err:
+        return [f"project profile unreadable ({err})"]
+    if lanes is None:
+        return []
+    request = snapshot.get("request", {})
+    lane = lanes.get(lane_key(snapshot["model"], snapshot["effort"], normalize_pool(snapshot.get("route_pool") or "codex")))
+    if lane is None or request.get("role", lane["roles"][0]) not in lane["roles"]:
+        return [f"unit '{unit_id}' uses a lane that the project profile no longer authorizes"]
+    if request.get("restricted_data") and not lane["restricted_data"]:
+        return [f"unit '{unit_id}' needs a lane authorized for restricted data"]
+    return []
+
+
+def projected_quota_reasons(workspace, thresholds, home_key, raw, states, codex_args, *,
+                            unit=None, unit_size=None, state_exists=True, now):
+    """Check the next unit's burn against current quota and other active reservations."""
+    if unit is not None and not state_exists:
+        return [f"pending unit '{unit}' not found (no provider-state.json)"], None
+    try:
+        all_pending = parse_pending(raw)
+        pending = {uid: snapshot for uid, snapshot in all_pending.items() if not _expired_pending(snapshot, now)}
         calibration = parse_calibration(raw)
-        shared_entries = {
-            key: entry for key, entry in raw.items() if normalize_state_key(key) == "codex"
-        }
-        shared_states, _ = parse_provider_state(shared_entries, eval_now, DEFAULT_STALE_MINUTES)
-    except (OSError, ValueError, OverflowError, RecursionError) as err:
+    except (ValueError, OverflowError, RecursionError) as err:
         return [f"projected quota state unreadable ({err})"], None
 
     arg_model, arg_effort = _parse_codex_model_effort(codex_args)
@@ -565,71 +630,56 @@ def projected_quota_reasons(workspace, thresholds, seat, fresh_quota, codex_args
 
         own_unit_id = max(matching, key=created_order, default=None)
 
+    model = arg_model
+    cost_args = None
     if own_unit_id is not None:
         own = pending[own_unit_id]
-        own_pool, own_model, own_effort = own["pool"], own["model"], own["effort"]
-        own_size = own["unit_size"]
-        safety_margin = own.get("request", {}).get("safety_margin")
-    else:
-        if unit_size is None:
-            try:
-                state = _model_quota_state(raw, arg_model, home_key, eval_now) if arg_model is not None else None
-            except (ValueError, OverflowError) as err:
-                return [f"projected quota state unreadable ({err})"], None
-            return _model_quota_reasons(thresholds, state, arg_model), None
+        reasons = _authorization_reasons(workspace, own_unit_id, own)
+        if reasons:
+            return reasons, None
+        model = own["model"]
+        cost_args = (own["effort"], own["unit_size"], own.get("request", {}).get("safety_margin"))
+    elif unit_size is not None:
         if arg_model is None or arg_effort is None:
             return ["--unit-size requires Codex model (-m) and reasoning effort (-c model_reasoning_effort=...)"], None
-        own_pool, own_model, own_effort, own_size = home_key, arg_model, arg_effort, unit_size
-        safety_margin = None
+        cost_args = (arg_effort, unit_size, None)
+
+    constraints = [(home_key, "")]
+    if home_key != "codex" and "codex" in states:
+        constraints.append(("codex", "shared codex "))
+    model_key = normalize_state_key(model) if model is not None else None
+    if (model_key in states and model_key not in ("codex", home_key)
+            and not _is_unconfigured_placeholder(states[model_key])):
+        model_reasons = _state_reasons(thresholds, states[model_key])
+        if model_reasons:
+            return [f"model '{model}' quota: {reason}" for reason in model_reasons], None
+        constraints.append((model_key, f"model '{model}' "))
 
     try:
-        model_state = _model_quota_state(raw, own_model, home_key, eval_now)
-        model_reasons = _model_quota_reasons(thresholds, model_state, own_model)
-        if model_reasons:
-            return model_reasons, None
-        home_estimate = estimate_burn(
-            own_pool, own_model, own_effort, own_size, calibration=calibration, safety_margin=safety_margin,
-        )
-        scopes = [(home_key, "", fresh_quota, home_estimate)]
-        if home_key != "codex" and "codex" in shared_states:
-            shared_estimate = estimate_burn(
-                "codex", own_model, own_effort, own_size, calibration=calibration, safety_margin=safety_margin,
-            )
-            shared = shared_states["codex"]
-            scopes.append(("codex", "shared codex ", {
-                "five_hour_pct": shared["five_hour_usable_pct"],
-                "weekly_pct": shared["weekly_usable_pct"],
-                "supported_windows": shared["supported_windows"],
-            }, shared_estimate))
-        if model_state is not None:
-            scopes.append((model_state["scope"], f"model '{own_model}' ", {
-                "five_hour_pct": model_state["five_hour_usable_pct"],
-                "weekly_pct": model_state["weekly_usable_pct"],
-                "supported_windows": model_state["supported_windows"],
-            }, home_estimate))
-    except ValueError as err:
+        # Credit usage seen since the last gate to the other units. The launching unit has not
+        # started, so it is charged its full estimate once.
+        _, outstanding = _reconcile_reservations(all_pending, states, now, cancelled_unit=own_unit_id)
+        costs = {}
+        if cost_args is not None:
+            effort, size, safety_margin = cost_args
+            costs = {
+                scope: estimate_burn("codex" if scope == "codex" else home_key, model, effort, size,
+                                     calibration=calibration, safety_margin=safety_margin)
+                for scope, _ in constraints
+            }
+    except (ValueError, OverflowError) as err:
         return [f"projected quota state unreadable ({err})"], None
 
-    # Keep the stored balances of peer units and charge the launching unit its full estimate once.
-    peer_reservations = [
-        snapshot.get("reservations", {}) for uid, snapshot in pending.items() if uid != own_unit_id
-    ]
     reasons = []
     for window, label, move_pct in QUOTA_LIMITS:
-        pct_field = f"{window}_pct"
         threshold = min(thresholds[window], move_pct)
-        for scope, prefix, quota, estimate in scopes:
-            if window not in quota.get("supported_windows", ("five_hour", "weekly")):
-                continue
-            percentage = quota.get(pct_field)
+        for scope, prefix in constraints:
+            percentage = states[scope][f"{window}_usable_pct"]
             if percentage is None:
                 continue
-            cost = round(estimate[pct_field] * estimate["safety_margin"], 4)
-            outstanding = sum(
-                reservations.get(scope, {}).get(window, {}).get("remaining", 0)
-                for reservations in peer_reservations
-            )
-            projected = round(percentage + outstanding + cost, 4)
+            estimate = costs.get(scope)
+            cost = estimate[f"{window}_pct"] * estimate["safety_margin"] if estimate else 0.0
+            projected = round(percentage + outstanding.get(scope, {}).get(window, 0.0) + cost, 2)
             if projected >= threshold:
                 reasons.append(f"{prefix}projected {label} at/above threshold ({projected:g}% >= {threshold:g}%)")
     return reasons, own_unit_id
@@ -654,12 +704,15 @@ def _mark_unit_finished(workspace, unit_id):
         pass
 
 
-def inspect_home(home, codex_bin, today, thresholds, *, read_quota_override=None, is_alive=None, probe=False):
+def inspect_home(home, codex_bin, today, thresholds, workspace, *, read_quota_override=None, is_alive=None, probe=False):
     logged_in, login_reason = check_login_status(home, codex_bin)
     busy, lock_err = check_busy(home["path"], is_alive=is_alive)
     expired = home["expires"] is not None and home["expires"] < today
-    quota = read_home_quota(home, read_quota_override=read_quota_override)
-    quota.pop("provider_account", None)  # Only the local seat alias belongs in status/select output.
+    quota_blocks, _, quota = evaluate_seat(
+        workspace, thresholds, home, read_home_quota(home, read_quota_override=read_quota_override), probe=probe,
+    )
+    # Only the local seat alias belongs in status/select output.
+    quota = {key: value for key, value in quota.items() if key != "reading"}
 
     reasons = []
     if login_reason:
@@ -670,7 +723,7 @@ def inspect_home(home, codex_bin, today, thresholds, *, read_quota_override=None
         reasons.append("busy")
     elif lock_err:
         reasons.append(f"lock check failed ({lock_err})")
-    reasons.extend(home_quota_reasons(thresholds, quota, probe=probe))
+    reasons.extend(quota_blocks)
 
     return {
         **home,
@@ -796,17 +849,10 @@ def run_with_candidates(
             continue
 
         try:
-            fresh_quota = read_home_quota(seat, read_quota_override=read_quota_override)
-            new_reasons = home_quota_reasons(thresholds, fresh_quota, probe=probe)
-            new_reasons.extend(shared_quota_reasons(
-                workspace, thresholds, probe=probe, home_key=_account_key(seat),
-                home_account=fresh_quota.get("provider_account"),
-            ))
-            own_unit_id = None
-            if not probe and not new_reasons:
-                new_reasons, own_unit_id = projected_quota_reasons(
-                    workspace, thresholds, seat, fresh_quota, codex_args, unit=unit, unit_size=unit_size,
-                )
+            new_reasons, own_unit_id, fresh_quota = evaluate_seat(
+                workspace, thresholds, seat, read_home_quota(seat, read_quota_override=read_quota_override),
+                codex_args, launch=True, probe=probe, unit=unit, unit_size=unit_size,
+            )
             if new_reasons:
                 seat["reasons"].extend(new_reasons)
                 continue
@@ -1024,10 +1070,7 @@ def main(argv=None):
     elif args.command == "select" and args.tier is not None:
         homes = [h for h in homes if h["tier"] == args.tier]
 
-    shared_reasons = shared_quota_reasons(workspace, thresholds, probe=probe)
-    statuses = [inspect_home(h, codex_bin, today, thresholds, probe=probe) for h in homes]
-    for seat in statuses:
-        seat["reasons"].extend(shared_reasons)
+    statuses = [inspect_home(h, codex_bin, today, thresholds, workspace, probe=probe) for h in homes]
 
     if args.command == "status":
         if args.as_json:

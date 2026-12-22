@@ -17,6 +17,9 @@ SCRIPT = SCRIPTS_DIR / "session_audit.py"
 RESOLVE_LANES_SCRIPT = SCRIPTS_DIR / "resolve_lanes.py"
 REJECT_TRACKER_SCRIPT = SCRIPTS_DIR / "reject_tracker.py"
 
+sys.path.insert(0, str(SCRIPTS_DIR))
+import resolve_lanes  # noqa: E402
+
 VALID_LANES_BLOCK = (
     "\n<!-- orchestration-lanes:v1 -->\n"
     "```json\n"
@@ -617,8 +620,78 @@ class AuditInputTests(unittest.TestCase):
         self.assertIn("Manager lock: error (Invalid ISO-8601 heartbeat_at", res.stdout)
         self.assertIn("HEALTH-7D", res.stdout)
 
+    LANE = {"model": "claude-opus-5-6", "effort": "high", "pool": "claude", "runner": "claude", "roles": ["coding"]}
+
+    def _write_profile(self, lanes):
+        (self.ws / ".orchestration" / "project-profile.md").write_text(
+            f"<!-- orchestration-lanes:v1 -->\n```json\n{json.dumps(lanes)}\n```\n", encoding="utf-8",
+        )
+
+    def _write_state(self, **extra):
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        path = self.ws / ".orchestration" / "provider-state.json"
+        path.write_text(json.dumps({"claude": {
+            "status": "up", "five_hour_pct": 10, "weekly_pct": 20, "observed_at": now,
+        }, **extra}, indent=2), encoding="utf-8")
+        return path
+
+    def test_autonomous_audit_requires_routable_lanes(self):
+        self._write_state()
+        profile = self.ws / ".orchestration" / "project-profile.md"
+        self._write_profile([self.LANE])
+        good = run_cli(self.ws, "--strict", "--autonomous")
+        self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+        for lanes, reason in (
+            ([{}], "requires model, effort, pool, runner and roles"),
+            ([self.LANE, self.LANE], "Duplicate authorized lane"),
+            ([], "authorizes no lane with measurements"),
+            ([{**self.LANE, "model": "claude-unmeasured-9"}], "authorizes no lane with measurements"),
+            ([{**self.LANE, "model": "gpt-6.2-sol", "pool": "codex"}], "No quota readings for an authorized pool (codex)"),
+        ):
+            with self.subTest(reason=reason):
+                self._write_profile(lanes)
+                res = run_cli(self.ws, "--autonomous")
+                self.assertEqual(res.returncode, 1, res.stdout)
+                self.assertIn(reason, res.stderr)
+        self._write_profile([{}])
+        strict = run_cli(self.ws, "--strict", "--format", "json")
+        self.assertEqual(strict.returncode, 1)
+        self.assertIn("requires model, effort", json.loads(strict.stdout)["context_budget"]["over"][0])
+        profile.unlink()
+        self.assertIn("declares no authorized lanes", run_cli(self.ws, "--autonomous").stderr)
+
+        self._write_profile([self.LANE])
+        measurements = self.ws / ".orchestration" / "model-measurements.md"
+        measurements.write_text("<!-- workspace-measurements:v1 -->\n<!-- observations:start -->\n", encoding="utf-8")
+        self.assertEqual(run_cli(self.ws, "--autonomous").returncode, 1)
+        measurements.unlink()
+        (self.ws / ".orchestration" / "codex-pool.json").write_text("{", encoding="utf-8")
+        self.assertIn("Failed to read config", run_cli(self.ws, "--autonomous").stderr)
+
+    def test_unit_history_does_not_use_up_the_state_budget(self):
+        self._write_profile([self.LANE])
+        history = {f"review-module-{number:05d}-attempt-01": "completed" for number in range(5000)}
+        path = self._write_state(_finished_units=history)
+        for number in range(12):
+            gate = resolve_lanes.resolve_from_paths(
+                workspace=self.ws, candidate="claude-opus-5-6:high", unit_size="xs", unit=f"active-{number}",
+            )
+            self.assertTrue(gate["pending_unit"]["stored"], gate["pending_unit"])
+        self.assertGreater(path.stat().st_size, 200_000)
+        res = run_cli(self.ws, "--strict", "--autonomous", "--prune-pending")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        with self.assertRaisesRegex(ValueError, "terminal status 'completed'"):
+            resolve_lanes.resolve_from_paths(
+                workspace=self.ws, candidate="claude-opus-5-6:high", unit_size="xs", unit="review-module-00000-attempt-01",
+            )
+        # Oversized quota entries still count.
+        self._write_state(codex={"note": "x" * 21_000})
+        self.assertIn("provider-state.json", run_cli(self.ws, "--strict").stdout)
+        self.assertEqual(run_cli(self.ws, "--strict").returncode, 1)
+
     def test_autonomous_audit_fails_on_an_unreadable_lock_or_reject_registry(self):
         orch = self.ws / ".orchestration"
+        self._write_profile([self.LANE])
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         (orch / "provider-state.json").write_text(json.dumps({"claude": {
             "status": "up", "five_hour_pct": 10, "weekly_pct": 20, "observed_at": now,

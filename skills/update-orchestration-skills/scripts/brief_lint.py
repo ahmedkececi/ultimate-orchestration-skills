@@ -2,7 +2,8 @@
 
 Zero-dependency Python 3.9+ helper (`python3 -I -B`) enforcing:
 1. Structural target circuit-breaker rules against `.orchestration/target-rejects.json`:
-   - `PARKED`/`LOCKED` targets require `Operator approval: YYYY-MM-DD`.
+   - `PARKED`/`LOCKED` targets require an approval recorded with `reject_tracker.py approve`
+     and `Operator approval: YYYY-MM-DD`.
    - Open 2nd-`impl` escalation requires `Escalation: <model> — <evidence>`.
 2. 4-line return contract (`STATUS:`, `RESULT:`, `EVIDENCE:`, `NOT DONE:`).
 3. Context-hygiene warnings (`> 8 KB` brief size, missing `Stop condition:` or numeric
@@ -207,6 +208,12 @@ def structural_errors(text, workspace="."):
             errors.append(
                 f"Target {target!r} is {entry.get('status')} (circuit breaker): "
                 "requires `Operator approval: YYYY-MM-DD`."
+            )
+        # The brief is written by the agent being checked, so its date is not an approval by itself.
+        if reject_tracker.approval_missing(entry):
+            errors.append(
+                f"Target {target!r} is {entry.get('status')} (circuit breaker): "
+                "requires operator approval recorded with `reject_tracker.py approve`."
             )
     elif ev["escalation_allowed"]:
         escalations = extract_field_values(lines, ("Escalation", "Tırmanma"))

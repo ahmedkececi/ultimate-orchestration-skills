@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-from test_resolve_lanes import resolve_lanes
+from test_resolve_lanes import authorized_lane, profile_text, resolve_lanes
 from test_records_commit_guard import _git, run_guard
 from test_session_audit import VALID_LANES_BLOCK, run_cli
 
@@ -147,6 +147,9 @@ class AuditStartupTests(unittest.TestCase):
         self.assertEqual(unsafe_report["readiness"]["status"], "invalid")
 
     def test_readiness_requires_one_complete_pool_and_reports_missing_windows(self):
+        (self.orch / "project-profile.md").write_text(profile_text(
+            authorized_lane("gpt-6.2-sol", "high", "codex"), authorized_lane("gemini-4-hydrogen", "high", "gemini"),
+        ), encoding="utf-8")
         for state, expected in (
             ({"codex": {}}, 1),
             ({"codex": {"five_hour_pct": 0}}, 1),

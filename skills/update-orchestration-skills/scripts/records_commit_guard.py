@@ -9,10 +9,14 @@ checks `.orchestration/session-stamp.json` (`head`) and `git log <head>..HEAD`:
   - the commit closes an autonomous run (removes `AUTONOMOUS ACTIVE` from the checkpoint), or
   - `RECORDS_COMMIT_REASON` is non-empty, in which case it appends an audit line to
     `.orchestration/orchestration-ledger.md`, stages that line and allows (exit 0).
+
+Git can still abort after this hook, for example on an empty message. The guard keeps the
+lines it added in the Git directory, and its next run removes those that no commit took.
 """
 
 import argparse
 from datetime import datetime, timezone
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -37,6 +41,7 @@ from session_audit import (  # noqa: E402
 
 
 RECORD_PREFIXES = (".orchestration/", "docs/archive/")
+ATTEMPTS_NAME = "orchestration-records-attempts.json"
 
 
 def _configure_stdio():
@@ -134,37 +139,148 @@ def _closes_autonomous_run(root, staged):
     return active_before and not active_after
 
 
+def _is_partial_commit():
+    """`git commit -- <paths>` runs the hook on a throwaway index."""
+    return Path(os.environ.get("GIT_INDEX_FILE", "")).name.startswith("next-index")
+
+
+def _git_bytes(root, *args, data=None):
+    return subprocess.run(["git", *args], cwd=str(root), input=data, capture_output=True, timeout=10)
+
+
+def _staged_ledger(root):
+    """Return the ledger's (mode, content) in the index, or None when it is not there."""
+    path = LEDGER_REL.as_posix()
+    entry = _git_bytes(root, "ls-files", "--stage", "-z", "--", path)
+    if entry.returncode != 0:
+        raise RuntimeError("git ls-files failed")
+    if not entry.stdout:
+        return None
+    mode, sha, stage = entry.stdout.split(b"\t", 1)[0].decode("ascii").split()
+    shown = _git_bytes(root, "cat-file", "blob", sha)
+    if stage != "0" or shown.returncode != 0:
+        raise RuntimeError(f"could not read the staged {path}")
+    return mode, shown.stdout
+
+
+def _write_staged_ledger(root, mode, content):
+    path = LEDGER_REL.as_posix()
+    if content is None:
+        args = ("update-index", "--force-remove", "--", path)
+    else:
+        blob = _git_bytes(root, "hash-object", "-w", "--stdin", data=content)
+        if blob.returncode != 0:
+            raise RuntimeError("git hash-object failed")
+        args = ("update-index", "--add", "--cacheinfo", f"{mode},{blob.stdout.decode('ascii').strip()},{path}")
+    if _git_bytes(root, *args).returncode != 0:
+        raise RuntimeError(f"could not stage {path}")
+
+
+def _attempts_path(root):
+    return root / _run_git(root, ["rev-parse", "--git-path", ATTEMPTS_NAME]).rstrip("\n")
+
+
+def _read_attempts(path):
+    try:
+        attempts = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    if not isinstance(attempts, list) or any(
+        not isinstance(item, dict) or not isinstance(item.get("line"), str) or not item["line"].strip()
+        for item in attempts
+    ):
+        raise ValueError(f"{path} is invalid; delete it after checking the ledger")
+    return attempts
+
+
+def _write_attempts(path, attempts):
+    if attempts:
+        path.write_text(json.dumps(attempts), encoding="utf-8")
+    else:
+        path.unlink(missing_ok=True)
+
+
+def _without_line(content, line, committed):
+    """Remove one occurrence of an audit line. Returns None for a file that held nothing else."""
+    lines = content.splitlines(keepends=True)
+    index = next((i for i, item in enumerate(lines) if item.rstrip(b"\r\n") == line), None)
+    if index is None:
+        return content
+    del lines[index]
+    rest = b"".join(lines)
+    if committed is None:
+        return rest or None
+    # The guard may have added a final newline that the committed ledger does not have.
+    return committed if rest.rstrip(b"\r\n") == committed.rstrip(b"\r\n") else rest
+
+
+def _drop_abandoned_exceptions(root):
+    """Take back audit lines whose commit never happened, before they join another commit."""
+    attempts_path = _attempts_path(root)
+    attempts = _read_attempts(attempts_path)
+    if not attempts:
+        return
+    ledger_path = root / LEDGER_REL
+    if ledger_path.is_symlink() or ledger_path.parent.is_symlink():
+        raise RuntimeError("refusing to edit the ledger through a symlink")
+    head = _run_git(root, ["rev-parse", "HEAD"]).strip()
+    shown = _git_bytes(root, "cat-file", "blob", f"HEAD:{LEDGER_REL.as_posix()}")
+    committed = shown.stdout if shown.returncode == 0 else None
+    committed_lines = [item.rstrip(b"\r") for item in (committed or b"").split(b"\n")]
+    kept = []
+    for attempt in attempts:
+        line = attempt["line"].encode("utf-8", "replace")
+        if line in committed_lines or (not attempt.get("staged") and attempt.get("head") != head):
+            continue  # Committed, or kept outside a commit that did land.
+        staged = _staged_ledger(root)
+        if staged is not None:
+            content = _without_line(staged[1], line, committed)
+            if content != staged[1]:
+                _write_staged_ledger(root, staged[0], content)
+        if ledger_path.is_file():
+            before = ledger_path.read_bytes()
+            content = _without_line(before, line, committed)
+            if content is None:
+                ledger_path.unlink()
+            elif content != before:
+                ledger_path.write_bytes(content)
+        if attempt.get("staged") and _is_partial_commit():
+            kept.append(attempt)  # The real index is locked by this commit. Clean it next time.
+    _write_attempts(attempts_path, kept)
+
+
 def _stage_ledger_line(root, line):
     """Add only the audit line to the index. Returns a warning when it cannot join this commit."""
     path = LEDGER_REL.as_posix()
-    # `git commit -- <paths>` builds a throwaway index; a line added there would look reverted afterwards.
-    if Path(os.environ.get("GIT_INDEX_FILE", "")).name.startswith("next-index"):
+    # A line added to a partial commit's throwaway index would look reverted afterwards.
+    if _is_partial_commit():
         return f"WARNING: partial commit; commit {path} separately to keep the exception reason in Git."
-
-    def git(*args, data=None):
-        return subprocess.run(["git", *args], cwd=str(root), input=data, capture_output=True, timeout=10)
-
-    entry = git("ls-files", "--stage", "-z", "--", path)
-    if entry.returncode != 0:
-        raise RuntimeError("git ls-files failed")
-    mode, existing = "100644", b""
-    if entry.stdout:
-        mode, sha, stage = entry.stdout.split(b"\t", 1)[0].decode("ascii").split()
-        shown = git("cat-file", "blob", sha)
-        if stage != "0" or shown.returncode != 0:
-            raise RuntimeError(f"could not read the staged {path}")
-        existing = shown.stdout
-    elif git("check-ignore", "-q", "--", path).returncode == 0:
+    staged = _staged_ledger(root)
+    if staged is None and _git_bytes(root, "check-ignore", "-q", "--", path).returncode == 0:
         return f"WARNING: {path} is git-ignored; the exception reason stays local."
+    mode, existing = staged or ("100644", b"")
     if existing and not existing.endswith(b"\n"):
         existing += b"\n"
-    blob = git("hash-object", "-w", "--stdin", data=existing + line.encode("utf-8", "replace"))
-    if blob.returncode != 0:
-        raise RuntimeError("git hash-object failed")
-    sha = blob.stdout.decode("ascii").strip()
-    if git("update-index", "--add", "--cacheinfo", f"{mode},{sha},{path}").returncode != 0:
-        raise RuntimeError(f"could not stage {path}")
+    _write_staged_ledger(root, mode, existing + line.encode("utf-8", "replace"))
     return None
+
+
+def _record_exception(root, reason, now):
+    """Write the reason to the ledger and this commit, and remember it until the commit lands."""
+    attempts_path = _attempts_path(root)
+    attempts = _read_attempts(attempts_path)
+    attempt = {"line": _exception_line(reason, now).rstrip("\n"), "head": _run_git(root, ["rev-parse", "HEAD"]).strip(),
+               "staged": True}
+    _write_attempts(attempts_path, [*attempts, attempt])
+    warning = _stage_ledger_line(root, _append_ledger_exception(root, reason, now))
+    if warning is not None:
+        attempt["staged"] = False
+        _write_attempts(attempts_path, [*attempts, attempt])
+    return warning
+
+
+def _exception_line(reason, now):
+    return f"- {format_iso_utc(now)} · RECORDS_COMMIT_EXCEPTION: {reason}\n"
 
 
 def _append_ledger_exception(root, reason, now):
@@ -178,7 +294,7 @@ def _append_ledger_exception(root, reason, now):
         existing = ledger_path.read_text(encoding="utf-8", errors="replace")
         if existing and not existing.endswith("\n"):
             prefix = "\n"
-    line = f"- {format_iso_utc(now)} · RECORDS_COMMIT_EXCEPTION: {reason}\n"
+    line = _exception_line(reason, now)
     with ledger_path.open("a", encoding="utf-8", errors="replace") as handle:
         handle.write(prefix + line)
         handle.flush()
@@ -194,9 +310,10 @@ def check_records_commit(workspace=".", *, env=None, now=None):
     try:
         root_str = _run_git(workspace, ["rev-parse", "--show-toplevel"]).strip()
         root = Path(root_str)
+        _drop_abandoned_exceptions(root)
         staged_out = _run_git(root, ["diff", "--cached", "--name-only", "--no-renames", "-z", "--"])
         staged = [p for p in staged_out.split("\0") if p]
-    except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+    except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, RecursionError) as exc:
         return 1, f"ERROR: records commit guard failed ({exc})."
 
     record_files = build_record_files(root)
@@ -259,7 +376,7 @@ def check_records_commit(workspace=".", *, env=None, now=None):
     reason = " ".join(str(env_map.get("RECORDS_COMMIT_REASON", "")).split())
     if reason:
         try:
-            warning = _stage_ledger_line(root, _append_ledger_exception(root, reason, now))
+            warning = _record_exception(root, reason, now)
         except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
             return 1, f"ERROR: could not record exception in orchestration ledger ({exc})."
         return 0, warning

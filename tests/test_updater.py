@@ -355,31 +355,48 @@ class CliIntegrationTests(unittest.TestCase):
             self.assertEqual(len(saved["measurements"]), len(data["measurements"]))
             self.assertEqual({row["id"] for row in catalogs.registry(ws)[1]}, {"one", "two"})
 
-    def test_measurements_from_an_earlier_release_gain_new_reference_models(self):
+    def test_profiles_and_measurements_from_different_releases_keep_their_lanes(self):
+        profile_text = (REPO_ROOT / "skills" / "astra-orchestration" / "project-profile.example.md").read_text(encoding="utf-8")
+        old_profile_text = profile_text.replace("opus-5-6", "opus-5-5").replace("sonnet-5-6", "sonnet-5-5")
+        self.assertNotEqual(old_profile_text, profile_text)
         with tempfile.TemporaryDirectory() as td:
             ws = Path(td)
             out_file = ws / refresh.DESTINATION
             args = ("refresh.py", "--workspace", str(ws), "--input", str(EXAMPLE_MEASUREMENTS))
             self.assertEqual(run_script(*args).returncode, 0)
-            current = out_file.read_text(encoding="utf-8")
-            old = "\n".join(line for line in current.split("\n") if not re.search(r"(?i)(opus|sonnet) 5\.6", line))
-            self.assertNotEqual(old, current)
-            out_file.write_text(old, encoding="utf-8")
+            # The archive that v2.0.0 generated: Claude 5.5 rows in place of 5.6, and no superseded table.
+            archive, delimiter, generated = out_file.read_text(encoding="utf-8").partition(refresh.DELIMITER)
+            archive = archive.split("### Superseded reference rows")[0]
+            archive = re.sub(r"(?i)(opus|sonnet)( |-)5\.6", r"\1\g<2>5.5", archive)
+            archive = re.sub(r"(opus|sonnet)-5-6", r"\1-5-5", archive)
+            old_file = ws / "old-measurements.md"
+            old_file.write_text(archive + delimiter + generated, encoding="utf-8")
+            profiles = {}
+            for name, text in (("current", profile_text), ("old", old_profile_text)):
+                profiles[name] = ws / f"{name}.md"
+                profiles[name].write_text(text, encoding="utf-8")
 
-            def ranked(path):
+            def ranked(path, profile, **options):
                 report = resolve_lanes.resolve_from_paths(
-                    workspace=ws, measurements_path=path, state_path=REPO_ROOT / "examples" / "provider-state.json",
-                    profile_path=REPO_ROOT / "skills" / "astra-orchestration" / "project-profile.example.md",
-                    now=resolve_lanes.parse_iso_utc("2026-11-21T16:00:00Z"),
+                    workspace=ws, measurements_path=path, profile_path=profile and profiles[profile],
+                    state_path=REPO_ROOT / "examples" / "provider-state.json",
+                    now=resolve_lanes.parse_iso_utc("2026-11-21T16:00:00Z"), **options,
                 )
-                return [(row["model"], row["effort"], row["score"]) for row in report["ranked"]]
+                return {f"{row['model']}:{row['effort']}" for row in report["ranked"]}
 
-            expected = ranked(refresh.BASELINE)
-            self.assertTrue(any("opus-5-6" in model for model, _, _ in expected))
-            self.assertEqual(ranked(out_file), expected)  # Before the operator refreshes.
-            self.assertEqual(run_script(*args).returncode, 0)
-            self.assertEqual(out_file.read_text(encoding="utf-8"), current)
-            self.assertEqual(ranked(out_file), expected)
+            out_file.write_bytes(old_file.read_bytes())
+            refreshed = run_script(*args)
+            self.assertEqual(refreshed.returncode, 0, refreshed.stderr)
+            for restricted in (False, True):
+                for path in (refresh.BASELINE, old_file, out_file):
+                    for profile, version in (("current", "5-6"), ("old", "5-5")):
+                        with self.subTest(path=path.name, profile=profile, restricted=restricted):
+                            claude = {name for name in ranked(path, profile, restricted_data=restricted) if "claude" in name}
+                            self.assertEqual(claude, {
+                                f"claude-opus-{version}:high", f"claude-opus-{version}:medium", f"claude-sonnet-{version}:high",
+                            })
+            # Without a profile, replaced models do not compete with current ones.
+            self.assertFalse([name for name in ranked(refresh.BASELINE, None) if "5-5" in name and "haiku" not in name])
 
     def test_preview_and_idempotent_round_trip_with_example_measurements(self):
         preview = run_script(

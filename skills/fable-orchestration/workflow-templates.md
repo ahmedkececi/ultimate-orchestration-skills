@@ -21,7 +21,7 @@ Return (4-line contract — missing EVIDENCE counts as partial):
   NOT DONE: remaining items, skipped checks, or blockers (or "none")
 ```
 
-Validate briefs before dispatch with `brief_lint.py` (include `Escalation: <model> — <evidence>` on a 2nd `impl` retry, or `Operator approval: YYYY-MM-DD` when resuming a `PARKED`/`LOCKED` target).
+Validate briefs before dispatch with `brief_lint.py` (include `Escalation: <model> — <evidence>` on a 2nd `impl` retry, or `Operator approval: YYYY-MM-DD` when resuming a `PARKED`/`LOCKED` target whose approval was recorded with `reject_tracker.py approve`).
 
 ## Independent review brief
 

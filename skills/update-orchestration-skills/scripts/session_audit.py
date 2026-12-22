@@ -26,11 +26,13 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import check_updates  # noqa: E402
+import codex_pool  # noqa: E402
 import manager_lock  # noqa: E402
 import reject_tracker  # noqa: E402
 from state_lock import state_lock  # noqa: E402
 from resolve_lanes import (  # noqa: E402
     DEFAULT_STALE_MINUTES,
+    FINISHED_UNITS_KEY,
     PENDING_KEY,
     PENDING_TTL,
     PROFILE_MARKER,
@@ -39,10 +41,12 @@ from resolve_lanes import (  # noqa: E402
     _validate_unit_id,
     _write_json_atomic,
     format_iso_utc,
+    parse_authorized_lanes,
     parse_iso_utc,
     parse_provider_state,
     record_unit_status,
     remove_overlap_peer,
+    resolve_from_paths,
     validate_pending_timestamps,
 )
 
@@ -63,7 +67,7 @@ BUDGET_PROFILE = (24 * 1024, 160)
 BUDGET_BACKLOG = (26 * 1024, 160)
 BUDGET_VERIFICATION = (10 * 1024, 60)
 BUDGET_LEDGER = (35 * 1024, None)
-BUDGET_STATE = (20 * 1024, None)
+BUDGET_STATE = (20 * 1024, None)  # Quota entries only; scripts read the unit bookkeeping.
 MAX_LINE_CHARS = 300
 MAX_CLOSED_VERIFICATION_ITEMS = 5
 
@@ -340,14 +344,15 @@ def check_context_budget(workspace, backlog_rel, verify_rel):
             continue
         size = len(raw)
         text = raw.decode("utf-8", errors="replace")
+        budgeted = _quota_entry_bytes(raw) if rel == Path(WORKSPACE_STATE) else size
         line_count = len(text.splitlines())
         rel_str = rel.as_posix()
         files_info[rel_str] = {"bytes": size, "lines": line_count}
         if rel != Path(WORKSPACE_STATE):
             doc_texts[rel_str] = text
 
-        if size > max_bytes:
-            over.append(f"{rel_str}: {size} B > {max_bytes} B budget")
+        if budgeted > max_bytes:
+            over.append(f"{rel_str}: {budgeted} B > {max_bytes} B budget")
         if max_lines is not None and line_count > max_lines:
             over.append(f"{rel_str}: {line_count} lines > {max_lines} line budget")
 
@@ -365,6 +370,11 @@ def check_context_budget(workspace, backlog_rel, verify_rel):
         if rel == PROFILE_REL:
             if PROFILE_MARKER not in strip_fenced_code_blocks(text):
                 over.append(f"{rel_str}: missing {PROFILE_MARKER} authorized lane block")
+            else:
+                try:
+                    parse_authorized_lanes(text)
+                except ValueError as exc:
+                    over.append(f"{rel_str}: {exc}")
 
         if verify_rel is not None and rel == verify_rel:
             closed_count = len(CLOSED_ITEM_RE.findall(strip_fenced_code_blocks(text)))
@@ -428,6 +438,47 @@ def check_context_budget(workspace, backlog_rel, verify_rel):
         "startup_parts": startup_parts,
         "files": files_info,
     }
+
+
+def _quota_entry_bytes(raw):
+    """Size of provider-state.json without the per-unit records that only the scripts read."""
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        return len(raw)
+    if not isinstance(data, dict) or not {PENDING_KEY, FINISHED_UNITS_KEY} & data.keys():
+        return len(raw)
+    data = {key: value for key, value in data.items() if key not in (PENDING_KEY, FINISHED_UNITS_KEY)}
+    return len(json.dumps(data, indent=2).encode("utf-8")) + 1
+
+
+def check_lanes(workspace, now, measurements=None):
+    """Confirm that the resolver and the Codex launcher accept this workspace's configuration."""
+    try:
+        report = resolve_from_paths(workspace=workspace, now=now)
+    except (ValueError, OSError, OverflowError) as exc:
+        return {"error": str(exc), "unmeasured": []}
+    if report["advisory"]:
+        return {"error": f"{PROFILE_REL.as_posix()} declares no authorized lanes.", "unmeasured": []}
+    lanes = parse_authorized_lanes((Path(workspace) / PROFILE_REL).read_text(encoding="utf-8"))
+    unmeasured = [warning for warning in report["warnings"] if "has no measurements" in warning]
+    error = None
+    if len(unmeasured) == len(lanes):
+        error = "The project profile authorizes no lane with measurements."
+    elif measurements:
+        measured = {
+            "codex" if name.startswith("codex-") else name for name, state in measurements.items() if not state["missing"]
+        }
+        pools = {pool for _, _, pool in lanes}
+        if measured and not measured & pools:
+            error = f"No quota readings for an authorized pool ({', '.join(sorted(pools))})."
+    config = Path(workspace) / codex_pool.DEFAULT_CONFIG_REL
+    if error is None and config.is_file():
+        try:
+            codex_pool.load_config(config)
+        except (codex_pool.PoolError, OSError, ValueError) as exc:
+            error = str(exc)
+    return {"error": error, "unmeasured": unmeasured}
 
 
 def _validate_max_age_hours(max_age_hours):
@@ -994,18 +1045,17 @@ def validate_autonomous_plan(workspace, plan_file):
         return {"valid": False, "target": target, "error": f"target-rejects.json error: {exc}"}
 
     entry = reg.get(target)
-    if reject_tracker.is_locked_entry(entry):
-        # The plan is written by the agent being checked, so only the recorded approval counts.
-        if entry.get("operator_approval") is None:
-            return {
-                "valid": False,
-                "target": target,
-                "status": entry.get("status"),
-                "error": (
-                    f"Autonomous plan target {target!r} is {entry.get('status')}: "
-                    "requires operator approval recorded with `reject_tracker.py approve`."
-                ),
-            }
+    # The plan is written by the agent being checked, so only the recorded approval counts.
+    if reject_tracker.approval_missing(entry):
+        return {
+            "valid": False,
+            "target": target,
+            "status": entry.get("status"),
+            "error": (
+                f"Autonomous plan target {target!r} is {entry.get('status')}: "
+                "requires operator approval recorded with `reject_tracker.py approve`."
+            ),
+        }
 
     return {"valid": True, "target": target, "read_only": False}
 
@@ -1046,10 +1096,10 @@ def run_audit(
         update_report = check_updates.check_for_updates(
             ws, cached_only=True, autonomous=autonomous, now=now
         )
-    budget = check_context_budget(ws, backlog_rel, verify_rel)
     pending = inspect_or_prune_pending(
         ws, max_age_hours=max_age_hours, prune=prune_pending, dry_run=dry_run, now=now
     )
+    budget = check_context_budget(ws, backlog_rel, verify_rel)
     if pending.get("error"):
         readiness = {"ready": False, "status": "invalid", "reason": pending["error"]}
     elif pending.get("pool_errors"):
@@ -1067,6 +1117,8 @@ def run_audit(
         }
     else:
         readiness = {"ready": True, "status": "ready", "reason": None}
+    lanes = check_lanes(ws, now, pending.get("measurements"))
+    budget["warnings"].extend(lanes["unmeasured"])
     if pending["stale"] and not (prune_pending and not dry_run):
         budget["warnings"].append(
             f"provider-state.json has {len(pending['stale'])} stale _pending entry(s) "
@@ -1117,6 +1169,7 @@ def run_audit(
         "lock": lock_report,
         "quota": pending,
         "readiness": readiness,
+        "lanes": lanes,
         "targets": {
             "tracked": len(rejects_reg),
             "locked_or_parked": locked_targets,
@@ -1329,6 +1382,10 @@ def main(argv=None):
         return 1
     if args.autonomous and report["lock"]["state"] == "error":
         print("ERROR: the manager lock is unreadable; do not start unattended work.", file=sys.stderr)
+        return 1
+    if args.autonomous and report["lanes"]["error"]:
+        print(f"ERROR: lanes cannot be routed ({report['lanes']['error']}); do not start unattended work.",
+              file=sys.stderr)
         return 1
     if args.autonomous and report["targets"]["error"]:
         print("ERROR: target-rejects.json is unreadable, so locked targets are unknown; "

@@ -103,6 +103,11 @@ class BriefLintTests(unittest.TestCase):
                     "Stop condition: tests pass\nThreshold: 100% pass\n" + CONTRACT_TAIL,
                     encoding="utf-8",
                 )
+                # A date typed in the brief is not a recorded approval.
+                unrecorded = run_cli(brief_appr, "--runner", "codex", "--format", "json", workspace=ws)
+                self.assertEqual(unrecorded.returncode, 1)
+                self.assertIn("reject_tracker.py approve", unrecorded.stdout)
+                run_reject(ws, "approve", "--target", target, "--date", "2026-12-20")
                 r_ok = run_cli(brief_appr, "--runner", "codex", "--format", "json", workspace=ws)
                 self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
                 self.assertTrue(json.loads(r_ok.stdout)["ok"])

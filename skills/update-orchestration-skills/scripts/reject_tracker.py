@@ -135,6 +135,12 @@ def evaluate_entry(entry):
     }
 
 
+def approval_missing(entry):
+    """Whether work on this target must wait for an approval recorded with `approve`."""
+    state = evaluate_entry(entry)
+    return (state["locked"] or state["park_required"]) and entry.get("operator_approval") is None
+
+
 def _check_not_symlink(path):
     if path.is_symlink():
         raise ValueError(f"Refusing to read or write symlinked path: {path}")
@@ -396,7 +402,7 @@ def reopen_target(workspace, *, target, approval_date=None):
     if target not in reg:
         raise ValueError(f"Target {target!r} not found in {REJECTS_REL}.")
     entry = reg[target]
-    if is_locked_entry(entry) and entry.get("operator_approval") is None:
+    if approval_missing(entry):
         raise ValueError(
             f"Target {target!r} is {entry['status']} without a recorded operator approval. "
             "Ask the operator, record the decision with `approve`, then run `reopen`."

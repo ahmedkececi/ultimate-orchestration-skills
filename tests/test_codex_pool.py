@@ -1,11 +1,12 @@
 """Tests for codex_pool.py using temporary homes, mocked binaries, and isolated workspaces."""
 
 from contextlib import redirect_stderr
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import io
 import json
 import os
 from pathlib import Path
+import random
 import signal
 import subprocess
 import sys
@@ -486,7 +487,7 @@ class CodexPoolTests(unittest.TestCase):
                 self.state_file.write_text(json.dumps({section: []}), encoding="utf-8")
                 proc = self._run("run", "--home", "work", "--", *WORKER_ARGS)
                 self.assertEqual(proc.returncode, codex_pool.EXIT_NO_SEAT, proc.stderr)
-                self.assertIn("projected quota state unreadable", proc.stderr)
+                self.assertIn("quota state unreadable", proc.stderr)
                 self.assertIn(section, proc.stderr)
                 self.assertEqual(proc.stdout, "")
 
@@ -589,6 +590,111 @@ class CodexPoolTests(unittest.TestCase):
         proc = self._run("run", "--home", "work", "--", *WORKER_ARGS)
         self.assertEqual(proc.returncode, codex_pool.EXIT_NO_SEAT, proc.stderr)
         self.assertIn(f"model '{model}' quota: weekly at/above threshold", proc.stderr)
+
+    def _edit_state(self, **entries):
+        state = json.loads(self.state_file.read_bytes())
+        for key, fields in entries.items():
+            state.setdefault(key.replace("_", "-"), {}).update(fields)
+        self.state_file.write_text(json.dumps(state), encoding="utf-8")
+
+    def test_run_respects_an_account_outage_and_probe_confirms_recovery(self):
+        now = datetime.now(timezone.utc)
+        for key in ("codex_work", "codex"):
+            for down_until, run_reason, probe_allowed in (
+                (now + timedelta(hours=1), "down until", False),
+                (now - timedelta(minutes=1), "Confirm recovery with one probe", True),
+                (None, "down (no down_until)", False),
+            ):
+                with self.subTest(key=key, down_until=down_until):
+                    self._setup_pool([{"name": "work", "quota": (10, 10)}])
+                    self.state_file.write_text("{}", encoding="utf-8")
+                    self._reserve_work_unit(10)
+                    self._edit_state(**{key: {
+                        "status": "down", "down_until": down_until and down_until.isoformat(),
+                        "five_hour_pct": 10, "weekly_pct": 10, "observed_at": now.isoformat(),
+                    }})
+                    before = self.state_file.read_bytes()
+                    proc = self._run("run", "--home", "work", "--unit", "trial", "--", *WORKER_ARGS)
+                    self.assertEqual((proc.returncode, proc.stdout), (codex_pool.EXIT_NO_SEAT, ""), proc.stderr)
+                    self.assertIn(run_reason, proc.stderr)
+                    self.assertEqual(self._run("select").returncode, codex_pool.EXIT_NO_SEAT)
+                    self.assertEqual(self.state_file.read_bytes(), before)
+                    probe = self._run("probe", "--home", "work")
+                    self.assertEqual(probe.returncode, 0 if probe_allowed else codex_pool.EXIT_NO_SEAT, probe.stderr)
+
+    def test_run_uses_the_newest_measurement_from_the_log_or_the_state(self):
+        now = datetime.now(timezone.utc)
+        for account in ("test-a", None):
+            for log_age, log_pct, state_age, state_pct, reason in (
+                (120, 10, 1, 98, "weekly at/above threshold (98% >= 90%)"),
+                (1, 98, 120, 10, "weekly at/above threshold (98% >= 90%)"),
+                (1, 10, 120, 98, None),
+                (120, 98, 1, 10, None),
+            ):
+                with self.subTest(account=account, log=(log_age, log_pct), state=(state_age, state_pct)):
+                    self._setup_pool([{"name": "work"}])
+                    self.state_file.write_text("{}", encoding="utf-8")
+                    self._reserve_work_unit(10)
+                    sessions = self.root / "homes" / "work" / "sessions"
+                    sessions.mkdir(exist_ok=True)
+                    window = {"used_percent": 10, "resets_at": int(now.timestamp()) + 1800}
+                    (sessions / "activity.jsonl").write_text(json.dumps({
+                        "timestamp": (now - timedelta(seconds=log_age)).isoformat(), "type": "event_msg",
+                        "payload": {"type": "token_count", "rate_limits": {
+                            "account_id": "test-a",
+                            "primary": {**window, "window_minutes": 300},
+                            "secondary": {**window, "used_percent": log_pct, "window_minutes": 10080},
+                        }},
+                    }) + "\n", encoding="utf-8")
+                    stamp = (now - timedelta(seconds=state_age)).isoformat()
+                    self._edit_state(codex_work={"weekly_pct": state_pct, "observed_at": stamp, "account": account})
+                    proc = self._run("run", "--home", "work", "--unit", "trial", "--", *WORKER_ARGS,
+                                     env={"CODEX_POOL_READ_QUOTA": ""})
+                    if reason is None and (account or log_age < state_age):
+                        self.assertEqual(proc.returncode, 0, proc.stderr)
+                    else:
+                        self.assertEqual((proc.returncode, proc.stdout), (codex_pool.EXIT_NO_SEAT, ""), proc.stderr)
+                        # Without a stored account, a newer unattributed reading cannot be replaced either.
+                        self.assertIn(reason or "Cannot attribute", proc.stderr)
+
+    def test_run_counts_observed_usage_of_a_finished_unit_once(self):
+        self._setup_pool([{"name": "work", "quota": (80, 10)}])
+        self._reserve_work_unit(74, unit="first")
+        second = resolve_lanes.resolve_from_paths(
+            workspace=self.ws, account="codex-work", candidate="gpt-6.2-sol:high", unit_size="m", unit="second",
+        )
+        self.assertEqual(second["candidate"]["projected_five_hour_pct"], 88)
+        resolve_lanes.mark_unit_finished(self.state_file, unit="first")
+        # 80 observed + 1 still open for the first unit + 7 for the second.
+        proc = self._run("run", "--home", "work", "--unit", "second", "--", *WORKER_ARGS)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_standalone_run_leaves_room_for_reserved_units(self):
+        args = ("--", "exec", "-m", "gpt-6.2-sol", "-c", "model_reasoning_effort=low", "hi")
+        for limit, code in ((90, 0), (85, codex_pool.EXIT_NO_SEAT)):
+            with self.subTest(limit=limit):
+                self._setup_pool([{"name": "work", "quota": (82, 10)}], thresholds={"five_hour": limit, "weekly": 90})
+                self.state_file.write_text("{}", encoding="utf-8")
+                self._reserve_work_unit(82)
+                proc = self._run("run", "--home", "work", *args)
+                self.assertEqual(proc.returncode, code, proc.stderr)
+                if code:
+                    self.assertIn("projected 5h at/above threshold (89% >= 85%)", proc.stderr)
+
+    def test_run_rechecks_lane_authorization(self):
+        profile = self.ws / resolve_lanes.WORKSPACE_PROFILE
+        for text, reason in (
+            (profile_text(authorized_lane("gpt-6.2-sol", "xhigh", "codex")), "no longer authorizes"),
+            ("<!-- orchestration-lanes:v1 -->\n```json\n[{}]\n```\n", "project profile unreadable"),
+        ):
+            with self.subTest(reason=reason):
+                self._setup_pool([{"name": "work", "quota": (10, 10)}])
+                self.state_file.write_text("{}", encoding="utf-8")
+                self._reserve_work_unit(10)
+                profile.write_text(text, encoding="utf-8")
+                proc = self._run("run", "--home", "work", "--unit", "trial", "--", *WORKER_ARGS)
+                self.assertEqual((proc.returncode, proc.stdout), (codex_pool.EXIT_NO_SEAT, ""), proc.stderr)
+                self.assertIn(reason, proc.stderr)
 
     def test_run_rejects_finished_explicit_unit(self):
         self._setup_pool([{"name": "work", "quota": (10, 10)}])
@@ -954,6 +1060,92 @@ class CodexPoolTests(unittest.TestCase):
         sig_file = self.root / "homes" / "work1" / "signal_received"
         self.assertEqual(sig_file.read_text(encoding="utf-8"), str(int(signal.SIGTERM)))
         self.assertFalse(lock_file.exists())
+
+
+class LauncherResolverParityTests(unittest.TestCase):
+    """The launcher must refuse exactly what the resolver refuses for the same recorded reading."""
+
+    MODEL = "gpt-6.2-sol"
+
+    def test_random_states_get_the_same_verdict(self):
+        rng = random.Random(20261222)
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+
+        def at(minutes):
+            return (now + timedelta(minutes=minutes)).isoformat()
+
+        def change():
+            entry = {
+                "five_hour_pct": rng.choice([None, 0, 40, 70, 80, 85, 89, 90, 95]),
+                "weekly_pct": rng.choice([5, 50, 80, 86, 89, 90, 99]),
+                "observed_at": at(rng.choice([-1, -1, -2, -3, -9])),
+            }
+            if rng.random() < 0.25:
+                entry.update(status="down", down_until=rng.choice([None, at(60), at(-10)]))
+            if rng.random() < 0.2:
+                entry["five_hour_resets_at"] = at(rng.choice([-1, 30, 200]))
+            return entry
+
+        verdicts = set()
+        with tempfile.TemporaryDirectory() as tmp:
+            launch_ws, gate_ws = Path(tmp) / "launch", Path(tmp) / "gate"
+            for ws in (launch_ws, gate_ws):
+                (ws / ".orchestration").mkdir(parents=True)
+                (ws / resolve_lanes.WORKSPACE_PROFILE).write_text(
+                    profile_text(authorized_lane(self.MODEL, "high", "codex")), encoding="utf-8",
+                )
+            launch_file, gate_file = (ws / resolve_lanes.WORKSPACE_STATE for ws in (launch_ws, gate_ws))
+            for number in range(250):
+                scopes = ["codex-work", *(key for key in ("codex", self.MODEL) if rng.random() < 0.5)]
+                launch_file.write_text(json.dumps({
+                    key: {"five_hour_pct": 5, "weekly_pct": 10, "observed_at": at(-4)} for key in scopes
+                }), encoding="utf-8")
+                units = []
+                for index in range(rng.randint(0, 3)):
+                    gate = resolve_lanes.resolve_from_paths(
+                        workspace=launch_ws, account="codex-work", candidate=f"{self.MODEL}:high",
+                        unit_size=rng.choice(["xs", "s", "m"]), unit=f"u{index}",
+                        now=now - timedelta(minutes=4) + timedelta(seconds=index + 1),
+                    )
+                    self.assertTrue(gate["pending_unit"]["stored"])
+                    units.append(f"u{index}")
+                own = rng.choice(units) if units and rng.random() < 0.6 else None
+                state = json.loads(launch_file.read_bytes())
+                for unit in units:
+                    if unit != own and (own is None or rng.random() < 0.4):
+                        state["_pending"][unit]["finished_at"] = at(-3)
+                for key in scopes:
+                    state[key].update(change() if rng.random() < 0.6 else {"observed_at": at(-2)})
+                state["codex-work"]["account"] = "a"
+                launch_file.write_text(json.dumps(state), encoding="utf-8")
+
+                reading = {
+                    "source": "codex", "origin": "session_log", "account": "a",
+                    "five_hour_pct": rng.choice([10, 60, 75, 80, 84, 88, 92]),
+                    "weekly_pct": rng.choice([10, 60, 85, 88, 91]),
+                    "five_hour_resets_at": at(100), "weekly_resets_at": at(5000), "resets_at": at(100),
+                    "observed_at": at(0), "source_time": at(rng.choice([-1, -2, -3, -30])), "stale": False,
+                }
+                size = state["_pending"][own]["unit_size"] if own else rng.choice(["xs", "s", "m", "l"])
+                reasons, _, _ = codex_pool.evaluate_seat(
+                    launch_ws, {"five_hour": 100, "weekly": 100}, {"name": "work"},
+                    {**{key: reading[key] for key in ("five_hour_pct", "weekly_pct", "five_hour_resets_at",
+                                                      "weekly_resets_at")}, "quota_error": None, "reading": reading},
+                    ["-m", self.MODEL, "-c", "model_reasoning_effort=high"],
+                    launch=True, unit=own, unit_size=size, now=now,
+                )
+
+                recorded = codex_pool.apply_reading(state, {**reading, "provider": "codex-work"})
+                gate_file.write_text(json.dumps(recorded), encoding="utf-8")
+                if own:
+                    # The gate already counts the reservation; release it to charge the unit once.
+                    resolve_lanes.cancel_unit(gate_file, unit=own, unstarted=True, now=now)
+                gate = resolve_lanes.resolve_from_paths(
+                    workspace=gate_ws, account="codex-work", candidate=f"{self.MODEL}:high", unit_size=size, now=now,
+                )["candidate"]
+                self.assertEqual(not reasons, gate["dispatch_ok"], (number, own, size, reasons, gate, recorded))
+                verdicts.add((not reasons, own is not None))
+        self.assertEqual(len(verdicts), 4)  # Both outcomes occurred with and without a reservation.
 
 
 class CodexPoolParsingTests(unittest.TestCase):
