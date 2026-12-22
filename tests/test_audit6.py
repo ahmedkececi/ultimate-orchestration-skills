@@ -279,7 +279,7 @@ class TargetTests(Workspace):
         self._lock()
         plan = self.ws / "plan.md"
         for line in ("Target: billing", "**Target: billing**", "**Target:** billing", "- **Target**: `billing`",
-                     "> Target: billing", "### Target: billing", "1. Target: Billing.", "- [ ] Target: BILLING"):
+                     "> Target: billing", "### Target: billing", "1. Target: Billing.", "- [ ] Target: BILLING", "Target: billing (retry 2)", "Target: “billing”"):
             with self.subTest(line=line):
                 plan.write_text(line + "\n" + CONTRACT, encoding="utf-8")
                 self.assertFalse(session_audit.validate_autonomous_plan(self.ws, plan)["valid"])

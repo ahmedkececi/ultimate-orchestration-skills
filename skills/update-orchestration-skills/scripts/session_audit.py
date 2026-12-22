@@ -1069,6 +1069,10 @@ def validate_autonomous_plan(workspace, plan_file):
         return {"valid": False, "target": target, "error": f"target-rejects.json error: {exc}"}
 
     target = reject_tracker.resolve_target(reg, target)
+    try:
+        reject_tracker.validate_target_name(target.rstrip(" .,;:"))
+    except ValueError as exc:
+        return {"valid": False, "target": target, "error": f"`Target:` cannot be checked. {exc}"}
     entry = reg.get(target)
     # The plan is written by the agent being checked, so only the recorded approval counts.
     if reject_tracker.approval_missing(entry):

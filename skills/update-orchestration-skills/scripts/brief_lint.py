@@ -189,6 +189,11 @@ def structural_errors(text, workspace="."):
         return errors
 
     target = reject_tracker.resolve_target(reg, target)
+    try:
+        reject_tracker.validate_target_name(target.rstrip(" .,;:"))
+    except ValueError as exc:
+        errors.append(f"`Target:` cannot be checked against target-rejects.json. {exc}")
+        return errors
     entry = reg.get(target)
     if entry is None:
         return errors
