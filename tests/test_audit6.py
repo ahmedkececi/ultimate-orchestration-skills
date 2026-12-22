@@ -791,7 +791,7 @@ class InstallerTests(Workspace):
         self.assertEqual((dest / "memory-audit/SKILL.md").read_text(encoding="utf-8"), "mine")
 
     def test_an_empty_option_value_is_refused(self):
-        for option in ("--client", "--preset", "--skills", "--dir", "--ref", "--source"):
+        for option in ("--client", "--preset", "--skills", "--dir", "--source"):
             result = subprocess.run(["sh", str(REPO / "install.sh"), "--dry-run", option, ""],
                                     cwd=self.ws, capture_output=True, text=True)
             self.assertEqual(result.returncode, 1, option)

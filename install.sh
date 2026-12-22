@@ -96,7 +96,7 @@ while [ "$#" -gt 0 ]; do
       shift 2
       ;;
     --ref)
-      [ -n "${2:-}" ] || fail "--ref requires a value"
+      [ "$#" -ge 2 ] || fail "--ref requires a value"
       REF="$2"
       shift 2
       ;;
