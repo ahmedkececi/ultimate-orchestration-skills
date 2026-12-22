@@ -12,6 +12,11 @@ import sys
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
+# Isolated mode (python3 -I) leaves the script directory off sys.path; add it for sibling imports.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from state_lock import state_lock  # noqa: E402
+
 
 BUILTIN = Path(__file__).resolve().parents[1] / "references" / "provider-catalogs.json"
 REGISTRY = Path(".orchestration/provider-catalogs.json")
@@ -345,13 +350,14 @@ def verify_scan(report, providers):
 
 def register(workspace, entry):
     validate_provider(entry)
-    providers, local = registry(workspace)
-    if entry["id"] in providers or entry["id"] in PROVIDER_ALIASES:
-        if entry in local:
-            return
-        raise ValueError(f"{entry['id']} is already registered.")
     path = safe_output(workspace, REGISTRY)
-    write_atomic(path, json.dumps({"version": 1, "providers": local + [entry]}, indent=2) + "\n")
+    with state_lock(path):
+        providers, local = registry(workspace)
+        if entry["id"] in providers or entry["id"] in PROVIDER_ALIASES:
+            if entry in local:
+                return
+            raise ValueError(f"{entry['id']} is already registered.")
+        write_atomic(path, json.dumps({"version": 1, "providers": local + [entry]}, indent=2) + "\n")
 
 
 def _configure_stdio():

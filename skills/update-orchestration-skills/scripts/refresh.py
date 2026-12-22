@@ -2,6 +2,7 @@
 
 import argparse
 from collections import defaultdict
+from contextlib import nullcontext
 import json
 import math
 import os
@@ -19,6 +20,7 @@ from catalogs import (
     official_url, read_json, registry, rows as require_list, safe_output, valid_date,
     valid_url, validate_provider, verify_scan, workspace_path, write_atomic,
 )
+from state_lock import state_lock
 
 
 SKILL = Path(__file__).resolve().parents[1]
@@ -262,6 +264,10 @@ def validate_audit(audit):
 
 
 def read_previous(path):
+    """Return the bundled archive plus the workspace's own observations and audit.
+
+    The archive copy in an older workspace file is replaced, so upgraded reference models appear.
+    """
     if not path.exists():
         return BASELINE.read_text(encoding="utf-8"), normalize({}), None
     baseline, separator, generated = path.read_text(encoding="utf-8").partition(DELIMITER)
@@ -281,7 +287,7 @@ def read_previous(path):
     audit = stored.pop("catalog_audit", None)
     if audit is not None:
         audit = validate_audit(audit)
-    return baseline, normalize(stored), audit
+    return BASELINE.read_text(encoding="utf-8"), normalize(stored), audit
 
 
 def render_audit(audit):
@@ -423,13 +429,15 @@ def main():
         audit = scoped_input(args, workspace, incoming)
         if audit is None and not any(incoming.values()):
             raise ValueError("No verified release or measurement rows to import.")
-        baseline, previous, prior_audit = read_previous(output)
-        data = merge(previous, incoming)
-        rendered = render(baseline, data, audit if audit is not None else prior_audit)
+        with nullcontext() if args.preview else state_lock(output):
+            baseline, previous, prior_audit = read_previous(output)
+            data = merge(previous, incoming)
+            rendered = render(baseline, data, audit if audit is not None else prior_audit)
+            if not args.preview:
+                write_atomic(output, rendered)
         if args.preview:
             print(rendered, end="")
         else:
-            write_atomic(output, rendered)
             print(f"{output}: {len(data['models'])} releases, {len(data['measurements'])} observations.")
             if audit is not None:
                 state = "complete against registered sources" if audit["complete"] else "incomplete"

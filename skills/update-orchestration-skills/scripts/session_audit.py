@@ -1330,6 +1330,10 @@ def main(argv=None):
     if args.autonomous and report["lock"]["state"] == "error":
         print("ERROR: the manager lock is unreadable; do not start unattended work.", file=sys.stderr)
         return 1
+    if args.autonomous and report["targets"]["error"]:
+        print("ERROR: target-rejects.json is unreadable, so locked targets are unknown; "
+              "do not start unattended work.", file=sys.stderr)
+        return 1
     if plan is not None and not plan["valid"]:
         return 1
     return 0

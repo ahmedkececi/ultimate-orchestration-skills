@@ -3,10 +3,12 @@
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -19,6 +21,8 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 import benchmarks  # noqa: E402
 import catalogs  # noqa: E402
 import refresh  # noqa: E402
+import resolve_lanes  # noqa: E402
+from state_lock import state_lock  # noqa: E402
 
 
 def run_script(script_name, *args, stdin_text=None):
@@ -311,6 +315,72 @@ class BenchmarkAndRefreshUnitTests(unittest.TestCase):
 
 
 class CliIntegrationTests(unittest.TestCase):
+    def test_concurrent_imports_and_registrations_keep_every_row(self):
+        data = json.loads(EXAMPLE_MEASUREMENTS.read_text(encoding="utf-8"))
+        docs = ["https://example.com/"]
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ws = root / "ws"
+            ws.mkdir()
+            jobs = []
+            for i, model in enumerate(data["models"]):
+                rows = [row for row in data["measurements"] if row["model"] == model["model"]]
+                source = root / f"rows{i}.json"
+                source.write_text(json.dumps({"models": [model], "measurements": rows}), encoding="utf-8")
+                jobs.append(["refresh.py", "--workspace", str(ws), "--input", str(source)])
+            for name in ("one", "two"):
+                source = root / f"{name}.json"
+                source.write_text(json.dumps({
+                    "id": name, "catalogs": docs, "release_notes": docs, "usage_docs": docs, "since": "2026-11-19",
+                    "runtime": {"mode": "cli", "entrypoint": "demo", "auth": "none", "credential_env": None, "model": "demo"},
+                }), encoding="utf-8")
+                jobs.append(["catalogs.py", "register", "--workspace", str(ws), "--input", str(source)])
+
+            # Hold both locks until every process is past its imports, so the writers really compete.
+            targets = [ws / refresh.DESTINATION, ws / catalogs.REGISTRY]
+            with state_lock(targets[0]), state_lock(targets[1]):
+                running = [subprocess.Popen(
+                    [sys.executable, "-I", "-B", str(SCRIPTS_DIR / job[0]), *job[1:]],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                ) for job in jobs]
+                time.sleep(1)
+                self.assertEqual([proc.poll() for proc in running], [None] * len(running))
+                self.assertFalse(any(path.exists() for path in targets))
+            for proc in running:
+                _, err = proc.communicate(timeout=30)
+                self.assertEqual(proc.returncode, 0, err)
+
+            _, saved, _ = refresh.read_previous(targets[0])
+            self.assertEqual(len(saved["models"]), len(data["models"]))
+            self.assertEqual(len(saved["measurements"]), len(data["measurements"]))
+            self.assertEqual({row["id"] for row in catalogs.registry(ws)[1]}, {"one", "two"})
+
+    def test_measurements_from_an_earlier_release_gain_new_reference_models(self):
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            out_file = ws / refresh.DESTINATION
+            args = ("refresh.py", "--workspace", str(ws), "--input", str(EXAMPLE_MEASUREMENTS))
+            self.assertEqual(run_script(*args).returncode, 0)
+            current = out_file.read_text(encoding="utf-8")
+            old = "\n".join(line for line in current.split("\n") if not re.search(r"(?i)(opus|sonnet) 5\.6", line))
+            self.assertNotEqual(old, current)
+            out_file.write_text(old, encoding="utf-8")
+
+            def ranked(path):
+                report = resolve_lanes.resolve_from_paths(
+                    workspace=ws, measurements_path=path, state_path=REPO_ROOT / "examples" / "provider-state.json",
+                    profile_path=REPO_ROOT / "skills" / "astra-orchestration" / "project-profile.example.md",
+                    now=resolve_lanes.parse_iso_utc("2026-11-21T16:00:00Z"),
+                )
+                return [(row["model"], row["effort"], row["score"]) for row in report["ranked"]]
+
+            expected = ranked(refresh.BASELINE)
+            self.assertTrue(any("opus-5-6" in model for model, _, _ in expected))
+            self.assertEqual(ranked(out_file), expected)  # Before the operator refreshes.
+            self.assertEqual(run_script(*args).returncode, 0)
+            self.assertEqual(out_file.read_text(encoding="utf-8"), current)
+            self.assertEqual(ranked(out_file), expected)
+
     def test_preview_and_idempotent_round_trip_with_example_measurements(self):
         preview = run_script(
             "refresh.py",

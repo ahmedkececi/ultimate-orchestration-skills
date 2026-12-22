@@ -459,11 +459,14 @@ class CodexPoolTests(unittest.TestCase):
         self._setup_pool([{"name": "work", "quota": (87, 10)}])
         self.state_file.unlink()
 
-        for flags in ((), ("--unit", "missing")):
+        for flags, reason in (
+            ((), "projected 5h at/above threshold (94% >= 90%)"),
+            (("--unit", "missing"), "pending unit 'missing' not found"),
+        ):
             with self.subTest(flags=flags):
                 proc = self._run("run", "--home", "work", *flags, "--unit-size", "M", "--", *WORKER_ARGS)
                 self.assertEqual(proc.returncode, codex_pool.EXIT_NO_SEAT, proc.stderr)
-                self.assertIn("projected 5h at/above threshold (94% >= 90%)", proc.stderr)
+                self.assertIn(reason, proc.stderr)
                 self.assertEqual(proc.stdout, "")
                 self.assertFalse(self.state_file.exists())
 
@@ -512,7 +515,7 @@ class CodexPoolTests(unittest.TestCase):
         self.assertEqual(proc.stdout, "")
         self.assertEqual(self.state_file.read_bytes(), initial)
 
-    def test_run_rejects_missing_or_expired_explicit_unit_without_unit_size(self):
+    def test_run_rejects_missing_or_expired_explicit_unit(self):
         self._setup_pool([{"name": "work", "quota": (10, 10)}])
         self._reserve_work_unit(10, unit="expired")
         state = json.loads(self.state_file.read_bytes())
@@ -521,9 +524,10 @@ class CodexPoolTests(unittest.TestCase):
         ).isoformat()
         self.state_file.write_text(json.dumps(state), encoding="utf-8")
 
-        for unit in ("missing", "expired"):
-            with self.subTest(unit=unit):
-                proc = self._run("run", "--home", "work", "--unit", unit, "--", *WORKER_ARGS)
+        for unit, size in (("missing", ()), ("expired", ()), ("missing", ("--unit-size", "m")),
+                           ("expired", ("--unit-size", "m"))):
+            with self.subTest(unit=unit, size=size):
+                proc = self._run("run", "--home", "work", "--unit", unit, *size, "--", *WORKER_ARGS)
                 self.assertEqual(proc.returncode, codex_pool.EXIT_NO_SEAT, proc.stderr)
                 self.assertIn(f"pending unit '{unit}' not found or expired", proc.stderr)
                 self.assertEqual(proc.stdout, "")
@@ -534,6 +538,57 @@ class CodexPoolTests(unittest.TestCase):
             self.assertEqual(proc.returncode, codex_pool.EXIT_NO_SEAT, proc.stderr)
             self.assertIn("pending unit 'missing' not found (no provider-state.json)", proc.stderr)
             self.assertEqual(proc.stdout, "")
+
+    def test_run_rejects_a_size_that_differs_from_the_reservation(self):
+        self._setup_pool([{"name": "work", "quota": (84, 10)}])
+        self._reserve_work_unit(82)
+        initial = self.state_file.read_bytes()
+
+        # xs would fit under the 90% threshold; the reserved m does not.
+        proc = self._run("run", "--home", "work", "--unit", "trial", "--unit-size", "xs", "--", *WORKER_ARGS)
+        self.assertEqual(proc.returncode, codex_pool.EXIT_NO_SEAT, proc.stderr)
+        self.assertIn("unit 'trial' is reserved as size 'm', not 'xs'", proc.stderr)
+        self.assertEqual(proc.stdout, "")
+        self.assertEqual(self.state_file.read_bytes(), initial)
+
+        self._setup_pool([{"name": "work", "quota": (10, 10)}])
+        self.state_file.write_text("{}", encoding="utf-8")
+        self._reserve_work_unit(10)
+        proc = self._run("run", "--home", "work", "--unit", "trial", "--unit-size", "m", "--", *WORKER_ARGS)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_run_rechecks_the_model_quota(self):
+        model = "gpt-6.2-sol"
+        observed = datetime.now(timezone.utc).isoformat()
+        cases = (
+            ({"five_hour_pct": 9, "weekly_pct": 96, "observed_at": observed}, "weekly at/above threshold (96% >= 90%)"),
+            ({"five_hour_pct": 85, "weekly_pct": 15, "observed_at": observed}, "projected 5h at/above threshold (92% >= 90%)"),
+            ({"status": "down", "observed_at": observed}, f"model '{model}' quota:"),
+            ({"status": "up", "observed_at": None}, None),
+            ({"five_hour_pct": 9, "weekly_pct": 15, "observed_at": observed}, None),
+        )
+        for entry, reason in cases:
+            for flags in (("--unit", "trial"), ()) if entry is cases[0][0] else (("--unit", "trial"),):
+                with self.subTest(entry=entry, flags=flags):
+                    self._setup_pool([{"name": "work", "quota": (10, 10)}])
+                    self.state_file.write_text("{}", encoding="utf-8")
+                    self._reserve_work_unit(10)
+                    state = json.loads(self.state_file.read_bytes())
+                    state[model] = entry
+                    self.state_file.write_text(json.dumps(state), encoding="utf-8")
+                    proc = self._run("run", "--home", "work", *flags, "--", *WORKER_ARGS)
+                    if reason is None:
+                        self.assertEqual(proc.returncode, 0, proc.stderr)
+                    else:
+                        self.assertEqual(proc.returncode, codex_pool.EXIT_NO_SEAT, proc.stderr)
+                        self.assertIn(reason, proc.stderr)
+                        self.assertEqual(proc.stdout, "")
+
+        # Without a reservation or size, the raw model quota still applies.
+        self.state_file.write_text(json.dumps({model: cases[0][0]}), encoding="utf-8")
+        proc = self._run("run", "--home", "work", "--", *WORKER_ARGS)
+        self.assertEqual(proc.returncode, codex_pool.EXIT_NO_SEAT, proc.stderr)
+        self.assertIn(f"model '{model}' quota: weekly at/above threshold", proc.stderr)
 
     def test_run_rejects_finished_explicit_unit(self):
         self._setup_pool([{"name": "work", "quota": (10, 10)}])

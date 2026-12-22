@@ -217,7 +217,7 @@ Changing an already bound Codex account requires closing its open reservations a
 
 **Antigravity pool IDs.** `read_quota.py` prefers provider-reported IDs. The Python reader accepts an exact model-to-pool `pool_map` when an ID is absent. Unrecognized models without a mapping get individual `unmapped:` buckets.
 
-**Audit and readiness.** `session_audit.py --strict` enforces context budgets and structural checks. `--require-ready` fails if quota state is missing or empty (`setup_required`), unreadable, or malformed (`invalid`). `--autonomous` also fails if the manager lock is unreadable. Setup needs at least one pool with all supported counters measured. Check `quota.measurements` for missing or stale counters and refresh before dispatch. Malformed percentages are reported by field. Combine `--autonomous --autonomous-plan <plan.md>` for one report with `lock`, `quota`, `health`, `plan`, and `readiness`. With no Git sample, `HEALTH` reports `UNKNOWN` unless rejection evidence makes it `RED`. JSON includes `product_share_pct: null` and the reason in `sample_state`.
+**Audit and readiness.** `session_audit.py --strict` enforces context budgets and structural checks. `--require-ready` fails if quota state is missing or empty (`setup_required`), unreadable, or malformed (`invalid`). `--autonomous` also fails if the manager lock or `target-rejects.json` is unreadable. Setup needs at least one pool with all supported counters measured. Check `quota.measurements` for missing or stale counters and refresh before dispatch. Malformed percentages are reported by field. Combine `--autonomous --autonomous-plan <plan.md>` for one report with `lock`, `quota`, `health`, `plan`, and `readiness`. With no Git sample, `HEALTH` reports `UNKNOWN` unless rejection evidence makes it `RED`. JSON includes `product_share_pct: null` and the reason in `sample_state`.
 
 `resolve_lanes.py` rejects malformed `session_log` `source_time` and nested `_pending` timestamps. The readiness audit reports `invalid` and exits `1` when readiness is required. Legacy missing or `None` timestamps are accepted.
 
@@ -255,10 +255,8 @@ Add the machine-local quota, lock, cache, autonomous-plan, and pre-prune backup 
 # Local account quota readings, single-manager lock, caches, autonomous plans, and prune backups
 .orchestration/provider-state.json
 .orchestration/manager-lock.json
-.orchestration/.manager-lock.json.lock
+.orchestration/.*.lock
 .orchestration/manager-claims/
-.orchestration/.provider-state.json.lock
-.orchestration/.provider-state.lock
 .orchestration/update-check.json
 .orchestration/session-stamp.json
 .orchestration/autonomous-*.md
@@ -484,7 +482,7 @@ Bir Codex profilinde bağlı hesabı değiştirmeden önce açık rezervasyonlar
 
 **Antigravity havuz kimlikleri.** `read_quota.py` sağlayıcının bildirdiği kimliklere öncelik verir. Kimlik yoksa Python okuyucusu tam model adına göre havuz seçen `pool_map` eşlemesini kabul eder. Tanınmayan ve eşlemesi olmayan her model ayrı bir `unmapped:` grubuna alınır.
 
-**Denetim ve hazırlık.** `session_audit.py --strict` bağlam bütçelerini ve yapısal kontrolleri uygular. `--require-ready`, kota durumu eksik veya boşsa (`setup_required`), okunamıyor ya da bozuksa (`invalid`) hata verir. `--autonomous`, yönetici kilidi okunamıyorsa da hata verir. Kurulum için en az bir havuzun desteklediği tüm sayaçlar ölçülmüş olmalı. İş göndermeden önce `quota.measurements` alanından eksik veya eski ölçümleri kontrol edip yenile. Hatalı yüzdeler alan bazında raporlanır. `--autonomous --autonomous-plan <plan.md>` ile `lock`, `quota`, `health`, `plan` ve `readiness` tek raporda yer alır. Git örneklemi yoksa `HEALTH`, ret kayıtları `RED` gerektirmediği sürece `UNKNOWN` olur. JSON’da `product_share_pct: null` ve gerekçesi `sample_state` alanında yer alır.
+**Denetim ve hazırlık.** `session_audit.py --strict` bağlam bütçelerini ve yapısal kontrolleri uygular. `--require-ready`, kota durumu eksik veya boşsa (`setup_required`), okunamıyor ya da bozuksa (`invalid`) hata verir. `--autonomous`, yönetici kilidi veya `target-rejects.json` okunamıyorsa da hata verir. Kurulum için en az bir havuzun desteklediği tüm sayaçlar ölçülmüş olmalı. İş göndermeden önce `quota.measurements` alanından eksik veya eski ölçümleri kontrol edip yenile. Hatalı yüzdeler alan bazında raporlanır. `--autonomous --autonomous-plan <plan.md>` ile `lock`, `quota`, `health`, `plan` ve `readiness` tek raporda yer alır. Git örneklemi yoksa `HEALTH`, ret kayıtları `RED` gerektirmediği sürece `UNKNOWN` olur. JSON’da `product_share_pct: null` ve gerekçesi `sample_state` alanında yer alır.
 
 `resolve_lanes.py`, `session_log` içindeki bozuk `source_time` değerlerini ve `_pending` altındaki bozuk zaman damgalarını reddeder. Hazırlık zorunluysa denetim `invalid` durumunu bildirir ve `1` ile çıkar. Eski kayıtlarda eksik veya `None` olan zaman damgaları kabul edilir.
 
@@ -522,10 +520,8 @@ Makineye özel kota, yönetici kilidi, önbellek, otonom plan ve budama yedeği 
 # Yerel hesap kota okumaları, tek yönetici kilidi, önbellekler, otonom planlar ve budama yedekleri
 .orchestration/provider-state.json
 .orchestration/manager-lock.json
-.orchestration/.manager-lock.json.lock
+.orchestration/.*.lock
 .orchestration/manager-claims/
-.orchestration/.provider-state.json.lock
-.orchestration/.provider-state.lock
 .orchestration/update-check.json
 .orchestration/session-stamp.json
 .orchestration/autonomous-*.md

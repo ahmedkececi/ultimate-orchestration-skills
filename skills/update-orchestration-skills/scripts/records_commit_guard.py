@@ -6,8 +6,9 @@ When staged files touch ONLY orchestration/records documents (`.orchestration/`,
 checks `.orchestration/session-stamp.json` (`head`) and `git log <head>..HEAD`:
 - If no records-only commit exists yet in this session -> allows (exit 0).
 - If a records-only commit already exists in this session -> blocks (exit 1) unless
-  `RECORDS_COMMIT_REASON` env var is non-empty, in which case appends an audit line
-  to `.orchestration/orchestration-ledger.md` and allows (exit 0).
+  - the commit closes an autonomous run (removes `AUTONOMOUS ACTIVE` from the checkpoint), or
+  - `RECORDS_COMMIT_REASON` is non-empty, in which case it appends an audit line to
+    `.orchestration/orchestration-ledger.md`, stages that line and allows (exit 0).
 """
 
 import argparse
@@ -23,12 +24,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import manager_lock  # noqa: E402
 from resolve_lanes import format_iso_utc, parse_iso_utc  # noqa: E402
 from session_audit import (  # noqa: E402
+    AUTONOMOUS_ACTIVE_RE,
+    CHECKPOINT_REL,
     GIT_SHA_RE,
     LEDGER_REL,
     SESSION_STAMP_REL,
     discover_configured_docs,
     manager_session,
     read_session_stamp,
+    strip_fenced_code_blocks,
 )
 
 
@@ -115,6 +119,54 @@ def _run_git(cwd, args):
     return res.stdout
 
 
+def _closes_autonomous_run(root, staged):
+    """True when the staged checkpoint drops the marker that HEAD still carries."""
+    path = CHECKPOINT_REL.as_posix()
+    if path not in staged:
+        return False
+    try:
+        before, after = (_run_git(root, ["show", f"{rev}:{path}"]) for rev in ("HEAD", ""))
+    except (OSError, subprocess.SubprocessError, RuntimeError):
+        return False  # The checkpoint is new or deleted.
+    active_before, active_after = (
+        bool(AUTONOMOUS_ACTIVE_RE.search(strip_fenced_code_blocks(text))) for text in (before, after)
+    )
+    return active_before and not active_after
+
+
+def _stage_ledger_line(root, line):
+    """Add only the audit line to the index. Returns a warning when it cannot join this commit."""
+    path = LEDGER_REL.as_posix()
+    # `git commit -- <paths>` builds a throwaway index; a line added there would look reverted afterwards.
+    if Path(os.environ.get("GIT_INDEX_FILE", "")).name.startswith("next-index"):
+        return f"WARNING: partial commit; commit {path} separately to keep the exception reason in Git."
+
+    def git(*args, data=None):
+        return subprocess.run(["git", *args], cwd=str(root), input=data, capture_output=True, timeout=10)
+
+    entry = git("ls-files", "--stage", "-z", "--", path)
+    if entry.returncode != 0:
+        raise RuntimeError("git ls-files failed")
+    mode, existing = "100644", b""
+    if entry.stdout:
+        mode, sha, stage = entry.stdout.split(b"\t", 1)[0].decode("ascii").split()
+        shown = git("cat-file", "blob", sha)
+        if stage != "0" or shown.returncode != 0:
+            raise RuntimeError(f"could not read the staged {path}")
+        existing = shown.stdout
+    elif git("check-ignore", "-q", "--", path).returncode == 0:
+        return f"WARNING: {path} is git-ignored; the exception reason stays local."
+    if existing and not existing.endswith(b"\n"):
+        existing += b"\n"
+    blob = git("hash-object", "-w", "--stdin", data=existing + line.encode("utf-8", "replace"))
+    if blob.returncode != 0:
+        raise RuntimeError("git hash-object failed")
+    sha = blob.stdout.decode("ascii").strip()
+    if git("update-index", "--add", "--cacheinfo", f"{mode},{sha},{path}").returncode != 0:
+        raise RuntimeError(f"could not stage {path}")
+    return None
+
+
 def _append_ledger_exception(root, reason, now):
     orch_dir = root / ".orchestration"
     ledger_path = root / LEDGER_REL
@@ -126,11 +178,12 @@ def _append_ledger_exception(root, reason, now):
         existing = ledger_path.read_text(encoding="utf-8", errors="replace")
         if existing and not existing.endswith("\n"):
             prefix = "\n"
-    line = f"{prefix}- {format_iso_utc(now)} · RECORDS_COMMIT_EXCEPTION: {reason}\n"
+    line = f"- {format_iso_utc(now)} · RECORDS_COMMIT_EXCEPTION: {reason}\n"
     with ledger_path.open("a", encoding="utf-8", errors="replace") as handle:
-        handle.write(line)
+        handle.write(prefix + line)
         handle.flush()
         os.fsync(handle.fileno())
+    return line
 
 
 def check_records_commit(workspace=".", *, env=None, now=None):
@@ -200,13 +253,16 @@ def check_records_commit(workspace=".", *, env=None, now=None):
     if not any(is_records_only(c["paths"], record_files) for c in commits):
         return 0, None
 
+    if _closes_autonomous_run(root, staged):
+        return 0, None
+
     reason = " ".join(str(env_map.get("RECORDS_COMMIT_REASON", "")).split())
     if reason:
         try:
-            _append_ledger_exception(root, reason, now)
-        except (OSError, RuntimeError) as exc:
+            warning = _stage_ledger_line(root, _append_ledger_exception(root, reason, now))
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
             return 1, f"ERROR: could not record exception in orchestration ledger ({exc})."
-        return 0, None
+        return 0, warning
 
     return (
         1,

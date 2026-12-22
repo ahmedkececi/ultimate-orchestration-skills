@@ -29,6 +29,7 @@ from resolve_lanes import (  # noqa: E402
     WORKSPACE_STATE,
     _expired_pending,
     _finished_units,
+    _is_unconfigured_placeholder,
     _validate_unit_id,
     _validate_unit_size,
     _write_json_atomic,
@@ -465,6 +466,30 @@ def _parse_codex_model_effort(codex_args):
     return model or config_model, effort
 
 
+def _model_quota_state(raw, model, home_key, now):
+    """Return a model's own quota entry, which can be tighter than its account and pool."""
+    key = normalize_state_key(model)
+    if key in ("codex", home_key):
+        return None
+    entries = {name: entry for name, entry in raw.items() if normalize_state_key(name) == key}
+    if not entries:
+        return None
+    state = parse_provider_state(entries, now, DEFAULT_STALE_MINUTES)[0][key]
+    return None if _is_unconfigured_placeholder(state) else state
+
+
+def _model_quota_reasons(thresholds, state, model):
+    if state is None:
+        return []
+    reasons = state["reasons"] if state["status"] == "down" else quota_reasons(thresholds, {
+        "five_hour_pct": state["five_hour_usable_pct"],
+        "weekly_pct": state["weekly_usable_pct"],
+        "quota_stale": state["stale"],
+        "supported_windows": state["supported_windows"],
+    })
+    return [f"model '{model}' quota: {reason}" for reason in reasons]
+
+
 def projected_quota_reasons(workspace, thresholds, seat, fresh_quota, codex_args, *,
                             unit=None, unit_size=None, now=None):
     """Check the next unit's burn against fresh quota and other active reservations."""
@@ -475,9 +500,9 @@ def projected_quota_reasons(workspace, thresholds, seat, fresh_quota, codex_args
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
+            if unit is not None:
+                return [f"pending unit '{unit}' not found (no provider-state.json)"], None
             if unit_size is None:
-                if unit is not None:
-                    return [f"pending unit '{unit}' not found (no provider-state.json)"], None
                 return [], None
             raw = {}
         if not isinstance(raw, dict):
@@ -507,10 +532,9 @@ def projected_quota_reasons(workspace, thresholds, seat, fresh_quota, codex_args
     if unit is not None:
         own_snap = pending.get(unit)
         if own_snap is None:
-            if unit_size is None:
-                return [f"pending unit '{unit}' not found or expired"], None
             if unit in _finished_units(raw):
                 return [f"pending unit '{unit}' is already finished"], None
+            return [f"pending unit '{unit}' not found or expired"], None
         else:
             if home_key != normalize_state_key(own_snap["pool"]) and home_key not in {
                 normalize_state_key(scope) for scope in own_snap.get("reservations", {})
@@ -520,6 +544,11 @@ def projected_quota_reasons(workspace, thresholds, seat, fresh_quota, codex_args
                 return [f"pending unit '{unit}' is already finished"], None
             if not matches_args(own_snap):
                 return [f"unit {unit!r} model or effort does not match Codex arguments"], None
+            if unit_size is not None and unit_size != own_snap["unit_size"]:
+                return [
+                    f"unit '{unit}' is reserved as size '{own_snap['unit_size']}', not '{unit_size}'; "
+                    "cancel it and gate the new size with a new unit ID"
+                ], None
             own_unit_id = unit
     else:
         matching = (
@@ -527,6 +556,7 @@ def projected_quota_reasons(workspace, thresholds, seat, fresh_quota, codex_args
             if snapshot.get("finished_at") is None
             and (snapshot["pool"] == home_key or home_key in snapshot.get("reservations", {}))
             and matches_args(snapshot)
+            and (unit_size is None or snapshot["unit_size"] == unit_size)
         )
 
         def created_order(uid):
@@ -538,17 +568,25 @@ def projected_quota_reasons(workspace, thresholds, seat, fresh_quota, codex_args
     if own_unit_id is not None:
         own = pending[own_unit_id]
         own_pool, own_model, own_effort = own["pool"], own["model"], own["effort"]
-        own_size = unit_size or own["unit_size"]
+        own_size = own["unit_size"]
         safety_margin = own.get("request", {}).get("safety_margin")
     else:
         if unit_size is None:
-            return [], None
+            try:
+                state = _model_quota_state(raw, arg_model, home_key, eval_now) if arg_model is not None else None
+            except (ValueError, OverflowError) as err:
+                return [f"projected quota state unreadable ({err})"], None
+            return _model_quota_reasons(thresholds, state, arg_model), None
         if arg_model is None or arg_effort is None:
             return ["--unit-size requires Codex model (-m) and reasoning effort (-c model_reasoning_effort=...)"], None
         own_pool, own_model, own_effort, own_size = home_key, arg_model, arg_effort, unit_size
         safety_margin = None
 
     try:
+        model_state = _model_quota_state(raw, own_model, home_key, eval_now)
+        model_reasons = _model_quota_reasons(thresholds, model_state, own_model)
+        if model_reasons:
+            return model_reasons, None
         home_estimate = estimate_burn(
             own_pool, own_model, own_effort, own_size, calibration=calibration, safety_margin=safety_margin,
         )
@@ -563,6 +601,12 @@ def projected_quota_reasons(workspace, thresholds, seat, fresh_quota, codex_args
                 "weekly_pct": shared["weekly_usable_pct"],
                 "supported_windows": shared["supported_windows"],
             }, shared_estimate))
+        if model_state is not None:
+            scopes.append((model_state["scope"], f"model '{own_model}' ", {
+                "five_hour_pct": model_state["five_hour_usable_pct"],
+                "weekly_pct": model_state["weekly_usable_pct"],
+                "supported_windows": model_state["supported_windows"],
+            }, home_estimate))
     except ValueError as err:
         return [f"projected quota state unreadable ({err})"], None
 

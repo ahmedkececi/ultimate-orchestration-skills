@@ -125,6 +125,77 @@ class RecordsCommitGuardTests(unittest.TestCase):
             ledger_text = ledger.read_text(encoding="utf-8")
             self.assertIn("RECORDS_COMMIT_EXCEPTION: urgent handoff correction", ledger_text)
 
+    def _repo_after_records_commit(self, ws, checkpoint):
+        _git(ws, "init", "-q")
+        (ws / "app.py").write_text("x = 1\n", encoding="utf-8")
+        _git(ws, "add", "app.py")
+        _git(ws, "commit", "-q", "-m", "base")
+        _stamp_session(ws)
+        cp = ws / ".orchestration" / "orchestration-checkpoint.md"
+        cp.write_text(checkpoint, encoding="utf-8")
+        _git(ws, "add", str(cp))
+        _git(ws, "commit", "-q", "-m", "start")
+        return cp
+
+    def test_autonomous_close_is_allowed_only_when_it_removes_the_marker(self):
+        marker = "- **AUTONOMOUS ACTIVE** · end `07:00`\n"
+        for start, end, expected in (
+            (marker, "done\n", 0),
+            (marker, marker + "more\n", 1),
+            ("plain\n", "done\n", 1),
+            ("plain\n", marker, 1),
+            ("```\n" + marker + "```\n", "done\n", 1),
+        ):
+            with self.subTest(start=start, end=end), tempfile.TemporaryDirectory() as tmp:
+                ws = Path(tmp)
+                cp = self._repo_after_records_commit(ws, start)
+                cp.write_text(end, encoding="utf-8")
+                _git(ws, "add", str(cp))
+                res = run_guard(ws)
+                self.assertEqual(res.returncode, expected, res.stderr)
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            cp = self._repo_after_records_commit(ws, marker)
+            _git(ws, "rm", "-q", "--cached", str(cp))
+            self.assertEqual(run_guard(ws).returncode, 1)
+
+    def test_exception_reason_is_part_of_the_allowed_commit(self):
+        ledger = ".orchestration/orchestration-ledger.md"
+        reason = {"RECORDS_COMMIT_REASON": "closing · ğ"}
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            cp = self._repo_after_records_commit(ws, "one\n")
+            for number in (1, 2):
+                cp.write_text(f"edit {number}\n", encoding="utf-8")
+                _git(ws, "add", str(cp))
+                res = run_guard(ws, env_extra=reason)
+                self.assertEqual((res.returncode, res.stderr), (0, ""))
+                _git(ws, "commit", "-q", "-m", f"exception {number}")
+                saved = subprocess.run(["git", "show", f"HEAD:{ledger}"], cwd=ws, capture_output=True, check=True).stdout
+                self.assertEqual(saved.decode("utf-8").count("RECORDS_COMMIT_EXCEPTION: closing · ğ\n"), number)
+
+            # Unstaged edits of the operator stay out of the commit.
+            with (ws / ledger).open("a", encoding="utf-8") as handle:
+                handle.write("private draft\n")
+            cp.write_text("edit 3\n", encoding="utf-8")
+            _git(ws, "add", str(cp))
+            self.assertEqual(run_guard(ws, env_extra=reason).returncode, 0)
+            staged = _git(ws, "show", f":{ledger}").stdout
+            self.assertNotIn("private draft", staged)
+            self.assertIn("private draft", (ws / ledger).read_text(encoding="utf-8"))
+
+    def test_exception_reason_respects_an_ignored_ledger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            cp = self._repo_after_records_commit(ws, "one\n")
+            (ws / ".gitignore").write_text("orchestration-ledger.md\n", encoding="utf-8")
+            cp.write_text("two\n", encoding="utf-8")
+            _git(ws, "add", str(cp))
+            res = run_guard(ws, env_extra={"RECORDS_COMMIT_REASON": "local"})
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("git-ignored", res.stderr)
+            self.assertNotIn("ledger", _git(ws, "diff", "--cached", "--name-only").stdout)
+
     def test_missing_session_stamp_warns_and_exits_0(self):
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp)
