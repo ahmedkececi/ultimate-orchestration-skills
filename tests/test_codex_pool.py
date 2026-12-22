@@ -401,14 +401,16 @@ class CodexPoolTests(unittest.TestCase):
                     "account": account, "five_hour_pct": 10, "weekly_pct": 10,
                 }), encoding="utf-8")
                 selected = self._run("select", "--json")
-                self.assertEqual(selected.returncode, 0, selected.stderr)
+                # Without an account the reading cannot replace the bound account's quota.
+                self.assertEqual(selected.returncode, 5 if account is None else 0, selected.stderr)
                 self.assertNotIn("provider_account", selected.stdout)
                 res = self._run("run", "--home", "work", "--", "exec", "hi")
                 if account == "original-id":
                     self.assertEqual(res.returncode, 0, res.stderr)
                 else:
                     self.assertEqual(res.returncode, 5, res.stderr)
-                    self.assertIn("account changed or unverified", res.stderr)
+                    self.assertIn("account changed or unverified" if account else "Cannot verify the Codex account",
+                                  res.stderr)
                     self.assertNotIn("fake codex stderr", res.stderr)
                 self.assertFalse((home / codex_pool.BUSY_FILENAME).exists())
 
@@ -703,7 +705,8 @@ class CodexPoolTests(unittest.TestCase):
                     else:
                         self.assertEqual((proc.returncode, proc.stdout), (codex_pool.EXIT_NO_SEAT, ""), proc.stderr)
                         # Without a stored account, a newer unattributed reading cannot be replaced either.
-                        self.assertIn(reason or "Cannot attribute", proc.stderr)
+                        self.assertIn(reason if reason and (account or log_age < state_age) else "Cannot attribute",
+                                      proc.stderr)
 
     def test_run_counts_observed_usage_of_a_finished_unit_once(self):
         self._setup_pool([{"name": "work", "quota": (80, 10)}])

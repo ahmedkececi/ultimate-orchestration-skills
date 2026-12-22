@@ -97,7 +97,7 @@ class ReadQuotaTests(unittest.TestCase):
         reading = self.read_json_output()
         self.assertEqual(reading["five_hour_pct"], 2.0)
         self.assertEqual(reading["weekly_pct"], 90.0)
-        self.assertEqual(reading["source_time"], "2026-11-23T12:09:25Z")
+        self.assertEqual(reading["source_time"], "2026-11-23T12:09:25.934000Z")
         self.assertEqual(reading["observed_at"], NOW)
         self.assertEqual(reading["five_hour_resets_at"], "2026-11-23T17:08:18Z")
         self.assertEqual(reading["resets_at"], "2026-11-23T17:08:18Z")

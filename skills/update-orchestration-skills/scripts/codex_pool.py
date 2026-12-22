@@ -366,6 +366,7 @@ def read_home_quota(home, *, read_quota_override=None):
                 "source": "codex",
                 "origin": data.get("origin"),
                 "account": data.get("account"),
+                "account_inferred": data.get("account_inferred") is True,
                 "five_hour_pct": five,
                 "weekly_pct": weekly,
                 "five_hour_resets_at": data.get("five_hour_resets_at"),
@@ -417,7 +418,7 @@ def _load_raw_state(workspace):
     return raw
 
 
-def _state_with_reading(raw, home_key, reading, *, launch):
+def _state_with_reading(raw, home_key, reading, *, strict):
     """Apply a seat's reading in memory with the state writer's own rules.
 
     A newer measurement already on disk survives, exactly as in read_quota.py --write.
@@ -428,7 +429,7 @@ def _state_with_reading(raw, home_key, reading, *, launch):
         try:
             apply_reading(state, reading)
         except QuotaError:
-            if launch:
+            if strict:
                 raise
             state = copy.deepcopy(raw)
             if not _is_stored_account(raw, home_key, reading["account"]):
@@ -487,9 +488,11 @@ def evaluate_seat(workspace, thresholds, home, quota, codex_args=(), *,
         raw = stored if stored is not None else {}
         if launch and not probe and not _is_stored_account(raw, home_key, (reading or {}).get("account")):
             return [f"{home_key} account changed or unverified. Refresh quota and repeat the gate."], None, quota
-        raw = _state_with_reading(raw, home_key, reading, launch=launch and not probe)
+        raw = _state_with_reading(raw, home_key, reading, strict=not probe)
         states, _ = parse_provider_state(raw, eval_now, DEFAULT_STALE_MINUTES)
-    except (OSError, ValueError, OverflowError, RecursionError, QuotaError) as err:
+    except QuotaError as err:
+        return [str(err)], None, quota  # read_quota.py --write would refuse this reading too.
+    except (OSError, ValueError, OverflowError, RecursionError) as err:
         return [f"quota state unreadable ({err})"], None, quota
 
     account, shared = states[home_key], states.get("codex")

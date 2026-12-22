@@ -26,6 +26,7 @@ from resolve_lanes import (  # noqa: E402
     RESERVED_STATE_KEYS,
     WORKSPACE_STATE,
     _write_json_atomic,
+    format_iso_precise,
     format_iso_utc,
     normalize_pool,
     normalize_state_key,
@@ -532,8 +533,8 @@ def _read_codexbar_codex(cache_paths, now, *, account=None, explicit_cache=False
             "five_hour_resets_at": windows["five_hour"]["resets_at"],
             "weekly_resets_at": windows["weekly"]["resets_at"],
             "resets_at": min(future) if future else None,
-            "source_time": format_iso_utc(stamp_dt) if stamp_dt is not None else None,
-            "observed_at": format_iso_utc(now),
+            "source_time": format_iso_precise(stamp_dt) if stamp_dt is not None else None,
+            "observed_at": format_iso_precise(now),
             "age_minutes": age_minutes,
             "stale": stale,
             "cache_file": str(path),
@@ -675,7 +676,7 @@ def read_codex(
         )
 
     (source_dt, _mtime), limits, path, recorded_account = best_record
-    source_time = format_iso_utc(source_dt)
+    source_time = format_iso_precise(source_dt)
     five, weekly = _window_fields(limits)
     windows = {}
     raw_valid = False
@@ -726,7 +727,7 @@ def read_codex(
         "weekly_resets_at": windows["weekly"]["resets_at"],
         "resets_at": min(future) if future else None,
         "source_time": source_time,
-        "observed_at": format_iso_utc(now),
+        "observed_at": format_iso_precise(now),
         "stale": stale,
         "log_file": path,
         "warnings": warnings,
@@ -1032,7 +1033,7 @@ def _read_claude_observation(raw_observation, now):
             "weekly_resets_at": seven_reset_iso,
             "resets_at": min(future) if future else None,
             "extra_windows": extra_windows,
-            "source_time": format_iso_utc(ts_dt),
+            "source_time": format_iso_precise(ts_dt),
             "age_minutes": round(age_sec / 60.0, 1),
             "stale": False,
             "observation_source": origin_ref,
@@ -1085,7 +1086,7 @@ def _read_claude_json_cache(claude_json_path, now):
     return (
         {
             **parsed,
-            "source_time": format_iso_utc(source_dt) if source_dt is not None else None,
+            "source_time": format_iso_precise(source_dt) if source_dt is not None else None,
             "age_minutes": age_minutes,
             "stale": stale,
             "cache_file": str(path),
@@ -1150,7 +1151,7 @@ def _parse_codexbar_claude_record(record, now, *, swift=False):
             {
                 **parsed,
                 "plan": source.get("plan") if isinstance(source.get("plan"), str) else None,
-                "source_time": format_iso_utc(stamp_dt) if stamp_dt is not None else None,
+                "source_time": format_iso_precise(stamp_dt) if stamp_dt is not None else None,
                 "age_minutes": age_minutes,
                 "stale": stale,
                 "warnings": warnings,
@@ -1240,7 +1241,7 @@ def _parse_codexbar_claude_record(record, now, *, swift=False):
             "resets_at": min(future) if future else None,
             "extra_windows": extra_windows,
             "plan": source.get("plan") if isinstance(source.get("plan"), str) else None,
-            "source_time": format_iso_utc(stamp_dt) if stamp_dt is not None else None,
+            "source_time": format_iso_precise(stamp_dt) if stamp_dt is not None else None,
             "age_minutes": age_minutes,
             "stale": stale,
             "warnings": warnings,
@@ -1369,7 +1370,7 @@ def read_claude(
         if live_data is not None:
             parsed = _parse_claude_utilization(live_data, now)
             if parsed is not None:
-                now_iso = format_iso_utc(now)
+                now_iso = format_iso_precise(now)
                 return {
                     "source": "claude",
                     "origin": "oauth_api",
@@ -1416,7 +1417,7 @@ def read_claude(
                 "resets_at": obs_parsed["resets_at"],
                 "extra_windows": obs_parsed["extra_windows"],
                 "source_time": obs_parsed["source_time"],
-                "observed_at": format_iso_utc(now),
+                "observed_at": format_iso_precise(now),
                 "age_minutes": obs_parsed["age_minutes"],
                 "stale": obs_parsed["stale"],
                 "warnings": warnings,
@@ -1444,7 +1445,7 @@ def read_claude(
             "resets_at": cache_parsed["resets_at"],
             "extra_windows": cache_parsed["extra_windows"],
             "source_time": cache_parsed["source_time"],
-            "observed_at": format_iso_utc(now),
+            "observed_at": format_iso_precise(now),
             "age_minutes": cache_parsed["age_minutes"],
             "stale": cache_parsed["stale"],
             "cache_file": cache_parsed["cache_file"],
@@ -1473,7 +1474,7 @@ def read_claude(
             "resets_at": cb_parsed["resets_at"],
             "extra_windows": cb_parsed["extra_windows"],
             "source_time": cb_parsed["source_time"],
-            "observed_at": format_iso_utc(now),
+            "observed_at": format_iso_precise(now),
             "age_minutes": cb_parsed["age_minutes"],
             "stale": cb_parsed["stale"],
             "cache_file": cb_parsed["cache_file"],
@@ -1691,7 +1692,7 @@ def read_antigravity(
     status = fetch_antigravity_status(hub, timeout=timeout, http_opener=http_opener)
     pools = extract_antigravity_pools(status, pool_map=pool_map)
     gemini_pool = next((p for p in pools if p["pool"] == "gemini"), None)
-    now_iso = format_iso_utc(now)
+    now_iso = format_iso_precise(now)
 
     five_hour_pct = gemini_pool["used_pct"] if gemini_pool is not None else None
     five_hour_resets_at = gemini_pool["reset_time"] if gemini_pool is not None else None
@@ -1794,7 +1795,7 @@ def read_manual(
         else:
             warnings.append(f"--weekly-resets ({week_r}) is not in the future relative to observed_at.")
 
-    now_iso = format_iso_utc(now)
+    now_iso = format_iso_precise(now)
     return {
         "source": "manual",
         "provider": pool_key,
@@ -2199,7 +2200,7 @@ def read_all(
 
     return {
         "source": "all",
-        "observed_at": format_iso_utc(now),
+        "observed_at": format_iso_precise(now),
         "sources": sources,
         "written_pools": [],
         "warnings": warnings,

@@ -210,6 +210,42 @@ class QuotaEvidenceTests(Workspace):
         finished = resolve_lanes.mark_unit_finished(path, unit="a", now=NOW + timedelta(seconds=60.9))
         self.assertEqual(resolve_lanes.parse_iso_utc(finished["finished_at"]), NOW + timedelta(seconds=60.9))
 
+    def test_a_reading_from_after_completion_in_the_same_second_counts(self):
+        from test_router3 import ResolverPhaseThreeTests, route
+        case = ResolverPhaseThreeTests()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        route(case.workspace, "a")
+        resolve_lanes.mark_unit_finished(case.path, unit="a", now=NOW + timedelta(seconds=5.35))
+        reading = read_quota.read_manual("codex", five_hour=16, weekly=12, now=NOW + timedelta(seconds=5.7))
+        case.put(read_quota.apply_reading(case.state(), reading))
+        burn = resolve_lanes.record_burn(case.path, unit="a", now=NOW + timedelta(seconds=6))
+        self.assertTrue(burn["pending_cleared"], burn["warnings"])
+
+    def test_the_last_log_event_of_a_finished_codex_worker_closes_its_unit(self):
+        from test_router3 import ResolverPhaseThreeTests, route
+        # (last event, read) relative to the gate; the worker ends after 60 seconds.
+        for event, read, cleared in ((58, 61, True), (58, 59, False), (-30, 61, False), (61, 62, True)):
+            with self.subTest(event=event, read=read):
+                case = ResolverPhaseThreeTests()
+                case.setUp()
+                self.addCleanup(case.doCleanups)
+                route(case.workspace, "a")
+                resolve_lanes.mark_unit_finished(case.path, unit="a", now=NOW + timedelta(seconds=60))
+                state = case.state()
+                state["codex"].update({
+                    "five_hour_pct": 16, "weekly_pct": 12, "origin": "session_log",
+                    "source_time": iso(event), "observed_at": iso(read),
+                })
+                case.put(state)
+                burn = resolve_lanes.record_burn(case.path, unit="a", now=NOW + timedelta(seconds=63))
+                self.assertEqual(burn["pending_cleared"], cleared, burn["warnings"])
+
+    def test_reserved_quota_counts_in_the_ranking_without_a_unit_size(self):
+        self.assertEqual(resolve_lanes._effective_headroom(
+            {"unit_size": None, "headroom": 80.0, "projected_headroom_pct": 20.0}), 20.0)
+        self.assertEqual(resolve_lanes._effective_headroom({"headroom": 80.0}), 80.0)
+
     def test_a_drop_below_the_units_own_baseline_is_a_reset(self):
         from test_router3 import ResolverPhaseThreeTests, route, stamp
         for end, status in ((5, "skipped"), (20, "skipped"), (35, "learned")):

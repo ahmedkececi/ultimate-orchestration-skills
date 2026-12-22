@@ -1033,7 +1033,7 @@ def _score_excluded(excluded, role, score_basis, score_cohort, score_meta):
 def _effective_headroom(item):
     if item.get("quota_unknown"):
         return None
-    if item.get("unit_size") is not None:
+    if item.get("unit_size") is not None or item.get("projected_headroom_pct") is not None:
         return item.get("projected_headroom_pct")
     return item.get("headroom")
 
@@ -1645,11 +1645,30 @@ def _quota_observation(entry, window):
         source_time = entry.get(f"{window}_source_time", observed_at)
     else:
         source_time = entry.get(f"{window}_source_time", entry.get("source_time", observed_at))
-    return {
+    observation = {
         "pct": _optional_pct(entry, f"{window}_pct"),
         "source_time": source_time,
         "resets_at": entry.get(f"{window}_resets_at", entry.get("resets_at")),
     }
+    if entry.get(f"{window}_origin", entry.get("origin")) == "session_log":
+        observation["read_at"] = observed_at
+    return observation
+
+
+def _covers_completion(snapshot, observation, finish):
+    """True when a reading of the unit's own account includes everything the unit used.
+
+    Codex logs its last quota event shortly before it exits. When the log is read after the exit
+    and its latest event falls within the run, no later usage by the unit can be missing.
+    """
+    measured = _quota_time(observation.get("source_time"))
+    if measured is None:
+        return False
+    if measured >= finish:
+        return True
+    read = _quota_time(observation.get("read_at"))
+    began = _quota_time(snapshot.get("started_at") or snapshot.get("created_at"))
+    return read is not None and read >= finish and began is not None and measured >= began
 
 
 def _quota_time(value):
@@ -2109,7 +2128,7 @@ def record_burn(
     unit_id = _validate_unit_id(unit) if unit is not None else None
 
     eval_now = _evaluation_time(now)
-    now_iso = format_iso_utc(eval_now)
+    now_iso = format_iso_precise(eval_now)
 
     s_path = Path(state_path)
     if s_path.is_symlink() or s_path.parent.is_symlink():
@@ -2334,7 +2353,7 @@ def record_burn(
                 if (
                     end_time is None or start_time is None or not start_time < end_time <= eval_now
                     or (created is not None and end_time < created) or source_stale is not False
-                    or (finish is not None and end_time < finish)
+                    or (finish is not None and not _covers_completion(snap, end, finish))
                 ):
                     warnings.append(f"Awaiting a new observation for {pct_field}.")
                     continue
@@ -4361,8 +4380,10 @@ def _save_completed_windows(pending, snapshot, now):
                  and not _expired_pending(entry, now) and _burn_window_status(entry)[window] == "pending"
                  and window not in entry.get("window_endpoints", {})]
         # An active peer could still contribute to this interval.
-        if not peers or any(not entry.get("finished_at") or parse_iso_utc(entry["finished_at"]) > measured
-                            for entry in peers):
+        if not peers or any(
+            not entry.get("finished_at")
+            or not _covers_completion(entry, observation, parse_iso_utc(entry["finished_at"])) for entry in peers
+        ):
             continue
         for entry in peers:
             start = entry.get("observations", {}).get(window) or _quota_observation(entry, window)
@@ -4460,7 +4481,7 @@ def _store_pending(result, unit_id, request, path, raw_state, pending, provider_
         "five_hour_pct": pstate["five_hour_usable_pct"],
         "weekly_pct": pstate["weekly_usable_pct"],
         "observed_at": pstate["observed_at"],
-        "created_at": format_iso_utc(now),
+        "created_at": format_iso_precise(now),
         "observations": pstate["observations"],
         "reservations": chosen["reservation_budgets"],
         "request": request,
