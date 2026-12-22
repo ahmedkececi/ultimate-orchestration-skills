@@ -2117,12 +2117,17 @@ def apply_reading(state, reading):
         "source_stale": bool(reading.get("stale")),
         "origin": reading.get("origin") or source,
     }
+    now = _parse_iso_optional(reading["observed_at"])
     for window in QUOTA_WINDOWS:
         pct_key = f"{window}_pct"
         reset_key = f"{window}_resets_at"
         if window in updated_windows:
+            stored_reset = _parse_iso_optional(entry.get(reset_key, entry.get("resets_at")))
             entry[pct_key] = reading[pct_key]
-            entry[reset_key] = reading[reset_key]
+            if source != "manual" or reading[reset_key] is not None or not (stored_reset and now and stored_reset > now):
+                entry[reset_key] = reading[reset_key]
+            elif reset_key not in entry:
+                entry[reset_key] = entry["resets_at"]
             for field, value in metadata.items():
                 entry[f"{window}_{field}"] = value
         elif pct_key in entry:
@@ -2164,7 +2169,10 @@ def apply_reading(state, reading):
             and reset > observed
         ]
         entry["resets_at"] = format_iso_precise(min(reset_times)) if reset_times else None
-    entry.update(metadata)
+    stored_read = _parse_iso_optional(entry.get("observed_at"))
+    if not (stored_read and now and stored_read > now):
+        # The entry's own time is its latest read. A delayed partial write must not move it back.
+        entry.update(metadata)
     if source == "codex":
         new_account = reading.get("account")
         if new_account is not None:

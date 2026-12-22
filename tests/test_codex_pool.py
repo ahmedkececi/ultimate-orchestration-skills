@@ -1012,7 +1012,8 @@ class CodexPoolTests(unittest.TestCase):
             "reasons": [],
         }
         err_buf = io.StringIO()
-        with redirect_stderr(err_buf):
+        with redirect_stderr(err_buf), \
+                patch.object(codex_pool, "check_login_status", return_value=(True, None)):
             code = codex_pool.run_with_candidates(
                 [seat],
                 {"five_hour": 90.0, "weekly": 95.0},

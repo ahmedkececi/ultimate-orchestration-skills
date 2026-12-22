@@ -113,6 +113,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `refresh.py` uses an older catalog report only to fill in missing details of a known model.
 - `json_query.py` refuses numbers outside the supported range, `NaN` and `Infinity` instead of printing another value.
 - `install.sh` rejects a `--source` path that contains a newline.
+- `codex_pool.py run` does not start a worker when its last login check fails for any reason.
+- A manual percentage without a reset time keeps the known reset time while that is still ahead, and a delayed manual write no longer lets an older reading of another account back in.
+- `resolve_lanes.py --record-burn` does not accept a reading taken before the worker started, and a unit that expires keeps the weight of the usage it already confirmed.
+- The review role names a direct review score as its basis when one was measured.
+- The lane gate reads the quota percentage only from the `LANE:` line itself, and finds long or bold brief names with spaces.
+- A `Target:` line after any task mark, such as `[~]` or `[-]`, is recognised.
+- `session_audit.py --autonomous` follows `--home` in a lane's `codex_pool.py` runner and names the seat's own problem.
+- Health counts the latest rejection by date, and spaces after a profile table row no longer hide the configured backlog.
+- `extract_transcripts.py` keeps user messages that begin with a hook's name.
 - `session_audit.py --autonomous` uses `CODEX_POOL_CONFIG` like the launcher and reports a missing seat list.
 - `resolve_lanes.py`: a shared Codex reservation closes with the run's last log event too, only authorized pools make a candidate ambiguous, a late manual burn keeps a newer stored reading, a relative path to the bundled measurements works, and a cancelled worker that had started keeps the shared sample out of the other unit's lane estimate.
 - `read_quota.py --codexbar-cache` needs `--codex-account` when the snapshot is not confirmed as the signed-in account. A Claude record with the same ID no longer hides the Codex record.

@@ -75,7 +75,7 @@ BUDGET_STATE = (20 * 1024, None)  # Quota entries only; scripts read the unit bo
 MAX_LINE_CHARS = 300
 MAX_CLOSED_VERIFICATION_ITEMS = 5
 
-PROFILE_ROW_RE = re.compile(r"^\|\s*([^|\n]+?)\s*\|\s*([^|\n]+?)\s*\|$", re.MULTILINE)
+PROFILE_ROW_RE = re.compile(r"^ {0,3}\|\s*([^|\n]+?)\s*\|\s*([^|\n]+?)\s*\|[ \t\r]*$", re.MULTILINE)
 BACKTICK_PATH_RE = re.compile(r"`([^`\n]+)`")
 SEC0_HEADING_RE = re.compile(r"^##\s+(?:§\s*)?0(?=[.:\s]|$)")
 ANY_H2_RE = re.compile(r"^##\s+")
@@ -147,6 +147,7 @@ LOCAL_LINK_RE = re.compile(
     r"\[[^\]]*\]\(\s*(?:<([^<>\n]*)>|((?:[^\s()]|\([^\s()]*\))+))(?:\s+(?:\"[^\"]*\"|'[^']*'))?\s*\)")
 
 
+PINNED_HOME_RE = re.compile(r"--home[= ]\s*[\"']?([\w.-]+)")
 LINK_DEFINITION_RE = re.compile(r"^ {0,3}\[[^\]\n]+\]:[ \t]*(?:<([^<>\n]+)>|(\S+))", re.MULTILINE)
 
 
@@ -561,29 +562,40 @@ def check_lanes(workspace, now, measurements=None):
         # facts from different lanes.
         blocked, measured = [], {}
         for (model, effort, pool), lane in lanes.items():
-            launcher = pool == "codex" and "codex_pool" in lane["runner"]
+            launcher = pool == "codex" and "codex_pool" in lane["runner"].lower()
             if launcher and homes is None:
                 blocked.append(f"{model}:{effort} ({pool}): codex_pool.py has no seat list at {config}")
                 continue
+            lane_homes, lane_seats = homes, seats
+            pinned = PINNED_HOME_RE.search(lane["runner"]) if launcher else None
+            if pinned:
+                lane_homes = [home for home in homes if home["name"] == pinned.group(1)]
+                lane_seats = seats & {codex_pool._account_key(home) for home in lane_homes}
+                if not lane_homes:
+                    blocked.append(f"{model}:{effort} ({pool}): seat {pinned.group(1)} is not usable in {config}")
+                    continue
             gates = (
                 (account, resolve_from_paths(
                     workspace=workspace, now=now, candidate=f"{model}:{effort}", candidate_pool=pool,
                     account=account, role=role, unit_size="xs",
                 )["candidate"])
                 for role in lane["roles"]
-                for account in (None, *(sorted(seats) if pool == "codex" else ()))
+                for account in (None, *(sorted(lane_seats) if pool == "codex" else ()))
             )
-            reasons = []
+            reasons, unmeasured_pool = [], []
             for account, gate in gates:
                 refused = gate["reasons"]
                 if gate["dispatch_ok"]:
                     refused = _launcher_reasons(
-                        workspace, homes, thresholds, model, effort, account, now, measured) if launcher else []
+                        workspace, lane_homes, thresholds, model, effort, account, now, measured) if launcher else []
                     if not refused:
                         break
-                reasons = reasons or refused
+                if account is None and launcher and not gate["dispatch_ok"]:
+                    unmeasured_pool = refused  # The shared entry is optional, so a seat's own reason says more.
+                else:
+                    reasons = reasons or refused
             else:
-                blocked.append(f"{model}:{effort} ({pool}): {'; '.join(reasons) or 'not dispatchable'}")
+                blocked.append(f"{model}:{effort} ({pool}): {'; '.join(reasons or unmeasured_pool) or 'not dispatchable'}")
                 continue
             break
         else:
@@ -1005,8 +1017,7 @@ def compute_health_window(workspace, backlog_rel, verify_rel, rejects_reg, *, da
     reopened = 0
     for entry in rejects_reg.values():
         ev = reject_tracker.evaluate_entry(entry)
-        last = ev["last_counted"]
-        if ev["counted_rejects"] >= 2 and last and since_day <= last.get("date", "") <= until_day:
+        if ev["counted_rejects"] >= 2 and since_day <= ev["last_counted_date"] <= until_day:
             appr = entry.get("operator_approval")
             if not (appr and reject_tracker.blocked_since(entry) <= appr <= until_day):
                 targets_at_2 += 1

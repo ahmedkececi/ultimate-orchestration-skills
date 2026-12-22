@@ -186,7 +186,10 @@ AUTONOMOUS_PUSH_MARKER_RE = re.compile(r"^\s*[-*]\s*\*\*AUTONOMOUS ACTIVE\*\*[^\
 AUTONOMOUS_BRANCH_RE = re.compile(r"(?:refs/heads/)?autonomous/\d{8}-\d{4}")
 AUTONOMOUS_PUSH_FLAGS = frozenset({"-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose", "--porcelain", "--progress"})
 
-LANE_LINE_RE = re.compile(r"(?:^|[\n\"'])[^\S\n]*(?:LANE|ŞERİT|SERIT):[^\n]*(?:\d[^\S\n]*%|%[^\S\n]*\d)")
+_LANE_LINE = r"(?:^|[\n\"'])[^\S\n]*(?:LANE|ŞERİT|SERIT):{}*(?:\d[^\S\n]*%|%[^\S\n]*\d)"
+LANE_LINE_RE = re.compile(_LANE_LINE.format(r"[^\n]"))
+# In a command, a quote ends the declaration. A percentage after it belongs to another argument.
+SHELL_LANE_LINE_RE = re.compile(_LANE_LINE.format(r"[^\n\"']"))
 BRIEF_FLAG_RE = re.compile(
     r"(?:^|[\s\"'`])--brief(?:[ \t]+|=)(?:\"([^\"\r\n]+)\"|'([^'\r\n]+)'|`([^`\r\n]+)`|([^\s\"'`<>;|&()]+))"
 )
@@ -1166,13 +1169,17 @@ def _brief_names_with_spaces(text):
 
     Without quotes, or after the shell removed them, only an existing file shows where such a name begins.
     """
+    seen = set()
     for line in text.replace("\\n", "\n").splitlines():
-        for end in re.finditer(r"\.md(?![\w-])", line, re.IGNORECASE):
-            before = line[max(0, end.start() - 300):end.start()]
-            starts = [match.start() for match in re.finditer(r"(?<![^\s\"'`(\[<=:])\S", before)]
-            for start in starts[-12:]:
-                name = before[start:] + end.group(0)
-                if " " in name and BRIEF_BASENAME_RE.match(os.path.basename(name.replace("\\", "/"))):
+        for end in re.finditer(r"\.md(?![^\W_]|-)", line, re.IGNORECASE):
+            before = line[max(0, end.start() - 500):end.start()]
+            if "brief" not in before.lower():
+                continue
+            for start in re.finditer(r"(?<![^\s\"'`(\[<=:*_])\S", before):
+                name = before[start.start():] + end.group(0)
+                if (" " in name and name not in seen
+                        and BRIEF_BASENAME_RE.match(os.path.basename(name.replace("\\", "/")))):
+                    seen.add(name)
                     yield name
 
 
@@ -1192,6 +1199,14 @@ def _is_static_path(raw):
     return bool(raw) and raw != "-" and not raw.startswith("~") and not UNSAFE_DYNAMIC_PATH_RE.search(raw)
 
 
+def _strings_in(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (dict, list)):
+        for item in value.values() if isinstance(value, dict) else value:
+            yield from _strings_in(item)
+
+
 def _evaluate_lane_gate(tool_lower, args, payload, workspace, project_root):
     """Opt-in LANE:/ŞERİT: dispatch gate (enabled when ORCHESTRATION_ENFORCE_LANE_GATE=1)."""
     if os.environ.get("ORCHESTRATION_ENFORCE_LANE_GATE") != "1":
@@ -1199,7 +1214,7 @@ def _evaluate_lane_gate(tool_lower, args, payload, workspace, project_root):
 
     is_shell = False
     if tool_lower in DISPATCH_TOOLS:
-        raw_text = json.dumps(args, ensure_ascii=False)
+        declarations = list(_strings_in(args))
         prompt = args.get("prompt") if isinstance(args.get("prompt"), str) else ""
     elif tool_lower in SHELL_TOOLS:
         cmd = args.get("command") or args.get("CommandLine") or args.get("cmd") or ""
@@ -1207,13 +1222,13 @@ def _evaluate_lane_gate(tool_lower, args, payload, workspace, project_root):
         if not folders:
             return None
         is_shell = True
-        raw_text = cmd
+        declarations = [cmd]
         prompt = cmd
     else:
         return None
 
-    lines_text = raw_text.replace("\\n", "\n")
-    if not LANE_LINE_RE.search(lines_text):
+    lane_line = SHELL_LANE_LINE_RE if is_shell else LANE_LINE_RE
+    if not any(lane_line.search(text.replace("\\n", "\n")) for text in declarations):
         return (
             "deny",
             "Blocked by orchestration lane gate (ORCHESTRATION_ENFORCE_LANE_GATE=1): "

@@ -88,7 +88,7 @@ def extract_field_values(lines, labels):
     """Return the values of Markdown or plain `Label: value` lines, with bold on any part of the line."""
     alt = "|".join(re.escape(label) for label in labels)
     pattern = re.compile(
-        r"^(?:[ \t>]|(?:#{1,6}|[-*+]|\d{1,9}[.)]|\[[ xX]\])[ \t])*"  # Quote, heading, list and task marks.
+        r"^(?:[ \t>]|(?:#{1,6}|[-*+]|\d{1,9}[.)]|\[[^\]]\])[ \t])*"  # Quote, heading, list and task marks.
         rf"([*_`]{{1,3}})?(?:{alt})([*_`]{{1,3}})?[ \t]*:[ \t]*(.*)$",
         re.IGNORECASE,
     )
@@ -146,6 +146,7 @@ def evaluate_entry(entry):
             "park_required": False,
             "locked": False,
             "last_counted": None,
+            "last_counted_date": "",
         }
 
     rejects = entry.get("rejects") or []
@@ -175,6 +176,8 @@ def evaluate_entry(entry):
         "park_required": park_required,
         "locked": locked,
         "last_counted": last_counted,
+        "last_counted_date": max(
+            (item["date"] for item in counted if isinstance(item.get("date"), str)), default=""),
     }
 
 

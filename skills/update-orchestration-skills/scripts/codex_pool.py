@@ -984,8 +984,8 @@ def run_with_candidates(
                         new_reasons = ["the Codex login changed after the quota read"]
                     if not new_reasons and not login:
                         # No account name can mean another credential store or a sign-out since the first check.
-                        _, login_reason = check_login_status(seat, codex_bin)
-                        new_reasons = [NOT_LOGGED_IN] if login_reason == NOT_LOGGED_IN else []
+                        logged_in, login_reason = check_login_status(seat, codex_bin)
+                        new_reasons = [] if logged_in else [login_reason]
                     if not new_reasons and own_unit_id is not None:
                         _mark_unit_started(workspace, own_unit_id)
             except (PoolError, OSError, ValueError, RecursionError) as err:

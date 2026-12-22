@@ -46,12 +46,12 @@ def classify_lines(lines, *, unindented_blocks=False):
     """Return one (kind, start) pair per line; start is the index of a fenced block's first line, else None.
 
     In Markdown, a fenced block in a list item ends at a line that is not indented like the item.
-    With unindented_blocks, such a block continues if its closing fence follows.
+    With unindented_blocks, a block whose first line is already unindented continues if its closing fence follows.
     """
     result = []
     last_closing = {}  # Per fence marker, the index of the last line that could close it.
     containers = []  # The content width of a list item, or None for a quote.
-    fence = None  # (marker, index of its first line)
+    fence = None  # (marker, index of its first line, whether it goes on without the indentation of its list item)
     paragraph = comment = False
     empty_item = None  # The index of a line that holds only a list mark.
     for idx, raw in enumerate(lines):
@@ -59,9 +59,13 @@ def classify_lines(lines, *, unindented_blocks=False):
         if matched < len(containers):
             # A block ends together with the list item or quote that holds it.
             comment = False
-            if fence is not None and unindented_blocks and fence[0] not in last_closing:
+            careless = unindented_blocks and fence is not None and (
+                fence[2] or (fence[1] == idx - 1 and containers[matched] is not None))
+            if careless and fence[0] not in last_closing:
                 last_closing[fence[0]] = max((n for n, line in enumerate(lines) if _closes(line, fence[0])), default=-1)
-            if fence is not None and last_closing.get(fence[0], -1) < idx:
+            if careless and last_closing[fence[0]] >= idx:
+                fence = (fence[0], fence[1], True)
+            else:
                 fence = None
         if fence is not None:
             result.append((FENCED, fence[1]))
@@ -103,7 +107,7 @@ def classify_lines(lines, *, unindented_blocks=False):
         opening = FENCE_RE.match(body) if indent <= 3 else None
         if opening and not (opening.group(1)[0] == "`" and "`" in opening.group(2)):
             containers, paragraph = opened, False
-            fence = (opening.group(1), idx)
+            fence = (opening.group(1), idx, False)
             result.append((FENCED, idx))
             continue
         if not body:

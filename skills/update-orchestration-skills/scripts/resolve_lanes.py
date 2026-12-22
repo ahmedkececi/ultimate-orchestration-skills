@@ -2281,7 +2281,9 @@ def record_burn(
             other = _window_overlaps(entry).get(window)
             if uid == unit_id or not other or other["id"] != group["id"]:
                 continue
-            if _expired_pending(entry, eval_now):
+            if _expired_pending(entry, eval_now) and uid in group.get("completed_units", []):
+                expired_started = True  # Its confirmed share of the reading keeps its weight.
+            elif _expired_pending(entry, eval_now):
                 expired_weight += _attempt_weight(entry)
                 expired_started = expired_started or _was_started(entry)
             else:
@@ -2343,13 +2345,13 @@ def record_burn(
             if explicit_after is None:
                 start_time = _quota_time(start.get("source_time"))
                 end_time = _quota_time(end.get("source_time"))
-                created = _quota_time(snap.get("created_at"))
+                began = _quota_time(snap.get("started_at") or snap.get("created_at"))
                 source_stale = False if endpoint else cur_entry.get(
                     f"{window}_source_stale", cur_entry.get("source_stale", False)
                 )
                 if (
                     end_time is None or start_time is None or not start_time < end_time <= eval_now
-                    or (created is not None and end_time < created) or source_stale is not False
+                    or (began is not None and end_time < began) or source_stale is not False
                     or (finish is not None and not _covers_completion(snap, end, finish))
                 ):
                     warnings.append(f"Awaiting a new observation for {pct_field}.")
@@ -2922,7 +2924,7 @@ def scoring_description(role):
     """Human-readable description of the scoring formula for the selected role."""
     if role == "review":
         return (
-            "0.5*accuracy + 0.3*reasoning + 0.2*knowledge "
+            "direct review score when measured, otherwise 0.5*accuracy + 0.3*reasoning + 0.2*knowledge "
             "(or 0.6*accuracy + 0.4*reasoning when knowledge is absent; requires accuracy and reasoning)"
         )
     return f"{role} profile score"

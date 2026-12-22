@@ -69,13 +69,11 @@ CLIENT_TAG_RE = re.compile(
     r"|function_\w+)[\s>]")
 SYSTEM_REMINDER_RE = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
 TAG_RE = re.compile(r"<(ide_[a-z_]+|command-[a-z-]+|local-command-[a-z-]+)>.*?</\1>", re.S)
-HOOK_PREFIXES = (
-    "stop hook",
-    "pretooluse",
-    "posttooluse",
-    "userpromptsubmit",
-    "sessionstart",
-    "notification hook",
+# What a client writes about a hook, unlike a user's own sentence that mentions one.
+HOOK_NOTICE_RE = re.compile(
+    r"(?:stop|subagentstop|pretooluse|posttooluse|userpromptsubmit|sessionstart|notification)(?::\S+)*\s+hook"
+    r"(?:\s*$|\s*[:(\[]|\s+(?:feedback|blocked|success|additional context|(?:blocking )?error:))",
+    re.IGNORECASE,
 )
 
 SUMMARY_FILE = "memory-audit-summary.md"
@@ -353,7 +351,7 @@ def _message_text(record: dict) -> str:
     message = record.get("message")
     content = message.get("content") if isinstance(message, dict) else None
     cleaned = sanitize_text(extract_text(content))
-    return "" if CLIENT_TAG_RE.match(cleaned) or cleaned.lower().startswith(HOOK_PREFIXES) else cleaned
+    return "" if CLIENT_TAG_RE.match(cleaned) or HOOK_NOTICE_RE.match(cleaned) else cleaned
 
 
 def _fingerprint_counts(file_path, end: int) -> dict:

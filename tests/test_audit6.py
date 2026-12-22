@@ -1660,6 +1660,145 @@ class RoundSixTests(RoundHelpers):
         self.assertEqual(code, 5)
         self.assertNotIn("started_at", case.state_file.read_text(encoding="utf-8"))
 
+    def test_a_failed_second_login_check_stops_the_launch(self):
+        case = pool_tests.CodexPoolTests()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case._setup_pool([{"name": "work", "quota": (10, 10)}])
+        case._reserve_work_unit(10)
+        with patch.dict(os.environ, case._env()), patch("sys.stderr"), patch.object(
+                codex_pool, "check_login_status", side_effect=[(True, None), (False, "login check failed (timeout)")]):
+            code = codex_pool.main(["--workspace", str(case.ws), "--bin", case.fake_bin, "run", "--unit", "trial",
+                                    "--", *WORKER_ARGS])
+        self.assertEqual(code, 5)
+        self.assertNotIn("started_at", case.state_file.read_text(encoding="utf-8"))
+
+    def test_a_delayed_manual_write_keeps_the_binding_time(self):
+        for weekly_only in (True, False):
+            case = self._router_case()
+            old = self._log(case, "A", -30, 10, 2)
+            self._save(case, self._log(case, "B", -30, 99, 5))
+            values = {"weekly": 15} if weekly_only else {"weekly": 15, "five_hour": 99}
+            self._save(case, read_quota.read_manual("codex", **values, now=router3.NOW))
+            self._save(case, old)
+            self.assertEqual((case.state()["codex"]["account"], case.state()["codex"]["five_hour_pct"]), ("B", 99))
+
+    def test_a_manual_percentage_keeps_a_known_reset(self):
+        for seconds, kept in ((30, True), (61, False)):
+            case = self._router_case()
+            state = read_quota.apply_reading({}, read_quota.read_manual(
+                "codex", five_hour=10, weekly=20, five_hour_resets=router3.stamp(60), now=router3.NOW))
+            case.put(read_quota.apply_reading(state, read_quota.read_manual(
+                "codex", five_hour=11, now=router3.NOW + timedelta(seconds=seconds))))
+            self.assertEqual(case.state()["codex"]["five_hour_resets_at"] is not None, kept)
+            self.assertEqual(router3.route(case.workspace, None, seconds=62)["candidate"]["dispatch_ok"], not kept)
+
+    def test_a_reading_from_before_the_start_does_not_close_the_unit(self):
+        case = self._router_case()
+        case.update(10, 10, seconds=0)
+        router3.route(case.workspace, "u")
+        case.update(13, 11, seconds=10)
+        state = case.state()
+        state["_pending"]["u"]["started_at"] = router3.stamp(20)
+        case.put(state)
+        self.assertFalse(resolve_lanes.record_burn(case.path, unit="u", now=router3.stamp(30))["pending_cleared"])
+        case.update(14, 12, seconds=40)
+        self.assertTrue(resolve_lanes.record_burn(case.path, unit="u", now=router3.stamp(41))["pending_cleared"])
+
+    def test_an_expired_peer_keeps_its_confirmed_weight(self):
+        for seconds in (172799, 172800):
+            case = self._router_case()
+            case.update(10, 10, seconds=0)
+            router3.route(case.workspace, "a")
+            router3.route(case.workspace, "b", seconds=60)
+            resolve_lanes.record_burn(case.path, unit="a", after_weekly=12, now=router3.stamp(120))
+            burn = resolve_lanes.record_burn(case.path, unit="b", after_weekly=14, now=router3.stamp(seconds))
+            self.assertEqual(burn["pool_calibration"]["weekly_per_m"], 2.0, seconds)
+
+    def test_a_finished_example_does_not_hide_the_real_lanes(self):
+        from test_resolve_lanes import authorized_lane, profile_text
+        profile = profile_text(authorized_lane("gpt-6.2-sol", "high", "codex"))
+        for example in ("> ```sh\n> echo\n\n", "- ```sh\n  echo\n\n", "> ```sh\n"):
+            self.assertTrue(resolve_lanes.parse_authorized_lanes(example + profile), example)
+
+    def test_the_brief_search_covers_long_and_marked_names(self):
+        reject_tracker.set_lock_status(self.ws, target="billing", status="LOCKED")
+        long_name = "brief review of the invoice export and payment history for the billing page.md"
+        for name in ("brief review.md", long_name):
+            (self.ws / name).write_text("Target: billing\n", encoding="utf-8")
+            for prompt in ("{}", "Read **{}**.", "Read _{}_ now"):
+                command = f'echo "LANE: codex 10%" && codex exec "{prompt.format(name)}"'
+                self.assertEqual(self._hook(command), "deny", command)
+
+    def test_only_the_lane_line_declares_the_quota(self):
+        for args, decision in (
+            ({"prompt": "LANE: codex unknown", "description": "Aim for 95% coverage"}, "deny"),
+            ({"prompt": "LANE: codex 20%", "description": "Review"}, "allow"),
+            ({"prompt": "Work", "description": "LANE: codex 20%"}, "allow"),
+        ):
+            with patch.dict(os.environ, {"ORCHESTRATION_ENFORCE_LANE_GATE": "1"}):
+                got = orchestration_hook.evaluate_pre_tool_use({"tool_name": "Agent", "tool_input": args}, self.ws)[0]
+            self.assertEqual(got, decision, args)
+        for command, decision in (
+            ('echo "LANE: codex unknown" && codex exec "Aim for 95% coverage"', "deny"),
+            ('echo "LANE: codex 5h 20%, wk 3%" && codex exec "Aim for coverage"', "allow"),
+            ("codex exec 'Work\nLANE: codex 20%'", "allow"),
+        ):
+            self.assertEqual(self._hook(command), decision, command)
+
+    def test_every_task_mark_leaves_the_target_visible(self):
+        for mark in " x~-!":
+            self.assertEqual(reject_tracker.extract_field_values([f"- [{mark}] Target: billing"], ("Target",)), ["billing"])
+
+    def test_the_audit_follows_the_runners_seat(self):
+        from test_resolve_lanes import authorized_lane, profile_text
+        for runner, passes in (("codex_pool.py run", True), ("codex_pool.py run --home other", True),
+                               ("codex_pool.py run --home work", False), ("Codex_Pool.py run --home=work", False),
+                               ("codex_pool.py run --home gone", False)):
+            with self.subTest(runner=runner):
+                case = pool_tests.CodexPoolTests()
+                case.setUp()
+                self.addCleanup(case.doCleanups)
+                case._setup_pool([{"name": "work", "quota": (10, 10), "pid": os.getpid()},
+                                  {"name": "other", "quota": (10, 10)}])
+                (case.ws / ".orchestration/project-profile.md").write_text(profile_text(
+                    {**authorized_lane("gpt-6.2-sol", "high", "codex"), "runner": runner}), encoding="utf-8")
+                now = datetime.now(timezone.utc)
+                state = {key: {"status": "up", "five_hour_pct": 10, "weekly_pct": 10, "observed_at": now.isoformat()}
+                         for key in ("codex-work", "codex-other")}
+                case.state_file.write_text(json.dumps(state), encoding="utf-8")
+                with patch.dict(os.environ, {"CODEX_POOL_READ_QUOTA": str(case.fake_rq)}):
+                    error = session_audit.check_lanes(case.ws, now, state)["error"]
+                self.assertEqual(error is None, passes, error)
+                if "work" in runner:
+                    self.assertIn("busy", error)
+
+    def test_health_uses_the_latest_rejection_by_date(self):
+        for days in (("01", "19"), ("19", "01")):
+            with TemporaryDirectory() as folder:
+                for day in days:
+                    reject_tracker.record_rejection(folder, target="api", unit=day, reason="scope", reject_type="scope",
+                                                    today=f"2026-12-{day}")
+                health = session_audit.compute_health_window(
+                    folder, Path("tasks.md"), None, reject_tracker.load_registry(folder),
+                    now=datetime(2026, 12, 21, 12, tzinfo=timezone.utc))
+            self.assertEqual(health["level"], "RED", days)
+
+    def test_spaces_after_a_table_row_do_not_hide_the_backlog(self):
+        (self.ws / "TODO.md").write_text("x", encoding="utf-8")
+        for end in ("", "  ", "\t", "\r"):
+            found, _ = session_audit.discover_configured_docs(
+                self.ws, profile_text=f"| Task backlog | [Tasks](../TODO.md) |{end}\n| a | b |{end}\n")
+            self.assertEqual(found.as_posix(), "TODO.md", repr(end))
+
+    def test_a_users_sentence_about_a_hook_is_kept(self):
+        for text, kept in (
+            ("SessionStart should be optional.", True), ("Stop hook should not run here.", True),
+            ("PreToolUse hook blocked command", False), ("Stop hook feedback:\nx", False), ("PreToolUse hook", False),
+            ("PreToolUse:Bash hook error: x", False), ("SessionStart:startup hook success: ok", False),
+        ):
+            self.assertEqual(bool(extract_transcripts._message_text({"message": {"content": text}})), kept, text)
+
     def test_pruned_peers_release_one_sample(self):
         found = []
         for prune in (False, True):
