@@ -617,6 +617,21 @@ class AuditInputTests(unittest.TestCase):
         self.assertIn("Manager lock: error (Invalid ISO-8601 heartbeat_at", res.stdout)
         self.assertIn("HEALTH-7D", res.stdout)
 
+    def test_autonomous_audit_fails_on_an_unreadable_lock(self):
+        orch = self.ws / ".orchestration"
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        (orch / "provider-state.json").write_text(json.dumps({"claude": {
+            "status": "up", "five_hour_pct": 10, "weekly_pct": 20, "observed_at": now,
+        }}), encoding="utf-8")
+        ready = run_cli(self.ws, "--autonomous")
+        self.assertEqual(ready.returncode, 0, ready.stdout + ready.stderr)
+        (orch / "manager-lock.json").write_text("{", encoding="utf-8")
+        broken = run_cli(self.ws, "--autonomous")
+        self.assertEqual(broken.returncode, 1, broken.stdout)
+        self.assertIn("manager lock is unreadable", broken.stderr)
+        self.assertIn("HEALTH-7D", broken.stdout)
+        self.assertEqual(run_cli(self.ws, "--require-ready").returncode, 0)
+
     def test_oversized_health_window_is_an_error(self):
         for days in ("9999999", "99999999999999999999"):
             res = run_cli(self.ws, "--health-days", days)

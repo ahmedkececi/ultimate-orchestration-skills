@@ -29,6 +29,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- `session_audit.py --autonomous` exits 1 when the manager lock is unreadable, instead of only printing the error.
+- `update-orchestration-skills` no longer links to the optional provider skill folder, which a default install does not contain.
 - `/update-ultimate-orchestration-skills` no longer relies on a shell variable that is lost between tool calls, keeps its clone until every skills directory is updated, shows the backup paths the installer prints, and gives a rollback command that works after the clone is removed and uses the installed release. The README rollback command also works without a local `install.sh`.
 - Read the Claude login from the macOS Keychain when `~/.claude/.credentials.json` is absent, so live quota works on macOS.
 - Treat reset times within two minutes of each other as the same quota window. Providers recompute the value per response, and one-second drift discarded calibration samples.
