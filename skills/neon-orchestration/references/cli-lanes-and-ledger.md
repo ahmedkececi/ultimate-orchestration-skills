@@ -20,11 +20,11 @@ Before authorizing worker pools on a fresh setup, check which CLIs are installed
   - Sign in (user terminal): run `claude` then `/login` (or `claude auth login`)
 - **Codex (`codex`)**
   - Detect & check auth: `command -v codex` and `codex login status`
-  - Install (operator): [Codex CLI](https://developers.openai.com/codex/cli)
+  - Install (operator): [Codex CLI](https://github.com/openai/codex#readme)
   - Sign in (user terminal): `codex login` (or `codex login --device-auth` over SSH)
 - **Antigravity (`agy`)**
   - Detect & check CLI: `command -v agy` and `agy --help` (plus active Antigravity session)
-  - Install (operator): [Antigravity CLI](https://antigravity.google/docs/cli/install)
+  - Install (operator): [Antigravity CLI](https://antigravity.google/docs/install/?tab=cli)
   - Sign in (user terminal): `agy auth login` or launch `agy` (`agy auth login --no-browser` over SSH)
 
 Never ask the operator to paste API keys, OAuth tokens, or passwords into chat. Only authorize verified, signed-in, operator-approved lanes in `.orchestration/project-profile.md`.
