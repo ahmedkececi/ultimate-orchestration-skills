@@ -413,6 +413,18 @@ class TargetTests(Workspace):
                 self.assertFalse(brief_lint.lint_brief(plan.read_text(), runner="codex", workspace=self.ws)["ok"])
         self.assertTrue(brief_lint.lint_brief("Target: other\n" + CONTRACT, runner="codex", workspace=self.ws)["ok"])
 
+    def test_punctuation_after_a_mark_does_not_hide_the_name_or_the_date(self):
+        for line in ("Target: `billing`.", "Target: **billing**.", "**Target: billing**.", 'Target: "billing".',
+                     "Target: “billing”", "Target: ‘billing’,"):
+            value, = reject_tracker.extract_field_values([line], ("Target",))
+            self.assertEqual(reject_tracker.plain_target(value).rstrip("."), "billing", line)
+        reject_tracker.set_lock_status(self.ws, target="billing", status="LOCKED")
+        reject_tracker.approve_target(self.ws, target="billing", approval_date="2026-12-20")
+        for date in ("2026-12-20", "`2026-12-20`", "**2026-12-20**.", "2026-12-20."):
+            brief = f"Target: `billing`.\nOperator approval: {date}\n"
+            self.assertEqual(brief_lint.structural_errors(brief, self.ws), [], date)
+        self.assertTrue(brief_lint.structural_errors("Target: `billing`.\nOperator approval: `soon`\n", self.ws))
+
     def test_status_finds_a_target_in_any_letter_case(self):
         reject_tracker.set_lock_status(self.ws, target="Billing", status="LOCKED")
         proc = run_script("reject_tracker.py", "--workspace", str(self.ws), "status", "--target", "billing")
@@ -513,7 +525,10 @@ class HookTests(Workspace):
             (self.ws / name).mkdir()
         for command, expected in (
             ("grep -etoken .env", "deny"), ("grep -rnetoken .env", "deny"), ("rg -n -eTODO .env.local", "deny"),
-            ("grep -e.env README.md", "allow"), ("grep -A3 x README.md", "allow"), ("grep -f.env README.md", "deny"),
+            ("grep --file=patterns.txt .env", "deny"), ("bash -c -- 'cat .env'", "deny"),
+            ("sed -i --file=edit.sed .claude/settings.json", "deny"),
+            ("bash -c 'cat ./.claude/settings.json'", "allow"), ("sh -c 'cat /repo/.codex/hooks.json'", "allow"),
+            ("bash -c 'rm ./.claude/settings.json'", "deny"), ("grep -e.env README.md", "allow"), ("grep -A3 x README.md", "allow"), ("grep -f.env README.md", "deny"),
             ("cp config/settings.json .claude/", "deny"), ("cp config/settings.json .claude", "deny"),
             ("cp -t .claude config/settings.json", "deny"), ("mv config/settings.json .claude/", "deny"),
             ("cp config/notes.md .claude/", "allow"), ("cp .claude/settings.json config/", "allow"),
@@ -742,6 +757,13 @@ class SmallToolTests(Workspace):
             handle.write(self._row(2))  # The same text in the same second is still a new message.
         self.assertEqual(self._scan().read_text(encoding="utf-8").count("USER: Message 2"), 1)
 
+    def test_a_file_truncated_in_place_gets_its_new_position(self):
+        older = {"mtime": 5, "ino": 7, "offset": 792, "scanned_at": 10}
+        newer = {"mtime": 5, "ino": 7, "offset": 105, "scanned_at": 11}
+        for previous, pending in ((older, newer), (newer, older)):
+            merged = extract_transcripts.merge_cursor_files({"s": previous}, {"s": pending})
+            self.assertEqual(merged["s"]["offset"], 105)
+
     def test_a_late_close_keeps_the_newer_scan_of_a_replaced_file(self):
         old = {"offset": 90, "ino": 1, "mtime": 5, "scanned_at": 10}
         new = {"offset": 10, "ino": 2, "mtime": 4, "scanned_at": 20}
@@ -767,6 +789,13 @@ class InstallerTests(Workspace):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((dest / "memory-audit").is_symlink())
         self.assertEqual((dest / "memory-audit/SKILL.md").read_text(encoding="utf-8"), "mine")
+
+    def test_an_empty_option_value_is_refused(self):
+        for option in ("--client", "--preset", "--skills", "--dir", "--ref", "--source"):
+            result = subprocess.run(["sh", str(REPO / "install.sh"), "--dry-run", option, ""],
+                                    cwd=self.ws, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1, option)
+            self.assertIn(f"{option} requires a value", result.stderr)
 
     def test_letter_case_of_the_path_does_not_hide_a_backup(self):
         dest = self.ws / "skills"

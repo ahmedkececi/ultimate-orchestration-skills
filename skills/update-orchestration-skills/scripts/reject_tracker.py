@@ -73,9 +73,13 @@ def validate_target_name(name):
 
 def plain_target(value):
     """Return the target ID from a `Target:` line without Markdown code, bold or quote marks."""
+    pairs = {"`": "`", "*": "*", "_": "_", '"': '"', "'": "'", "“": "”", "‘": "’"}
     text = value.strip()
-    while len(text) > 2 and text[0] == text[-1] and text[0] in "`*_\"'":
-        text = text[1:-1].strip()
+    while text and text[0] in pairs:
+        inner = text.rstrip(" .,;:")  # A sentence can end after the closing mark.
+        if len(inner) <= 2 or inner[-1] != pairs[text[0]]:
+            break
+        text = inner[1:-1].strip()
     return text
 
 
@@ -96,8 +100,8 @@ def extract_field_values(lines, labels):
         if opened and not closed:
             if value.startswith(opened):
                 value = value[len(opened):]
-            elif value.endswith(opened):
-                value = value[:-len(opened)]
+            elif value.rstrip(" .,;:").endswith(opened):
+                value = value.rstrip(" .,;:")[:-len(opened)]
         values.append(value.strip())
     return values
 

@@ -755,7 +755,15 @@ def merge_cursor_files(previous: dict, pending: dict) -> dict:
         old = merged.get(name)
         old_mtime = old.get("mtime") if isinstance(old, dict) else None
         new_mtime = entry.get("mtime")
-        if (
+        old_scan = old.get("scanned_at") if isinstance(old, dict) else None
+        new_scan = entry.get("scanned_at")
+        moved = isinstance(old, dict) and any(old.get(key) != entry.get(key) for key in ("offset", "mtime", "ino"))
+        if moved and isinstance(old_scan, (int, float)) and isinstance(new_scan, (int, float)) and old_scan != new_scan:
+            # Later scans win, also when the file was truncated or replaced in between. For the same
+            # position, the richer entry wins below.
+            if old_scan > new_scan:
+                continue
+        elif (
             isinstance(old_mtime, (int, float))
             and isinstance(new_mtime, (int, float))
             and old.get("ino") == entry.get("ino")

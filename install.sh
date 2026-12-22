@@ -71,17 +71,17 @@ fail() {
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --client)
-      [ "$#" -ge 2 ] || fail "--client requires a value"
+      [ -n "${2:-}" ] || fail "--client requires a value"
       CLIENT="$2"
       shift 2
       ;;
     --preset)
-      [ "$#" -ge 2 ] || fail "--preset requires a value"
+      [ -n "${2:-}" ] || fail "--preset requires a value"
       PRESET="$2"
       shift 2
       ;;
     --skills)
-      [ "$#" -ge 2 ] || fail "--skills requires a value"
+      [ -n "${2:-}" ] || fail "--skills requires a value"
       CUSTOM_SKILLS="$2"
       shift 2
       ;;
@@ -90,18 +90,18 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     --dir|--target)
-      [ "$#" -ge 2 ] || fail "$1 requires a value"
+      [ -n "${2:-}" ] || fail "$1 requires a value"
       TARGET_DIR="$2"
       TARGET_DIR_EXPLICIT=1
       shift 2
       ;;
     --ref)
-      [ "$#" -ge 2 ] || fail "--ref requires a value"
+      [ -n "${2:-}" ] || fail "--ref requires a value"
       REF="$2"
       shift 2
       ;;
     --source)
-      [ "$#" -ge 2 ] || fail "--source requires a value"
+      [ -n "${2:-}" ] || fail "--source requires a value"
       SOURCE_DIR="$2"
       shift 2
       ;;

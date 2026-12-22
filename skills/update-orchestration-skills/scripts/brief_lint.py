@@ -201,7 +201,7 @@ def structural_errors(text, workspace="."):
     ev = reject_tracker.evaluate_entry(entry)
     if ev["locked"] or ev["park_required"]:
         approvals = reject_tracker.extract_field_values(lines, ("Operator approval", "Kullanıcı onayı"))
-        if not any(reject_tracker.is_valid_date(val) for val in approvals):
+        if not any(reject_tracker.is_valid_date(reject_tracker.plain_target(val).rstrip(" .,;:")) for val in approvals):
             errors.append(
                 f"Target {target!r} is {entry.get('status')} (circuit breaker): "
                 "requires `Operator approval: YYYY-MM-DD`."

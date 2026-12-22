@@ -83,6 +83,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The hook checks a brief in the worker's own directory (`cd` on its own line, `codex -C`), and recognizes `bash -o pipefail -c`, joined patterns such as `grep -eX`, copies into `.claude/`, removal of a whole settings folder and clients started inside `.claude/` or `secrets/`.
 - `.orchestration/memory-audit/` is in the README's `.gitignore` example, and `session_audit.py` reports its files when they are tracked. The audit accepts the same `.env` templates as the hook. A plain backlog path in the profile wins over a path in a remark.
 - `reject_tracker.py status` finds a target in any letter case, a reference model in another letter case is not reported as new, a slow update check no longer replaces a newer result, and `install.sh --rollback` finds backups when the path differs only in letter case on macOS or Windows.
+- A `Target:` or `Operator approval:` value in backticks, bold or quotes may be followed by punctuation. `install.sh` refuses empty option values instead of using the defaults, and `extract_transcripts.py` saves the new position of a transcript that was truncated in place.
 
 ## [2.0.0] - 2026-12-20
 

@@ -739,6 +739,10 @@ def _file_arguments(cmd):
     if cmd.prog in SHELL_TEXT_PROGS:
         # Piped text may become file names, e.g. `echo .env | xargs cat`.
         return args if cmd.piped else []
+    if cmd.prog in SHELL_PROGS:
+        # The commands inside a script are inspected one by one.
+        scripts = _shell_scripts(cmd)
+        return [tok for tok in args if tok not in scripts]
     if cmd.prog == "find" and not cmd.piped and not any(tok.startswith(("-exec", "-ok", "-delete")) for tok in args):
         # A name to look for is not opened.
         return [tok for idx, tok in enumerate(args) if not idx or args[idx - 1] not in FIND_NAME_FLAGS]
@@ -760,7 +764,7 @@ def _file_arguments(cmd):
         flags_with_arg = SHELL_PATTERN_PROGS[cmd.prog]
         has_pattern = any(
             tok in SHELL_PATTERN_FLAGS or tok in SHELL_PATTERN_FILE_FLAGS or tok.startswith(("--regexp=", "--expression="))
-            or _attached_pattern(cmd.prog, tok)
+            or tok.startswith(("--file=", "--from-file=")) or _attached_pattern(cmd.prog, tok)
             for tok in args
         )
         kept = []
