@@ -65,6 +65,8 @@ if "--wait-stdin" in args or "--echo-stdin" in args:
     if "--echo-stdin" in args:
         print(data.rstrip("\n"), flush=True)
 
+if os.environ.get("POOL_TEST_EXIT"):
+    sys.exit(int(os.environ["POOL_TEST_EXIT"]))
 for arg in args:
     if arg.startswith("--exit="):
         sys.exit(int(arg.split("=", 1)[1]))
@@ -96,8 +98,10 @@ if "--write" in args:
         time.sleep(0.25)
     state = json.loads(state_path.read_text(encoding="utf-8"))
     provider = flag_val("--provider")
+    # Like the real writer, leave a recorded outage alone.
     state[provider] = {
         "status": "up",
+        **state.get(provider, {}),
         "five_hour_pct": float(flag_val("--five-hour")) if flag_val("--five-hour") is not None else None,
         "weekly_pct": float(flag_val("--weekly")) if flag_val("--weekly") is not None else None,
         "five_hour_resets_at": flag_val("--five-hour-resets"),
@@ -621,6 +625,18 @@ class CodexPoolTests(unittest.TestCase):
                     self.assertEqual(self.state_file.read_bytes(), before)
                     probe = self._run("probe", "--home", "work")
                     self.assertEqual(probe.returncode, 0 if probe_allowed else codex_pool.EXIT_NO_SEAT, probe.stderr)
+                    # A successful probe ends the outage; nothing else does.
+                    proc = self._run("run", "--home", "work", "--unit", "trial", "--", *WORKER_ARGS)
+                    self.assertEqual(proc.returncode, 0 if probe_allowed else codex_pool.EXIT_NO_SEAT, proc.stderr)
+
+    def test_a_failed_probe_keeps_the_outage(self):
+        self._setup_pool([{"name": "work", "quota": (10, 10)}])
+        now = datetime.now(timezone.utc)
+        self.state_file.write_text(json.dumps({"codex-work": {
+            "status": "down", "down_until": (now - timedelta(minutes=1)).isoformat(), "observed_at": now.isoformat(),
+        }}), encoding="utf-8")
+        self.assertEqual(self._run("probe", "--home", "work", env={"POOL_TEST_EXIT": "7"}).returncode, 7)
+        self.assertEqual(json.loads(self.state_file.read_bytes())["codex-work"]["status"], "down")
 
     def test_run_uses_the_newest_measurement_from_the_log_or_the_state(self):
         now = datetime.now(timezone.utc)

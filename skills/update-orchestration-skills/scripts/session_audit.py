@@ -26,7 +26,6 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import check_updates  # noqa: E402
-import codex_pool  # noqa: E402
 import manager_lock  # noqa: E402
 import reject_tracker  # noqa: E402
 from state_lock import state_lock  # noqa: E402
@@ -39,6 +38,7 @@ from resolve_lanes import (  # noqa: E402
     WORKSPACE_STATE,
     _optional_pct,
     _validate_unit_id,
+    _is_codex_account,
     _write_json_atomic,
     format_iso_utc,
     parse_authorized_lanes,
@@ -467,11 +467,13 @@ def check_lanes(workspace, now, measurements=None):
         error = "The project profile authorizes no lane with measurements."
     elif measurements:
         measured = {
-            "codex" if name.startswith("codex-") else name for name, state in measurements.items() if not state["missing"]
+            "codex" if _is_codex_account(name) else name for name, state in measurements.items() if not state["missing"]
         }
         pools = {pool for _, _, pool in lanes}
         if measured and not measured & pools:
             error = f"No quota readings for an authorized pool ({', '.join(sorted(pools))})."
+    import codex_pool  # Lazy import: the commit guard loads this module on every commit.
+
     config = Path(workspace) / codex_pool.DEFAULT_CONFIG_REL
     if error is None and config.is_file():
         try:

@@ -26,7 +26,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import manager_lock  # noqa: E402
-from resolve_lanes import format_iso_utc, parse_iso_utc  # noqa: E402
+from resolve_lanes import _write_json_atomic, format_iso_utc, parse_iso_utc  # noqa: E402
 from session_audit import (  # noqa: E402
     AUTONOMOUS_ACTIVE_RE,
     CHECKPOINT_REL,
@@ -185,6 +185,8 @@ def _read_attempts(path):
         attempts = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return []
+    except (ValueError, RecursionError):
+        attempts = None
     if not isinstance(attempts, list) or any(
         not isinstance(item, dict) or not isinstance(item.get("line"), str) or not item["line"].strip()
         for item in attempts
@@ -195,7 +197,7 @@ def _read_attempts(path):
 
 def _write_attempts(path, attempts):
     if attempts:
-        path.write_text(json.dumps(attempts), encoding="utf-8")
+        _write_json_atomic(path, attempts)
     else:
         path.unlink(missing_ok=True)
 
@@ -310,7 +312,11 @@ def check_records_commit(workspace=".", *, env=None, now=None):
     try:
         root_str = _run_git(workspace, ["rev-parse", "--show-toplevel"]).strip()
         root = Path(root_str)
-        _drop_abandoned_exceptions(root)
+        try:
+            _drop_abandoned_exceptions(root)
+            cleanup_error = None
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, RecursionError) as exc:
+            cleanup_error = f"could not remove an aborted exception reason from the ledger ({exc})"
         staged_out = _run_git(root, ["diff", "--cached", "--name-only", "--no-renames", "-z", "--"])
         staged = [p for p in staged_out.split("\0") if p]
     except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, RecursionError) as exc:
@@ -318,7 +324,9 @@ def check_records_commit(workspace=".", *, env=None, now=None):
 
     record_files = build_record_files(root)
     if not is_records_only(staged, record_files):
-        return 0, None
+        return 0, cleanup_error and f"WARNING: {cleanup_error}."
+    if cleanup_error:
+        return 1, f"ERROR: {cleanup_error}."
 
     try:
         stamp = read_session_stamp(root)

@@ -202,7 +202,8 @@ use matching model variants, effort, task profiles and benchmark cohorts.
 ### Superseded reference rows
 
 Rows of models that a newer release replaced above. The resolver uses them only
-when the project profile still authorizes the exact model and effort.
+when the project profile still authorizes the exact model and effort. When a
+release replaces a reference model, move its rows here instead of deleting them.
 
 | Model (effort) | Provider / client | Index | Coding | Reasoning | Accuracy | Knowledge work | s/task |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |

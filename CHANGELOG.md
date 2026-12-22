@@ -34,7 +34,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `brief_lint.py` and the lane gate accept a parked or locked target only with an approval recorded by `reject_tracker.py approve`. A date typed in the brief no longer passes by itself.
 - An exception reason left in the ledger by an aborted commit is removed the next time the records-only guard runs.
 - Unit records in `provider-state.json` no longer count toward its size budget, which long-running projects exceeded with nothing to clean up.
-- `session_audit.py --strict` reports invalid lane declarations, and `--autonomous` exits 1 when the resolver cannot route from the project profile.
+- `session_audit.py --strict` reports invalid lane declarations, and `--autonomous` exits 1 when the resolver cannot route from the project profile. **Behaviour change:** a project without an `orchestration-lanes:v1` block, or without readings for a pool that it authorizes, no longer passes. Add the block from the coordinator's `project-profile.example.md`.
+- `codex_pool.py probe` can run after a recorded cooldown expires, and marks the home and the shared `codex` entry up when it succeeds.
 - Concurrent `refresh.py` imports and `catalogs.py register` calls no longer drop each other's rows.
 - The records-only commit guard allows the commit that closes an autonomous run, and an exception reason is staged into the commit it allows.
 - `session_audit.py --autonomous` exits 1 when the manager lock or `target-rejects.json` is unreadable, instead of only printing the error.

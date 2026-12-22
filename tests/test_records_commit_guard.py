@@ -219,6 +219,22 @@ class RecordsCommitGuardTests(unittest.TestCase):
                         self.assertEqual(on_disk, previous and previous.encode())
                         self.assertNotIn("ledger", _git(ws, "diff", "--cached", "--name-only").stdout)
 
+    def test_a_damaged_attempt_file_does_not_block_product_commits(self):
+        for content in ("{", "[1]", '{"line": "x"}', '[{"line": ""}]'):
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as tmp:
+                ws = Path(tmp)
+                cp = self._repo_after_records_commit(ws, "one\n")
+                (ws / ".git" / "orchestration-records-attempts.json").write_text(content, encoding="utf-8")
+                cp.write_text("two\n", encoding="utf-8")
+                _git(ws, "add", str(cp))
+                blocked = run_guard(ws, env_extra={"RECORDS_COMMIT_REASON": "final"})
+                self.assertEqual(blocked.returncode, 1)
+                (ws / "app.py").write_text("x = 2\n", encoding="utf-8")
+                _git(ws, "add", "app.py")
+                allowed = run_guard(ws)
+                self.assertEqual(allowed.returncode, 0, allowed.stderr)
+                self.assertIn("orchestration-records-attempts.json", allowed.stdout + allowed.stderr)
+
     def test_exception_reason_respects_an_ignored_ledger(self):
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp)

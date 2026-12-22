@@ -668,6 +668,22 @@ class AuditInputTests(unittest.TestCase):
         (self.ws / ".orchestration" / "codex-pool.json").write_text("{", encoding="utf-8")
         self.assertIn("Failed to read config", run_cli(self.ws, "--autonomous").stderr)
 
+    def test_autonomous_audit_agrees_with_the_resolver_about_measured_pools(self):
+        self._write_profile([{**self.LANE, "model": "gpt-6.2-sol", "pool": "codex", "runner": "codex"}])
+        now = datetime.now(timezone.utc).isoformat()
+        path = self.ws / ".orchestration" / "provider-state.json"
+        for keys in (["codex"], ["OpenAI"], ["codex-work"], ["codex", "codex-work"], ["gpt-6.2-sol"], ["claude"],
+                     ["claude", "gpt-6.2-sol"], ["claude", "codex"]):
+            with self.subTest(keys=keys):
+                path.write_text(json.dumps({
+                    key: {"five_hour_pct": 5, "weekly_pct": 5, "observed_at": now} for key in keys
+                }), encoding="utf-8")
+                gate = resolve_lanes.resolve_from_paths(
+                    workspace=self.ws, candidate="gpt-6.2-sol:high",
+                    account="codex-work" if "codex-work" in keys else None,
+                )["candidate"]["dispatch_ok"]
+                self.assertEqual(run_cli(self.ws, "--autonomous").returncode, 0 if gate else 1)
+
     def test_unit_history_does_not_use_up_the_state_budget(self):
         self._write_profile([self.LANE])
         history = {f"review-module-{number:05d}-attempt-01": "completed" for number in range(5000)}

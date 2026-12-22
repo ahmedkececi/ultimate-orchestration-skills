@@ -704,6 +704,22 @@ def _mark_unit_finished(workspace, unit_id):
         pass
 
 
+def _confirm_recovery(workspace, home_key):
+    """Mark the seat and the shared pool up after a successful probe, if their cooldown has expired."""
+    path = Path(workspace) / WORKSPACE_STATE
+    with state_lock(path):
+        raw = _load_raw_state(workspace)
+        if raw is None:
+            return
+        states, _ = parse_provider_state(raw, datetime.now(timezone.utc), DEFAULT_STALE_MINUTES)
+        recovered = {key for key in (home_key, "codex") if key in states and states[key]["probe_due"]}
+        for key, entry in raw.items():
+            if normalize_state_key(key) in recovered:
+                entry.update(status="up", down_until=None, limit=None)
+        if recovered:
+            _write_json_atomic(path, raw)
+
+
 def inspect_home(home, codex_bin, today, thresholds, workspace, *, read_quota_override=None, is_alive=None, probe=False):
     logged_in, login_reason = check_login_status(home, codex_bin)
     busy, lock_err = check_busy(home["path"], is_alive=is_alive)
@@ -921,6 +937,11 @@ def run_with_candidates(
                     except (ValueError, OSError):
                         pass
 
+            if probe and exit_code == 0:
+                try:
+                    _confirm_recovery(workspace, _account_key(seat))
+                except (OSError, ValueError, OverflowError, RecursionError) as err:
+                    print(f"codex_pool: warning: could not mark {seat['name']} up ({err}).", file=sys.stderr)
             try:
                 record_post_run_quota(seat, workspace, read_quota_override=read_quota_override)
             except (PoolError, OSError, subprocess.TimeoutExpired) as err:
