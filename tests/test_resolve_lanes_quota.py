@@ -983,7 +983,7 @@ class DispatchOkTests(unittest.TestCase):
             result = run_script(
                 "resolve_lanes.py",
                 "--workspace", str(REPO_ROOT),
-                "--profile", str(REPO_ROOT / "skills" / "astra-orchestration" / "project-profile.example.md"),
+                "--profile", str(REPO_ROOT / "skills" / "uos-astra" / "project-profile.example.md"),
                 "--role", "coding",
                 "--state", str(state_path),
                 "--now", "2026-11-21T16:00:00Z",
@@ -1016,7 +1016,7 @@ class DispatchOkTests(unittest.TestCase):
                     res = run_script(
                         "resolve_lanes.py",
                         "--workspace", str(REPO_ROOT),
-                        "--profile", str(REPO_ROOT / "skills" / "astra-orchestration" / "project-profile.example.md"),
+                        "--profile", str(REPO_ROOT / "skills" / "uos-astra" / "project-profile.example.md"),
                         "--role", "coding",
                         "--state", str(state_path),
                         "--now", "2026-11-21T16:00:00Z",
@@ -1259,6 +1259,7 @@ class CandidateAndPendingBurnTests(unittest.TestCase):
                 "--role", "coding",
                 "--unit-size", "s",
                 "--unit", "u2",
+                "--candidate", "gpt-6.2-sol:high",
                 "--now", self.after_iso,
                 "--format", "json",
             )
@@ -1290,6 +1291,7 @@ class CandidateAndPendingBurnTests(unittest.TestCase):
                 "--role", "coding",
                 "--unit-size", "s",
                 "--unit", "u2b",
+                "--candidate", "gpt-6.2-sol:high",
                 "--now", self.after_iso,
                 "--format", "json",
             )

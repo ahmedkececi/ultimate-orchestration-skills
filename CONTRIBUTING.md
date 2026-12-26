@@ -13,7 +13,7 @@ Before opening a pull request, run the zero-dependency test suite and the offlin
 
 ```sh
 python3 -m unittest discover -s tests -v
-python3 -B skills/update-orchestration-skills/scripts/refresh.py \
+python3 -B skills/uos-benchmarks/scripts/refresh.py \
   --workspace . --input examples/measurements.json --preview > /dev/null
 ```
 

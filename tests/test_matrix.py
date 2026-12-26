@@ -43,7 +43,7 @@ vm.runInNewContext(instrumented, { inputs, report: result => console.log(JSON.st
 
 
 def example_profile(name):
-    return ROOT / "skills" / f"{name}-orchestration" / "project-profile.example.md"
+    return ROOT / "skills" / f"uos-{name}" / "project-profile.example.md"
 
 
 class ExampleProfileTests(unittest.TestCase):
@@ -112,7 +112,7 @@ class BrowserSimulatorTests(unittest.TestCase):
     def test_measured_context_figures_match_the_skill_files(self):
         page = (ROOT / "docs/index.html").read_text(encoding="utf-8")
         for name in EXAMPLE_FAMILIES:
-            skill_dir = ROOT / "skills" / f"{name}-orchestration"
+            skill_dir = ROOT / "skills" / f"uos-{name}"
             size = lambda path: len(path.read_bytes().replace(b"\r\n", b"\n"))  # noqa: E731
             upfront = size(skill_dir / "SKILL.md")
             deferred = sum(size(path) for path in (skill_dir / "references").glob("*.md"))
@@ -124,7 +124,7 @@ class BrowserSimulatorTests(unittest.TestCase):
     def test_simulator_skill_sizes_match_the_files(self):
         page = (ROOT / "docs/index.html").read_text(encoding="utf-8")
         rows = re.findall(
-            r'dir: "([a-z]+-orchestration)".*?measuredUpfrontPct: ([0-9.]+),\s*skillBytes: ([0-9]+),\s*refBytes: ([0-9]+)',
+            r'dir: "(uos-[a-z]+)".*?measuredUpfrontPct: ([0-9.]+),\s*skillBytes: ([0-9]+),\s*refBytes: ([0-9]+)',
             page, re.S,
         )
         self.assertEqual(len(rows), 5)
@@ -149,7 +149,7 @@ class BrowserSimulatorTests(unittest.TestCase):
             ("claude", "claude-sonnet-5-6"),
             ("gemini", "gemini-4-neon"),
             ("gemini", "gemini-4-hydrogen"),
-            ("deepseek", "deepseek-v4.1-flash-1017"),
+            ("deepseek", "deepseek-v4.1-flash-1214"),
         )
         cases = [(pool, model, effort, size) for (pool, model), effort, size in product(
             models, ("medium", "high", "xhigh"), ("xs", "s", "m", "l", "xl")

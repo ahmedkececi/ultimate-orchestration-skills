@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/skills/update-orchestration-skills/scripts/orchestration_hook.py\" --client codex --event session-start",
+            "command": "python3 -I -B \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/skills/uos-benchmarks/scripts/orchestration_hook.py\" --client codex --event session-start",
             "timeout": 10
           }
         ]
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/skills/update-orchestration-skills/scripts/orchestration_hook.py\" --client codex --event pre-tool-use",
+            "command": "python3 -I -B \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/skills/uos-benchmarks/scripts/orchestration_hook.py\" --client codex --event pre-tool-use",
             "timeout": 10
           }
         ]
@@ -29,7 +29,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/skills/update-orchestration-skills/scripts/orchestration_hook.py\" --client codex --event user-prompt-submit",
+            "command": "python3 -I -B \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/skills/uos-benchmarks/scripts/orchestration_hook.py\" --client codex --event user-prompt-submit",
             "timeout": 10
           }
         ]

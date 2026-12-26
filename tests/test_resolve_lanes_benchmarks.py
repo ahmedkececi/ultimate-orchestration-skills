@@ -8,7 +8,7 @@ import unittest
 
 from test_resolve_lanes import authorized_lane, profile_text
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "update-orchestration-skills" / "scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "uos-benchmarks" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import resolve_lanes
 
@@ -149,13 +149,13 @@ class BenchmarkProvenanceTests(unittest.TestCase):
         live = workspace_candidates(
             observation("claude-opus-5-6", 99, cohort="aa-v6", source="aa"),
             observation("gpt-6.2-sol", 85, cohort="aa-v6", source="aa"),
-            observation("deepseek-v4.1-flash-1017", 60, cohort="aa-v6", source="vendor-blog"),
+            observation("deepseek-v4.1-flash-1214", 60, cohort="aa-v6", source="vendor-blog"),
         )
         merged = resolve_lanes.merge_candidates(archive, live)
         lanes = resolve_lanes.parse_authorized_lanes(profile_text(
             authorized_lane("claude-opus-5-6", "high", "claude", roles=("coding",)),
             authorized_lane("gpt-6.2-sol", "high", "codex", roles=("coding",)),
-            authorized_lane("deepseek-v4.1-flash-1017", "high", "deepseek", roles=("coding",)),
+            authorized_lane("deepseek-v4.1-flash-1214", "high", "deepseek", roles=("coding",)),
         ))
 
         for cohort in (None, "aa-v6"):
@@ -167,8 +167,8 @@ class BenchmarkProvenanceTests(unittest.TestCase):
                 by_model = {r["model"]: r for r in report["ranked"]}
                 self.assertEqual(by_model["claude-opus-5-6"]["score"], 99.0)
                 self.assertEqual(by_model["gpt-6.2-sol"]["score"], 85.0)
-                self.assertIsNone(by_model["deepseek-v4.1-flash-1017"]["score"])
-                self.assertEqual(by_model["deepseek-v4.1-flash-1017"]["tier"], "unmeasured")
+                self.assertIsNone(by_model["deepseek-v4.1-flash-1214"]["score"])
+                self.assertEqual(by_model["deepseek-v4.1-flash-1214"]["tier"], "unmeasured")
                 self.assertTrue(any("excluded unshared-source" in w for w in report["warnings"]))
 
     def test_l1_comparable_subset_deterministic_tie_break(self):
@@ -207,8 +207,8 @@ class BenchmarkProvenanceTests(unittest.TestCase):
             observation("gpt-6.2-sol", 82, metric="review", cohort="rev-v1", source="aa"),
             observation("claude-opus-5-5", 70, metric="accuracy", cohort="rev-v1", source="src-a"),
             observation("claude-opus-5-5", 70, metric="reasoning", cohort="rev-v1", source="src-a"),
-            observation("deepseek-v4.1-flash-1017", 60, metric="accuracy", cohort="rev-v1", source="src-b"),
-            observation("deepseek-v4.1-flash-1017", 60, metric="reasoning", cohort="rev-v1", source="src-b"),
+            observation("deepseek-v4.1-flash-1214", 60, metric="accuracy", cohort="rev-v1", source="src-b"),
+            observation("deepseek-v4.1-flash-1214", 60, metric="reasoning", cohort="rev-v1", source="src-b"),
         )
         report = rank_authorized(models, role="review", cohort="rev-v1")
         self.assertEqual(report["score_basis"], "workspace")
@@ -216,7 +216,7 @@ class BenchmarkProvenanceTests(unittest.TestCase):
         by_model = {r["model"]: r for r in report["ranked"]}
         self.assertEqual(by_model["claude-opus-5-5"]["score"], 88.0)
         self.assertEqual(by_model["gpt-6.2-sol"]["score"], 82.0)
-        self.assertIsNone(by_model["deepseek-v4.1-flash-1017"]["score"])
+        self.assertIsNone(by_model["deepseek-v4.1-flash-1214"]["score"])
 
     def test_l2_single_live_same_family_reviewer_cannot_beat_cross_family_reviewers(self):
         archive = resolve_lanes.parse_historical_candidates(resolve_lanes.BUNDLED_MEASUREMENTS.read_text(encoding="utf-8"))

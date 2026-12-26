@@ -13,7 +13,7 @@ from unittest import mock
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS_DIR = REPO_ROOT / "skills" / "update-orchestration-skills" / "scripts"
+SCRIPTS_DIR = REPO_ROOT / "skills" / "uos-benchmarks" / "scripts"
 HOOK_SCRIPT = SCRIPTS_DIR / "orchestration_hook.py"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))

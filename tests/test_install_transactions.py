@@ -69,6 +69,23 @@ class InstallerTransactionTests(unittest.TestCase):
         )
         stub.chmod(0o755)
 
+    def test_an_install_from_before_the_prefix_moves_to_the_new_names(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder).resolve() / "skills"
+            for name in ("opus-orchestration", "update-orchestration-skills", "mine"):
+                (target / name).mkdir(parents=True)
+                (target / name / "SKILL.md").write_text(f"---\nname: {name}\n---\n", encoding="utf-8")
+            done = subprocess.run(
+                ["sh", str(ROOT / "install.sh"), "--source", str(ROOT), "--dir", str(target),
+                 "--skills", "opus-orchestration update-orchestration-skills"], capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            loaded = {path.parent.name for path in target.glob("*/SKILL.md")}
+            self.assertEqual(loaded, {"mine", "uos-opus", "uos-benchmarks", "uos-protect", "uos-close"})
+            hook = target / "update-orchestration-skills/scripts/resolve_lanes.py"
+            shown = subprocess.run([sys.executable, "-I", "-B", str(hook), "--help"], capture_output=True, text=True)
+            self.assertEqual(shown.returncode, 0, shown.stderr)
+            self.assertEqual(len(list(target.parent.glob("skill-backups/renamed/*/*/SKILL.md"))), 2)
+
     def test_29_sibling_targets_roll_back_to_their_own_contents(self):
         for target in (self.alpha, self.beta):
             update = self.update(target)
@@ -139,12 +156,12 @@ class InstallerTransactionTests(unittest.TestCase):
             with self.subTest(flag=flag):
                 target = self.root / f"astra {flag}"
                 result = self.run_installer(
-                    None, "--client", "claude", "--skills", "astra-orchestration",
+                    None, "--client", "claude", "--skills", "uos-astra",
                     "--source", str(ROOT), flag, str(target),
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("  $astra-orchestration ", result.stdout)
-                self.assertNotIn("$sol-orchestration", result.stdout)
+                self.assertIn("  $uos-astra ", result.stdout)
+                self.assertNotIn("$uos-sol", result.stdout)
                 self.assertTrue(result.stdout.startswith(
                     f"Destination: {target.resolve()}\n--skills overrides --client claude\n"
                 ), result.stdout)
@@ -153,33 +170,33 @@ class InstallerTransactionTests(unittest.TestCase):
         for flag in ("--dir", "--target"):
             with self.subTest(flag=flag):
                 result = self.run_installer(
-                    None, "--skills", "fable-orchestration", "--source", str(ROOT),
+                    None, "--skills", "uos-fable", "--source", str(ROOT),
                     flag, str(self.root / f"fable {flag}"),
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("  /fable-orchestration ", result.stdout)
-                self.assertNotIn("/opus-orchestration", result.stdout)
+                self.assertIn("  /uos-fable ", result.stdout)
+                self.assertNotIn("/uos-opus", result.stdout)
 
     def test_31_memory_audit_only_prints_helper_usage(self):
         for flag in ("--dir", "--target"):
             with self.subTest(flag=flag):
                 target = self.root / f"memory {flag}"
                 result = self.run_installer(
-                    None, "--skills", "memory-audit", "--source", str(ROOT),
+                    None, "--skills", "uos-memory", "--source", str(ROOT),
                     flag, str(target),
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                for command in ("$sol-orchestration", "$astra-orchestration",
-                                "/neon-orchestration", "/opus-orchestration",
-                                "/fable-orchestration"):
+                for command in ("$uos-sol", "$uos-astra",
+                                "/uos-neon", "/uos-opus",
+                                "/uos-fable"):
                     self.assertNotIn(command, result.stdout)
-                script = target.resolve() / "memory-audit" / "scripts" / "extract_transcripts.py"
+                script = target.resolve() / "uos-memory" / "scripts" / "extract_transcripts.py"
                 self.assertIn(f"  python3 -I -B '{script}' --help\n", result.stdout)
 
     def test_31_preview_reports_skills_override_and_resolved_destination(self):
         target = self.root.resolve() / ".agents" / "skills"
         result = self.run_installer(
-            None, "--client", "claude", "--skills", "astra-orchestration",
+            None, "--client", "claude", "--skills", "uos-astra",
             "--source", str(ROOT), "--dry-run",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -187,7 +204,7 @@ class InstallerTransactionTests(unittest.TestCase):
         self.assertIn("--skills overrides --client claude", result.stdout)
         self.assertLess(result.stdout.index("--skills overrides --client claude"),
                         result.stdout.index("Skills:\n"))
-        self.assertIn("  - astra-orchestration\n", result.stdout)
+        self.assertIn("  - uos-astra\n", result.stdout)
         self.assertNotIn(".claude/skills", result.stdout)
-        self.assertNotIn("opus-orchestration", result.stdout)
+        self.assertNotIn("uos-opus", result.stdout)
         self.assertFalse(target.exists())

@@ -10,7 +10,7 @@ import unittest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS_DIR = REPO_ROOT / "skills" / "update-orchestration-skills" / "scripts"
+SCRIPTS_DIR = REPO_ROOT / "skills" / "uos-benchmarks" / "scripts"
 EXAMPLE_STATE = REPO_ROOT / "examples" / "provider-state.json"
 EXAMPLE_MEASUREMENTS = REPO_ROOT / "examples" / "measurements.json"
 
@@ -132,25 +132,25 @@ class NormalizationAndParsingTests(unittest.TestCase):
     def test_parse_bundled_historical_routing_reference(self):
         text = resolve_lanes.BUNDLED_MEASUREMENTS.read_text(encoding="utf-8")
         candidates = resolve_lanes.parse_historical_candidates(text)
-        self.assertEqual(len(candidates), 20)
+        self.assertEqual(len(candidates), 40)
 
         by_key = {(c["model"], c["effort"]): c for c in candidates}
         neon_xhigh = by_key[("gemini-4-neon", "xhigh")]
         self.assertEqual(neon_xhigh["pool"], "gemini")
         self.assertEqual(neon_xhigh["family"], "google")
-        self.assertEqual(neon_xhigh["profiles"]["coding"], 96.0)
-        self.assertEqual(neon_xhigh["latency_s"], 1290.0)
+        self.assertEqual(neon_xhigh["profiles"]["coding"], 88.0)
+        self.assertEqual(neon_xhigh["latency_s"], 1247.0)
 
         astra_high = by_key[("gpt-6.3-astra", "high")]
         self.assertEqual(astra_high["pool"], "codex")
         self.assertEqual(astra_high["family"], "openai")
-        self.assertEqual(astra_high["profiles"]["coding"], 95.0)
-        self.assertEqual(astra_high["latency_s"], 357.0)
+        self.assertEqual(astra_high["profiles"]["coding"], 86.0)
+        self.assertEqual(astra_high["latency_s"], 338.0)
 
         for model, effort, coding, latency in (
-            ("Opus 5.6", "medium", 76.0, 414.0),
-            ("Opus 5.6", "high", 81.0, 566.0),
-            ("Sonnet 5.6", "high", 73.0, 405.0),
+            ("Opus 5.6", "medium", 94.0, 283.0),
+            ("Opus 5.6", "high", 95.0, 366.0),
+            ("Sonnet 5.6", "high", 88.0, 355.0),
         ):
             with self.subTest(model=model, effort=effort):
                 candidate = by_key[(model, effort)]
@@ -158,15 +158,14 @@ class NormalizationAndParsingTests(unittest.TestCase):
                 self.assertEqual(candidate["profiles"]["coding"], coding)
                 self.assertEqual(candidate["latency_s"], latency)
 
-        # En-dash missing accuracy must parse cleanly as None.
         neon_med = by_key[("gemini-4-neon", "medium")]
-        self.assertIsNone(neon_med["profiles"]["accuracy"])
-        self.assertIsNone(resolve_lanes.role_score(neon_med, "review"))
+        self.assertEqual(neon_med["profiles"]["accuracy"], 84.0)
+        self.assertIsNotNone(resolve_lanes.role_score(neon_med, "review"))
 
         # DeepSeek parenthetical effort parses cleanly.
         ds = by_key[("deepseek-flash", "max")]
         self.assertEqual(ds["pool"], "deepseek")
-        self.assertEqual(ds["profiles"]["coding"], 58.0)
+        self.assertEqual(ds["profiles"]["coding"], 68.0)
 
     def test_parse_profile_averages_fallback_table(self):
         md = """
@@ -214,7 +213,7 @@ class NormalizationAndParsingTests(unittest.TestCase):
         by_key = {(c["model"], c["effort"]): c for c in merged}
         self.assertIn(("claude-opus-6", "high"), by_key)
         self.assertEqual(by_key[("claude-opus-6", "high")]["pool"], "claude")
-        self.assertEqual(by_key[("gpt-6.3-astra", "high")]["profiles"]["coding"], 95.0)
+        self.assertEqual(by_key[("gpt-6.3-astra", "high")]["profiles"]["coding"], 86.0)
         report = resolve_lanes.resolve_lanes(merged, {}, cohort="v1")
         by_key = {(c["model"], c["effort"]): c for c in report["ranked"]}
         self.assertEqual(by_key[("claude-opus-6", "high")]["score"], 98.0)
@@ -302,7 +301,10 @@ class ProviderStateEvaluationTests(unittest.TestCase):
 
 class ProxyScoreTests(unittest.TestCase):
     def test_carried_over_scores_are_flagged_until_measured(self):
-        text = resolve_lanes.BUNDLED_MEASUREMENTS.read_text(encoding="utf-8")
+        bundled = resolve_lanes.BUNDLED_MEASUREMENTS.read_text(encoding="utf-8")
+        self.assertNotIn("proxy-scores:", bundled)  # Every bundled score is the model's own.
+        text = bundled + ("\n<!-- proxy-scores: claude-opus-5-6:coding+knowledge, claude-sonnet-5-6:coding+knowledge, "
+                          "gpt-6.3-astra:coding+knowledge -->\n")
         historical = resolve_lanes.parse_historical_candidates(text)
         ranked = resolve_lanes.resolve_lanes(historical, {}, role="coding")["ranked"]
         flagged = {row["model"] for row in ranked if "proxy-score" in row["flags"]}
@@ -313,9 +315,6 @@ class ProxyScoreTests(unittest.TestCase):
             rows = resolve_lanes.resolve_lanes(
                 resolve_lanes.parse_historical_candidates(text), {}, role=role)["ranked"]
             self.assertEqual({row["model"] for row in rows if "proxy-score" in row["flags"]}, models, role)
-        # Every model named in a carry-over note is listed in the machine-readable marker.
-        for model in flagged:
-            self.assertRegex(text, rf"(?s)> Note: The [^>]*{model}[^>]*prox")
 
         live = resolve_lanes.parse_workspace_observations("<!-- observations:start -->\n```json\n" + json.dumps({
             "models": [],
@@ -326,7 +325,7 @@ class ProxyScoreTests(unittest.TestCase):
         }) + "\n```\n<!-- observations:end -->")
         merged = resolve_lanes.merge_candidates(historical, live)
         rows = resolve_lanes.resolve_lanes(merged, {}, role="coding")["ranked"]
-        measured = [row for row in rows if row["score"] == 90]
+        measured = [row for row in rows if row["score"] == 90 and row["source"] != "historical"]
         self.assertEqual(len(measured), 1)
         self.assertNotIn("proxy-score", measured[0]["flags"])
 
@@ -616,7 +615,7 @@ class CliIntegrationTests(unittest.TestCase):
         self.assertIn("# Lane resolution · review", review.stdout)
         self.assertIn("`gemini-4-neon` (`xhigh`)", review.stdout)
         self.assertIn("same-family", review.stdout)
-        self.assertIn("unmeasured", review.stdout)
+        self.assertNotIn("unmeasured", review.stdout)
 
     def test_cli_stale_warning_when_now_exceeds_ttl(self):
         proc = run_script(

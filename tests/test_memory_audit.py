@@ -1,4 +1,4 @@
-"""Unit tests for the memory-audit offline transcript extractor (extract_transcripts.py)."""
+"""Unit tests for the uos-memory offline transcript extractor (extract_transcripts.py)."""
 
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -13,8 +13,8 @@ import unittest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = REPO_ROOT / "skills" / "memory-audit" / "scripts" / "extract_transcripts.py"
-SKILL_MD = REPO_ROOT / "skills" / "memory-audit" / "SKILL.md"
+SCRIPT = REPO_ROOT / "skills" / "uos-memory" / "scripts" / "extract_transcripts.py"
+SKILL_MD = REPO_ROOT / "skills" / "uos-memory" / "SKILL.md"
 
 
 def run_cli(*args):
@@ -65,7 +65,7 @@ class MemoryAuditTests(unittest.TestCase):
 
     def test_skill_frontmatter_and_attribution(self):
         text = SKILL_MD.read_text(encoding="utf-8")
-        self.assertIn("name: memory-audit", text)
+        self.assertIn("name: uos-memory", text)
         self.assertIn("disable-model-invocation: true", text)
         self.assertIn('argument-hint: "[optional --since YYYY-MM-DD]"', text)
         self.assertIn("avenoxai/avenoxbeyin", text)

@@ -6,7 +6,7 @@ import sys
 import unittest
 
 
-SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "skills" / "update-orchestration-skills" / "scripts"
+SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "skills" / "uos-benchmarks" / "scripts"
 
 
 class IsolatedModeTests(unittest.TestCase):

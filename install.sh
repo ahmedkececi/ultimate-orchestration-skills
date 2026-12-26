@@ -37,7 +37,7 @@ Options:
                         sets the destination. In order: sol, astra, neon
                         (.agents/skills), then opus and fable (.claude/skills).
                         Helper-only installs use .agents/skills.
-  --with-provider     Also install add-provider-orchestration-skills
+  --with-provider     Also install uos-add-provider
   --rollback [skill]  Restore the newest backup(s) scoped to the destination.
                         Moves current folders into a pre-rollback backup.
                         Supports --dir, --client and --dry-run.
@@ -54,13 +54,32 @@ Examples:
   curl -fsSL https://raw.githubusercontent.com/ahmedkececi/ultimate-orchestration-skills/main/install.sh | sh -s -- --client antigravity
   curl -fsSL https://raw.githubusercontent.com/ahmedkececi/ultimate-orchestration-skills/main/install.sh | sh -s -- --preset sol
   sh install.sh --rollback --dir .claude/skills
-  sh install.sh --rollback opus-orchestration --dir .claude/skills
+  sh install.sh --rollback uos-opus --dir .claude/skills
 
 Backups live beside the destination under
 skill-backups/by-target/<destination name>/<UTC timestamp>-<sequence>/.
 The installer stages all sources before activation and restores the previous
 folders if activation fails. Unscoped legacy backups require manual inspection.
 EOF
+}
+
+# Skills had longer names before the uos- prefix. Both directions are used to move an old install over.
+old_name() {
+  case "$1" in
+    uos-opus|uos-fable|uos-sol|uos-astra|uos-neon) printf '%s-orchestration' "${1#uos-}" ;;
+    uos-benchmarks) printf 'update-orchestration-skills' ;;
+    uos-update) printf 'update-ultimate-orchestration-skills' ;;
+    uos-add-provider) printf 'add-provider-orchestration-skills' ;;
+    uos-overnight) printf 'autonomous-orchestration' ;;
+    uos-memory) printf 'memory-audit' ;;
+  esac
+}
+
+new_name() {
+  for candidate in uos-opus uos-fable uos-sol uos-astra uos-neon uos-benchmarks uos-update uos-add-provider uos-overnight uos-memory; do
+    if [ "$(old_name "$candidate")" = "$1" ]; then printf '%s' "$candidate"; return; fi
+  done
+  printf '%s' "$1"
 }
 
 fail() {
@@ -166,29 +185,38 @@ if [ -n "$CUSTOM_SKILLS" ]; then
         fail "invalid skill name in --skills: $skill"
         ;;
     esac
+    renamed=$(new_name "$skill")
+    # An updater from before the uos- prefix lists only what it knows, so bring the new pool commands too.
+    if [ "$renamed" != "$skill" ] && [ "$ROLLBACK" -eq 0 ]; then ADD_POOL_COMMANDS=1; fi
+    skill=$renamed
     case " $SKILLS " in
       *" $skill "*) ;;
       *) SKILLS="${SKILLS:+$SKILLS }$skill" ;;
     esac
   done
   set +f
+  if [ "${ADD_POOL_COMMANDS:-0}" -eq 1 ]; then
+    for skill in uos-protect uos-close; do
+      case " $SKILLS " in *" $skill "*) ;; *) SKILLS="$SKILLS $skill" ;; esac
+    done
+  fi
   [ -n "$SKILLS" ] || fail "--skills must include at least one valid skill name"
 elif [ -n "$PRESET" ]; then
   case "$PRESET" in
-    sol|sol-orchestration)
-      SKILLS="sol-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit protect"
+    sol|uos-sol|sol-orchestration)
+      SKILLS="uos-sol uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close"
       ;;
-    astra|astra-orchestration)
-      SKILLS="astra-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit protect"
+    astra|uos-astra|astra-orchestration)
+      SKILLS="uos-astra uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close"
       ;;
-    neon|neon-orchestration)
-      SKILLS="neon-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit protect"
+    neon|uos-neon|neon-orchestration)
+      SKILLS="uos-neon uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close"
       ;;
-    opus|opus-orchestration)
-      SKILLS="opus-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit protect"
+    opus|uos-opus|opus-orchestration)
+      SKILLS="uos-opus uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close"
       ;;
-    fable|fable-orchestration)
-      SKILLS="fable-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit protect"
+    fable|uos-fable|fable-orchestration)
+      SKILLS="uos-fable uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close"
       ;;
     *)
       fail "unsupported --preset: $PRESET (expected: sol, astra, opus, fable, or neon)"
@@ -198,13 +226,13 @@ else
   EFFECTIVE_CLIENT="${CLIENT:-codex}"
   case "$EFFECTIVE_CLIENT" in
     codex)
-      SKILLS="sol-orchestration astra-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit protect"
+      SKILLS="uos-sol uos-astra uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close"
       ;;
     claude|claude-code)
-      SKILLS="opus-orchestration fable-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit protect"
+      SKILLS="uos-opus uos-fable uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close"
       ;;
     antigravity|agy)
-      SKILLS="neon-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit protect"
+      SKILLS="uos-neon uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close"
       ;;
     *)
       fail "unsupported --client: $EFFECTIVE_CLIENT (expected: codex, claude, or antigravity)"
@@ -214,23 +242,23 @@ fi
 
 if [ "$WITH_PROVIDER" -eq 1 ]; then
   case " $SKILLS " in
-    *" add-provider-orchestration-skills "*) ;;
-    *) SKILLS="$SKILLS add-provider-orchestration-skills" ;;
+    *" uos-add-provider "*) ;;
+    *) SKILLS="$SKILLS uos-add-provider" ;;
   esac
 fi
 
 STARTER_CMD=""
 DEFAULT_TARGET_DIR=".agents/skills"
 case " $SKILLS " in
-  *" sol-orchestration "*) STARTER_CMD='$sol-orchestration' ;;
-  *" astra-orchestration "*) STARTER_CMD='$astra-orchestration' ;;
-  *" neon-orchestration "*) STARTER_CMD='/neon-orchestration' ;;
-  *" opus-orchestration "*)
-    STARTER_CMD='/opus-orchestration'
+  *" uos-sol "*) STARTER_CMD='$uos-sol' ;;
+  *" uos-astra "*) STARTER_CMD='$uos-astra' ;;
+  *" uos-neon "*) STARTER_CMD='/uos-neon' ;;
+  *" uos-opus "*)
+    STARTER_CMD='/uos-opus'
     DEFAULT_TARGET_DIR=".claude/skills"
     ;;
-  *" fable-orchestration "*)
-    STARTER_CMD='/fable-orchestration'
+  *" uos-fable "*)
+    STARTER_CMD='/uos-fable'
     DEFAULT_TARGET_DIR=".claude/skills"
     ;;
 esac
@@ -288,7 +316,7 @@ if [ "$ROLLBACK" -eq 1 ] && [ -n "$ROLLBACK_SKILL" ]; then
     -*|*[!a-z0-9-]*) fail "invalid skill name for --rollback: $ROLLBACK_SKILL" ;;
   esac
   if [ "$TARGET_DIR_EXPLICIT" -eq 0 ] && [ -z "$CLIENT" ] && [ -z "$PRESET" ]; then
-    case "$ROLLBACK_SKILL" in opus-orchestration|fable-orchestration) TARGET_DIR=".claude/skills" ;; esac
+    case "$ROLLBACK_SKILL" in uos-opus|uos-fable) TARGET_DIR=".claude/skills" ;; esac
   fi
 fi
 
@@ -572,6 +600,10 @@ if [ "$ROLLBACK" -eq 0 ]; then
     fi
     for skill in $SKILLS; do
       printf '  - %s\n' "$skill"
+      old=$(old_name "$skill")
+      if [ -n "$old" ] && [ -f "$TARGET_PATH/$old/SKILL.md" ]; then
+        printf 'Would rename %s to %s and keep the old folder under %s/renamed\n' "$old" "$skill" "$BACKUP_PARENT"
+      fi
       if exists "$TARGET_PATH/$skill"; then
         printf 'Would back up %s/%s under %s\n' "$TARGET_PATH" "$skill" "$BACKUP_ROOT"
         if [ -n "$SOURCE_DIR" ]; then
@@ -643,6 +675,24 @@ for skill in $SELECTED; do
     printf 'Installed %s -> %s/%s\n' "$skill" "$TARGET_PATH" "$skill"
   fi
 done
+# An old name beside the new one would load the same skill twice.
+if [ "$ROLLBACK" -eq 0 ]; then
+  renamed_dir="$BACKUP_PARENT/renamed/$(date -u +%Y%m%dT%H%M%SZ)"
+  for skill in $SKILLS; do
+    old=$(old_name "$skill")
+    if [ -n "$old" ] && [ ! -L "$TARGET_PATH/$old" ] && grep -qx "name: $old" "$TARGET_PATH/$old/SKILL.md" 2>/dev/null; then
+      mkdir -p "$renamed_dir"
+      mv "$TARGET_PATH/$old" "$renamed_dir/$old"
+      printf 'Renamed %s to %s. The old folder is in %s\n' "$old" "$skill" "$renamed_dir"
+      # Hooks and saved commands can still name the old script path. Without SKILL.md this is not a skill.
+      if [ -d "$TARGET_PATH/$skill/scripts" ]; then
+        mkdir "$TARGET_PATH/$old"
+        ln -s "../$skill/scripts" "$TARGET_PATH/$old/scripts" 2>/dev/null || cp -R "$TARGET_PATH/$skill/scripts" "$TARGET_PATH/$old/scripts"
+        printf 'Kept %s/scripts as a link, so existing hooks keep working\n' "$old"
+      fi
+    fi
+  done
+fi
 if [ "$ROLLBACK" -eq 0 ] && [ -n "$STARTER_CMD" ]; then
   printf '\nDone! Open your client in this project root and paste:\n'
   printf '  %s Check my installed CLIs (claude, codex, agy) and sign-in status, guide me through installing or signing in to the ones I want to use, set up .orchestration/ if missing, and wait for me to give you a task to delegate.\n' "$STARTER_CMD"
@@ -650,8 +700,8 @@ elif [ "$ROLLBACK" -eq 0 ]; then
   printf '\nDone! Usage for the installed skills:\n'
   for skill in $SKILLS; do
     case "$skill" in
-      memory-audit) example="scripts/extract_transcripts.py" ;;
-      update-orchestration-skills) example="scripts/refresh.py" ;;
+      uos-memory) example="scripts/extract_transcripts.py" ;;
+      uos-benchmarks) example="scripts/refresh.py" ;;
       *) example="" ;;
     esac
     skill_dir="$TARGET_PATH/$skill"

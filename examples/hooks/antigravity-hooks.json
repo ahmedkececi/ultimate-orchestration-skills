@@ -3,7 +3,7 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "python3 -I -B ./skills/update-orchestration-skills/scripts/orchestration_hook.py --client antigravity --event session-start",
+        "command": "python3 -I -B ./skills/uos-benchmarks/scripts/orchestration_hook.py --client antigravity --event session-start",
         "timeout": 10
       }
     ]
@@ -15,7 +15,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B ./skills/update-orchestration-skills/scripts/orchestration_hook.py --client antigravity --event pre-tool-use",
+            "command": "python3 -I -B ./skills/uos-benchmarks/scripts/orchestration_hook.py --client antigravity --event pre-tool-use",
             "timeout": 10
           }
         ]

@@ -12,7 +12,7 @@ import unittest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS_DIR = REPO_ROOT / "skills" / "update-orchestration-skills" / "scripts"
+SCRIPTS_DIR = REPO_ROOT / "skills" / "uos-benchmarks" / "scripts"
 SCRIPT = SCRIPTS_DIR / "session_audit.py"
 RESOLVE_LANES_SCRIPT = SCRIPTS_DIR / "resolve_lanes.py"
 REJECT_TRACKER_SCRIPT = SCRIPTS_DIR / "reject_tracker.py"
@@ -445,19 +445,19 @@ class SessionAuditTests(unittest.TestCase):
             ws = Path(tmp)
             local_dir = ws / ".orchestration" / "skill-local"
             local_dir.mkdir(parents=True)
-            (local_dir / "astra-orchestration.md").write_text("# Local override\n", encoding="utf-8")
+            (local_dir / "uos-astra.md").write_text("# Local override\n", encoding="utf-8")
             (local_dir / "notes.txt").write_text("ignored\n", encoding="utf-8")
 
             res_json = run_cli(ws, "--format", "json")
             self.assertEqual(res_json.returncode, 0, res_json.stderr)
             self.assertEqual(
                 json.loads(res_json.stdout)["skill_overrides"],
-                [".orchestration/skill-local/astra-orchestration.md"],
+                [".orchestration/skill-local/uos-astra.md"],
             )
 
             res_text = run_cli(ws)
             self.assertEqual(res_text.returncode, 0, res_text.stderr)
-            self.assertIn("Skill overrides: .orchestration/skill-local/astra-orchestration.md", res_text.stdout)
+            self.assertIn("Skill overrides: .orchestration/skill-local/uos-astra.md", res_text.stdout)
 
     def test_session_stamp_write_vs_no_stamp(self):
         with tempfile.TemporaryDirectory() as tmp:

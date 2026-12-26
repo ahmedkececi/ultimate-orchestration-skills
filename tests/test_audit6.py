@@ -29,7 +29,7 @@ from test_resolve_lanes import (  # noqa: E402
 )
 
 REPO = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO / "skills/memory-audit/scripts"))
+sys.path.insert(0, str(REPO / "skills/uos-memory/scripts"))
 
 import brief_lint  # noqa: E402
 import catalogs  # noqa: E402
@@ -816,19 +816,19 @@ class SmallToolTests(Workspace):
 class InstallerTests(Workspace):
     def _install(self, dest, *options):
         return subprocess.run(["sh", str(REPO / "install.sh"), "--dir", str(dest), "--source", str(REPO),
-                               "--skills", "memory-audit", *options], capture_output=True, text=True)
+                               "--skills", "uos-memory", *options], capture_output=True, text=True)
 
     def test_a_symlinked_skill_can_be_rolled_back(self):
         dest = self.ws / "skills"
         dest.mkdir()
         (self.ws / "local").mkdir()
         (self.ws / "local/SKILL.md").write_text("mine", encoding="utf-8")
-        (dest / "memory-audit").symlink_to("../local")
+        (dest / "uos-memory").symlink_to("../local")
         self.assertEqual(self._install(dest).returncode, 0)
-        result = self._install(dest, "--rollback", "memory-audit")
+        result = self._install(dest, "--rollback", "uos-memory")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue((dest / "memory-audit").is_symlink())
-        self.assertEqual((dest / "memory-audit/SKILL.md").read_text(encoding="utf-8"), "mine")
+        self.assertTrue((dest / "uos-memory").is_symlink())
+        self.assertEqual((dest / "uos-memory/SKILL.md").read_text(encoding="utf-8"), "mine")
 
     def test_an_empty_option_value_is_refused(self):
         for option in ("--client", "--preset", "--skills", "--dir", "--source"):
@@ -839,14 +839,14 @@ class InstallerTests(Workspace):
 
     def test_letter_case_of_the_path_does_not_hide_a_backup(self):
         dest = self.ws / "skills"
-        (dest / "memory-audit").mkdir(parents=True)
-        (dest / "memory-audit/SKILL.md").write_text("mine", encoding="utf-8")
+        (dest / "uos-memory").mkdir(parents=True)
+        (dest / "uos-memory/SKILL.md").write_text("mine", encoding="utf-8")
         if not (self.ws / "Skills").exists():
             self.skipTest("needs a case-insensitive filesystem")
         self.assertEqual(self._install(dest).returncode, 0)
-        result = self._install(self.ws / "Skills", "--rollback", "memory-audit")
+        result = self._install(self.ws / "Skills", "--rollback", "uos-memory")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((dest / "memory-audit/SKILL.md").read_text(encoding="utf-8"), "mine")
+        self.assertEqual((dest / "uos-memory/SKILL.md").read_text(encoding="utf-8"), "mine")
 
     def test_newlines_and_an_empty_rollback_name_are_refused(self):
         (self.ws / "x").mkdir()
@@ -1337,10 +1337,10 @@ class RoundFiveTests(RoundHelpers):
             return subprocess.run(["sh", str(REPO / "install.sh"), *args], cwd=self.ws, capture_output=True, text=True)
         for original, alias in (("skills", "Skills"), ("\u00e9quipe", "\u00c9quipe")):
             root = self.ws / original
-            (root / "memory-audit").mkdir(parents=True)
-            (root / "memory-audit/SKILL.md").write_text("original", encoding="utf-8")
+            (root / "uos-memory").mkdir(parents=True)
+            (root / "uos-memory/SKILL.md").write_text("original", encoding="utf-8")
             same = (self.ws / alias).exists()
-            done = install("--source", str(REPO), "--skills", "memory-audit", "--dir", str(root))
+            done = install("--source", str(REPO), "--skills", "uos-memory", "--dir", str(root))
             self.assertEqual(done.returncode, 0, done.stderr)
             if not same:
                 (self.ws / alias).mkdir()
@@ -1603,7 +1603,7 @@ class RoundSixTests(RoundHelpers):
 
     @unittest.skipIf(os.name == "nt", "Windows file names cannot hold a newline")
     def test_the_installer_refuses_a_source_with_a_newline(self):
-        done = subprocess.run(["sh", str(REPO / "install.sh"), "--source", f"{REPO}\n", "--skills", "memory-audit",
+        done = subprocess.run(["sh", str(REPO / "install.sh"), "--source", f"{REPO}\n", "--skills", "uos-memory",
                                "--dir", str(self.ws / "target")], capture_output=True, text=True)
         self.assertEqual(done.returncode, 1, done.stdout)
         self.assertIn("newline", done.stderr)

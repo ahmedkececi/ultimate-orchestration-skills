@@ -11,7 +11,7 @@ import unittest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS_DIR = REPO_ROOT / "skills" / "update-orchestration-skills" / "scripts"
+SCRIPTS_DIR = REPO_ROOT / "skills" / "uos-benchmarks" / "scripts"
 SCRIPT = SCRIPTS_DIR / "records_commit_guard.py"
 
 sys.path.insert(0, str(SCRIPTS_DIR))

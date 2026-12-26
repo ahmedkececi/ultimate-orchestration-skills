@@ -1359,7 +1359,7 @@
       <a class="brand" href="#top">
         <img class="brand-icon" src="icon.png" width="32" height="32" alt="">
         <span>Ultimate Orchestration Skills</span>
-        <span class="version-pill">v2.1.0</span>
+        <span class="version-pill">v3.0.0</span>
       </a>
 
       <nav class="nav-links" aria-label="Primary">
@@ -1404,7 +1404,7 @@
         <div>
           <div class="section-kicker" data-i18n="simKicker">Deterministic Routing Sandbox</div>
           <h2 class="section-title" data-i18n="simTitle">Interactive Quota &amp; Lane Simulator</h2>
-          <p class="section-sub" data-i18n="simSub">Mirrors <code>skills/update-orchestration-skills/scripts/resolve_lanes.py</code> and the bundled Nov 2026 benchmark reference.</p>
+          <p class="section-sub" data-i18n="simSub">Mirrors <code>skills/uos-benchmarks/scripts/resolve_lanes.py</code> and the bundled Nov 2026 benchmark reference.</p>
         </div>
       </div>
 
@@ -1843,7 +1843,7 @@
 
       /* =====================================================================
        * 1. AUTHENTIC BUNDLED DATA FROM REPOSITORY
-       *    Source: skills/update-orchestration-skills/references/model-measurements.md
+       *    Source: skills/uos-benchmarks/references/model-measurements.md
        *            (Historical routing reference table)
        *    Canonical model IDs match resolve_lanes.py HISTORICAL_MODEL_IDS
        * ===================================================================== */
@@ -1885,43 +1885,41 @@
       ];
 
       const BUNDLED_CANDIDATES = [
-        { model: "claude-fable-5-2", display: "Fable 5.2", effort: "medium", pool: "claude", family: "claude", index: 56.4, profiles: { coding: 85, reasoning: 77, accuracy: 65, knowledge: 84 }, latency_s: 447, latency_kind: "measured" },
-        { model: "claude-opus-5-6", display: "Opus 5.6", effort: "medium", pool: "claude", family: "claude", index: 48.2, profiles: { coding: 76, reasoning: 89, accuracy: 78, knowledge: 78 }, latency_s: 414, latency_kind: "measured", proxy_source: "Claude 5.5", proxy_profiles: ["coding", "knowledge"] },
-        { model: "claude-opus-5-6", display: "Opus 5.6", effort: "high", pool: "claude", family: "claude", index: 51.8, profiles: { coding: 81, reasoning: 93, accuracy: 79, knowledge: 85 }, latency_s: 566, latency_kind: "measured", proxy_source: "Claude 5.5", proxy_profiles: ["coding", "knowledge"] },
-        { model: "claude-sonnet-5-6", display: "Sonnet 5.6", effort: "high", pool: "claude", family: "claude", index: 41.5, profiles: { coding: 73, reasoning: 77, accuracy: 74, knowledge: 78 }, latency_s: 405, latency_kind: "measured", proxy_source: "Claude 5.5", proxy_profiles: ["coding", "knowledge"] },
-        { model: "claude-haiku-5-5", display: "Haiku 5.5", effort: "high", pool: "claude", family: "claude", index: 29.9, profiles: { coding: 57, reasoning: 50, accuracy: 52, knowledge: 53 }, latency_s: 392, latency_kind: "measured" },
-        { model: "gpt-6.3-astra", display: "gpt-6.3-astra", effort: "high", pool: "codex", family: "openai", index: 60.1, profiles: { coding: 95, reasoning: 93, accuracy: 61, knowledge: 83 }, latency_s: 357, latency_kind: "measured", proxy_source: "Astra 6.2", proxy_profiles: ["coding", "knowledge"] },
-        { model: "gpt-6.3-astra", display: "gpt-6.3-astra", effort: "medium", pool: "codex", family: "openai", index: 57.0, profiles: { coding: 89, reasoning: 85, accuracy: 62, knowledge: 83 }, latency_s: 264, latency_kind: "measured", proxy_source: "Astra 6.2", proxy_profiles: ["coding", "knowledge"] },
-        { model: "gpt-6.2-sol", display: "gpt-6.2-sol", effort: "xhigh", pool: "codex", family: "openai", index: 55.7, profiles: { coding: 88, reasoning: 83, accuracy: 58, knowledge: 81 }, latency_s: 306, latency_kind: "estimate" },
-        { model: "gpt-6.2-sol", display: "gpt-6.2-sol", effort: "high", pool: "codex", family: "openai", index: 54.9, profiles: { coding: 82, reasoning: 76, accuracy: 56, knowledge: 82 }, latency_s: 258, latency_kind: "estimate" },
-        { model: "gpt-6.2-sol", display: "gpt-6.2-sol", effort: "medium", pool: "codex", family: "openai", index: 52.7, profiles: { coding: 87, reasoning: 76, accuracy: 54, knowledge: 77 }, latency_s: 186, latency_kind: "measured" },
-        { model: "gpt-6.1-terra", display: "gpt-6.1-terra", effort: "medium", pool: "codex", family: "openai", index: 38.2, profiles: { coding: 73, reasoning: 60, accuracy: 62, knowledge: 56 }, latency_s: 172, latency_kind: "measured" },
-        { model: "gpt-6-luna", display: "gpt-6-luna", effort: "high", pool: "codex", family: "openai", index: 21.4, profiles: { coding: 30, reasoning: 22, accuracy: 41, knowledge: 45 }, latency_s: 348, latency_kind: "measured" },
-        { model: "gemini-4-hydrogen", display: "gemini-4-hydrogen", effort: "high", pool: "gemini", family: "google", index: 50.8, profiles: { coding: 79, reasoning: 69, accuracy: 82, knowledge: 81 }, latency_s: 500, latency_kind: "measured" },
-        { model: "gemini-4-hydrogen", display: "gemini-4-hydrogen", effort: "medium", pool: "gemini", family: "google", index: 41.2, profiles: { coding: 63, reasoning: 55, accuracy: 79, knowledge: 70 }, latency_s: 227, latency_kind: "measured" },
-        { model: "gemini-4-neon", display: "gemini-4-neon", effort: "high", pool: "gemini", family: "google", index: 60.0, profiles: { coding: 89, reasoning: 84, accuracy: 84, knowledge: 92 }, latency_s: 888, latency_kind: "measured" },
-        { model: "gemini-4-neon", display: "gemini-4-neon", effort: "medium", pool: "gemini", family: "google", index: 55.0, profiles: { coding: 84, reasoning: 78, accuracy: null, knowledge: 84 }, latency_s: 498, latency_kind: "measured" },
-        { model: "gemini-4-neon", display: "gemini-4-neon", effort: "xhigh", pool: "gemini", family: "google", index: 61.4, profiles: { coding: 96, reasoning: 87, accuracy: 84, knowledge: 90 }, latency_s: 1290, latency_kind: "measured" },
-        { model: "gemini-4-argon", display: "gemini-4-argon", effort: "medium", pool: "gemini", family: "google", index: 47.6, profiles: { coding: 79, reasoning: 69, accuracy: 72, knowledge: 83 }, latency_s: 1802, latency_kind: "measured" },
-        { model: "gemini-3.8-flash", display: "gemini-3.8-flash", effort: "high", pool: "gemini", family: "google", index: 30.8, profiles: { coding: 43, reasoning: 40, accuracy: 54, knowledge: 52 }, latency_s: 876, latency_kind: "measured" },
-        { model: "deepseek-v4.1-flash-1017", display: "deepseek-flash", effort: "max", pool: "deepseek", family: "deepseek", index: 32.6, profiles: { coding: 58, reasoning: 28, accuracy: 38, knowledge: 71 }, latency_s: 832, latency_kind: "measured" }
+        { model: "claude-fable-5-2", display: "Fable 5.2", effort: "medium", pool: "claude", family: "claude", index: 53.6, profiles: { coding: 75, reasoning: 79, accuracy: 66, knowledge: 79 }, latency_s: 521, latency_kind: "measured" },
+        { model: "claude-opus-5-6", display: "Opus 5.6", effort: "medium", pool: "claude", family: "claude", index: 58.9, profiles: { coding: 94, reasoning: 86, accuracy: 80, knowledge: 86 }, latency_s: 283, latency_kind: "measured" },
+        { model: "claude-opus-5-6", display: "Opus 5.6", effort: "high", pool: "claude", family: "claude", index: 61.2, profiles: { coding: 95, reasoning: 90, accuracy: 81, knowledge: 89 }, latency_s: 366, latency_kind: "measured" },
+        { model: "claude-sonnet-5-6", display: "Sonnet 5.6", effort: "high", pool: "claude", family: "claude", index: 54.2, profiles: { coding: 88, reasoning: 75, accuracy: 76, knowledge: 82 }, latency_s: 355, latency_kind: "measured" },
+        { model: "claude-haiku-5-5", display: "Haiku 5.5", effort: "high", pool: "claude", family: "claude", index: 26.3, profiles: { coding: 37, reasoning: 34, accuracy: 56, knowledge: 55 }, latency_s: 480, latency_kind: "measured" },
+        { model: "gpt-6.3-astra", display: "gpt-6.3-astra", effort: "high", pool: "codex", family: "openai", index: 57.6, profiles: { coding: 86, reasoning: 89, accuracy: 63, knowledge: 88 }, latency_s: 338, latency_kind: "measured" },
+        { model: "gpt-6.3-astra", display: "gpt-6.3-astra", effort: "medium", pool: "codex", family: "openai", index: 53.7, profiles: { coding: 82, reasoning: 82, accuracy: 63, knowledge: 76 }, latency_s: 196, latency_kind: "measured" },
+        { model: "gpt-6.2-sol", display: "gpt-6.2-sol", effort: "xhigh", pool: "codex", family: "openai", index: 51.8, profiles: { coding: 77, reasoning: 80, accuracy: 59, knowledge: 81 }, latency_s: 417, latency_kind: "measured" },
+        { model: "gpt-6.2-sol", display: "gpt-6.2-sol", effort: "high", pool: "codex", family: "openai", index: 51.1, profiles: { coding: 76, reasoning: 78, accuracy: 57, knowledge: 77 }, latency_s: 356, latency_kind: "measured" },
+        { model: "gpt-6.2-sol", display: "gpt-6.2-sol", effort: "medium", pool: "codex", family: "openai", index: 47.9, profiles: { coding: 74, reasoning: 73, accuracy: 55, knowledge: 73 }, latency_s: 257, latency_kind: "measured" },
+        { model: "gpt-6.1-terra", display: "gpt-6.1-terra", effort: "medium", pool: "codex", family: "openai", index: 33.7, profiles: { coding: 56, reasoning: 48, accuracy: 64, knowledge: 54 }, latency_s: 217, latency_kind: "measured" },
+        { model: "gpt-6-luna", display: "gpt-6-luna", effort: "high", pool: "codex", family: "openai", index: 18.8, profiles: { coding: 25, reasoning: 22, accuracy: 30, knowledge: 42 }, latency_s: 323, latency_kind: "measured" },
+        { model: "gemini-4-hydrogen", display: "gemini-4-hydrogen", effort: "high", pool: "gemini", family: "google", index: 47.3, profiles: { coding: 75, reasoning: 68, accuracy: 84, knowledge: 77 }, latency_s: 510, latency_kind: "measured" },
+        { model: "gemini-4-hydrogen", display: "gemini-4-hydrogen", effort: "medium", pool: "gemini", family: "google", index: 36.4, profiles: { coding: 54, reasoning: 55, accuracy: 82, knowledge: 63 }, latency_s: 237, latency_kind: "measured" },
+        { model: "gemini-4-neon", display: "gemini-4-neon", effort: "high", pool: "gemini", family: "google", index: 56.8, profiles: { coding: 86, reasoning: 81, accuracy: 86, knowledge: 87 }, latency_s: 821, latency_kind: "measured" },
+        { model: "gemini-4-neon", display: "gemini-4-neon", effort: "medium", pool: "gemini", family: "google", index: 50.5, profiles: { coding: 75, reasoning: 76, accuracy: 84, knowledge: 79 }, latency_s: 462, latency_kind: "measured" },
+        { model: "gemini-4-neon", display: "gemini-4-neon", effort: "xhigh", pool: "gemini", family: "google", index: 59.4, profiles: { coding: 88, reasoning: 85, accuracy: 87, knowledge: 91 }, latency_s: 1247, latency_kind: "measured" },
+        { model: "deepseek-v4.1-flash-1214", display: "deepseek-flash", effort: "max", pool: "deepseek", family: "deepseek", index: 39.6, profiles: { coding: 68, reasoning: 49, accuracy: 43, knowledge: 83 }, latency_s: 1373, latency_kind: "measured" }
       ];
 
-      /* Exact authorized lanes from skills/*-orchestration/project-profile.example.md */
+      /* Exact authorized lanes from skills/uos-NAME/project-profile.example.md */
       const PRESETS = {
         sol: {
           id: "sol",
           name: "Sol",
-          dir: "sol-orchestration",
-          command: "$sol-orchestration",
+          dir: "uos-sol",
+          command: "$uos-sol",
           client: "Codex",
           manager: "gpt-6.2-sol (xhigh)",
-          profilePath: "skills/sol-orchestration/project-profile.example.md",
+          profilePath: "skills/uos-sol/project-profile.example.md",
           coordOverhead: 0.22,
           contextRetainBonus: 0.12,
-          measuredUpfrontPct: 62.0,
-          skillBytes: 33873,
-          refBytes: 55213,
+          measuredUpfrontPct: 61.6,
+          skillBytes: 34172,
+          refBytes: 54865,
           lanes: [
             { model: "claude-opus-5-6", effort: "medium", pool: "claude", runner: "claude -p", roles: ["coding"], restricted_data: true },
             { model: "claude-opus-5-6", effort: "high", pool: "claude", runner: "claude -p", roles: ["coding", "reasoning", "review"], restricted_data: true },
@@ -1935,16 +1933,16 @@
         astra: {
           id: "astra",
           name: "Astra",
-          dir: "astra-orchestration",
-          command: "$astra-orchestration",
+          dir: "uos-astra",
+          command: "$uos-astra",
           client: "Codex",
           manager: "gpt-6.3-astra (medium)",
-          profilePath: "skills/astra-orchestration/project-profile.example.md",
+          profilePath: "skills/uos-astra/project-profile.example.md",
           coordOverhead: 0.34,
           contextRetainBonus: 0.08,
-          measuredUpfrontPct: 62.2,
-          skillBytes: 33595,
-          refBytes: 55289,
+          measuredUpfrontPct: 61.8,
+          skillBytes: 33904,
+          refBytes: 54931,
           lanes: [
             { model: "claude-opus-5-6", effort: "medium", pool: "claude", runner: "claude -p", roles: ["coding"], restricted_data: true },
             { model: "claude-opus-5-6", effort: "high", pool: "claude", runner: "claude -p", roles: ["coding", "reasoning", "review"], restricted_data: true },
@@ -1958,16 +1956,16 @@
         opus: {
           id: "opus",
           name: "Opus",
-          dir: "opus-orchestration",
-          command: "/opus-orchestration",
+          dir: "uos-opus",
+          command: "/uos-opus",
           client: "Claude Code",
           manager: "Claude Opus 5.6 (high/xhigh)",
-          profilePath: "skills/opus-orchestration/project-profile.example.md",
+          profilePath: "skills/uos-opus/project-profile.example.md",
           coordOverhead: 0.28,
           contextRetainBonus: 0.10,
-          measuredUpfrontPct: 65.1,
-          skillBytes: 30725,
-          refBytes: 57358,
+          measuredUpfrontPct: 64.8,
+          skillBytes: 31034,
+          refBytes: 57020,
           lanes: [
             { model: "gpt-6.2-sol", effort: "high", pool: "codex", runner: "codex exec", roles: ["coding", "review"], restricted_data: false },
             { model: "gpt-6.2-sol", effort: "xhigh", pool: "codex", runner: "codex exec", roles: ["reasoning"], restricted_data: false },
@@ -1980,16 +1978,16 @@
         fable: {
           id: "fable",
           name: "Mythos/Fable",
-          dir: "fable-orchestration",
-          command: "/fable-orchestration",
+          dir: "uos-fable",
+          command: "/uos-fable",
           client: "Claude Code",
           manager: "Claude Mythos / Fable",
-          profilePath: "skills/fable-orchestration/project-profile.example.md",
+          profilePath: "skills/uos-fable/project-profile.example.md",
           coordOverhead: 0.20,
           contextRetainBonus: 0.13,
-          measuredUpfrontPct: 66.5,
-          skillBytes: 27859,
-          refBytes: 55289,
+          measuredUpfrontPct: 66.1,
+          skillBytes: 28168,
+          refBytes: 54931,
           lanes: [
             { model: "gpt-6.2-sol", effort: "high", pool: "codex", runner: "codex exec", roles: ["coding", "review"], restricted_data: false },
             { model: "gpt-6.2-sol", effort: "xhigh", pool: "codex", runner: "codex exec", roles: ["reasoning"], restricted_data: false },
@@ -2002,16 +2000,16 @@
         neon: {
           id: "neon",
           name: "Neon",
-          dir: "neon-orchestration",
-          command: "/neon-orchestration",
+          dir: "uos-neon",
+          command: "/uos-neon",
           client: "Antigravity",
           manager: "gemini-4-neon (high)",
-          profilePath: "skills/neon-orchestration/project-profile.example.md",
+          profilePath: "skills/uos-neon/project-profile.example.md",
           coordOverhead: 0.25,
           contextRetainBonus: 0.11,
-          measuredUpfrontPct: 61.8,
-          skillBytes: 35213,
-          refBytes: 57006,
+          measuredUpfrontPct: 61.5,
+          skillBytes: 35522,
+          refBytes: 56638,
           lanes: [
             { model: "gpt-6.2-sol", effort: "high", pool: "codex", runner: "codex exec", roles: ["coding", "review"], restricted_data: false },
             { model: "gpt-6.2-sol", effort: "xhigh", pool: "codex", runner: "codex exec", roles: ["reasoning"], restricted_data: false },
@@ -2025,7 +2023,7 @@
       };
 
       const OPTIONAL_4POOL_LANES = [
-        { model: "deepseek-v4.1-flash-1017", effort: "max", pool: "deepseek", runner: "deepseek API (metered)", roles: ["coding", "knowledge"], restricted_data: false }
+        { model: "deepseek-v4.1-flash-1214", effort: "max", pool: "deepseek", runner: "deepseek API (metered)", roles: ["coding", "knowledge"], restricted_data: false }
       ];
 
       /* =====================================================================
@@ -2052,7 +2050,7 @@
 
           simKicker: "Deterministic Routing Sandbox",
           simTitle: "Interactive Quota & Lane Simulator",
-          simSub: "Mirrors skills/update-orchestration-skills/scripts/resolve_lanes.py and the bundled Nov 2026 benchmark reference.",
+          simSub: "Mirrors skills/uos-benchmarks/scripts/resolve_lanes.py and the bundled Nov 2026 benchmark reference.",
           scenarioLabel: "Scenarios:",
           scNormal: "Normal Day",
           scCodex91: "Codex 91% Weekly Cap",
@@ -2270,7 +2268,7 @@
 
           simKicker: "Deterministik Yönlendirme Alanı",
           simTitle: "Etkileşimli Kota ve Hat Simülatörü",
-          simSub: "skills/update-orchestration-skills/scripts/resolve_lanes.py kurallarını ve paketli Kasım 2026 benchmark referansını birebir uygular.",
+          simSub: "skills/uos-benchmarks/scripts/resolve_lanes.py kurallarını ve paketli Kasım 2026 benchmark referansını birebir uygular.",
           scenarioLabel: "Senaryolar:",
           scNormal: "Normal Gün",
           scCodex91: "Codex %91 Haftalık Eşik",
@@ -3762,7 +3760,7 @@
 
         // Equivalent CLI command
         const cliParts = [
-          "python3 skills/update-orchestration-skills/scripts/resolve_lanes.py"
+          "python3 skills/uos-benchmarks/scripts/resolve_lanes.py"
         ];
         if (state.scope === "profile") {
           cliParts.push("  --profile " + preset.profilePath);
@@ -3794,7 +3792,7 @@
         const after5h = Math.min(100, round2(before5h + (sampleEst ? sampleEst.five_hour_pct : 5.0)));
         const afterWk = Math.min(100, round2(beforeWk + (sampleEst ? sampleEst.weekly_pct : 2.0)));
         const recordBurnParts = [
-          "python3 skills/update-orchestration-skills/scripts/resolve_lanes.py --record-burn",
+          "python3 skills/uos-benchmarks/scripts/resolve_lanes.py --record-burn",
           "  --state .orchestration/provider-state.json",
           "  --burn-provider " + targetLane.pool + " --burn-model " + targetLane.model + " --burn-effort " + targetLane.effort,
           "  --unit-size " + recUnit + " --before-5h " + fmtNum(before5h) + " --after-5h " + fmtNum(after5h) + " --before-weekly " + fmtNum(beforeWk) + " --after-weekly " + fmtNum(afterWk)
@@ -3959,8 +3957,8 @@
        * ===================================================================== */
       function renderInstallCommands() {
         const npxMap = {
-          codex: "npx skills add ahmedkececi/ultimate-orchestration-skills --agent codex --copy \\\n  --skill sol-orchestration --skill astra-orchestration --skill autonomous-orchestration \\\n  --skill memory-audit --skill update-orchestration-skills --skill update-ultimate-orchestration-skills --skill protect",
-          claude: "npx skills add ahmedkececi/ultimate-orchestration-skills --agent claude-code --copy \\\n  --skill opus-orchestration --skill fable-orchestration --skill autonomous-orchestration \\\n  --skill memory-audit --skill update-orchestration-skills --skill update-ultimate-orchestration-skills --skill protect"
+          codex: "npx skills add ahmedkececi/ultimate-orchestration-skills --agent codex --copy \\\n  --skill uos-sol --skill uos-astra --skill uos-overnight \\\n  --skill uos-memory --skill uos-benchmarks --skill uos-update --skill uos-protect --skill uos-close",
+          claude: "npx skills add ahmedkececi/ultimate-orchestration-skills --agent claude-code --copy \\\n  --skill uos-opus --skill uos-fable --skill uos-overnight \\\n  --skill uos-memory --skill uos-benchmarks --skill uos-update --skill uos-protect --skill uos-close"
         };
         const shMap = {
           codex: "curl -fsSL https://raw.githubusercontent.com/ahmedkececi/ultimate-orchestration-skills/main/install.sh | sh -s -- --client codex",

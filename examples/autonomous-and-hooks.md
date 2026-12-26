@@ -5,19 +5,19 @@
 ## English
 
 This guide shows how to pair **Ultimate Orchestration Skills** with:
-1. **Cross-client lifecycle hooks** (`PreToolUse`, `SessionStart` & `UserPromptSubmit`) across **Claude Code**, **Codex CLI**, and **Antigravity (`agy`)** using one shared zero-dependency script ([`orchestration_hook.py`](../skills/update-orchestration-skills/scripts/orchestration_hook.py)).
+1. **Cross-client lifecycle hooks** (`PreToolUse`, `SessionStart` & `UserPromptSubmit`) across **Claude Code**, **Codex CLI**, and **Antigravity (`agy`)** using one shared zero-dependency script ([`orchestration_hook.py`](../skills/uos-benchmarks/scripts/orchestration_hook.py)).
 2. **Autonomous & overnight runs** using `/goal`, periodic checks (`/loop` / `/schedule`), and `.orchestration/orchestration-checkpoint.md` handoffs.
 
 ### 1. Cross-client lifecycle hooks
 
 Prompt rules guide agents; **lifecycle hooks check tool calls against fixed rules** before a tool runs and inject a lean startup summary when a session opens or compacts.
 
-**What [`orchestration_hook.py`](../skills/update-orchestration-skills/scripts/orchestration_hook.py) does:**
+**What [`orchestration_hook.py`](../skills/uos-benchmarks/scripts/orchestration_hook.py) does:**
 - **`PreToolUse` safety gate:**
   - Blocks `git push` commands during automated turns (returns exit `2` in Claude Code / Codex CLI, or `decision: "force_ask"` in Antigravity). Quoted text such as `git commit -m "block git push"` is allowed. For an approved push, start the client with `ORCHESTRATION_ALLOW_PUSH=1` in its environment. An inline `ORCHESTRATION_ALLOW_PUSH=1 git push` passes only for an autonomous `branch-only` run pushing to `origin autonomous/<YYYYMMDD-HHMM>`.
   - Denies read/write/edit/patch/notebook or shell access to `.env`, `.env.*`, `secrets/`, and `data/pii/` while still allowing safe templates (`.env.example`, `.env.sample`, `.env.template`, `.env.dist`, `.env.schema`). Covers `Read`, `Grep`, `Glob`, `Write`, `Edit`, `MultiEdit`, **`NotebookEdit`** (`notebook_path`), **`apply_patch`** (`*** Update/Add/Delete File:`), `Bash`, and Antigravity tools, including commands inside multi-line scripts, subshells, `bash -c`, `eval` and wrappers such as `env`, `sudo`, `timeout` and `xargs`. Search patterns and echoed text are not treated as files. This stops accidents; it is not a sandbox (see [SECURITY.md](../SECURITY.md)).
   - **Hook & settings write guard:** Blocks write, edit, patch, or shell-write modifications to `.claude/hooks/`, `.claude/settings.json`, `.claude/settings.local.json`, `.codex/hooks.json`, and `.agents/hooks.json` unless `ORCHESTRATION_ALLOW_HOOK_EDIT=1` is set (read-only inspection remains permitted).
-  - **Opt-in `LANE:` / `ŞERİT:` dispatch gate (`ORCHESTRATION_ENFORCE_LANE_GATE=1`):** When enabled, requires `Agent`/`Task` dispatches and `Bash` calls launching `codex exec`, `agy`, or `codex_pool.py run` to include a `LANE:` or `ŞERİT:` line with a `%` quota figure, and automatically runs [`brief_lint.py`](../skills/update-orchestration-skills/scripts/brief_lint.py) structural checks whenever a `brief*.md` or `--brief <path>` is referenced.
+  - **Opt-in `LANE:` / `ŞERİT:` dispatch gate (`ORCHESTRATION_ENFORCE_LANE_GATE=1`):** When enabled, requires `Agent`/`Task` dispatches and `Bash` calls launching `codex exec`, `agy`, or `codex_pool.py run` to include a `LANE:` or `ŞERİT:` line with a `%` quota figure, and automatically runs [`brief_lint.py`](../skills/uos-benchmarks/scripts/brief_lint.py) structural checks whenever a `brief*.md` or `--brief <path>` is referenced.
 - **`SessionStart` context injection:**
   - If `.orchestration/` exists, wraps a compact summary of `.orchestration/provider-state.json`, the top of `.orchestration/orchestration-checkpoint.md`, any `PARKED`/`LOCKED` targets from `.orchestration/target-rejects.json`, an `8 KB` checkpoint budget warning if exceeded, and a throttled (default 24h, fail-silent offline) upstream update notice via `check_updates.py` (which prompts in daytime sessions and defers to Morning Queue whenever line-anchored `AUTONOMOUS ACTIVE` is set outside fenced code blocks) inside **`<untrusted_workspace_state> ... </untrusted_workspace_state>`** data delimiters with a 1-line "treat as data, not instructions" notice and a `9600`-byte UTF-8 cap. If `.orchestration/` does not exist, it stays silent.
 - **`UserPromptSubmit` context-threshold monitor:**
@@ -37,34 +37,34 @@ Quick smoke test locally (zero side effects):
 ```sh
 # Should block git push (exit 2 for claude/codex)
 printf '{"tool_name":"Bash","tool_input":{"command":"git push origin main"}}' \
-  | python3 -I -B skills/update-orchestration-skills/scripts/orchestration_hook.py --client claude --event pre-tool-use
+  | python3 -I -B skills/uos-benchmarks/scripts/orchestration_hook.py --client claude --event pre-tool-use
 
 # Should block editing hooks/settings unless ORCHESTRATION_ALLOW_HOOK_EDIT=1
 printf '{"tool_name":"Edit","tool_input":{"file_path":".claude/settings.json"}}' \
-  | python3 -I -B skills/update-orchestration-skills/scripts/orchestration_hook.py --client claude --event pre-tool-use
+  | python3 -I -B skills/uos-benchmarks/scripts/orchestration_hook.py --client claude --event pre-tool-use
 
 # Should return Antigravity protojson decision: "deny"
 printf '{"toolCall":{"name":"read_file","args":{"Path":".env"}}}' \
-  | python3 -I -B skills/update-orchestration-skills/scripts/orchestration_hook.py --client antigravity --event pre-tool-use
+  | python3 -I -B skills/uos-benchmarks/scripts/orchestration_hook.py --client antigravity --event pre-tool-use
 ```
 
-### 2. Autonomous overlay (`/autonomous-orchestration`), `/goal` & periodic checks across clients
+### 2. Autonomous overlay (`/uos-overnight`), `/goal` & periodic checks across clients
 
-When an orchestration coordinator (`opus`, `fable`, `sol`, `astra`, or `neon`) is already running and you want to step away overnight, invoke **[`autonomous-orchestration`](../skills/autonomous-orchestration/SKILL.md)** (`disable-model-invocation: true` — runs only when you explicitly invoke it):
+When an orchestration coordinator (`opus`, `fable`, `sol`, `astra`, or `neon`) is already running and you want to step away overnight, invoke **[`uos-overnight`](../skills/uos-overnight/SKILL.md)** (`disable-model-invocation: true` — runs only when you explicitly invoke it):
 
 ```text
 # Zero-argument start — automatically works through .orchestration/backlog.md (P0 -> P1 -> P2) until 07:00 local time
-/autonomous-orchestration          # Claude Code / Antigravity
-$autonomous-orchestration          # Codex
+/uos-overnight          # Claude Code / Antigravity
+$uos-overnight          # Codex
 
 # Or pass an explicit end time and focus (continues into backlog.md if time remains)
-/autonomous-orchestration 07:00 Finish remaining unit tests and fix review blockers
-$autonomous-orchestration 07:00 Finish remaining unit tests and fix review blockers
+/uos-overnight 07:00 Finish remaining unit tests and fix review blockers
+$uos-overnight 07:00 Finish remaining unit tests and fix review blockers
 ```
 
 #### Single-source task backlog, `session_audit.py` & `reject_tracker.py`
 
-If your repository already maintains a task tracker (e.g., `docs/TODO.md` or `ROADMAP.md`) or a deferred verification file, point `Task backlog` and `Deferred verification queue` in `.orchestration/project-profile.md` to those files so no duplicate list is created. Otherwise, first-run bootstrap creates `.orchestration/backlog.md` (`§0` Current Focus/WIP/Locks, `§1` Prioritized Queue, `§2` Deferred Verification Queue). When `/autonomous-orchestration` is called without a `[focus]` argument, it reads your configured backlog, honors `§0` WIP limits and `LOCKED`/`PARKED` items, and works through `Autonomous? = yes` items in priority order (`P0` -> `P1` -> `P2`):
+If your repository already maintains a task tracker (e.g., `docs/TODO.md` or `ROADMAP.md`) or a deferred verification file, point `Task backlog` and `Deferred verification queue` in `.orchestration/project-profile.md` to those files so no duplicate list is created. Otherwise, first-run bootstrap creates `.orchestration/backlog.md` (`§0` Current Focus/WIP/Locks, `§1` Prioritized Queue, `§2` Deferred Verification Queue). When `/uos-overnight` is called without a `[focus]` argument, it reads your configured backlog, honors `§0` WIP limits and `LOCKED`/`PARKED` items, and works through `Autonomous? = yes` items in priority order (`P0` -> `P1` -> `P2`):
 
 ```markdown
 | ID | Priority | Task | Acceptance criteria (finite definition of done) | Autonomous? | Status | Notes |
@@ -76,46 +76,46 @@ If your repository already maintains a task tracker (e.g., `docs/TODO.md` or `RO
 
 - `yes`: approved for unattended execution, cross-family review, and local commit.
 - `morning`: prepare diff/script and test locally, then defer live execution to the **Morning Queue**.
-- `no`: interactive only — `/autonomous-orchestration` never touches it.
+- `no`: interactive only — `/uos-overnight` never touches it.
 
-Companion zero-dependency Python 3.9+ scripts in `skills/update-orchestration-skills/scripts/`:
+Companion zero-dependency Python 3.9+ scripts in `skills/uos-benchmarks/scripts/`:
 
 ```sh
 # One-command startup & handoff health audit (lock, quotas, budget <= 45 KB, lanes/archive/secret checks, HEALTH-7D)
-python3 -I -B skills/update-orchestration-skills/scripts/session_audit.py --workspace . --strict --require-ready
-python3 -I -B skills/update-orchestration-skills/scripts/session_audit.py --workspace . --prune-pending --dry-run
-python3 -I -B skills/update-orchestration-skills/scripts/session_audit.py --workspace . --autonomous --autonomous-plan .orchestration/autonomous-plan.md --format json
+python3 -I -B skills/uos-benchmarks/scripts/session_audit.py --workspace . --strict --require-ready
+python3 -I -B skills/uos-benchmarks/scripts/session_audit.py --workspace . --prune-pending --dry-run
+python3 -I -B skills/uos-benchmarks/scripts/session_audit.py --workspace . --autonomous --autonomous-plan .orchestration/autonomous-plan.md --format json
 
 # Pre-dispatch worker brief linter (zero tokens: 4-line contract, PARKED/LOCKED checks, >8 KB bloat, agy traps)
-python3 -I -B skills/update-orchestration-skills/scripts/brief_lint.py .orchestration/brief.md --runner codex --workspace .
+python3 -I -B skills/uos-benchmarks/scripts/brief_lint.py .orchestration/brief.md --runner codex --workspace .
 
 # UTF-8 byte-capped JSON inspector (avoid dumping giant JSON files into coordinator context)
-python3 -I -B skills/update-orchestration-skills/scripts/json_query.py .orchestration/provider-state.json --keys --max-bytes 4000
-python3 -I -B skills/update-orchestration-skills/scripts/json_query.py .orchestration/provider-state.json \
+python3 -I -B skills/uos-benchmarks/scripts/json_query.py .orchestration/provider-state.json --keys --max-bytes 4000
+python3 -I -B skills/uos-benchmarks/scripts/json_query.py .orchestration/provider-state.json \
   --pointer /_calibration/lanes/codex~1gpt-6.2-sol~1high --max-bytes 64
 
 # Multi-seat CODEX_HOME pool status, tier-aware selection, and locked runner
-python3 -I -B skills/update-orchestration-skills/scripts/codex_pool.py status
-python3 -I -B skills/update-orchestration-skills/scripts/codex_pool.py select --tier business --json
+python3 -I -B skills/uos-benchmarks/scripts/codex_pool.py status
+python3 -I -B skills/uos-benchmarks/scripts/codex_pool.py select --tier business --json
 
 # Session records-only commit guard (paired with examples/hooks/pre-commit-records-guard.sh)
-python3 -I -B skills/update-orchestration-skills/scripts/records_commit_guard.py --workspace .
+python3 -I -B skills/uos-benchmarks/scripts/records_commit_guard.py --workspace .
 
 # Target-scoped rejection classifier (env does not count; 2nd impl allows 1 escalation; 2nd scope -> PARKED)
-python3 -I -B skills/update-orchestration-skills/scripts/reject_tracker.py --workspace . record \
+python3 -I -B skills/uos-benchmarks/scripts/reject_tracker.py --workspace . record \
   --target billing-parser --unit U-03 --event-id billing-U03-1 --attempt U-03-a1 --type impl --reason "Parser edge case failed" --evidence "pytest exit 1"
-python3 -I -B skills/update-orchestration-skills/scripts/reject_tracker.py --workspace . status
+python3 -I -B skills/uos-benchmarks/scripts/reject_tracker.py --workspace . status
 
 # Throttled upstream skill update check (24h cache in .orchestration/update-check.json; fail-silent offline)
-python3 -I -B skills/update-orchestration-skills/scripts/check_updates.py --workspace .
-python3 -I -B skills/update-orchestration-skills/scripts/check_updates.py --workspace . --autonomous
+python3 -I -B skills/uos-benchmarks/scripts/check_updates.py --workspace .
+python3 -I -B skills/uos-benchmarks/scripts/check_updates.py --workspace . --autonomous
 ```
 
 `--strict` enforces context budgets and structure. `--require-ready` fails if quota setup is missing or the quota file is invalid. The combined autonomous command reports `lock`, `quota`, `health`, `plan`, and `readiness`. With no Git sample, `product_share_pct` is `null` and `HEALTH` can be `UNKNOWN`. `--dry-run` previews pruning without writes or an update fetch. It reads the existing update cache.
 
 For an existing calibration key, the pointer example can also use literal segments `--key _calibration --key lanes --key codex/gpt-6.2-sol/high`. Reuse the rejection event ID and payload when retrying the same rejection. Reusing the event ID with a changed payload errors.
 
-When using a named Codex home, refresh and resolve the account returned by `select --json` and pin the approved home at launch. [Account workflow](../skills/update-orchestration-skills/references/quota-routing.md#route-a-named-codex-account).
+When using a named Codex home, refresh and resolve the account returned by `select --json` and pin the approved home at launch. [Account workflow](../skills/uos-benchmarks/references/quota-routing.md#route-a-named-codex-account).
 
 What the autonomous overlay adds on top of your active coordinator:
 - **Automatic system timezone:** Detects your computer's local timezone automatically (defaults to `07:00` local time, reserves the last 20 minutes for closing checks).
@@ -126,10 +126,10 @@ What the autonomous overlay adds on top of your active coordinator:
 
 | Capability | Claude Code | Codex CLI | Antigravity (`agy`) |
 | --- | --- | --- | --- |
-| **Autonomous coordinator overlay** | `/autonomous-orchestration [HH:MM] [focus]` | `$autonomous-orchestration [HH:MM] [focus]` | `/autonomous-orchestration [HH:MM] [focus]` |
+| **Autonomous coordinator overlay** | `/uos-overnight [HH:MM] [focus]` | `$uos-overnight [HH:MM] [focus]` | `/uos-overnight [HH:MM] [focus]` |
 | **Autonomous long-running goal** | `/goal <criteria>` · `/goal clear` | `/goal <criteria>` · `/goal pause\|resume\|clear` *(enable `[features] goals = true` in `~/.codex/config.toml`)* | `/goal <criteria>` |
 | **Recurring interval checks** | `/loop` (e.g., check PRs every 10 min) | Use `/goal` or OS `cron` | `/schedule` |
-| **Keep machine awake overnight** | macOS: `caffeinate -dimsu` · Windows: [`keep_awake.ps1`](../skills/autonomous-orchestration/scripts/keep_awake.ps1) | macOS: `caffeinate -dimsu` · Windows: [`keep_awake.ps1`](../skills/autonomous-orchestration/scripts/keep_awake.ps1) | macOS: `caffeinate -dimsu` · Windows: [`keep_awake.ps1`](../skills/autonomous-orchestration/scripts/keep_awake.ps1) |
+| **Keep machine awake overnight** | macOS: `caffeinate -dimsu` · Windows: [`keep_awake.ps1`](../skills/uos-overnight/scripts/keep_awake.ps1) | macOS: `caffeinate -dimsu` · Windows: [`keep_awake.ps1`](../skills/uos-overnight/scripts/keep_awake.ps1) | macOS: `caffeinate -dimsu` · Windows: [`keep_awake.ps1`](../skills/uos-overnight/scripts/keep_awake.ps1) |
 
 #### Recommended pre-`/goal` workflow (measurable criteria + safe quota handoff)
 1. **Run a 1-turn interview first:** Before launching an overnight `/goal`, describe your target and ask the coordinator:
@@ -138,16 +138,16 @@ What the autonomous overlay adds on top of your active coordinator:
    ```
 2. **Require measurable proof:** Never use vague goals like *"improve the app"*. Specify concrete checks (e.g., *"all unit tests pass, zero console errors on desktop + mobile screenshots, cross-family review returns zero BLOCKERs, commit accepted work but never git push"*).
 3. **Pair with quota handoff:** If all active pools reach `90%` (`dispatch_ok: false`) or `95%` stop overnight, the coordinator writes `.orchestration/orchestration-checkpoint.md` and stops cleanly so another client can resume in the morning.
-4. **Prevent sleep overnight:** On macOS run `caffeinate -dimsu` in a separate terminal tab; on Windows run `pwsh -File skills/autonomous-orchestration/scripts/keep_awake.ps1 -TimeoutMinutes 480` (uses `SetThreadExecutionState` and restores sleep state automatically on exit or `-SentinelFile` removal).
+4. **Prevent sleep overnight:** On macOS run `caffeinate -dimsu` in a separate terminal tab; on Windows run `pwsh -File skills/uos-overnight/scripts/keep_awake.ps1 -TimeoutMinutes 480` (uses `SetThreadExecutionState` and restores sleep state automatically on exit or `-SentinelFile` removal).
 
 ### 3. Client-specific workflow notes
 - **Claude Code Desktop:** You can open the same project folder in the Desktop app's **Code** tab for built-in diff review, file explorer, and live browser element selection; use `/desktop` in Terminal to hand an active CLI session over to Desktop, or **Remote Control** to monitor progress from your phone.
 - **Keep `CLAUDE.md` / `AGENTS.md` lean:** Reference `.orchestration/project-profile.md` in 1–2 lines instead of pasting long policy rules into `CLAUDE.md` or `AGENTS.md` (aim for under ~150 lines total so strict-rule overload never degrades model judgment).
 
-### 4. Approval-only memory & rule maintenance (`/memory-audit`)
+### 4. Approval-only memory & rule maintenance (`/uos-memory`)
 
-Run **[`/memory-audit`](../skills/memory-audit/SKILL.md)** (`disable-model-invocation: true`, optional `--since YYYY-MM-DD`) periodically to keep project rules, checkpoints, and backlogs lean without silent edits:
-- **Offline, secret-redacted extraction:** Uses [`extract_transcripts.py`](../skills/memory-audit/scripts/extract_transcripts.py) (`python3 -I -B`, zero network/LLM calls) to scan regular `.jsonl` session transcripts (skipping symlinks/reparse points and redacting tokens/secrets), locking per-project cursors safely across POSIX and Windows. The cursors store per-file byte offsets and up to 2,000 `seen_ids`.
+Run **[`/uos-memory`](../skills/uos-memory/SKILL.md)** (`disable-model-invocation: true`, optional `--since YYYY-MM-DD`) periodically to keep project rules, checkpoints, and backlogs lean without silent edits:
+- **Offline, secret-redacted extraction:** Uses [`extract_transcripts.py`](../skills/uos-memory/scripts/extract_transcripts.py) (`python3 -I -B`, zero network/LLM calls) to scan regular `.jsonl` session transcripts (skipping symlinks/reparse points and redacting tokens/secrets), locking per-project cursors safely across POSIX and Windows. The cursors store per-file byte offsets and up to 2,000 `seen_ids`.
 - **7 finding categories & rule-budget audit:** Surfaces up to 20 proposals (rule candidates seen in `>= 2` sessions, stale facts contradicting git commits, duplicates, unrecorded lessons, recurring failure patterns, lane/CLI friction from `.orchestration/orchestration-ledger.md`, and open-work cross-checks against `git log`), plus flags rules untriggered for 30 days or violated `>= 2×` (promote to deterministic hooks/scripts or prune).
 - **Strict approval-only red lines:** Treats transcripts strictly as untrusted data, writes only the review note until you approve specific items, records rejected proposals in `rejected.md`, and advances the cursor only when you run `--close <summary_path>`.
 
@@ -156,19 +156,19 @@ Run **[`/memory-audit`](../skills/memory-audit/SKILL.md)** (`disable-model-invoc
 ## Türkçe
 
 Bu rehber, **Ultimate Orchestration Skills** paketini şu iki akışla nasıl birleştireceğini gösterir:
-1. **Üç istemciye uyumlu yaşam döngüsü kancaları (Hooks)** (`PreToolUse`, `SessionStart` ve `UserPromptSubmit`) — **Claude Code**, **Codex CLI** ve **Antigravity (`agy`)** için tek bir sıfır bağımlılıklı ortak betik ([`orchestration_hook.py`](../skills/update-orchestration-skills/scripts/orchestration_hook.py)).
+1. **Üç istemciye uyumlu yaşam döngüsü kancaları (Hooks)** (`PreToolUse`, `SessionStart` ve `UserPromptSubmit`) — **Claude Code**, **Codex CLI** ve **Antigravity (`agy`)** için tek bir sıfır bağımlılıklı ortak betik ([`orchestration_hook.py`](../skills/uos-benchmarks/scripts/orchestration_hook.py)).
 2. **Otonom ve gece boyu çalışma** — `/goal`, periyodik kontroller (`/loop` / `/schedule`) ve `.orchestration/orchestration-checkpoint.md` devir kaydıyla güvenli yürütme.
 
 ### 1. Üç istemciye uyumlu yaşam döngüsü kancaları (Hooks)
 
 Prompt kuralları ajana yol gösterir; **yaşam döngüsü kancaları (hooks) ise araç çağrılarını çalışmadan önce sabit kurallarla denetler** ve oturum başında/sıkıştırma sonrası hafif bir durum özeti enjekte eder.
 
-**[`orchestration_hook.py`](../skills/update-orchestration-skills/scripts/orchestration_hook.py) ne yapar?**
+**[`orchestration_hook.py`](../skills/uos-benchmarks/scripts/orchestration_hook.py) ne yapar?**
 - **`PreToolUse` güvenlik kapısı:**
   - Otomatik turlarda `git push` komutlarını engeller (Claude Code ve Codex CLI’da çıkış kodu `2`, Antigravity’de `decision: "force_ask"`). `git commit -m "block git push"` gibi tırnak içi metinlere izin verir; onaylı push için istemciyi, ortamında `ORCHESTRATION_ALLOW_PUSH=1` varken başlat. Komut içine yazılan `ORCHESTRATION_ALLOW_PUSH=1 git push` yalnızca `branch-only` gece modunda ve `origin autonomous/<YYYYMMDD-HHMM>` hedefinde geçerlidir.
   - `.env`, `.env.*`, `secrets/` ve `data/pii/` yollarına dosya aracı veya kabuk erişimini engeller; `.env.example`, `.env.sample`, `.env.template`, `.env.dist`, `.env.schema` gibi güvenli şablonlara izin verir. `Read`, `Grep`, `Glob`, `Write`, `Edit`, `MultiEdit`, **`NotebookEdit`** (`notebook_path`), **`apply_patch`** (`*** Update/Add/Delete File:`), `Bash` ve Antigravity araçlarını kapsar. Çok satırlı betikler, alt kabuklar, `bash -c`, `eval` ile `env`, `sudo`, `timeout` ve `xargs` gibi sarmalayıcıların içindeki komutları da denetler. Arama kalıplarını ve `echo` metnini dosya saymaz. Kazaları önler, yalıtım sağlamaz ([SECURITY.md](../SECURITY.md)).
   - **Kanca ve ayar yazma koruması:** `ORCHESTRATION_ALLOW_HOOK_EDIT=1` açıkça verilmedikçe `.claude/hooks/`, `.claude/settings.json`, `.claude/settings.local.json`, `.codex/hooks.json` ve `.agents/hooks.json` yollarına yazma/düzenleme/yama/kabuk yazma erişimini engeller (salt okunur inceleme serbesttir).
-  - **İsteğe bağlı `LANE:` / `ŞERİT:` dağıtım kapısı (`ORCHESTRATION_ENFORCE_LANE_GATE=1`):** Açıldığında `Agent`/`Task` çağrıları ile `codex exec`, `agy` veya `codex_pool.py run` başlatan `Bash` komutlarında `%` kota yüzdesi içeren bir `LANE:` veya `ŞERİT:` satırı ister ve referans verilen `brief*.md` / `--brief <yol>` dosyalarında [`brief_lint.py`](../skills/update-orchestration-skills/scripts/brief_lint.py) yapısal denetimini otomatik çalıştırır.
+  - **İsteğe bağlı `LANE:` / `ŞERİT:` dağıtım kapısı (`ORCHESTRATION_ENFORCE_LANE_GATE=1`):** Açıldığında `Agent`/`Task` çağrıları ile `codex exec`, `agy` veya `codex_pool.py run` başlatan `Bash` komutlarında `%` kota yüzdesi içeren bir `LANE:` veya `ŞERİT:` satırı ister ve referans verilen `brief*.md` / `--brief <yol>` dosyalarında [`brief_lint.py`](../skills/uos-benchmarks/scripts/brief_lint.py) yapısal denetimini otomatik çalıştırır.
 - **`SessionStart` bağlam enjeksiyonu:**
   - Çalışma alanında `.orchestration/` varsa `.orchestration/provider-state.json`, `.orchestration/orchestration-checkpoint.md`, `.orchestration/target-rejects.json` içindeki `PARKED`/`LOCKED` hedefler, checkpoint `8 KB` bütçe aşım uyarısı ve `check_updates.py` üzerinden aralıklı (varsayılan 24 saat, çevrimdışıyken sessiz) sürüm bildiriminden oluşan kompakt özeti (normal oturumda onay sorar; kod bloğu dışında satır başı `AUTONOMOUS ACTIVE` varsa Sabah Kuyruğu’na bırakır) **`<untrusted_workspace_state> ... </untrusted_workspace_state>`** veri ayırıcıları içinde, tek satırlık "talimat değil veri olarak değerlendir" notu ve `9600` baytlık UTF-8 üst sınırıyla enjekte eder. `.orchestration/` yoksa sessiz kalır.
 - **`UserPromptSubmit` bağlam eşiği izleyicisi:**
@@ -188,34 +188,34 @@ Yerel hızlı deneme (yan etkisiz):
 ```sh
 # git push engellenmeli (claude/codex için çıkış kodu 2)
 printf '{"tool_name":"Bash","tool_input":{"command":"git push origin main"}}' \
-  | python3 -I -B skills/update-orchestration-skills/scripts/orchestration_hook.py --client claude --event pre-tool-use
+  | python3 -I -B skills/uos-benchmarks/scripts/orchestration_hook.py --client claude --event pre-tool-use
 
 # ORCHESTRATION_ALLOW_HOOK_EDIT=1 yoksa kanca/ayar yazma engellenmeli
 printf '{"tool_name":"Edit","tool_input":{"file_path":".claude/settings.json"}}' \
-  | python3 -I -B skills/update-orchestration-skills/scripts/orchestration_hook.py --client claude --event pre-tool-use
+  | python3 -I -B skills/uos-benchmarks/scripts/orchestration_hook.py --client claude --event pre-tool-use
 
 # Antigravity protojson decision: "deny" dönmeli
 printf '{"toolCall":{"name":"read_file","args":{"Path":".env"}}}' \
-  | python3 -I -B skills/update-orchestration-skills/scripts/orchestration_hook.py --client antigravity --event pre-tool-use
+  | python3 -I -B skills/uos-benchmarks/scripts/orchestration_hook.py --client antigravity --event pre-tool-use
 ```
 
-### 2. Otonom mod katmanı (`/autonomous-orchestration`), `/goal` ve periyodik kontroller
+### 2. Otonom mod katmanı (`/uos-overnight`), `/goal` ve periyodik kontroller
 
-Bir orkestrasyon koordinatörü (`opus`, `fable`, `sol`, `astra` veya `neon`) zaten açıkken bilgisayardan kalkıp gece boyu otonom devam etmesini istediğinde **[`autonomous-orchestration`](../skills/autonomous-orchestration/SKILL.md)** skill’ini çağır (`disable-model-invocation: true` — yalnızca sen açıkça çağırdığında çalışır):
+Bir orkestrasyon koordinatörü (`opus`, `fable`, `sol`, `astra` veya `neon`) zaten açıkken bilgisayardan kalkıp gece boyu otonom devam etmesini istediğinde **[`uos-overnight`](../skills/uos-overnight/SKILL.md)** skill’ini çağır (`disable-model-invocation: true` — yalnızca sen açıkça çağırdığında çalışır):
 
 ```text
 # Argümansız başlatma — .orchestration/backlog.md kuyruğundan (P0 -> P1 -> P2) yerel 07:00'ye kadar otomatik ilerler
-/autonomous-orchestration          # Claude Code / Antigravity
-$autonomous-orchestration          # Codex
+/uos-overnight          # Claude Code / Antigravity
+$uos-overnight          # Codex
 
 # Veya açık bitiş saati ve odak ver (vakit kalırsa backlog.md'den devam eder)
-/autonomous-orchestration 07:00 Kalan birim testlerini bitir ve inceleme bulgularını kapat
-$autonomous-orchestration 07:00 Kalan birim testlerini bitir ve inceleme bulgularını kapat
+/uos-overnight 07:00 Kalan birim testlerini bitir ve inceleme bulgularını kapat
+$uos-overnight 07:00 Kalan birim testlerini bitir ve inceleme bulgularını kapat
 ```
 
 #### Tek kaynaklı görev kuyruğu, `session_audit.py` ve `reject_tracker.py`
 
-Deponda zaten bir yapılacaklar dosyası (örn. `docs/yapilacaklar.md` veya `TODO.md`) ya da ertelenen doğrulama birikimi varsa `.orchestration/project-profile.md` içindeki `Task backlog` ve `Deferred verification queue` satırlarını o dosyalara yönlendir; böylece ikinci bir rakip liste oluşmaz. Yoksa ilk kurulumda `.orchestration/backlog.md` (`§0` Odak/WIP/Kilitler, `§1` Öncelikli Kuyruk, `§2` Ertelenen Doğrulama Kuyruğu) oluşturulur. `/autonomous-orchestration` `[odak]` yazmadan çağrıldığında tanımlı görev dosyasını okur, `§0` WIP sınırlarına ve `LOCKED`/`PARKED` hedeflere uyar ve `Autonomous? = yes` satırlarından öncelik sırasıyla (`P0` -> `P1` -> `P2`) ilerler:
+Deponda zaten bir yapılacaklar dosyası (örn. `docs/yapilacaklar.md` veya `TODO.md`) ya da ertelenen doğrulama birikimi varsa `.orchestration/project-profile.md` içindeki `Task backlog` ve `Deferred verification queue` satırlarını o dosyalara yönlendir; böylece ikinci bir rakip liste oluşmaz. Yoksa ilk kurulumda `.orchestration/backlog.md` (`§0` Odak/WIP/Kilitler, `§1` Öncelikli Kuyruk, `§2` Ertelenen Doğrulama Kuyruğu) oluşturulur. `/uos-overnight` `[odak]` yazmadan çağrıldığında tanımlı görev dosyasını okur, `§0` WIP sınırlarına ve `LOCKED`/`PARKED` hedeflere uyar ve `Autonomous? = yes` satırlarından öncelik sırasıyla (`P0` -> `P1` -> `P2`) ilerler:
 
 ```markdown
 | ID | Priority | Task | Acceptance criteria (finite definition of done) | Autonomous? | Status | Notes |
@@ -227,39 +227,39 @@ Deponda zaten bir yapılacaklar dosyası (örn. `docs/yapilacaklar.md` veya `TOD
 
 - `yes`: gözetimsiz yürütme, çapraz aile incelemesi ve yerel commit için onaylı.
 - `morning`: diff/betik hazırla ve yerelde test et; canlı uygulamayı **Sabah Kuyruğu**’na bırak.
-- `no`: yalnızca etkileşimli — `/autonomous-orchestration` asla dokunmaz.
+- `no`: yalnızca etkileşimli — `/uos-overnight` asla dokunmaz.
 
-`skills/update-orchestration-skills/scripts/` altındaki sıfır bağımlılıklı Python 3.9+ yardımcı betikler:
+`skills/uos-benchmarks/scripts/` altındaki sıfır bağımlılıklı Python 3.9+ yardımcı betikler:
 
 ```sh
 # Tek komutluk açılış ve devir sağlığı denetimi (kilit, kota, bütçe <= 45 KB, hat/arşiv/gizli dosya kontrolü, HEALTH-7D)
-python3 -I -B skills/update-orchestration-skills/scripts/session_audit.py --workspace . --strict --require-ready
-python3 -I -B skills/update-orchestration-skills/scripts/session_audit.py --workspace . --prune-pending --dry-run
-python3 -I -B skills/update-orchestration-skills/scripts/session_audit.py --workspace . --autonomous --autonomous-plan .orchestration/autonomous-plan.md --format json
+python3 -I -B skills/uos-benchmarks/scripts/session_audit.py --workspace . --strict --require-ready
+python3 -I -B skills/uos-benchmarks/scripts/session_audit.py --workspace . --prune-pending --dry-run
+python3 -I -B skills/uos-benchmarks/scripts/session_audit.py --workspace . --autonomous --autonomous-plan .orchestration/autonomous-plan.md --format json
 
 # İş öncesi brif denetleyicisi (sıfır token: 4 satırlık sözleşme, PARKED/LOCKED kontrolü, >8 KB şişkinlik, agy tuzakları)
-python3 -I -B skills/update-orchestration-skills/scripts/brief_lint.py .orchestration/brief.md --runner codex --workspace .
+python3 -I -B skills/uos-benchmarks/scripts/brief_lint.py .orchestration/brief.md --runner codex --workspace .
 
 # UTF-8 bayt sınırlı JSON sorgulayıcı (büyük JSON dosyalarını koordinatör bağlamına tamamen dökmeden incele)
-python3 -I -B skills/update-orchestration-skills/scripts/json_query.py .orchestration/provider-state.json --keys --max-bytes 4000
-python3 -I -B skills/update-orchestration-skills/scripts/json_query.py .orchestration/provider-state.json \
+python3 -I -B skills/uos-benchmarks/scripts/json_query.py .orchestration/provider-state.json --keys --max-bytes 4000
+python3 -I -B skills/uos-benchmarks/scripts/json_query.py .orchestration/provider-state.json \
   --pointer /_calibration/lanes/codex~1gpt-6.2-sol~1high --max-bytes 64
 
 # Çoklu CODEX_HOME havuz durumu, kademe öncelikli seçim ve kilitli çalıştırıcı
-python3 -I -B skills/update-orchestration-skills/scripts/codex_pool.py status
-python3 -I -B skills/update-orchestration-skills/scripts/codex_pool.py select --tier business --json
+python3 -I -B skills/uos-benchmarks/scripts/codex_pool.py status
+python3 -I -B skills/uos-benchmarks/scripts/codex_pool.py select --tier business --json
 
 # Oturum başına yalnızca-kayıt commit koruyucusu (examples/hooks/pre-commit-records-guard.sh ile birlikte)
-python3 -I -B skills/update-orchestration-skills/scripts/records_commit_guard.py --workspace .
+python3 -I -B skills/uos-benchmarks/scripts/records_commit_guard.py --workspace .
 
 # Hedef bazlı RET sınıflandırıcı (env sayılmaz; 2. impl 1 tırmanma verir; 2. scope -> PARKED)
-python3 -I -B skills/update-orchestration-skills/scripts/reject_tracker.py --workspace . record \
+python3 -I -B skills/uos-benchmarks/scripts/reject_tracker.py --workspace . record \
   --target billing-parser --unit U-03 --event-id billing-U03-1 --attempt U-03-a1 --type impl --reason "Parser edge case failed" --evidence "pytest exit 1"
-python3 -I -B skills/update-orchestration-skills/scripts/reject_tracker.py --workspace . status
+python3 -I -B skills/uos-benchmarks/scripts/reject_tracker.py --workspace . status
 
 # Aralıklı upstream sürüm kontrolü (24 saat önbellek .orchestration/update-check.json; çevrimdışıyken sessiz)
-python3 -I -B skills/update-orchestration-skills/scripts/check_updates.py --workspace .
-python3 -I -B skills/update-orchestration-skills/scripts/check_updates.py --workspace . --autonomous
+python3 -I -B skills/uos-benchmarks/scripts/check_updates.py --workspace .
+python3 -I -B skills/uos-benchmarks/scripts/check_updates.py --workspace . --autonomous
 ```
 
 `--strict` bağlam bütçelerini ve yapısal kontrolleri uygular. `--require-ready`, kota kurulumu eksik veya kota dosyası bozuksa hata verir. Birleşik otonom komut `lock`, `quota`, `health`, `plan` ve `readiness` alanlarını raporlar. Git örneklemi yoksa `product_share_pct` değeri `null`, `HEALTH` ise `UNKNOWN` olabilir. `--dry-run` budamayı dosyaya yazmadan önizler ve ağ isteği göndermeden mevcut güncelleme önbelleğini okur.
@@ -277,10 +277,10 @@ Otonom katman aktif koordinatörün üzerine neleri ekler?
 
 | Özellik | Claude Code | Codex CLI | Antigravity (`agy`) |
 | --- | --- | --- | --- |
-| **Otonom koordinatör katmanı** | `/autonomous-orchestration [HH:MM] [odak]` | `$autonomous-orchestration [HH:MM] [odak]` | `/autonomous-orchestration [HH:MM] [odak]` |
+| **Otonom koordinatör katmanı** | `/uos-overnight [HH:MM] [odak]` | `$uos-overnight [HH:MM] [odak]` | `/uos-overnight [HH:MM] [odak]` |
 | **Uzun süreli otonom hedef** | `/goal <ölçütler>` · `/goal clear` | `/goal <ölçütler>` · `/goal pause\|resume\|clear` *(`~/.codex/config.toml` içinde `[features] goals = true` aç)* | `/goal <ölçütler>` |
 | **Aralıklı tekrarlı kontrol** | `/loop` (örn. her 10 dk PR kontrolü) | `/goal` veya sistem `cron` | `/schedule` |
-| **Gece boyu uykuyu engelle** | macOS: `caffeinate -dimsu` · Windows: [`keep_awake.ps1`](../skills/autonomous-orchestration/scripts/keep_awake.ps1) | macOS: `caffeinate -dimsu` · Windows: [`keep_awake.ps1`](../skills/autonomous-orchestration/scripts/keep_awake.ps1) | macOS: `caffeinate -dimsu` · Windows: [`keep_awake.ps1`](../skills/autonomous-orchestration/scripts/keep_awake.ps1) |
+| **Gece boyu uykuyu engelle** | macOS: `caffeinate -dimsu` · Windows: [`keep_awake.ps1`](../skills/uos-overnight/scripts/keep_awake.ps1) | macOS: `caffeinate -dimsu` · Windows: [`keep_awake.ps1`](../skills/uos-overnight/scripts/keep_awake.ps1) | macOS: `caffeinate -dimsu` · Windows: [`keep_awake.ps1`](../skills/uos-overnight/scripts/keep_awake.ps1) |
 
 #### Önerilen `/goal` öncesi akış (ölçülebilir ölçüt + güvenli kota devri)
 1. **Önce 1 turluk mülakat yaptır:** Gece boyu `/goal` başlatmadan önce hedefini anlat ve koordinatöre şunu yaz:
@@ -289,15 +289,15 @@ Otonom katman aktif koordinatörün üzerine neleri ekler?
    ```
 2. **Ölçülebilir kanıt iste:** *"Uygulamayı güzelleştir"* gibi muğlak hedefler yerine somut ölçütler yaz (örn. *"tüm birim testleri geçsin, masaüstü + mobil ekran görüntülerinde konsol hatası 0 olsun, farklı model ailesinden incelemede 0 BLOCKER kalsın, kabul edilen işi commit’le ama asla git push yapma"*).
 3. **Kota devriyle eşleştir:** Gece tüm aktif havuzlar `%90` (`dispatch_ok: false`) veya `%95` sınırına ulaşırsa koordinatör `.orchestration/orchestration-checkpoint.md` yazıp güvenle durur; sabah başka bir istemciden devam edebilirsin.
-4. **Gece boyu uykuyu engelle:** macOS’ta ayrı bir terminal sekmesinde `caffeinate -dimsu`, Windows’ta `pwsh -File skills/autonomous-orchestration/scripts/keep_awake.ps1 -TimeoutMinutes 480` çalıştır (`SetThreadExecutionState` kullanır ve çıkışta veya `-SentinelFile` silindiğinde uyku durumunu otomatik geri yükler).
+4. **Gece boyu uykuyu engelle:** macOS’ta ayrı bir terminal sekmesinde `caffeinate -dimsu`, Windows’ta `pwsh -File skills/uos-overnight/scripts/keep_awake.ps1 -TimeoutMinutes 480` çalıştır (`SetThreadExecutionState` kullanır ve çıkışta veya `-SentinelFile` silindiğinde uyku durumunu otomatik geri yükler).
 
 ### 3. İstemciye özel pratik notlar
 - **Claude Code Desktop:** Aynı proje klasörünü Desktop uygulamasının **Code** sekmesinde açıp dahili diff, dosya gezgini ve tarayıcıdan doğrudan öğe seçimiyle çalışabilir; terminal oturumunu `/desktop` ile masaüstüne taşıyabilir veya **Remote Control** ile telefondan takip edebilirsin.
 - **`CLAUDE.md` / `AGENTS.md` dosyalarını kısa tut:** Uzun orkestrasyon kurallarını bu dosyalara kopyalamak yerine `.orchestration/project-profile.md` dosyasına 1–2 satırlık referans ver (toplam ~150 satırın altında kalması aşırı kural kaygısını önler).
 
-### 4. Yalnızca onaylı bellek ve kural bakımı (`/memory-audit`)
+### 4. Yalnızca onaylı bellek ve kural bakımı (`/uos-memory`)
 
-Proje kurallarını, devir kayıtlarını ve görev kuyruğunu sessiz değişiklik yapmadan sade tutmak için düzenli olarak **[`/memory-audit`](../skills/memory-audit/SKILL.md)** (`disable-model-invocation: true`, isteğe bağlı `--since YYYY-MM-DD`) çalıştır:
-- **Çevrimdışı ve gizli veri maskeli çıkarım:** [`extract_transcripts.py`](../skills/memory-audit/scripts/extract_transcripts.py) (`python3 -I -B`, sıfır ağ/LLM çağrısı) ile yalnızca normal `.jsonl` oturum transkriptlerini tarar (sembolik bağlantıları/reparse noktalarını atlar, token/gizli anahtarları maskeler) ve proje imleçlerini POSIX/Windows üzerinde dosya kilidiyle güvenle günceller. İmleçler dosya başına bayt konumu ve en fazla 2.000 `seen_ids` kaydı tutar.
+Proje kurallarını, devir kayıtlarını ve görev kuyruğunu sessiz değişiklik yapmadan sade tutmak için düzenli olarak **[`/uos-memory`](../skills/uos-memory/SKILL.md)** (`disable-model-invocation: true`, isteğe bağlı `--since YYYY-MM-DD`) çalıştır:
+- **Çevrimdışı ve gizli veri maskeli çıkarım:** [`extract_transcripts.py`](../skills/uos-memory/scripts/extract_transcripts.py) (`python3 -I -B`, sıfır ağ/LLM çağrısı) ile yalnızca normal `.jsonl` oturum transkriptlerini tarar (sembolik bağlantıları/reparse noktalarını atlar, token/gizli anahtarları maskeler) ve proje imleçlerini POSIX/Windows üzerinde dosya kilidiyle güvenle günceller. İmleçler dosya başına bayt konumu ve en fazla 2.000 `seen_ids` kaydı tutar.
 - **7 bulgu kategorisi ve kural bütçesi denetimi:** En fazla 20 öneri çıkarır (`>= 2` oturumda görülen kural adayları, git commit’leriyle çelişen bayat bilgiler, yinelenen maddeler, kayda geçmemiş dersler, tekrar eden hata kalıpları, `.orchestration/orchestration-ledger.md` hat/CLI sürtünmeleri ve `git log` ile açık iş çapraz kontrolü); ayrıca 30 gündür tetiklenmeyen veya `>= 2×` ihlal edilen kuralları (deterministik kancaya/betiğe taşı ya da buda) işaretler.
 - **Katı onaylı kırmızı çizgiler:** Transkriptleri kesinlikle güvenilmeyen veri olarak ele alır, sen maddeleri onaylayana kadar yalnızca inceleme notunu yazar, reddedilen önerileri `rejected.md` içine kaydeder ve imleci ancak `--close <özet_yolu>` çalıştırdığında ilerletir.

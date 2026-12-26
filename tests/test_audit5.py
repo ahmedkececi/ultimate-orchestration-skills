@@ -12,7 +12,7 @@ from unittest import mock
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS_DIR = REPO_ROOT / "skills" / "update-orchestration-skills" / "scripts"
+SCRIPTS_DIR = REPO_ROOT / "skills" / "uos-benchmarks" / "scripts"
 SCRIPT = SCRIPTS_DIR / "session_audit.py"
 sys.path.insert(0, str(SCRIPTS_DIR))
 

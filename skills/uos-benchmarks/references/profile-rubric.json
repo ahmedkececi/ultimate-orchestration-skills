@@ -1,0 +1,74 @@
+{
+ "source": "uos-derived",
+ "profiles": {
+  "coding": [
+   [
+    "frontiercode",
+    0.4
+   ],
+   [
+    "terminal-bench",
+    0.4
+   ],
+   [
+    "automationbench",
+    0.2
+   ]
+  ],
+  "reasoning": [
+   [
+    "critpt",
+    0.35
+   ],
+   [
+    "hle-diamond",
+    0.35
+   ],
+   [
+    "terminal-bench-science",
+    0.3
+   ]
+  ],
+  "accuracy": [
+   [
+    "omniscience-accuracy",
+    0.4
+   ],
+   [
+    "omniscience-non-hallucination",
+    0.6
+   ]
+  ],
+  "knowledge": [
+   [
+    "briefcase",
+    0.5
+   ],
+   [
+    "gdp-pdf",
+    0.25
+   ],
+   [
+    "automationbench",
+    0.25
+   ]
+  ]
+ },
+ "offsets": {
+  "briefcase": 900
+ },
+ "editions": {
+  "2026-12": {
+   "frontiercode": "frontiercode-aa-2.0",
+   "terminal-bench": "terminal-bench-4.1",
+   "automationbench": "automationbench-aa-v1.5",
+   "critpt": "critpt-v2-hard",
+   "hle-diamond": "hle-diamond",
+   "terminal-bench-science": "terminal-bench-science-0.1",
+   "omniscience-accuracy": "aa-omniscience-v1.1-accuracy",
+   "omniscience-non-hallucination": "aa-omniscience-v1.1-non-hallucination",
+   "briefcase": "aa-briefcase-v1.1",
+   "gdp-pdf": "gdp-pdf-v1.1"
+  }
+ }
+}

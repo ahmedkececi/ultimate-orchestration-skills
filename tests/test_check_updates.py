@@ -18,7 +18,7 @@ from urllib.response import addinfourl
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS_DIR = REPO_ROOT / "skills" / "update-orchestration-skills" / "scripts"
+SCRIPTS_DIR = REPO_ROOT / "skills" / "uos-benchmarks" / "scripts"
 SCRIPT = SCRIPTS_DIR / "check_updates.py"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
@@ -51,7 +51,7 @@ class CheckUpdatesTests(unittest.TestCase):
             self.assertTrue(r1["checked_network"])
             self.assertTrue(r1["update_available"])
             self.assertEqual(len(calls), 1)
-            self.assertIn("/update-ultimate-orchestration-skills", r1["notice"])
+            self.assertIn("/uos-update", r1["notice"])
 
             # 6 hours later -> within 24h cooldown, zero network calls, still surfaces cached notice
             r2 = check_updates.check_for_updates(

@@ -13,32 +13,33 @@ from urllib.parse import unquote
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SKILLS_DIR = REPO_ROOT / "skills"
-SCRIPTS_DIR = SKILLS_DIR / "update-orchestration-skills" / "scripts"
+SCRIPTS_DIR = SKILLS_DIR / "uos-benchmarks" / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import resolve_lanes  # noqa: E402
 
 EXPECTED_SKILLS = (
-    "add-provider-orchestration-skills",
-    "astra-orchestration",
-    "autonomous-orchestration",
-    "fable-orchestration",
-    "memory-audit",
-    "neon-orchestration",
-    "opus-orchestration",
-    "protect",
-    "sol-orchestration",
-    "update-orchestration-skills",
-    "update-ultimate-orchestration-skills",
+    "uos-add-provider",
+    "uos-astra",
+    "uos-overnight",
+    "uos-close",
+    "uos-fable",
+    "uos-memory",
+    "uos-neon",
+    "uos-opus",
+    "uos-protect",
+    "uos-sol",
+    "uos-benchmarks",
+    "uos-update",
 )
 
 COORDINATOR_PRESETS = (
-    "astra-orchestration",
-    "sol-orchestration",
-    "neon-orchestration",
-    "fable-orchestration",
-    "opus-orchestration",
+    "uos-astra",
+    "uos-sol",
+    "uos-neon",
+    "uos-fable",
+    "uos-opus",
 )
 
 REQUIRED_COORDINATOR_REFERENCES = (
@@ -456,7 +457,7 @@ class SkillIntegrityTests(unittest.TestCase):
                     self.assertIsNone(pattern.search(text))
 
     def test_updater_commands_do_not_depend_on_lost_shell_state(self):
-        text = (SKILLS_DIR / "update-ultimate-orchestration-skills" / "SKILL.md").read_text(encoding="utf-8")
+        text = (SKILLS_DIR / "uos-update" / "SKILL.md").read_text(encoding="utf-8")
         # Each tool call starts a new shell, so a variable set in one step is empty in the next.
         self.assertNotIn("$tmp_dir", text)
         self.assertNotRegex(text, r"(?m)^\s*sh install\.sh")
@@ -537,12 +538,12 @@ class SkillIntegrityTests(unittest.TestCase):
             plugin_version,
             "marketplace.json metadata.version must match plugin.json version",
         )
-        version_file = SKILLS_DIR / "update-orchestration-skills" / "VERSION"
+        version_file = SKILLS_DIR / "uos-benchmarks" / "VERSION"
         self.assertTrue(version_file.is_file(), f"Missing {version_file}")
         self.assertEqual(
             version_file.read_text(encoding="utf-8").strip(),
             plugin_version,
-            "skills/update-orchestration-skills/VERSION must match plugin.json version",
+            "skills/uos-benchmarks/VERSION must match plugin.json version",
         )
 
         plugins = marketplace.get("plugins")
@@ -631,10 +632,10 @@ class SkillIntegrityTests(unittest.TestCase):
         )
         self.assertEqual(dry_res.returncode, 0, f"install.sh --dry-run failed: {dry_res.stderr}")
         self.assertIn("Dry run", dry_res.stdout)
-        self.assertIn("sol-orchestration", dry_res.stdout)
-        self.assertIn("astra-orchestration", dry_res.stdout)
-        self.assertIn("memory-audit", dry_res.stdout)
-        self.assertIn("update-orchestration-skills", dry_res.stdout)
+        self.assertIn("uos-sol", dry_res.stdout)
+        self.assertIn("uos-astra", dry_res.stdout)
+        self.assertIn("uos-memory", dry_res.stdout)
+        self.assertIn("uos-benchmarks", dry_res.stdout)
 
         for bad_ref in ("../bad", "main;rm", ""):
             with self.subTest(bad_ref=bad_ref):
@@ -677,13 +678,14 @@ class SkillIntegrityTests(unittest.TestCase):
 
             expected_installed = sorted(
                 (
-                    "neon-orchestration",
-                    "autonomous-orchestration",
-                    "memory-audit",
-                    "protect",
-                    "update-orchestration-skills",
-                    "update-ultimate-orchestration-skills",
-                    "add-provider-orchestration-skills",
+                    "uos-neon",
+                    "uos-overnight",
+                    "uos-memory",
+                    "uos-protect",
+                    "uos-close",
+                    "uos-benchmarks",
+                    "uos-update",
+                    "uos-add-provider",
                 )
             )
             actual_installed = sorted(p.name for p in target_dir.iterdir() if p.is_dir())
@@ -713,7 +715,7 @@ class SkillIntegrityTests(unittest.TestCase):
                     "--source",
                     str(REPO_ROOT),
                     "--skills",
-                    "sol-orchestration,update-ultimate-orchestration-skills",
+                    "uos-sol,uos-update",
                     "--dir",
                     str(custom_dir),
                 ],
@@ -724,7 +726,7 @@ class SkillIntegrityTests(unittest.TestCase):
             self.assertEqual(custom.returncode, 0, custom.stderr)
             self.assertEqual(
                 sorted(p.name for p in custom_dir.iterdir() if p.is_dir()),
-                ["sol-orchestration", "update-ultimate-orchestration-skills"],
+                ["uos-sol", "uos-update"],
             )
 
             for skill in expected_installed:
@@ -735,17 +737,17 @@ class SkillIntegrityTests(unittest.TestCase):
 
             for rel_ref in REQUIRED_COORDINATOR_REFERENCES:
                 self.assertTrue(
-                    (target_dir / "neon-orchestration" / rel_ref).is_file(),
-                    f"Installed neon-orchestration is missing {rel_ref}",
+                    (target_dir / "uos-neon" / rel_ref).is_file(),
+                    f"Installed uos-neon is missing {rel_ref}",
                 )
 
             self.assertTrue(
-                (target_dir / "memory-audit" / "scripts" / "extract_transcripts.py").is_file(),
-                "Installed memory-audit is missing scripts/extract_transcripts.py",
+                (target_dir / "uos-memory" / "scripts" / "extract_transcripts.py").is_file(),
+                "Installed uos-memory is missing scripts/extract_transcripts.py",
             )
             self.assertTrue(
-                (target_dir / "update-orchestration-skills" / "VERSION").is_file(),
-                "Installed update-orchestration-skills is missing VERSION",
+                (target_dir / "uos-benchmarks" / "VERSION").is_file(),
+                "Installed uos-benchmarks is missing VERSION",
             )
             for script_name in (
                 "resolve_lanes.py",
@@ -761,8 +763,8 @@ class SkillIntegrityTests(unittest.TestCase):
                 "records_commit_guard.py",
             ):
                 self.assertTrue(
-                    (target_dir / "update-orchestration-skills" / "scripts" / script_name).is_file(),
-                    f"Installed update-orchestration-skills is missing scripts/{script_name}",
+                    (target_dir / "uos-benchmarks" / "scripts" / script_name).is_file(),
+                    f"Installed uos-benchmarks is missing scripts/{script_name}",
                 )
 
     @unittest.skipIf(sys.platform == "win32", "POSIX sh installer")
@@ -774,7 +776,7 @@ class SkillIntegrityTests(unittest.TestCase):
             first = subprocess.run(args, capture_output=True, text=True)
             self.assertEqual(first.returncode, 0, first.stderr)
             self.assertNotIn("Backed up", first.stdout)
-            planted = skills / "opus-orchestration" / "project-local-notes.md"
+            planted = skills / "uos-opus" / "project-local-notes.md"
             planted.write_text("keep me", encoding="utf-8")
             backup_root = skills.parent / "skill-backups" / "by-target" / skills.name
             before_preview = set(backup_root.rglob("*"))
@@ -790,15 +792,15 @@ class SkillIntegrityTests(unittest.TestCase):
             self.assertEqual(real.returncode, 0, real.stderr)
             self.assertIn("Backed up", real.stdout)
             self.assertIn("project-local file not in upstream: project-local-notes.md", real.stdout)
-            backups = sorted(backup_root.glob("*/opus-orchestration"))
+            backups = sorted(backup_root.glob("*/uos-opus"))
             self.assertEqual(len(backups), 1)
             self.assertEqual((backups[0] / "project-local-notes.md").read_text(encoding="utf-8"), "keep me")
             manifest = (backups[0].parent / "manifest").read_text(encoding="utf-8").splitlines()
             self.assertIn(f"target={skills.resolve()}", manifest)
             self.assertIn(f"source={REPO_ROOT.resolve()}", manifest)
             self.assertTrue(any(line.startswith("version=") and line != "version=" for line in manifest))
-            self.assertFalse((skills / "opus-orchestration" / "project-local-notes.md").exists())
-            self.assertTrue((skills / "opus-orchestration" / "SKILL.md").is_file())
+            self.assertFalse((skills / "uos-opus" / "project-local-notes.md").exists())
+            self.assertTrue((skills / "uos-opus" / "SKILL.md").is_file())
             self.assertFalse(
                 any(p.name.startswith("skill-backups") for p in skills.iterdir()),
                 "backups must live outside the skills directory",
@@ -822,19 +824,19 @@ class SkillIntegrityTests(unittest.TestCase):
             ]
             first = subprocess.run(install_args, capture_output=True, text=True)
             self.assertEqual(first.returncode, 0, first.stderr)
-            (skills / "opus-orchestration" / "v1-local.md").write_text("original-v1", encoding="utf-8")
+            (skills / "uos-opus" / "v1-local.md").write_text("original-v1", encoding="utf-8")
 
             second = subprocess.run(install_args, capture_output=True, text=True)
             self.assertEqual(second.returncode, 0, second.stderr)
-            self.assertFalse((skills / "opus-orchestration" / "v1-local.md").exists())
-            (skills / "opus-orchestration" / "v2-current.md").write_text("current-v2", encoding="utf-8")
+            self.assertFalse((skills / "uos-opus" / "v1-local.md").exists())
+            (skills / "uos-opus" / "v2-current.md").write_text("current-v2", encoding="utf-8")
 
             dry = subprocess.run(
                 [
                     "sh",
                     str(install_sh),
                     "--rollback",
-                    "opus-orchestration",
+                    "uos-opus",
                     "--dir",
                     str(skills),
                     "--dry-run",
@@ -846,15 +848,15 @@ class SkillIntegrityTests(unittest.TestCase):
             self.assertIn("Dry run", dry.stdout)
             self.assertIn("Would move current", dry.stdout)
             self.assertIn("Would restore", dry.stdout)
-            self.assertTrue((skills / "opus-orchestration" / "v2-current.md").is_file())
-            self.assertFalse((skills / "opus-orchestration" / "v1-local.md").exists())
+            self.assertTrue((skills / "uos-opus" / "v2-current.md").is_file())
+            self.assertFalse((skills / "uos-opus" / "v1-local.md").exists())
 
             rollback = subprocess.run(
                 [
                     "sh",
                     str(install_sh),
                     "--rollback",
-                    "opus-orchestration",
+                    "uos-opus",
                     "--dir",
                     str(skills),
                 ],
@@ -865,13 +867,13 @@ class SkillIntegrityTests(unittest.TestCase):
             self.assertIn("Moved current", rollback.stdout)
             self.assertIn("Restored", rollback.stdout)
             self.assertEqual(
-                (skills / "opus-orchestration" / "v1-local.md").read_text(encoding="utf-8"),
+                (skills / "uos-opus" / "v1-local.md").read_text(encoding="utf-8"),
                 "original-v1",
             )
-            self.assertTrue((skills / "opus-orchestration" / "SKILL.md").is_file())
-            self.assertFalse((skills / "opus-orchestration" / "v2-current.md").exists())
+            self.assertTrue((skills / "uos-opus" / "SKILL.md").is_file())
+            self.assertFalse((skills / "uos-opus" / "v2-current.md").exists())
 
-            pre_rollbacks = sorted(backup_root.glob("pre-rollback-*/opus-orchestration"))
+            pre_rollbacks = sorted(backup_root.glob("pre-rollback-*/uos-opus"))
             self.assertEqual(
                 len(pre_rollbacks),
                 1,
@@ -890,7 +892,7 @@ class SkillIntegrityTests(unittest.TestCase):
         self.assertIn("<html", html.lower(), "docs/index.html must contain an <html> element")
         self.assertIn('href="icon.png"', html, "docs/index.html must reference canonical icon.png favicon")
         self.assertIn('src="icon.png"', html, "docs/index.html must render canonical icon.png brand logo")
-        version = (SKILLS_DIR / "update-orchestration-skills" / "VERSION").read_text(encoding="utf-8").strip()
+        version = (SKILLS_DIR / "uos-benchmarks" / "VERSION").read_text(encoding="utf-8").strip()
         self.assertIn(f'<span class="version-pill">v{version}</span>', html, "docs/index.html must display the released version")
         self.assertNotIn(
             "89 zero-dependency",

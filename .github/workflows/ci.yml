@@ -36,22 +36,22 @@ jobs:
       - name: Check Python syntax
         run: |
           python -B -m py_compile \
-            skills/memory-audit/scripts/extract_transcripts.py \
-            skills/update-orchestration-skills/scripts/benchmarks.py \
-            skills/update-orchestration-skills/scripts/brief_lint.py \
-            skills/update-orchestration-skills/scripts/catalogs.py \
-            skills/update-orchestration-skills/scripts/check_updates.py \
-            skills/update-orchestration-skills/scripts/codex_pool.py \
-            skills/update-orchestration-skills/scripts/json_query.py \
-            skills/update-orchestration-skills/scripts/manager_lock.py \
-            skills/update-orchestration-skills/scripts/markdown_blocks.py \
-            skills/update-orchestration-skills/scripts/orchestration_hook.py \
-            skills/update-orchestration-skills/scripts/read_quota.py \
-            skills/update-orchestration-skills/scripts/records_commit_guard.py \
-            skills/update-orchestration-skills/scripts/refresh.py \
-            skills/update-orchestration-skills/scripts/reject_tracker.py \
-            skills/update-orchestration-skills/scripts/resolve_lanes.py \
-            skills/update-orchestration-skills/scripts/session_audit.py \
+            skills/uos-memory/scripts/extract_transcripts.py \
+            skills/uos-benchmarks/scripts/benchmarks.py \
+            skills/uos-benchmarks/scripts/brief_lint.py \
+            skills/uos-benchmarks/scripts/catalogs.py \
+            skills/uos-benchmarks/scripts/check_updates.py \
+            skills/uos-benchmarks/scripts/codex_pool.py \
+            skills/uos-benchmarks/scripts/json_query.py \
+            skills/uos-benchmarks/scripts/manager_lock.py \
+            skills/uos-benchmarks/scripts/markdown_blocks.py \
+            skills/uos-benchmarks/scripts/orchestration_hook.py \
+            skills/uos-benchmarks/scripts/read_quota.py \
+            skills/uos-benchmarks/scripts/records_commit_guard.py \
+            skills/uos-benchmarks/scripts/refresh.py \
+            skills/uos-benchmarks/scripts/reject_tracker.py \
+            skills/uos-benchmarks/scripts/resolve_lanes.py \
+            skills/uos-benchmarks/scripts/session_audit.py \
             tests/test_brief_lint.py \
             tests/test_check_updates.py \
             tests/test_codex_pool.py \
@@ -77,8 +77,8 @@ jobs:
           for p in [
               '.claude-plugin/plugin.json',
               '.claude-plugin/marketplace.json',
-              'skills/update-orchestration-skills/references/benchmark-suite.json',
-              'skills/update-orchestration-skills/references/provider-catalogs.json',
+              'skills/uos-benchmarks/references/benchmark-suite.json',
+              'skills/uos-benchmarks/references/provider-catalogs.json',
               'examples/measurements.json',
               'examples/provider-state.json',
               'hooks/hooks.json',
@@ -94,14 +94,14 @@ jobs:
 
       - name: Smoke test offline measurement preview
         run: |
-          python -B skills/update-orchestration-skills/scripts/refresh.py \
+          python -B skills/uos-benchmarks/scripts/refresh.py \
             --workspace . --input examples/measurements.json --preview > /dev/null
 
       - name: Smoke test deterministic lane resolver
         run: |
-          python -B skills/update-orchestration-skills/scripts/resolve_lanes.py \
-            --workspace . --profile skills/astra-orchestration/project-profile.example.md \
+          python -B skills/uos-benchmarks/scripts/resolve_lanes.py \
+            --workspace . --profile skills/uos-astra/project-profile.example.md \
             --role coding --state examples/provider-state.json --now 2026-11-21T16:00:00Z > /dev/null
-          python -B skills/update-orchestration-skills/scripts/resolve_lanes.py \
-            --workspace . --profile skills/astra-orchestration/project-profile.example.md \
+          python -B skills/uos-benchmarks/scripts/resolve_lanes.py \
+            --workspace . --profile skills/uos-astra/project-profile.example.md \
             --role review --author-family openai --state examples/provider-state.json --now 2026-11-21T16:00:00Z > /dev/null

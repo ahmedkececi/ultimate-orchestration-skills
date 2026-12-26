@@ -9,8 +9,8 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / "skills/update-orchestration-skills/scripts"
-PROFILE = ROOT / "skills/sol-orchestration/project-profile.example.md"
+SCRIPTS = ROOT / "skills/uos-benchmarks/scripts"
+PROFILE = ROOT / "skills/uos-sol/project-profile.example.md"
 sys.path.insert(0, str(SCRIPTS))
 
 import manager_lock

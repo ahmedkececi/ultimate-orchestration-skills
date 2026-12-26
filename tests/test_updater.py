@@ -1,4 +1,4 @@
-"""Zero-dependency unit and CLI tests for update-orchestration-skills."""
+"""Zero-dependency unit and CLI tests for uos-benchmarks."""
 
 import json
 import os
@@ -13,8 +13,8 @@ import unittest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS_DIR = REPO_ROOT / "skills" / "update-orchestration-skills" / "scripts"
-REFS_DIR = REPO_ROOT / "skills" / "update-orchestration-skills" / "references"
+SCRIPTS_DIR = REPO_ROOT / "skills" / "uos-benchmarks" / "scripts"
+REFS_DIR = REPO_ROOT / "skills" / "uos-benchmarks" / "references"
 EXAMPLE_MEASUREMENTS = REPO_ROOT / "examples" / "measurements.json"
 
 sys.path.insert(0, str(SCRIPTS_DIR))
@@ -356,7 +356,7 @@ class CliIntegrationTests(unittest.TestCase):
             self.assertEqual({row["id"] for row in catalogs.registry(ws)[1]}, {"one", "two"})
 
     def test_profiles_and_measurements_from_different_releases_keep_their_lanes(self):
-        profile_text = (REPO_ROOT / "skills" / "astra-orchestration" / "project-profile.example.md").read_text(encoding="utf-8")
+        profile_text = (REPO_ROOT / "skills" / "uos-astra" / "project-profile.example.md").read_text(encoding="utf-8")
         old_profile_text = profile_text.replace("opus-5-6", "opus-5-5").replace("sonnet-5-6", "sonnet-5-5")
         self.assertNotEqual(old_profile_text, profile_text)
         with tempfile.TemporaryDirectory() as td:
