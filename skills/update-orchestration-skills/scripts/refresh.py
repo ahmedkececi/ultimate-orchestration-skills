@@ -138,6 +138,20 @@ def merge(previous, incoming, *, older=False):
     return merged
 
 
+def drop_low_effort(data, workspace):
+    """Leave out `low` rows, which clutter the comparison, unless the project profile authorizes that lane."""
+    from resolve_lanes import WORKSPACE_PROFILE, canonical_model_id, parse_authorized_lanes  # It imports this module.
+
+    profile = Path(workspace) / WORKSPACE_PROFILE
+    lanes = (parse_authorized_lanes(profile.read_text(encoding="utf-8-sig")) or {}) if profile.is_file() else {}
+    wanted = {canonical_model_id(lane["model"]).lower() for lane in lanes.values() if lane["effort"].lower() == "low"}
+
+    def keep(row):
+        return row["effort"].lower() != "low" or canonical_model_id(row["model"]).lower() in wanted
+
+    return {group: rows if group == "models" else [row for row in rows if keep(row)] for group, rows in data.items()}
+
+
 def source_link(row):
     return f'<{row["url"]}>'
 
@@ -444,7 +458,11 @@ def main():
             baseline, previous, prior_audit = read_previous(output)
             older = (audit is not None and prior_audit is not None
                      and audit["checked_on"] < prior_audit["checked_on"])
-            data = merge(previous, incoming, older=older)
+            merged = merge(previous, incoming, older=older)
+            data = drop_low_effort(merged, workspace)
+            dropped = sum(len(merged[group]) - len(data[group]) for group in KEYS)
+            if dropped:
+                print(f"Left out {dropped} low-effort rows that no authorized lane uses.", file=sys.stderr)
             if older:
                 print(f"Kept the newer catalog check of {prior_audit['checked_on']}.", file=sys.stderr)
                 audit = prior_audit

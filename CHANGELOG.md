@@ -6,11 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `/protect claude|chatgpt|gemini` saves one pool's quota and `/protect off` ends it. `resolve_lanes.py` puts a protected pool last and dispatches to it only when no other healthy lane can take the work. It suggests the command when a pool reaches 70%.
+
 ### Changed
 
 - `opus-orchestration` sends short, clear Sonnet work to `medium` and keeps `high` for harder work. In a small local comparison both efforts gave the same results.
 - `opus-orchestration` checks context and understanding before raising effort, gives Opus whole problems with a measurable target, adds scope and reporting lines to Sonnet briefs, sets a test budget and limits a second review round to the new diff.
 - Every coordinator's work brief separates the operator's constraints from the manager's assumptions, and its review brief asks for the class of defect and marks pre-existing defects.
+- **Behaviour change:** `opus-orchestration` and `fable-orchestration` send execution to the resolver's recommended lane. gpt-6.2-sol stays first only while the Claude pool is protected or no scores exist.
+- Benchmark imports leave out `low` effort unless the project profile authorizes that lane, and drop such rows imported earlier.
 - Sending messages and spending money need operator approval in `opus-orchestration` and in every work brief.
 - The Opus project profile example has `End-to-end verification` and `Principles` entries.
 

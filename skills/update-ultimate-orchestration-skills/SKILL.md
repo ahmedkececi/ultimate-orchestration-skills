@@ -17,7 +17,7 @@ Safely upgrade an existing installation of [`ahmedkececi/ultimate-orchestration-
 ## Hard safety invariants
 
 1. **Never delete existing skill folders with `rm -rf`.** Always let `install.sh` move each replaced folder to `<skills parent>/skill-backups/` (outside `skills/`, so clients never load duplicates).
-2. **Never modify `.orchestration/`.** Preserve `.orchestration/project-profile.md`, `backlog.md`, `target-rejects.json`, `provider-state.json` (including `_calibration` and `_pending`), `orchestration-checkpoint.md`, `orchestration-ledger.md`, `model-measurements.md`, `provider-catalogs.json`, `manager-lock.json`, `manager-claims/`, `update-check.json`, `autonomous-*.md`, `session-stamp.json`, `codex-pool.json`, and `skill-local/` untouched.
+2. **Never modify `.orchestration/`.** Preserve `.orchestration/project-profile.md`, `backlog.md`, `target-rejects.json`, `provider-state.json` (including `_calibration` and `_pending`), `orchestration-checkpoint.md`, `orchestration-ledger.md`, `model-measurements.md`, `provider-catalogs.json`, `manager-lock.json`, `manager-claims/`, `update-check.json`, `autonomous-*.md`, `session-stamp.json`, `protected-pools.json`, `codex-pool.json`, and `skill-local/` untouched.
 3. **Never overwrite user hook files automatically.** Do not overwrite `.codex/hooks.json` or `.agents/hooks.json` unless the operator explicitly asks to install or replace them. If upstream `hooks/hooks.json` or `examples/hooks/*.json` templates changed, require an explicit `trust_review` of the hook diff before adopting any updated hook template.
 4. **Always preview (`--dry-run`) and get explicit operator approval** before writing or moving files.
 
@@ -25,7 +25,7 @@ Safely upgrade an existing installation of [`ahmedkececi/ultimate-orchestration-
 
 ### 1. Detect current installation
 Inspect how `ultimate-orchestration-skills` is installed in this repository:
-- Check `.claude/skills/` and `.agents/skills/` for existing folders matching known upstream skill names (`astra-orchestration`, `sol-orchestration`, `neon-orchestration`, `fable-orchestration`, `opus-orchestration`, `autonomous-orchestration`, `memory-audit`, `update-orchestration-skills`, `add-provider-orchestration-skills`, `update-ultimate-orchestration-skills` — 10 total skills).
+- Check `.claude/skills/` and `.agents/skills/` for existing folders matching known upstream skill names (`astra-orchestration`, `sol-orchestration`, `neon-orchestration`, `fable-orchestration`, `opus-orchestration`, `autonomous-orchestration`, `memory-audit`, `update-orchestration-skills`, `add-provider-orchestration-skills`, `update-ultimate-orchestration-skills`, `protect` — 11 total skills).
 - If the operator installed via the **Claude Code native plugin** (`/plugin install ultimate-orchestration-skills --marketplace ahmedkececi/ultimate-orchestration-skills`) rather than copying into `.claude/skills/`, stop before touching local folders and show the native plugin update commands:
   ```text
   /plugin marketplace update ahmedkececi/ultimate-orchestration-skills

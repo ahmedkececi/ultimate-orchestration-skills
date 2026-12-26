@@ -18,6 +18,7 @@ from tempfile import NamedTemporaryFile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from markdown_blocks import without_examples
+from protect import read_protected
 from refresh import normalize
 from state_lock import serialized_write, state_lock
 
@@ -35,6 +36,7 @@ WEEKLY_MOVE_PCT = 90.0
 WEEKLY_STOP_PCT = 95.0
 FIVE_HOUR_MOVE_PCT = 90.0
 FIVE_HOUR_STOP_PCT = 95.0
+SUGGEST_PROTECT_PCT = 70.0
 DEFAULT_STALE_MINUTES = 5
 QUOTA_WINDOWS = ("five_hour", "weekly")
 QUOTA_PERIODS = {"five_hour": timedelta(hours=5), "weekly": timedelta(days=7)}
@@ -3117,6 +3119,7 @@ def resolve_lanes(
     candidate_pool=None,
     account=None,
     reservations=None,
+    protected_pools=(),
 ):
     """Filter, score, classify (±3-pt equivalence), and deterministically rank lanes."""
     warnings = list(state_warnings or [])
@@ -3377,6 +3380,7 @@ def resolve_lanes(
                 "projected_weekly_pct": projected_weekly_pct,
                 "projected_overflow": projected_overflow,
                 "projected_deprioritized": projected_deprioritized,
+                "protected": pool in protected_pools,
                 "projected_headroom_pct": projected_headroom_pct,
                 "reservation_budgets": reservation_budgets,
                 "_candidate": cand,
@@ -3514,6 +3518,24 @@ def resolve_lanes(
         )
 
     eligible.sort(key=sort_key)
+
+    def independent(item):
+        return role != "review" or norm_author is None or item["cross_family"]
+
+    # A lane that can do the work now without the protected pools. Independence of a review comes first.
+    alternatives = [
+        item for item in eligible
+        if not item["protected"] and item["score"] is not None and not item["deprioritized"]
+        and not item["stale"] and not item["quota_unknown"]
+    ]
+    for item in eligible:
+        item["protection_applies"] = item["protected"] and any(
+            independent(other) or not independent(item) for other in alternatives
+        )
+        if item["protection_applies"]:
+            item["flags"].append("protected")
+            item["state_reasons"].append(f"pool '{item['pool']}' is protected and another lane can take this work")
+    eligible.sort(key=lambda item: item["protection_applies"])
     for rank, item in enumerate(eligible, start=1):
         item["rank"] = rank
         del item["_comparable_latency"]
@@ -3552,6 +3574,18 @@ def resolve_lanes(
         warnings.append("Top lane has stale or untracked quota state. Confirm live usage before routing.")
     elif top_lane is not None and top_lane["quota_unknown"] and (state_loaded or account is not None):
         warnings.extend(top_lane["state_reasons"])
+
+    busy = {}
+    for item in eligible:
+        used = 100 - item["headroom"] if item["headroom"] is not None else 0
+        if not item["protected"] and not item["stale"] and SUGGEST_PROTECT_PCT <= used < FIVE_HOUR_MOVE_PCT:
+            busy[item["pool"]] = max(used, busy.get(item["pool"], 0))
+    for pool, used in sorted(busy.items()):
+        if any(other["pool"] != pool for other in alternatives):
+            warnings.append(
+                f"Pool '{pool}' is at {_fmt_pct(used)}%. Suggest `/protect {'chatgpt' if pool == 'codex' else pool}` to the operator to save it for work "
+                "that only this pool can do."
+            )
 
     candidate_report = (
         _evaluate_candidate(candidate, candidate_pool, eligible, excluded, authorized_lanes=authorized_lanes)
@@ -3636,6 +3670,8 @@ def render_markdown(report):
         lines.append(f"- **Score cohort:** live `{report['score_cohort']}` (matched normalized points)")
     elif report["score_basis"] == "historical":
         lines.append("- **Score cohort:** historical snapshot")
+    if report.get("protected_pools"):
+        lines.append(f"- **Protected pools:** {', '.join(report['protected_pools'])} (used only when no other lane can do the work)")
     elif report["score_cohort"] is not None:
         lines.append(f"- **Score cohort:** no comparable score available for `{report['score_cohort']}`")
     else:
@@ -4249,6 +4285,7 @@ def dispatch_ok(recommended, *, authorized=True):
         or recommended.get("deprioritized")
         or recommended.get("projected_deprioritized")
         or recommended.get("projected_overflow")
+        or recommended.get("protection_applies")
         or recommended.get("pool_state") == "blocked"
     )
 
@@ -4725,6 +4762,7 @@ def resolve_from_paths(
     writing = unit_id is not None and authorized_lanes is not None and resolved_state_path is not None
     with state_lock(resolved_state_path) if writing else nullcontext():
         eval_now = now if now is not None else datetime.now(timezone.utc)
+        protected = read_protected(ws, eval_now)
 
         state_loaded = False
         raw_state = None
@@ -4766,6 +4804,7 @@ def resolve_from_paths(
             candidate_pool=candidate_pool,
             account=account,
             reservations=reservations,
+            protected_pools=protected,
         )
 
         pending_unit = None
@@ -4812,6 +4851,7 @@ def resolve_from_paths(
             "total": len(candidates),
         },
         "warnings": result["warnings"],
+        "protected_pools": sorted(protected),
         "providers": provider_states,
         "recommended": result["recommended"],
         "dispatch_ok": dispatch_ok(result["recommended"]),

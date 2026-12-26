@@ -38,7 +38,8 @@
         "./skills/update-orchestration-skills",
         "./skills/update-ultimate-orchestration-skills",
         "./skills/add-provider-orchestration-skills",
-        "./skills/memory-audit"
+        "./skills/memory-audit",
+        "./skills/protect"
       ]
     }
   ]

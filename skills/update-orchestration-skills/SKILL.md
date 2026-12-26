@@ -29,7 +29,7 @@ python3 -I scripts/refresh.py --workspace /path/to/project --catalog-report scan
 
 ## Check the complete benchmark suite
 
-For each verified model, identify its documented effort levels and any explicitly labeled benchmark variants. Use `unspecified` when no effort can be verified. Read the [benchmark checklist](references/benchmark-suite.json) and search for **every test column** for each variant. Start with the evaluator's model breakdown and follow the individual evaluation links for fields absent from the summary. Check exact test editions and harnesses. An index or a related test does not fill a missing raw result.
+For each verified model, identify its documented effort levels and any explicitly labeled benchmark variants. Leave out `low`: it clutters the comparison, and the helper drops it unless the project profile authorizes that exact lane. Use `unspecified` when no effort can be verified. Read the [benchmark checklist](references/benchmark-suite.json) and search for **every test column** for each variant. Start with the evaluator's model breakdown and follow the individual evaluation links for fields absent from the summary. Check exact test editions and harnesses. An index or a related test does not fill a missing raw result.
 
 Submit one `benchmark_checks` row per model and effort, even if every result is unavailable. List only sources actually inspected. Add numeric observations for verified results. The helper rejects incomplete checklists and displays a literal `-` for missing values. See the [measurement guide](references/collection.md#full-benchmark-checklist).
 

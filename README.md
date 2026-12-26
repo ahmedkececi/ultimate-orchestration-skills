@@ -47,12 +47,12 @@ The installer stages and applies changes as a transaction. It keeps existing ski
 # Codex
 npx skills add ahmedkececi/ultimate-orchestration-skills --agent codex --copy \
   --skill sol-orchestration --skill astra-orchestration --skill autonomous-orchestration \
-  --skill memory-audit --skill update-orchestration-skills --skill update-ultimate-orchestration-skills
+  --skill memory-audit --skill update-orchestration-skills --skill update-ultimate-orchestration-skills --skill protect
 
 # Claude Code
 npx skills add ahmedkececi/ultimate-orchestration-skills --agent claude-code --copy \
   --skill opus-orchestration --skill fable-orchestration --skill autonomous-orchestration \
-  --skill memory-audit --skill update-orchestration-skills --skill update-ultimate-orchestration-skills
+  --skill memory-audit --skill update-orchestration-skills --skill update-ultimate-orchestration-skills --skill protect
 ```
 
 To install a single coordinator with `npx skills add`, omit the other coordinator's `--skill` flag; add the optional provider onboarding skill with `--skill add-provider-orchestration-skills` (or `--with-provider` in `install.sh`). Each coordinator preset uses progressive disclosure (`SKILL.md` plus on-demand `references/` files to save context tokens), so keep the full folder including `references/` if copying manually.
@@ -119,6 +119,7 @@ Some of these change existing behaviour. See the entries marked **Behaviour chan
 - **Compact routing gate & multi-seat Codex pool (`resolve_lanes.py --compact`, `codex_pool.py`)**. `--compact` outputs dispatch summaries in up to 12 lines. `codex_pool.py` manages multiple `CODEX_HOME` accounts (`status` / `select` / `probe` / `run`) with cross-platform PID locking and `business` > `personal` priority.
 - **Zero-token hygiene & commit guards (`brief_lint.py`, `json_query.py`, `records_commit_guard.py`):** Lints worker briefs before dispatch (`STATUS`/`RESULT`/`EVIDENCE`/`NOT DONE`, `PARKED`/`LOCKED` checks, `> 8 KB` bloat, `agy` traps), queries large JSON files with UTF-8 byte caps, and limits records-only commits per session via an optional Git pre-commit hook.
 - **Approval-only memory & rule maintenance ([`/memory-audit`](skills/memory-audit/SKILL.md)):** Runs offline secret-redacted transcript extraction (`extract_transcripts.py`) and proposes up to 20 rule, stale-fact, and open-work updates — zero auto-edits, strict untrusted-data framing.
+- **Save one subscription ([`/protect`](skills/protect/SKILL.md)):** `/protect claude`, `/protect chatgpt` or `/protect gemini` moves work to the other pools until `/protect off`. The coordinator suggests it when a pool reaches 70%.
 - **Update-safe local overrides & instant rollback (`.orchestration/skill-local/<skill>.md`, `install.sh --rollback`):** Keeps repo-local skill customizations safe across upgrades and restores any backed-up skill folder non-destructively from `skill-backups/`.
 
 ### Why this instead of a framework or proxy?
@@ -253,6 +254,7 @@ All runtime artifacts live under `.orchestration/`:
 | `.orchestration/manager-claims/` | **Ignore** (ignores itself) | Private per-session claim files that `manager_lock.py` reads to renew or release the lock |
 | `.orchestration/update-check.json` | **Ignore** | Local throttled upstream release check cache (`check_updates.py`, default 24h cooldown) |
 | `.orchestration/session-stamp.json` | **Ignore** | Local session `HEAD` stamp written by `session_audit.py` for `records_commit_guard.py` |
+| `.orchestration/protected-pools.json` | **Ignore** | Pools the operator saves with `/protect`, with an optional end time |
 | `.orchestration/autonomous-*.md` | **Ignore** | Local overnight autonomous plans and scratch notes |
 | `.orchestration/pending-backups/` | **Ignore** | Pre-prune `0o600` backups of `provider-state.json` created by `session_audit.py --prune-pending` |
 | `.orchestration/memory-audit/` | **Ignore** | Review notes and transcript cursors of `/memory-audit`, which contain excerpts from your sessions |
@@ -270,6 +272,7 @@ Add the machine-local quota, lock, cache, autonomous-plan, and pre-prune backup 
 .orchestration/manager-claims/
 .orchestration/update-check.json
 .orchestration/session-stamp.json
+.orchestration/protected-pools.json
 .orchestration/autonomous-*.md
 .orchestration/pending-backups/
 .orchestration/memory-audit/
@@ -324,12 +327,12 @@ Kurulum betiği değişiklikleri hazırlayıp tek işlem olarak uygular. Mevcut 
 # Codex
 npx skills add ahmedkececi/ultimate-orchestration-skills --agent codex --copy \
   --skill sol-orchestration --skill astra-orchestration --skill autonomous-orchestration \
-  --skill memory-audit --skill update-orchestration-skills --skill update-ultimate-orchestration-skills
+  --skill memory-audit --skill update-orchestration-skills --skill update-ultimate-orchestration-skills --skill protect
 
 # Claude Code
 npx skills add ahmedkececi/ultimate-orchestration-skills --agent claude-code --copy \
   --skill opus-orchestration --skill fable-orchestration --skill autonomous-orchestration \
-  --skill memory-audit --skill update-orchestration-skills --skill update-ultimate-orchestration-skills
+  --skill memory-audit --skill update-orchestration-skills --skill update-ultimate-orchestration-skills --skill protect
 ```
 
 `npx skills add` ile tek bir koordinatör kurmak için diğer koordinatörün `--skill` seçeneğini kaldır; isteğe bağlı sağlayıcı ekleme skill’ini kurmak için `--skill add-provider-orchestration-skills` (veya `install.sh` içinde `--with-provider`) ekle. Her koordinatör profili aşamalı yükleme (`SKILL.md` ve bağlam token’larından tasarruf etmek için gerektiğinde yüklenen `references/` dosyaları) kullanır; bu nedenle elle kopyalarken `references/` dahil klasörün tamamını koru.
@@ -396,6 +399,7 @@ Bunların bir kısmı mevcut davranışı değiştirir. [Değişiklik günlüğ�
 - **Kompakt yönlendirme kapısı ve çoklu Codex havuzu (`resolve_lanes.py --compact`, `codex_pool.py`)** `--compact` ile `<= 12` satırlık karar özeti üretir. `codex_pool.py` (`status` / `select` / `probe` / `run`) çoklu `CODEX_HOME` hesaplarını çapraz platform PID kilidi ve `business` > `personal` önceliğiyle yönetir.
 - **Sıfır token hijyen ve commit koruyucuları (`brief_lint.py`, `json_query.py`, `records_commit_guard.py`):** İşçi briflerini token harcamadan önce doğrular (`STATUS`/`RESULT`/`EVIDENCE`/`NOT DONE`, `PARKED`/`LOCKED` kontrolleri, `> 8 KB` şişkinlik, `agy` tuzakları), büyük JSON dosyalarını UTF-8 bayt sınırıyla sorgular ve isteğe bağlı Git pre-commit kancasıyla oturum başına yalnızca-kayıt commit’lerini sınırlar.
 - **Yalnızca onaylı bellek ve kural bakımı ([`/memory-audit`](skills/memory-audit/SKILL.md)):** Çevrimdışı ve gizli veri maskeli transkript çıkarımı (`extract_transcripts.py`) yapar; en fazla 20 kural, bayat bilgi ve açık iş önerisi sunar — sıfır otomatik düzenleme, katı güvenilmeyen-veri sınırı.
+- **Bir aboneliği koru ([`/protect`](skills/protect/SKILL.md)):** `/protect claude`, `/protect chatgpt` ya da `/protect gemini`, `/protect off` yazılana kadar işi diğer havuzlara kaydırır. Havuz %70’e ulaşınca yönetici bu komutu önerir.
 - **Güncellemeye dayanıklı yerel geçersiz kılmalar ve anında geri alma (`.orchestration/skill-local/<skill>.md`, `install.sh --rollback`):** Projeye özel skill uyarlamalarını kurulu skill klasörlerinin dışında güvende tutar ve herhangi bir güncellemeyi `skill-backups/` içinden kayıpsız geri yükler.
 
 ### Neden bir framework veya proxy yerine bu?
@@ -530,6 +534,7 @@ Tüm çalışma zamanı dosyaları `.orchestration/` altında tutulur:
 | `.orchestration/manager-claims/` | **Yoksay** (kendini yoksayar) | `manager_lock.py`’nin kilidi yenilemek veya bırakmak için okuduğu oturuma özel dosyalar |
 | `.orchestration/update-check.json` | **Yoksay** | Yerel aralıklı sürüm kontrolü önbelleği (`check_updates.py`, varsayılan 24 saat bekleme) |
 | `.orchestration/session-stamp.json` | **Yoksay** | `session_audit.py` tarafından `records_commit_guard.py` için yazılan yerel oturum `HEAD` damgası |
+| `.orchestration/protected-pools.json` | **Yoksay** | Kullanıcının `/protect` ile koruduğu havuzlar ve isteğe bağlı bitiş saati |
 | `.orchestration/autonomous-*.md` | **Yoksay** | Yerel gece boyu otonom plan ve çalışma notları |
 | `.orchestration/pending-backups/` | **Yoksay** | `session_audit.py --prune-pending` öncesi alınan `0o600` `provider-state.json` yedekleri |
 | `.orchestration/memory-audit/` | **Yoksay** | `/memory-audit` inceleme notları ve transkript imleçleri; oturumlarınızdan alıntılar içerir |
@@ -547,6 +552,7 @@ Makineye özel kota, yönetici kilidi, önbellek, otonom plan ve budama yedeği 
 .orchestration/manager-claims/
 .orchestration/update-check.json
 .orchestration/session-stamp.json
+.orchestration/protected-pools.json
 .orchestration/autonomous-*.md
 .orchestration/pending-backups/
 .orchestration/memory-audit/

@@ -12,13 +12,14 @@ Apply the routing defaults using the providers, runners, permissions, and spendi
 1. **Detect local CLIs, auth & available model IDs:** Run read-only checks for `claude`, `codex`, and `agy` (plus `gemini` if used) — `command -v claude codex agy`, `CI=true claude auth status --text`, `codex login status`, and `agy --help` (or active Antigravity session) — note the live model IDs actually supported by each installed CLI/account, and show the operator a compact status table (`CLI | Installed | Signed in`).
 2. **Ask which pools to enable:** Ask the operator in one short message to confirm: (a) which CLIs/pools they want to use for this project (never force installing unused tools), (b) writable paths, restricted paths, and whether the repo already maintains a task backlog or deferred verification file (so we point to it instead of creating a duplicate), and (c) verification/test commands — or offer to start from the [project profile example](project-profile.example.md) defaults.
 3. **Install & sign in to wanted CLIs before starting:** For any **wanted** CLI that is missing, link the vendor's official install page (see [CLI installation and login](references/cli-lanes-and-ledger.md#cli-installation-and-login)) and ask the operator to install it. Do not install CLIs yourself. For any **wanted** CLI that is installed but not signed in, pause and ask the operator to sign in interactively in their terminal (`claude` -> `/login`, `codex login`, or `agy auth login` / `agy`; never paste API keys or tokens into chat), then re-verify auth status once they confirm.
-4. **Create `.orchestration/` & proceed:** Write `.orchestration/project-profile.md` authorizing only the verified, signed-in, approved lanes in its `<!-- orchestration-lanes:v1 -->` JSON block — mapping reference model names from `project-profile.example.md` to the exact live model IDs actually supported by the operator's installed CLIs/accounts so no lane fails with "model not found" — point `Task backlog` to the repo's existing task tracker if one exists (or initialize `.orchestration/backlog.md` from `workflow-templates.md` when none exists; never create a competing duplicate list), initialize `.orchestration/provider-state.json` (`status: "up"`, `observed_at: null` until live usage is checked), suggest adding `.orchestration/provider-state.json`, `.orchestration/manager-lock.json`, `.orchestration/update-check.json`, `.orchestration/session-stamp.json`, `.orchestration/autonomous-*.md`, `.orchestration/manager-claims/`, and `.orchestration/pending-backups/` to `.gitignore` (machine-local quota, lock and cache state; the checkpoint, ledger and backlog stay committed so the operator can review them), note that repo-specific skill overrides can live in `.orchestration/skill-local/<skill>.md` (survives upstream skill updates), and proceed with the operator's task (or report ready and wait if no task was given yet).
+4. **Create `.orchestration/` & proceed:** Write `.orchestration/project-profile.md` authorizing only the verified, signed-in, approved lanes in its `<!-- orchestration-lanes:v1 -->` JSON block — mapping reference model names from `project-profile.example.md` to the exact live model IDs actually supported by the operator's installed CLIs/accounts so no lane fails with "model not found" — point `Task backlog` to the repo's existing task tracker if one exists (or initialize `.orchestration/backlog.md` from `workflow-templates.md` when none exists; never create a competing duplicate list), initialize `.orchestration/provider-state.json` (`status: "up"`, `observed_at: null` until live usage is checked), suggest adding `.orchestration/provider-state.json`, `.orchestration/manager-lock.json`, `.orchestration/update-check.json`, `.orchestration/session-stamp.json`, `.orchestration/protected-pools.json`, `.orchestration/autonomous-*.md`, `.orchestration/manager-claims/`, and `.orchestration/pending-backups/` to `.gitignore` (machine-local quota, lock and cache state; the checkpoint, ledger and backlog stay committed so the operator can review them), note that repo-specific skill overrides can live in `.orchestration/skill-local/<skill>.md` (survives upstream skill updates), and proceed with the operator's task (or report ready and wait if no task was given yet).
 
 The main loop is a manager: it thinks, decides, writes briefs, directs and reviews, and
 never does the work itself, however small; Mythos/Fable, when the operator has allowance for it,
 is consulted only as an advisor on the hardest calls. Work is routed by input type, data
-sensitivity, difficulty and remaining quota. gpt-6.2-sol at high is the primary execution
-lane (xhigh for higher requirements and escalation) for simple to medium work. Sonnet (medium
+sensitivity, difficulty and remaining quota. The lane resolver picks the
+execution lane by measured score and headroom; while the Claude pool is protected it is gpt-6.2-sol at
+high (xhigh for higher requirements and escalation). Sonnet (medium
 for short, clear work, high otherwise) covers restricted data, network or package installs and Codex outages. Opus delegates at
 medium cover real PG/HTTP, restricted data, localized UI or prompts and open-ended
 architectural debugging. gpt-6.3-astra gives second opinions; gemini-4-hydrogen takes
@@ -144,6 +145,10 @@ Consequences:
 
 ## Routing procedure
 
+**Which pool carries execution:** Run `resolve_lanes.py --role coding --unit-size <size>` and use its recommended lane: the best measured score, then the most headroom among equal scores. Where the steps and the table below name gpt-6.2-sol `high` for execution, that is the choice while the Claude pool is protected or the resolver has no scores. Data, network and specialized-input rules always apply first.
+
+**Pool protection:** The operator can save a pool with `/protect <claude|chatgpt|gemini>` and end it with `/protect off`. The lane resolver then uses that pool only for work no other lane can take. Never switch it yourself. When the resolver warns that a pool is at 70% or more, or a long job would drain one, suggest the command to the operator in one line and carry on.
+
 Choose the first matching execution lane. Apply hard rule 7 before routing
 and apply the final high-stakes check separately.
 
@@ -170,8 +175,8 @@ and apply the final high-stakes check separately.
 6. **Is it wide reading that returns a conclusion** (a large codebase sweep,
    many documents, web research with sources)? `gemini-4-hydrogen`, which
    keeps that volume out of the Claude pool.
-7. **Is it execution with a clear spec?** Send a step-by-step brief to
-   gpt-6.2-sol `high`. Use `xhigh` for higher-requirement, reasoning- or science-heavy sensitive
+7. **Is it execution with a clear spec?** Send the recommended lane a brief in the
+   shape of its tier. For gpt-6.2-sol `high`, write it step by step and use `xhigh` for higher-requirement, reasoning- or science-heavy sensitive
    work and escalation. Apply the network and data exceptions in steps 2
    and 4 and the Opus cases in step 8.
 8. **Otherwise route by task.** Use Opus `medium` only for real PG/HTTP
@@ -233,7 +238,8 @@ DeepSeek itself ranks below V4.1 Flash. Do not route to it.
 3. **Route by difficulty, then pick the lightest lane that can carry it.**
    When unsure between two tiers, take the lighter one and verify the result;
    escalate one tier on failure rather than starting high.
-4. **Use gpt-6.2-sol `high` by default.** Use Sol `xhigh` for higher-requirement, reasoning- or
+4. **Use the resolver's recommended lane for execution, and gpt-6.2-sol `high` while the
+   Claude pool is protected.** Then use Sol `xhigh` for higher-requirement, reasoning- or
    science-heavy sensitive work and escalation. Reserve Opus delegates at
    `medium` for real PG/HTTP requiring local ports or network access,
    restricted data, localized UI or prompt quality, and open-ended

@@ -45,14 +45,11 @@ The table contains Intelligence Index (II), profile scores, raw test percentages
 | Gemini 4 Argon (Medium) | Google / agy | 47.6 | 75 | 63 | 78 | 75 | 25 | 55 | 49 | 54 | 43 | 49 | 85 | 1467 | 76 | 26 | 1802 | 4.31 |
 | GPT-6.1 Sol (Medium) | OpenAI / codex | 46.3 | 73 | 66 | 63 | 68 | 33 | 48 | 37 | 67 | 46 | 60 | 52 | 1361 | 63 | 30 | 274 | 0.36 |
 | GPT-6.1 Terra (Xhigh) | OpenAI / codex | 45.3 | 75 | 63 | 64 | 63 | 37 | 46 | 42 | 61 | 42 | 48 | 63 | 1334 | 60 | 27 | 390 | 0.40 |
-| GPT-6 Astra (Low) | OpenAI / codex | 43.3 | 63 | 64 | 65 | 62 | 26 | 42 | 37 | 63 | 45 | 59 | 56 | 1256 | 59 | 30 | 225 | 1.42 |
 | GPT-6.1 Terra (High) | OpenAI / codex | 42.4 | 72 | 57 | 63 | 60 | 37 | 42 | 33 | 62 | 35 | 47 | 63 | 1265 | 58 | 28 | 258 | 0.26 |
 | Sonnet 5.5 (High) | Anthropic / claude+agy | 41.5 | 64 | 52 | 48 | 78 | 26 | 44 | 34 | 52 | 34 | 50 | 36 | 1634 | 59 | 25 | 405 | 1.64 |
 | Gemini 4 Hydrogen (Medium) | Google / agy | 41.2 | 63 | 55 | 79 | 70 | 32 | 29 | 15 | 61 | 48 | 48 | 88 | 1296 | 72 | 33 | 227 | 0.80 |
 | GPT-6.1 Terra (Medium) | OpenAI / codex | 38.2 | 63 | 50 | 62 | 56 | 35 | 32 | 25 | 56 | 31 | 47 | 60 | 1191 | 58 | 28 | 172 | 0.17 |
 | Haiku 5.5 (Max) | Anthropic / claude | 36.5 | 58 | 41 | 59 | 64 | 35 | 33 | 20 | 44 | 30 | 35 | 66 | 1573 | 35 | 21 | 889 | 0.41 |
-| GPT-6.1 Sol (Low) | OpenAI / codex | 34.8 | 49 | 50 | 61 | 49 | 20 | 31 | 11 | 63 | 38 | 59 | 50 | 1115 | 53 | 27 | 121 | 0.16 |
-| Opus 5.5 (Low) | Anthropic / claude+agy | 34.8 | 46 | 45 | 53 | 57 | 16 | 31 | 24 | 36 | 42 | 63 | 34 | 1278 | 53 | 26 | 182 | 0.98 |
 | Haiku 5.5 (Xhigh) | Anthropic / claude | 34.6 | 52 | 42 | 55 | 59 | 30 | 29 | 18 | 48 | 29 | 34 | 61 | 1523 | 36 | 18 | 589 | 0.25 |
 | DeepSeek V4.1 Flash 1017 (Max) | DeepSeek | 32.6 | 62 | 28 | 43 | 71 | 28 | 34 | 13 | 25 | 25 | 40 | 36 | 1570 | 67 | 17 | 832 | 0.60 |
 | GLM-5.3 (Max) | Zhipu | 31.7 | 60 | 27 | 55 | 61 | 22 | 42 | 10 | 34 | 18 | 32 | 61 | 1501 | 62 | 11 | 1500 | 5.01 |
@@ -63,8 +60,6 @@ The table contains Intelligence Index (II), profile scores, raw test percentages
 | DeepSeek V4.1 Flash 1017 (High) | DeepSeek | 28.6 | 49 | 26 | 44 | 61 | 17 | 29 | 10 | 28 | 21 | 39 | 39 | 1416 | 68 | 14 | 653 | 0.46 |
 | Qwen3.8-Flash-Next | Alibaba | 28.6 | 52 | 21 | 45 | 67 | 27 | 25 | 7 | 25 | 16 | 24 | 53 | 1572 | 56 | 16 | 2027 | 0.57 |
 | GPT-6 Luna (Max) | OpenAI / codex | 27.9 | 42 | 33 | 33 | 58 | 25 | 13 | 9 | 43 | 22 | 40 | 21 | 1337 | 53 | 23 | 730 | 0.15 |
-| Gemini 4 Hydrogen (Low) | Google / agy | 26.9 | 27 | 37 | 74 | 44 | 9 | 7 | 2 | 48 | 32 | 46 | 81 | 947 | 61 | 28 | 84 | 0.29 |
-| Sonnet 5.5 (Low) | Anthropic / claude+agy | 25.6 | 32 | 25 | 56 | 48 | 7 | 21 | 10 | 26 | 21 | 46 | 52 | 1268 | 49 | 16 | 155 | 0.51 |
 | Haiku 5.5 (Medium) | Anthropic / claude | 24.6 | 30 | 24 | 53 | 46 | 16 | 15 | 7 | 31 | 17 | 32 | 60 | 1366 | 29 | 15 | 242 | 0.09 |
 | GPT-6 Luna (Xhigh) | OpenAI / codex | 23.5 | 32 | 27 | 30 | 48 | 18 | 8 | 5 | 37 | 19 | 39 | 16 | 1235 | 48 | 19 | 447 | 0.10 |
 | GPT-6 Luna (High) | OpenAI / codex | 21.4 | 30 | 22 | 29 | 45 | 19 | 5 | 3 | 31 | 16 | 39 | 15 | 1186 | 48 | 18 | 348 | 0.07 |
@@ -76,7 +71,6 @@ The table contains Intelligence Index (II), profile scores, raw test percentages
 
 | Model (effort) | Provider / client | II | FC2 | TB4 | TBS | CritPt | HLE-D | Omni acc | Non-hallucination | Briefcase | AutoB | GDP.pdf | s/task | USD/task |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Gemini 4 Neon (Low) | Google / agy | 44.1 | 26.9 | 32.8 | 27.1 | — | 54.2 | — | — | 1297 | 76.0 | 31.4 | ~222 (3.7 min) | 0.75 |
 | Gemini 4 Neon (Medium) | Google / agy | 55.0 | 36.9 | 54.5 | 54.8 | 61.5 | 63.6 | — | — | 1518 | 77.8 | 32.8 | ~498 (8.3 min) | 1.90 |
 | Gemini 4 Neon (High) | Google / agy | 60.0 | 43.3 | 61.6 | 65.7 | 59.0 | 68.4 | 59.4 | 86.1 | 1632 | **79.2** | **33.4** | ~888 (14.8 min) | 3.74 |
 | Gemini 4 Neon (Xhigh) | Google / agy | 61.4 | 44.4 | 63.6 | 70.0 | 60.5 | 71.3 | 60.5 | 85.6 | 1699 | **79.3** | 28.0 | ~1290 (21.5 min) | 6.44 |
@@ -85,12 +79,10 @@ The table contains Intelligence Index (II), profile scores, raw test percentages
 
 | Model (effort) | II | FC2 | TB4 | TBS | CritPt | HLE-D | Omni acc | Non-hallucination | Briefcase | AutoB | GDP.pdf | s/task | USD/task |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| GPT-6.2 Astra (Low) | 45.7 | 32.7 | 51.0 | 51.0 | 61.0 | 47.7 | 60.6 | 44.2 | 1039 | 68.6 | 28.0 | 108–114 | 0.66 |
 | GPT-6.2 Astra (Medium) | 57.0 | 46.6 | 58.6 | 74.8 | 67.5 | 56.0 | 64.2 | 45.9 | 1408 | 72.8 | 28.4 | 264 | 1.62 |
 | GPT-6.2 Astra (High) | 60.1 | 47.1 | 60.1 | 75.2 | 71.5 | 65.9 | 66.3 | 41.9 | 1570 | 76.0 | 28.6 | 348–366 | 2.07 |
 | GPT-6.2 Astra (Xhigh) | 61.6 | 49.0 | 64.1 | 78.6 | 70.5 | 67.3 | 67.2 | 42.3 | 1594 | 76.1 | 28.0 | 438–450 | 2.52 |
 | GPT-6.2 Astra (Max) | 62.1 | 45.4 | 64.1 | 78.1 | 71.5 | 72.2 | 68.6 | 40.9 | 1643 | 77.2 | 29.8 | 834 | 4.00 |
-| GPT-6.2 Sol (Low) | 40.6 | 31.4 | 37.9 | 37.1 | 58.0 | 34.5 | 54.6 | 34.2 | 1230 | 63.2 | 28.6 | 90–96 | 0.18 |
 | GPT-6.2 Sol (Medium) | 52.7 | 41.4 | 56.1 | 60.5 | 64.0 | 50.7 | 59.2 | 38.9 | 1495 | 70.3 | 29.2 | 186 | 0.41 |
 | GPT-6.2 Sol (High) | 54.9 | 40.2 | 58.6 | 67.6 | 61.5 | 58.3 | 61.4 | 40.0 | 1541 | 69.9 | 28.8 | 258* | 0.56 |
 | GPT-6.2 Sol (Xhigh) | 55.7 | 42.8 | 56.1 | 66.7 | 62.5 | 61.8 | 60.7 | 43.8 | 1580 | 70.6 | 28.4 | 306* | 0.65 |
@@ -100,16 +92,13 @@ The table contains Intelligence Index (II), profile scores, raw test percentages
 
 | Model (effort) | II | Coding | Reasoning | Accuracy | Knowledge work |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Gemini 4 Neon (Low) | 44.1 | 62 | — | — | 70 |
 | Gemini 4 Neon (Medium) | 55.0 | 84 | 78 | — | 84 |
 | Gemini 4 Neon (High) | 60.0 | 94 | 84 | 84 | 91 |
 | Gemini 4 Neon (Xhigh) | 61.4 | 96 | 87 | 84 | 90 |
-| GPT-6.2 Astra (Low) | 45.7 | 76 | 70 | 58 | 51 |
 | GPT-6.2 Astra (Medium) | 57.0 | 93 | 86 | 61 | 73 |
 | GPT-6.2 Astra (High) | 60.1 | 95 | 92 | 60 | 83 |
 | GPT-6.2 Astra (Xhigh) | 61.6 | 100 | 94 | 60 | 83 |
 | GPT-6.2 Astra (Max) | 62.1 | 97 | 96 | 60 | 88 |
-| GPT-6.2 Sol (Low) | 40.6 | 66 | 57 | 49 | 60 |
 | GPT-6.2 Sol (Medium) | 52.7 | 87 | 76 | 54 | 77 |
 | GPT-6.2 Sol (High) | 54.9 | 87 | 81 | 56 | 79 |
 | GPT-6.2 Sol (Xhigh) | 55.7 | 88 | 83 | 58 | 81 |
@@ -123,12 +112,10 @@ The table contains Intelligence Index (II), profile scores, raw test percentages
 | GPT-6 Astra → 6.2 Astra (Xhigh) | +6.3 | +11 | +12 | −6 | +2 |
 | GPT-6 Astra → 6.2 Astra (High) | +5.3 | +11 | +9 | −7 | +5 |
 | GPT-6 Astra → 6.2 Astra (Medium) | +5.4 | +15 | +8 | −4 | −2 |
-| GPT-6 Astra → 6.2 Astra (Low) | +2.4 | +13 | +6 | −7 | −11 |
 | GPT-6.1 Sol → 6.2 Sol (Max) | +2.7 | +7 | +3 | −2 | +4 |
 | GPT-6.1 Sol → 6.2 Sol (Xhigh) | +3.2 | +5 | +6 | −5 | +2 |
 | GPT-6.1 Sol → 6.2 Sol (High) | +4.6 | +8 | +8 | −6 | +3 |
 | GPT-6.1 Sol → 6.2 Sol (Medium) | +6.4 | +14 | +10 | −9 | +9 |
-| GPT-6.1 Sol → 6.2 Sol (Low) | +5.8 | +17 | +7 | −12 | +11 |
 
 ### Claude 5.6 raw tests · December 22, 2026
 
@@ -138,12 +125,10 @@ Three tests changed edition after the November snapshots: Terminal-Bench 4.1, Au
 
 | Model (effort) | II v5.1 | FC2 | TB4.1 | TBS | CritPt | HLE-D | Omni acc | Non-hallucination | Briefcase | AutoB v1.5 | GDP.pdf v1.1 | s/task | USD/task |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Opus 5.6 (Low) | 58.7 | 54.3 | 64.6 | 65.7 | 72.5 | 68.6 | 74.2 | 63.7 | 1615 | 79.4 | 42.0 | 254 | 1.44 |
 | Opus 5.6 (Medium) | 58.9 | 52.9 | 66.2 | 62.4 | 72.0 | 70.9 | 74.2 | 64.8 | 1646 | 82.1 | 41.0 | 275 | 1.62 |
 | Opus 5.6 (High) | 61.2 | 53.2 | 67.7 | 71.9 | 70.5 | 73.4 | 74.9 | 65.3 | 1677 | 83.7 | 42.2 | 346 | 2.20 |
 | Opus 5.6 (Xhigh) | 62.0 | 53.2 | 68.7 | 72.9 | 73.5 | 74.8 | 76.1 | 63.9 | 1700 | 85.7 | 41.8 | 527 | 3.48 |
 | Opus 5.6 (Max) | 64.8 | 50.9 | 73.2 | 77.6 | 70.5 | 75.9 | 76.2 | 69.0 | 1757 | 91.8 | 42.0 | 1551 | 11.56 |
-| Sonnet 5.6 (Low) | 45.9 | 44.6 | 46.0 | 38.1 | 57.5 | 51.0 | 69.1 | 58.3 | 1427 | 73.6 | 39.6 | 162 | 0.56 |
 | Sonnet 5.6 (Medium) | 49.1 | 48.2 | 52.0 | 43.3 | 60.0 | 53.8 | 69.7 | 57.3 | 1496 | 74.1 | 40.2 | 211 | 0.74 |
 | Sonnet 5.6 (High) | 54.2 | 52.4 | 57.1 | 55.2 | 62.5 | 60.5 | 70.6 | 60.8 | 1604 | 79.0 | 38.8 | 353 | 1.42 |
 | Sonnet 5.6 (Xhigh) | 57.4 | 51.1 | 61.6 | 65.2 | 63.5 | 63.9 | 71.1 | 61.1 | 1665 | 80.0 | 40.2 | 619 | 2.83 |
@@ -153,12 +138,10 @@ Reasoning and Accuracy use only unchanged tests, so they follow the November 15 
 
 | Model (effort) | Reasoning | Accuracy |
 | --- | ---: | ---: |
-| Opus 5.6 (Low) | 90 | 77 |
 | Opus 5.6 (Medium) | 89 | 78 |
 | Opus 5.6 (High) | 93 | 79 |
 | Opus 5.6 (Xhigh) | 96 | 78 |
 | Opus 5.6 (Max) | 97 | 82 |
-| Sonnet 5.6 (Low) | 64 | 71 |
 | Sonnet 5.6 (Medium) | 69 | 71 |
 | Sonnet 5.6 (High) | 77 | 74 |
 | Sonnet 5.6 (Xhigh) | 83 | 74 |
@@ -170,7 +153,6 @@ Read from the Artificial Analysis page for [GPT-6.3 Astra](https://artificialana
 
 | Model (effort) | II v5.1 | FC2 | TB4.1 | TBS | CritPt | HLE-D | Omni acc | Non-hallucination | Briefcase | AutoB v1.5 | GDP.pdf v1.1 | s/task | USD/task |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| GPT-6.3 Astra (Low) | 38.6 | 23.3 | 48.5 | 41.9 | 58.0 | 45.9 | 58.7 | 48.8 | 1167 | 61.0 | 42.2 | 76 | 0.41 |
 | GPT-6.3 Astra (Medium) | 53.7 | 44.8 | 60.6 | 73.3 | 66.5 | 56.2 | 60.4 | 50.0 | 1486 | 71.3 | 45.2 | 183 | 1.20 |
 | GPT-6.3 Astra (High) | 57.6 | 45.0 | 64.1 | 78.1 | 70.5 | 66.0 | 62.8 | 47.0 | 1645 | 77.7 | 45.8 | 314 | 2.39 |
 | GPT-6.3 Astra (Xhigh) | 58.9 | 44.6 | 66.7 | 79.0 | 71.0 | 69.1 | 65.2 | 41.8 | 1687 | 80.0 | 47.0 | 461 | 3.37 |
@@ -178,7 +160,6 @@ Read from the Artificial Analysis page for [GPT-6.3 Astra](https://artificialana
 
 | Model (effort) | Reasoning | Accuracy |
 | --- | ---: | ---: |
-| GPT-6.3 Astra (Low) | 64 | 60 |
 | GPT-6.3 Astra (Medium) | 85 | 62 |
 | GPT-6.3 Astra (High) | 93 | 61 |
 | GPT-6.3 Astra (Xhigh) | 95 | 59 |

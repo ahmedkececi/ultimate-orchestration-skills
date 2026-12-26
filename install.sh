@@ -176,19 +176,19 @@ if [ -n "$CUSTOM_SKILLS" ]; then
 elif [ -n "$PRESET" ]; then
   case "$PRESET" in
     sol|sol-orchestration)
-      SKILLS="sol-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit"
+      SKILLS="sol-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit protect"
       ;;
     astra|astra-orchestration)
-      SKILLS="astra-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit"
+      SKILLS="astra-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit protect"
       ;;
     neon|neon-orchestration)
-      SKILLS="neon-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit"
+      SKILLS="neon-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit protect"
       ;;
     opus|opus-orchestration)
-      SKILLS="opus-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit"
+      SKILLS="opus-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit protect"
       ;;
     fable|fable-orchestration)
-      SKILLS="fable-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit"
+      SKILLS="fable-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit protect"
       ;;
     *)
       fail "unsupported --preset: $PRESET (expected: sol, astra, opus, fable, or neon)"
@@ -198,13 +198,13 @@ else
   EFFECTIVE_CLIENT="${CLIENT:-codex}"
   case "$EFFECTIVE_CLIENT" in
     codex)
-      SKILLS="sol-orchestration astra-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit"
+      SKILLS="sol-orchestration astra-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit protect"
       ;;
     claude|claude-code)
-      SKILLS="opus-orchestration fable-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit"
+      SKILLS="opus-orchestration fable-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit protect"
       ;;
     antigravity|agy)
-      SKILLS="neon-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit"
+      SKILLS="neon-orchestration update-orchestration-skills update-ultimate-orchestration-skills autonomous-orchestration memory-audit protect"
       ;;
     *)
       fail "unsupported --client: $EFFECTIVE_CLIENT (expected: codex, claude, or antigravity)"
