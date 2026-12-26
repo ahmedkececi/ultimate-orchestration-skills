@@ -92,7 +92,7 @@ class ProtectTests(unittest.TestCase):
 
     def test_command(self):
         self.assertIn("No pool", self.protect("status").stdout)
-        self.assertIn("Protected: codex", self.protect("protect", "chatgpt").stdout)
+        self.assertIn("Protected: chatgpt", self.protect("protect", "chatgpt").stdout)
         self.assertIn("until 20", self.protect("close", "claude", "--hours", "5").stdout)
         self.assertIn("Closed: claude", self.protect("unprotect").stdout)
         self.assertIn("No pool", self.protect("open", "claude").stdout)

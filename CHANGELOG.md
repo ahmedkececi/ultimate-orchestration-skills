@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- `/uos-protect` and `/uos-close` show their choices (`claude|chatgpt|gemini|deepseek|off`) while typing, and report the ChatGPT pool by that name.
+- The README explains how an `npx skills` install from before v3.0.0 moves to the new names.
+
 ## [3.0.0] - 2026-12-26
 
 ### Added

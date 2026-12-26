@@ -1,5 +1,6 @@
 ---
 name: uos-close
+argument-hint: "claude|chatgpt|gemini|deepseek|off [hours, such as 5h]"
 description: >-
   Stop all delegated work to one subscription during orchestration: /uos-close claude, chatgpt or gemini, and /uos-close off opens it again. Use only when the operator asks to close or reopen a pool.
 ---

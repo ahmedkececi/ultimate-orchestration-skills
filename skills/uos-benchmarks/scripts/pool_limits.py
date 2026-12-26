@@ -91,7 +91,7 @@ def main(argv=None):
     if not data:
         print("No pool is protected or closed. Lanes are chosen by score and headroom.")
     for pool, entry in sorted(data.items()):
-        print(f"{MODES[entry['mode']].capitalize()}: {pool} "
+        print(f"{MODES[entry['mode']].capitalize()}: {'chatgpt' if pool == 'codex' else pool} "
               f"({'until ' + entry['until'] if entry['until'] else 'until you turn it off'})")
     return 0
 

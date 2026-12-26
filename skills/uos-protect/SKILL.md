@@ -1,5 +1,6 @@
 ---
 name: uos-protect
+argument-hint: "claude|chatgpt|gemini|deepseek|off [hours, such as 5h]"
 description: >-
   Save one subscription's quota during orchestration: /uos-protect claude, chatgpt or gemini moves delegated work to the other pools, and /uos-protect off ends it. Use only when the operator asks to protect or spare a pool.
 ---
