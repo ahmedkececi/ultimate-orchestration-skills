@@ -103,16 +103,11 @@ flowchart LR
 | Deterministic routing & safety guardrails | Rank authorized models offline with `resolve_lanes.py` from live measurements and quota state, while enforcing `BLOCKER`/`NIT` review circuit breakers (max 2 rounds), hung-lane timeout and compaction recovery, test integrity, and an external action gate (`git push`/publish forbidden for workers). |
 | Self-calibrating pre-dispatch quota guard | Checks live usage right before dispatching each unit and right after it finishes, projects consumption with `resolve_lanes.py --unit-size <xs\|s\|m\|l\|xl>` (`current + reserved + est_burn × safety_margin`), blocks `projected-overflow` units (e.g. an ~11% `l` task at 89% five-hour) before they hit a cap mid-work, and adapts automatically to your exact plan (Pro / Plus / Max / Team) via EWMA (`--record-burn`). |
 
-#### Moving an `npx skills` install to v3.0.0
+#### Updating to v3 from an older version
 
-`npx skills` finds a skill by its folder name, so it cannot follow a rename. Remove the old names once, then run the `npx skills add` command above:
+Run the update command you already have, `/update-ultimate-orchestration-skills`. It moves the install to the new names and keeps old hook paths working, whether you installed with `install.sh` or `npx skills`. From then on the command is `/uos-update`. The coordinator's session check looks for a new release at most once a day and suggests it.
 
-```sh
-npx skills remove opus-orchestration fable-orchestration sol-orchestration astra-orchestration neon-orchestration \
-  autonomous-orchestration memory-audit update-orchestration-skills update-ultimate-orchestration-skills add-provider-orchestration-skills
-```
-
-Point your own hooks at `uos-benchmarks/scripts/` afterwards. `/uos-update` and `install.sh` do all of this for you.
+Do not use `npx skills update` for this step: it finds skills by folder name and cannot follow a rename. If you never installed the update skill, remove the old names with `npx skills remove` and run the `npx skills add` command above.
 
 #### v3.0.0 highlights
 
@@ -403,16 +398,11 @@ flowchart LR
 | Deterministik yönlendirme ve güvenlik kuralları | Canlı ölçümler ve kota durumundan `resolve_lanes.py` ile yetkili modelleri çevrimdışı sıralar; `BLOCKER`/`NIT` inceleme devre kesicisini (en fazla 2 tur), zaman aşımı ve sıkıştırma kurtarmasını, test bütünlüğünü ve harici işlem kapısını (ajanlar için `git push`/yayınlama yasak) uygular. |
 | Kendini kalibre eden iş öncesi kota koruması | Her iş birimini başlatmadan hemen önce ve bitince canlı kotayı okur, `resolve_lanes.py --unit-size <xs\|s\|m\|l\|xl>` ile öngörülen tüketimi (`mevcut + tahmini_tüketim × güvenlik_payı`) hesaplar, `projected-overflow` birimlerini (örn. 5 saatlik %89’dayken ~%11 harcayan bir `l` görevi) yarıda limite takılmadan engeller ve EWMA (`--record-burn`) ile aboneliğinin gerçek hızına (Pro / Plus / Max / Team) otomatik uyum sağlar. |
 
-#### `npx skills` kurulumunu v3.0.0’a taşıma
+#### Eski sürümden v3’e geçiş
 
-`npx skills` bir skill’i klasör adıyla bulur, bu yüzden ad değişikliğini izleyemez. Eski adları bir kez kaldır, sonra yukarıdaki `npx skills add` komutunu çalıştır:
+Kurulu olan güncelleme komutunu çalıştır: `/update-ultimate-orchestration-skills`. İster `install.sh` ister `npx skills` ile kurmuş ol, kurulumu yeni adlara taşır ve eski kanca yollarını çalışır tutar. Bundan sonra komutun adı `/uos-update`. Yöneticinin oturum denetimi günde en çok bir kez yeni sürüme bakar ve önerir.
 
-```sh
-npx skills remove opus-orchestration fable-orchestration sol-orchestration astra-orchestration neon-orchestration \
-  autonomous-orchestration memory-audit update-orchestration-skills update-ultimate-orchestration-skills add-provider-orchestration-skills
-```
-
-Ardından kendi kancalarındaki yolu `uos-benchmarks/scripts/` yap. `/uos-update` ve `install.sh` bunların hepsini kendisi yapar.
+Bu adım için `npx skills update` kullanma: skill’leri klasör adıyla bulur, ad değişikliğini izleyemez. Güncelleme skill’ini hiç kurmadıysan eski adları `npx skills remove` ile kaldırıp yukarıdaki `npx skills add` komutunu çalıştır.
 
 #### v3.0.0 yenilikleri
 

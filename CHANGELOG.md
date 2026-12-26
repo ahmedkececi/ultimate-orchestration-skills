@@ -6,10 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [3.0.1] - 2026-12-26
+
 ### Changed
 
 - `/uos-protect` and `/uos-close` show their choices (`claude|chatgpt|gemini|deepseek|off`) while typing, and report the ChatGPT pool by that name.
-- The README explains how an `npx skills` install from before v3.0.0 moves to the new names.
+- The README explains how to move to v3. The update command of an older version also moves `npx skills` installs.
+
+### Fixed
+
+- `install.sh` removes old links that `npx skills` made in `.claude/skills`, which could load a skill twice under both names.
 
 ## [3.0.0] - 2026-12-26
 

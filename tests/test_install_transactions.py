@@ -86,6 +86,21 @@ class InstallerTransactionTests(unittest.TestCase):
             self.assertEqual(shown.returncode, 0, shown.stderr)
             self.assertEqual(len(list(target.parent.glob("skill-backups/renamed/*/*/SKILL.md"))), 2)
 
+    def test_old_links_from_npx_do_not_load_a_skill_twice(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            store, target = root / ".agents/skills/opus-orchestration", root / ".claude/skills"
+            store.mkdir(parents=True)
+            target.mkdir(parents=True)
+            (store / "SKILL.md").write_text("---\nname: opus-orchestration\n---\n", encoding="utf-8")
+            (target / "opus-orchestration").symlink_to("../../.agents/skills/opus-orchestration")
+            done = subprocess.run(["sh", str(ROOT / "install.sh"), "--source", str(ROOT), "--dir", str(target),
+                                   "--skills", "opus-orchestration"], capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertFalse((target / "opus-orchestration").is_symlink())
+            self.assertTrue((target / "uos-opus/SKILL.md").is_file())
+            self.assertTrue((store / "SKILL.md").is_file())
+
     def test_29_sibling_targets_roll_back_to_their_own_contents(self):
         for target in (self.alpha, self.beta):
             update = self.update(target)

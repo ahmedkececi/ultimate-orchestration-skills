@@ -680,7 +680,17 @@ if [ "$ROLLBACK" -eq 0 ]; then
   renamed_dir="$BACKUP_PARENT/renamed/$(date -u +%Y%m%dT%H%M%SZ)"
   for skill in $SKILLS; do
     old=$(old_name "$skill")
-    if [ -n "$old" ] && [ ! -L "$TARGET_PATH/$old" ] && grep -qx "name: $old" "$TARGET_PATH/$old/SKILL.md" 2>/dev/null; then
+    # `npx skills` can link a skill from .agents/skills. Drop only the link; its files stay where they are.
+    if [ -n "$old" ] && [ -L "$TARGET_PATH/$old" ]; then
+      rm "$TARGET_PATH/$old"
+      printf 'Renamed %s to %s. Removed the old link\n' "$old" "$skill"
+      if [ -d "$TARGET_PATH/$skill/scripts" ]; then
+        mkdir "$TARGET_PATH/$old"
+        ln -s "../$skill/scripts" "$TARGET_PATH/$old/scripts" 2>/dev/null || cp -R "$TARGET_PATH/$skill/scripts" "$TARGET_PATH/$old/scripts"
+      fi
+      continue
+    fi
+    if [ -n "$old" ] && grep -qx "name: $old" "$TARGET_PATH/$old/SKILL.md" 2>/dev/null; then
       mkdir -p "$renamed_dir"
       mv "$TARGET_PATH/$old" "$renamed_dir/$old"
       printf 'Renamed %s to %s. The old folder is in %s\n' "$old" "$skill" "$renamed_dir"

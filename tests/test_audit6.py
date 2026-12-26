@@ -1171,7 +1171,7 @@ class RoundFourTests(RoundHelpers):
 
         def check(version="2.0.0"):
             check_updates.check_for_updates(self.ws, installed_version=version, interval_hours=24,
-                                            fetcher=lambda: (calls.append(1), ("3.0.0", "x"))[1])
+                                            fetcher=lambda: (calls.append(1), ("99.0.0", "x"))[1])
 
         def slow_version(**_):
             check()
@@ -1567,7 +1567,7 @@ class RoundSixTests(RoundHelpers):
 
             def fetch():
                 calls.append(1)
-                return "3.0.0", "url"
+                return "99.0.0", "url"
 
             check_updates.check_for_updates(folder, fetcher=fetch)
             self.assertEqual(calls, [])
