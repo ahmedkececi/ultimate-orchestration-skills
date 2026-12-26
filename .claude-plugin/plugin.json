@@ -1,6 +1,6 @@
 {
   "name": "ultimate-orchestration-skills",
-  "version": "3.0.1",
+  "version": "3.1.0",
   "description": "Multi-agent orchestration skills for Claude Code, Codex & Antigravity — capability-based routing, subscription quota handoffs & cross-family review.",
   "author": {
     "name": "Ahmed Kececi",

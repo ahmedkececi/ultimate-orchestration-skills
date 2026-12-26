@@ -15,7 +15,7 @@ Apply the routing defaults using the providers, runners, permissions, and spendi
 4. **Create `.orchestration/` & proceed:** Write `.orchestration/project-profile.md` authorizing only the verified, signed-in, approved lanes in its `<!-- orchestration-lanes:v1 -->` JSON block — mapping reference model names from `project-profile.example.md` to the exact live model IDs actually supported by the operator's installed CLIs/accounts so no lane fails with "model not found" — point `Task backlog` to the repo's existing task tracker if one exists (or initialize `.orchestration/backlog.md` from `workflow-templates.md` when none exists; never create a competing duplicate list), initialize `.orchestration/provider-state.json` (`status: "up"`, `observed_at: null` until live usage is checked), suggest adding `.orchestration/provider-state.json`, `.orchestration/manager-lock.json`, `.orchestration/update-check.json`, `.orchestration/session-stamp.json`, `.orchestration/pool-limits.json`, `.orchestration/autonomous-*.md`, `.orchestration/manager-claims/`, and `.orchestration/pending-backups/` to `.gitignore` (machine-local quota, lock and cache state; the checkpoint, ledger and backlog stay committed so the operator can review them), note that repo-specific skill overrides can live in `.orchestration/skill-local/<skill>.md` (survives upstream skill updates), and proceed with the operator's task (or report ready and wait if no task was given yet).
 
 The main loop is a manager across both planning and execution phases: it thinks, decides,
-writes briefs, directs and reviews, and never executes deliverables itself, however small.
+writes briefs, directs and reviews, and never executes deliverables itself.
 Because the main loop shares the Antigravity/Gemini quota window with Hydrogen and Neon
 delegates, execution is balanced across two independent pools — ChatGPT/Codex and Claude
 (via claude -p): Claude Opus (medium by default, high on escalation, Google-code
@@ -44,14 +44,14 @@ stops when the wrong pool runs dry.
 
 Core law: **the main loop is the manager, not a worker.** It thinks, decides,
 writes briefs, directs the lanes and reviews what comes back. It does not do
-the work itself, however small. All execution goes to a lane that can carry
+the work itself. All execution goes to a lane that can carry
 it, in the pool that can best afford it.
 
 ## The manager rule
 
 The main loop runs the stack the way an executive runs a company. This is
 how this preset works when the operator chooses it: in-scope work items are
-delegated, including small tasks. The operator's own instructions, the project
+delegated, apart from a small fix during review. The operator's own instructions, the project
 profile and the host's approval rules take precedence over this file. If the
 host needs the operator to confirm delegation, ask.
 
@@ -85,17 +85,17 @@ patches review findings.
 - Edit project code, content, data, tests or product documentation.
 - Run pipelines, generators, migrations, installs or any command whose
   purpose is to produce or change the deliverable.
-- Fix a defect it found in review, not even one line. The defect goes back
+- Fix a defect it found in review, beyond the small fix below. The defect goes back
   to a lane with the evidence (same lane first, then hard rule 8).
 - Read widely to get oriented. A delegate reads and returns the conclusion;
   the main loop reads only what it must judge.
 - Take a unit over because the delegate is slow or has failed. It rewrites
   the brief, raises effort or escalates a tier.
 
-**There is no "small task" exception.** A one-line change still goes to the
-lightest lane that can carry it, with a brief of a few lines (the file, the
-change, the check). That a delegation costs more than the edit is an
-accepted cost.
+**Small fix during review:** You may make a fix yourself when it is one file and a few lines,
+you already understand the cause, and a check proves it. Run that check. This does not cover auth,
+security, live data, migrations or a test's assertions. If it grows, delegate it. Record it as
+your own work, so an independent reviewer sees it where one is due. Everything else goes to a lane.
 
 **The only exceptions:**
 
@@ -353,10 +353,10 @@ itself ranks below V4.1 Flash. Do not route to it.
     worktrees / `workspace:"share"` / `"branch"`.
 11. **The main loop does not execute.** It thinks, directs, reviews and keeps
     the management records ("The manager rule"), across both planning and
-    execution turns. No task is small enough to do itself.
+    execution turns. The small fix during review is the exception.
 12. **Review findings go back (with a circuit breaker).** Every `BLOCKER`
     finding returns to a lane with the evidence (`NIT` notes never trigger
-    rework alone); the main loop never patches it. After 2 failed review rounds
+    rework alone); only the small fix is an exception. After 2 failed review rounds
     on a unit, escalate one tier or stop and escalate to the operator.
 13. **External Action Gate.** Workers must never perform git-irreversible or
     external side effects (`git push`, package publish, external API mutations,

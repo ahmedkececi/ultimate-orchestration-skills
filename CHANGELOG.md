@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-26
+
+### Changed
+
+- `/uos-opus` is about a quarter of its former size (31 KB to 8 KB). It states goals and limits instead of steps, keeps the numbers of the hard rules, and moves first-run setup to a reference file. In 18 manager situations with three runs each it decided as before, at about 26% lower cost. One gap that the comparison found, client documents that count as restricted data, was closed before release.
+- **Behaviour change:** every coordinator may make a small fix itself during review: one file, a few lines, a known cause and a check that proves it. Auth, security, live data, migrations and test assertions still go to a lane.
+
 ## [3.0.1] - 2026-12-26
 
 ### Changed
