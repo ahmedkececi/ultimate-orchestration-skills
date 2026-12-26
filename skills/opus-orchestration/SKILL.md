@@ -18,8 +18,8 @@ The main loop is a manager: it thinks, decides, writes briefs, directs and revie
 never does the work itself, however small; Mythos/Fable, when the operator has allowance for it,
 is consulted only as an advisor on the hardest calls. Work is routed by input type, data
 sensitivity, difficulty and remaining quota. gpt-6.2-sol at high is the primary execution
-lane (xhigh for higher requirements and escalation) for simple to medium work. Sonnet high
-covers restricted data, network or package installs and Codex outages. Opus delegates at
+lane (xhigh for higher requirements and escalation) for simple to medium work. Sonnet (medium
+for short, clear work, high otherwise) covers restricted data, network or package installs and Codex outages. Opus delegates at
 medium cover real PG/HTTP, restricted data, localized UI or prompts and open-ended
 architectural debugging. gpt-6.3-astra gives second opinions; gemini-4-hydrogen takes
 video, audio and large-document intake, search-grounded lookups and wide reading;
@@ -153,8 +153,9 @@ and apply the final high-stakes check separately.
 2. **Is it small?** Delegate to gpt-6.2-sol `high` with a brief that
    names the file, change and check. For the Opus cases in hard rule 4, go
    to the matching Opus lane. Skip this shortcut when a specialized
-   input or work type below applies. Use Sonnet `high` for restricted data, required
-   network access or package installs, or when Codex is full or down.
+   input or work type below applies. Use Sonnet for restricted data, required
+   network access or package installs, or when Codex is full or down: `medium`
+   for short work with a clear spec, `high` for harder work or after `medium` falls short.
 3. **Is the input video or audio, or a pile of long PDFs or screenshots to
    turn into text?** `gemini-4-hydrogen`.
 4. **Is it restricted data** (secrets, credentials, personal or client data)?
@@ -177,8 +178,8 @@ and apply the final high-stakes check separately.
    requiring local ports or network access, restricted data, localized
    UI or prompt quality, and open-ended architectural debugging. Optionally
    qualify `gpt-6.2-sol` on standard code-debugging jobs (see Routing ledger).
-   Use Sol `high` for other simple-to-medium work and Sonnet `high` only
-   under the exceptions in step 2.
+   Use Sol `high` for other simple-to-medium work and Sonnet only
+   under the exceptions in step 2, at the effort given there.
 9. **Is it a high-stakes call?** Add a peer question to `gpt-6.3-astra` in
    parallel, or to Mythos/Fable if the operator has it connected. This is an
    addition to the lane above, not a replacement.
@@ -191,7 +192,7 @@ and apply the final high-stakes check separately.
 | Advice on the hardest calls, when available                                                                                 | **Mythos/Fable** (advisor only)                                                                                    | the operator's advisor connection, or one sub-agent call when the operator names it | One peer question: problem, evidence, options, where unsure              |
 | Execution with a clear spec: implementation from a written design, migrations, test suites, refactors with fixed scope | **gpt-6.2-sol** (`high` by default, `xhigh` for higher-requirement, reasoning- or science-heavy sensitive work and escalation) | `codex exec -m gpt-6.2-sol`, effort `high` or `xhigh` as specified | Detailed and step by step, nothing left implicit |
 | Real PG/HTTP requiring local ports or network access, restricted data that needs Opus, localized UI or prompt quality, open-ended architectural debugging | **Opus** sub-agent, `medium`. Optionally qualify **gpt-6.2-sol** on standard code-debugging jobs | `model: 'opus'` (`claude-opus-5-6`), effort `medium`. Use the Sol command above when qualifying Sol | Goal, context, constraints and acceptance criteria. Use a step-by-step brief for Sol |
-| Simple-medium: scoped edits, pattern clones, lookups, templated work, straightforward reading and summarizing | **gpt-6.2-sol** `high`. **Sonnet** `high` only for restricted data, required network access or package installs, or when Codex is full or down | `codex exec -m gpt-6.2-sol`, effort `high`, or `model: 'sonnet'` (`claude-sonnet-5-6`), effort `high` | Named files, steps, output shape and boundaries |
+| Simple-medium: scoped edits, pattern clones, lookups, templated work, straightforward reading and summarizing | **gpt-6.2-sol** `high`. **Sonnet** only for restricted data, required network access or package installs, or when Codex is full or down | `codex exec -m gpt-6.2-sol`, effort `high`, or `model: 'sonnet'` (`claude-sonnet-5-6`), effort `medium` for short, clear work and `high` otherwise | Named files, steps, output shape and boundaries |
 | Second opinion, out-of-the-box thinking, an angle the main loop may be missing                                              | **gpt-6.3-astra**                                                                                                 | `codex exec -m gpt-6.3-astra`, effort `medium`                                        | The open question plus the evidence, as to a peer                        |
 | Video, audio, long PDFs, screenshot sets turned into structured text                                                        | **gemini-4-hydrogen**                                                                                           | configured Gemini runner (e.g. `gemini -m gemini-4-hydrogen -p` or headless Antigravity) at `high` effort | Bounded: what to extract, output schema, timestamp or page on every item |
 | Wide reading and search-grounded lookups that return a conclusion with sources                                              | **gemini-4-hydrogen**                                                                                           | same (the configured Gemini runner)                                                 | The question, the scope, a stop condition, sources required              |
@@ -207,7 +208,7 @@ states those decisions.
 
 **Default efforts per lane** (pin them on every call; effort can change relative performance):
 main loop Opus `high` (`xhigh` for long-lived calls), Opus delegates
-`medium`, Sonnet `high`, Haiku `high`, gpt-6.2-sol `high` (default), Sol `xhigh` for higher-requirement, reasoning- or
+`medium`, Sonnet `medium` (short, clear work) or `high`, Haiku `high`, gpt-6.2-sol `high` (default), Sol `xhigh` for higher-requirement, reasoning- or
 science-heavy sensitive work and escalation, gpt-6.1-terra `medium`
 (cleanup sample), gpt-6.3-astra `medium`, gpt-6-luna `high`, gemini-4-hydrogen
 `high`, gemini-4-neon `high` (independent review) or `medium` (second eye),
@@ -237,8 +238,9 @@ DeepSeek itself ranks below V4.1 Flash. Do not route to it.
    `medium` for real PG/HTTP requiring local ports or network access,
    restricted data, localized UI or prompt quality, and open-ended
    architectural debugging. Optionally qualify Sol on standard code-debugging
-   jobs under the Routing ledger. Sonnet `high` covers restricted data,
-   required network access or package installs, or Codex full/down. Follow
+   jobs under the Routing ledger. Sonnet covers restricted data,
+   required network access or package installs, or Codex full/down (`medium` for
+   short, clear work, `high` otherwise). Follow
    hard rule 7 and the routing table for data and specialized lanes. The
    failover ladder also specifies Opus `high` for Sol `high`/`xhigh` and Opus `medium` for Neon
    `medium` work when their earlier fallbacks are unavailable.
@@ -257,7 +259,8 @@ DeepSeek itself ranks below V4.1 Flash. Do not route to it.
 8. **Two failed attempts at a tier, then escalate one tier, carrying the
    evidence**: what was tried, the failing output, the suspected cause. Never
    restart the higher tier from zero, and never loop a third
-   time at the same tier with the same brief.
+   time at the same tier with the same brief. Before raising effort or tier, check
+   whether the delegate saw the right files and understood the request. If not, fix the brief.
 9. **Never buy your way past a limit.** Usage credits, plan upgrades and paid
    API keys for Claude, OpenAI or Google are operator decisions. Use the DeepSeek lane within the project profile's approved budget. Tell
    the operator before an unusually large job.
@@ -272,7 +275,8 @@ DeepSeek itself ranks below V4.1 Flash. Do not route to it.
     escalate one tier or escalate to the operator.
 13. **External Action Gate.** Workers must never run git-irreversible external
     side effects (`git push`, package publish, external API mutations, live DB
-    migrations, or destructive deletes outside writable paths); only the
+    migrations, or destructive deletes outside writable paths), send email or
+    messages, or spend money or credits; only the
     coordinator executes them with explicit operator approval.
 
 ## Reference files (load on demand)

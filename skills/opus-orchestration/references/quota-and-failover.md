@@ -205,7 +205,7 @@ budget. Never treat an unmeasured comparison as equivalent.
 | **Mythos/Fable advisor** `medium` | gemini-4-neon `high` (equal or better, slower) | gpt-6.3-astra `medium` with the same question, **below** on accuracy | | Decide without the second opinion and say so |
 | **Opus delegate** `medium` | gpt-6.2-sol `high`, with a step-by-step brief | gemini-4-neon `medium` | gemini-4-hydrogen `high` | Wait for reset |
 | **Opus** `high`, escalation | gpt-6.3-astra `medium` | gemini-4-neon `high` | | Wait for reset |
-| **Sonnet** `high` | gpt-6.2-sol `high` | gemini-4-hydrogen `high` | | Wait for reset |
+| **Sonnet** `medium` or `high` | gpt-6.2-sol `high` | gemini-4-hydrogen `high` | | Wait for reset |
 | **Haiku** `high` | gpt-6.1-terra `medium` (sample the first job on a new runner; if it fails, gpt-6.2-sol `high`) | gemini-4-hydrogen `medium` | | Queue |
 | **gpt-6.2-sol** `xhigh` | gemini-4-neon `high` (equal or better, slower) | gemini-4-neon `medium` (**below** on code and reasoning) | Opus `high` (**below** on code and reasoning) | Wait for reset |
 | **gpt-6.2-sol** `high`, default | gemini-4-neon `medium` | Opus `high` (**below** on reasoning) | gemini-4-hydrogen `high` (**below** on code and reasoning) | Wait for reset |

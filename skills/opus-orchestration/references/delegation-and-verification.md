@@ -44,11 +44,23 @@ How tightly to write depends on who reads it.
 - **Opus delegate (fairly loose).** State the goal and why it matters, the context it
   cannot discover on its own, the constraints, and what done looks like. Leave
   the route to it. Over-specifying an Opus brief removes the judgment it is
-  there for.
-- **Sonnet (restricted data, network or Codex unavailable).** Use
-  `high` for restricted data under hard rule 7, required network access
-  or package installs, or when Codex is full or down. Name the files,
+  there for. Give it the whole problem with a measurable target (a failing test,
+  a time, a score) instead of cutting it into small steps. For document or web
+  research (not coding), ask for narrow searches and small tool outputs, widened
+  only when the first look misses. For visual work, state the quality you expect
+  and attach the drawing or screenshot.
+- **Sonnet (restricted data, network or Codex unavailable).** Use it
+  for restricted data under hard rule 7, required network access
+  or package installs, or when Codex is full or down: `medium` for short work
+  with a clear spec, `high` for harder work or after `medium` falls short. `medium` has no
+  profile score yet, so `resolve_lanes.py` cannot rank it: gate it with
+  `--candidate claude-sonnet-5-6:high`, the more expensive of the two. Name the files,
   steps, output format, boundaries and stop condition. Give each agent one task.
+  Add these lines to its brief:
+  - Make the smallest change that fully does the task. Suggest anything else instead of doing it.
+  - If a detail is unclear, choose the sensible option and say what you chose. Stop before a risky step.
+  - Report every change, failure, assumption and check you did not run, and anything you saw that
+    cancels the requested change (for example a limit elsewhere in the code).
 - **gpt-6.2-sol (detailed, complete).** Write numbered steps, exact paths
   and commands, the acceptance check for each step, edge cases and scope, and
   explicitly forbid committing (`do not commit`).
@@ -92,6 +104,12 @@ How tightly to write depends on who reads it.
 
 Long briefs go in a file; the prompt points at the file.
 
+**Keep the operator's rules apart from your own guesses.** Copy the operator's
+constraints in their own words, and list your assumptions separately. Never pass
+an assumption on as a rule. Treat a warning from another agent, a note or an
+earlier plan as something to check, not as a rule. The hard rules, the project
+profile and required approvals still bind.
+
 ### The return contract
 
 Every brief, on every lane, ends by asking for the same report shape, so the
@@ -133,6 +151,9 @@ Review and verification invariants:
   rounds on a unit, escalate one tier with the accumulated evidence; if already
   at the highest eligible tier, stop and escalate to the operator with root
   cause and evidence (never loop infinitely).
+- **A second round reviews the new diff only:** Ask the reviewer to check the fixes and what they touch,
+  not the whole artifact again. A finding names the class of defect, so the author fixes every instance.
+  Defects that were there before the change are marked `pre-existing` and listed apart; they do not block the unit.
 - **High-stakes tie-breaker:** If the coordinator and independent cross-family
   reviewer disagree on a high-stakes, security, or irreversible finding, do not
   silently override — consult a 3rd authorized model family or present both
@@ -144,12 +165,12 @@ Review and verification invariants:
 
 ## Execution discipline, rejection classification & context hygiene
 
-- **Three-state completion & finite acceptance criteria:** Distinguish **`CODE ACCEPTED`** (diff + automated tests pass) from **`MEASURED`** (real end-to-end run against representative input) and **`DONE`** (final acceptance criteria verified). Every brief must state finite criteria (fixed check/dataset + threshold + stop condition) — never open open-ended *"zero failures on any newly invented edge case"* loops.
+- **Three-state completion & finite acceptance criteria:** Distinguish **`CODE ACCEPTED`** (diff + automated tests pass) from **`MEASURED`** (real end-to-end run against representative input) and **`DONE`** (final acceptance criteria verified). For `MEASURED`, follow the `End-to-end verification` entry of the project profile. Every brief must state finite criteria (fixed check/dataset + threshold + stop condition) — never open open-ended *"zero failures on any newly invented edge case"* loops.
 - **Target-scoped rejection classifier (`reject_tracker.py`):** Record rejections against a stable `--target <id>` (`python3 -I -B <skills>/update-orchestration-skills/scripts/reject_tracker.py --workspace . record --target <id> --unit <u_id> --type <env|impl|scope> --reason "..." --evidence "..." --event-id <event> --attempt <attempt>`). Reuse the target-scoped event ID with the same payload on retry. A changed payload conflicts. With only `--attempt`, identical rejections for that attempt are deduplicated. Swapping models or units preserves the target’s circuit breaker.
   - `env` (brief/path mistake, tool denial, empty response, quota/timeout): does **not** count against the 2-round target limit; on a 2nd `env` failure, switch to the fallback lane.
   - `impl` (failing test/lint/typecheck/build or missed spec with concrete `--evidence`): counts toward target; on the 2nd counted `impl` rejection, permits **one** single-step escalation; the next counted rejection automatically marks the target `PARKED`.
   - `scope` (new edge-case class, moving goalposts, or missing evidence): no escalation; the 2nd counted rejection immediately marks the target `PARKED` until explicit operator approval (`approve` / `reopen`).
-- **Two-tier review & minimal-necessary verification:** Reserve **Tier A** (independent cross-family `high`, max 2 rounds) for high-harm surfaces (live DB/SQL/RLS, auth/security, PII, destructive deletes) and pre-release gates. Use **Tier B** (automated checks + targeted `medium` or milestone-batched review) for routine/mechanical edits. Per unit, run only the affected targeted checks + lint/build; log live-environment checks, visual audits, and batched cross-family reviews in the `Deferred verification queue` configured in `.orchestration/project-profile.md` (or `§2` of `.orchestration/backlog.md`).
+- **Two-tier review & minimal-necessary verification:** Reserve **Tier A** (independent cross-family `high`, max 2 rounds) for high-harm surfaces (live DB/SQL/RLS, auth/security, PII, destructive deletes) and pre-release gates. Use **Tier B** (automated checks + targeted `medium` or milestone-batched review) for routine/mechanical edits. Per unit, run only the affected targeted checks + lint/build. Opus and Sonnet 5.6 tend to over-test, so state the test budget in the brief: affected tests once after the change, the full suite once at the end, no benchmarks or repeated passing tests unless asked. Risky work such as a migration or a bug that is hard to reproduce is exempt; log live-environment checks, visual audits, and batched cross-family reviews in the `Deferred verification queue` configured in `.orchestration/project-profile.md` (or `§2` of `.orchestration/backlog.md`).
 - **Startup context budget & contract-first reading (`session_audit.py`):** Keep total startup reads `<= 45 KB` (`orchestration-checkpoint.md <= 8 KB`, task backlog `<= 26 KB`, deferred verification queue `<= 10 KB`). Read only `§0` of the task backlog at session start, read the 4-line return contract (`STATUS`/`RESULT`/`EVIDENCE`/`NOT DONE`) before opening long worker reports, archive closed `[x]` items **verbatim** into `.orchestration/archive/`, and run `python3 -I -B <skills>/update-orchestration-skills/scripts/session_audit.py --workspace . --strict` before handoff commits. `--strict` enforces budget and structure. Add `--require-ready` to fail on unusable quota state (`setup_required` for missing or empty state, `invalid` for corruption). Combine `--autonomous --autonomous-plan <plan.md>` for `lock`, `quota`, `health`, `plan`, and `readiness` in one report. `--dry-run` previews pruning without writes or an update fetch and reads only the existing update cache. With no Git sample, `HEALTH` reports `UNKNOWN` unless rejection evidence makes it `RED`. Preview `--prune-pending --dry-run` before pruning attempts whose `created_at` is at least 48 hours old.
 - **Pre-dispatch brief linter (`brief_lint.py`):** Run `python3 -I -B <skills>/update-orchestration-skills/scripts/brief_lint.py <brief.md> --runner <agy|codex|claude> [--files ...] [--task <id>]` to catch missing 4-line contracts, `PARKED`/`LOCKED` targets without approval, missing `Escalation:` on 2nd `impl` reject, `> 8 KB` bloat, and `agy` path/git-ignore traps at zero token cost.
 - **Main-loop token economy (T3, encapsulated advisors, turn cap, JSON query):** Never open `> 60`-line reports or `> 150`-line diffs in full before reading the 4-line contract and `BLOCKER` lines; never send full session history to an advisor (use a fresh `<= 2 KB` encapsulated brief); target a **35-turn natural breakpoint / 45-turn hard handover** (avoid cold-cache filler turns while workers run); query large JSON files via `python3 -I -B <skills>/update-orchestration-skills/scripts/json_query.py` with `--max-bytes 4000`. Use repeatable literal `--key` segments for dotted or slashed keys, such as `--key _calibration --key lanes --key codex/gpt-6.2-sol/high`, or RFC 6901 `--pointer /_calibration/lanes/codex~1gpt-6.2-sol~1high`.

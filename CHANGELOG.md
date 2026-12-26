@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- `opus-orchestration` sends short, clear Sonnet work to `medium` and keeps `high` for harder work. In a small local comparison both efforts gave the same results.
+- `opus-orchestration` checks context and understanding before raising effort, gives Opus whole problems with a measurable target, adds scope and reporting lines to Sonnet briefs, sets a test budget and limits a second review round to the new diff.
+- Every coordinator's work brief separates the operator's constraints from the manager's assumptions, and its review brief asks for the class of defect and marks pre-existing defects.
+- Sending messages and spending money need operator approval in `opus-orchestration` and in every work brief.
+- The Opus project profile example has `End-to-end verification` and `Principles` entries.
+
 ## [2.1.0] - 2026-12-22
 
 ### Added

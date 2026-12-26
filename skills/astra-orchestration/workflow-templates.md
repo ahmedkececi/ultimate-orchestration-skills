@@ -9,8 +9,10 @@ Harm class: <live-db | pii | none>
 Why this unit exists:
 Inputs and approved data scope:
 Owned files or output location:
-Required behavior and constraints:
-Guardrails: Do not weaken existing tests or perform irreversible external actions such as git push/publish.
+Required behavior:
+Operator constraints (in the operator's own words, or "none"):
+Manager assumptions (guesses to check, not rules):
+Guardrails: Do not weaken existing tests, perform irreversible external actions such as git push/publish, send messages or spend money.
 Steps, where ordering matters:
 Acceptance checks and exact commands (with finite/numeric threshold where applicable):
 Stop condition: <explicit stop condition and decisions reserved for the manager>
@@ -30,6 +32,8 @@ Artifact or diff and relevant file paths:
 Expected behavior and acceptance criteria:
 Evidence or sources available to the reviewer:
 Specific risks or questions within scope:
+Round 2: review only the changes since round 1.
+Findings: name the class of defect, not one line. Mark defects older than this change as pre-existing.
 Test-diff inspection: confirm existing test assertions were not weakened, skipped, or deleted unless explicitly required.
 Return (4-line contract — missing EVIDENCE counts as partial):
   STATUS: done | partial | blocked
