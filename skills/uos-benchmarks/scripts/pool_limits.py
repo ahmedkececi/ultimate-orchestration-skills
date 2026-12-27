@@ -80,6 +80,10 @@ def main(argv=None):
             with state_lock(path):
                 data = _active(_load(path), now)
                 if args.action in MODES:
+                    if args.action == "protect":
+                        for pool in pools:
+                            if data.get(pool, {}).get("mode") == "close":
+                                raise ValueError(f"Pool '{pool}' is closed. Run open {pool} first.")
                     until = (now + timedelta(hours=args.hours)).isoformat(timespec="seconds") if args.hours else None
                     data.update({pool: {"mode": args.action, "until": until} for pool in pools})
                 else:

@@ -232,7 +232,7 @@ def lane_key(model, effort, pool):
 
 
 def _shared_lanes(spec):
-    """Build a lane list from the shared defaults, limited to the pools that the project authorizes."""
+    """Return authorized lanes and pool preferences from the shared defaults."""
     known = {"extends", "pools", "restricted_data_pools", "runners", "remove", "add"}
     if spec.get("extends") != "default" or spec.keys() - known or "pools" not in spec:
         raise ValueError('A lane object needs "extends": "default" and "pools", and allows only ' + ", ".join(sorted(known)) + ".")
@@ -258,11 +258,12 @@ def _shared_lanes(spec):
         return canonical_model_id(str(row.get("model"))).lower(), str(row.get("effort")).lower()
     added = spec.get("add", [])
     replaced = {key(row) for row in added if isinstance(row, dict)}
-    return [
+    lanes = [
         {**row, "runner": runners[row["pool"]], "restricted_data": row["pool"] in restricted}
         for row in defaults["lanes"]
         if row["pool"] in pools and key(row) not in replaced and not removed & {key(row), (key(row)[0], "")}
     ] + added
+    return lanes, defaults.get("preferred_pools", {})
 
 
 def parse_authorized_lanes(profile):
@@ -279,8 +280,9 @@ def parse_authorized_lanes(profile):
         rows = json.loads(match.group(1))
     except (json.JSONDecodeError, RecursionError) as err:
         raise ValueError(f"Invalid authorized lane JSON in project profile: {err}") from err
+    preferred_pools = {}
     if isinstance(rows, dict):
-        rows = _shared_lanes(rows)
+        rows, preferred_pools = _shared_lanes(rows)
     if not isinstance(rows, list):
         raise ValueError("Authorized lanes must be a JSON array or an object that extends the defaults.")
 
@@ -318,6 +320,9 @@ def parse_authorized_lanes(profile):
         if key in lanes:
             raise ValueError(f"Duplicate authorized lane for {row['model']} at {row['effort']} in {row['pool']}.")
         lanes[key] = {**row, "runner": runner.strip(), "restricted_data": restricted}
+        preferred = [role for role in roles if preferred_pools.get(role) == row["pool"]]
+        if preferred:
+            lanes[key]["preferred_roles"] = preferred
     return lanes
 
 
@@ -596,7 +601,7 @@ def parse_historical_candidates(markdown_text):
     return []
 
 
-def parse_workspace_observations(markdown_text):
+def parse_workspace_observations(markdown_text, *, as_of=None, warnings=None):
     """Parse refreshed workspace models and measurements from <!-- observations:start --> JSON."""
     if WORKSPACE_DELIMITER in markdown_text:
         if markdown_text.count(WORKSPACE_DELIMITER) > 1:
@@ -640,6 +645,7 @@ def parse_workspace_observations(markdown_text):
     # Retain the exact cohort, unit, and dated source observations. An agent may
     # append distinct valid benchmarks for one model without changing its scale.
     observations = defaultdict(lambda: defaultdict(dict))
+    future = set()
     for row in data["measurements"]:
         mkey = row["model"].lower()
         display_models.setdefault(mkey, row["model"])
@@ -656,12 +662,18 @@ def parse_workspace_observations(markdown_text):
             metric = PROFILE_METRIC_ALIASES.get(metric, metric)
         if metric not in (*PROFILE_METRIC_ALIASES.values(), "seconds-per-task", "estimated-seconds-per-task", "index"):
             continue
+        if as_of is not None and row["date"] > as_of:
+            future.add((row["model"], row["date"]))
+            continue
         sources = observations[variant][metric].setdefault((row["cohort"].lower(), row["unit"]), {})
         source_key = row["source"].lower()
         prior = sources.get(source_key)
         if prior is None or row["date"] >= prior["date"]:
             sources[source_key] = row
 
+    if future and warnings is not None:
+        labels = ", ".join(f"{model} ({date})" for model, date in sorted(future))
+        warnings.append(f"Ignored future workspace scores for {labels}.")
     represented_models = {mkey for mkey, _ in variants}
     variants.update((mkey, "unspecified") for mkey in model_metadata.keys() - represented_models)
     candidates = []
@@ -3427,6 +3439,7 @@ def resolve_lanes(
                 "projected_overflow": projected_overflow,
                 "projected_deprioritized": projected_deprioritized,
                 "protected": limits.get(pool) == "protect",
+                "_preferred": bool(lane and role in lane.get("preferred_roles", ())),
                 "local": outcomes.get((role, canonical_model_id(model_name).lower(), cand["effort"].lower())),
                 "projected_headroom_pct": projected_headroom_pct,
                 "reservation_budgets": reservation_budgets,
@@ -3535,14 +3548,15 @@ def resolve_lanes(
             )
 
         if not is_below:
-            # Equivalent tier: healthy before deprioritized, cross-family first (already bucketed),
-            # higher headroom first, then higher score, then lower latency.
+            # Shared defaults can prefer a pool among equivalent historical scores.
+            healthy = not (item["deprioritized"] or item["stale"] or item["quota_unknown"])
             return (
                 1 if review_fallback else 0,
                 0,
                 1 if item["deprioritized"] else 0,
                 1 if item["stale"] else 0,
                 1 if item["quota_unknown"] else 0,
+                0 if healthy and score_basis == "historical" and item["_preferred"] else 1,
                 -headroom_rank,
                 -score_rank,
                 latency_rank,
@@ -3591,6 +3605,7 @@ def resolve_lanes(
     for rank, item in enumerate(eligible, start=1):
         item["rank"] = rank
         del item["_comparable_latency"]
+        del item["_preferred"]
 
     excluded.sort(
         key=lambda item: (
@@ -4845,8 +4860,6 @@ def resolve_from_paths(
             if key not in known:
                 known.add(key)
                 historical.append(item)
-    workspace_obs = parse_workspace_observations(meas_text)
-    candidates = merge_candidates(historical, workspace_obs)
 
     norm_allowed = (
         list(dict.fromkeys(normalize_pool(p) for p in allowed_providers))
@@ -4883,6 +4896,9 @@ def resolve_from_paths(
                 "No provider-state.json found. Availability is unverified and quota headroom is unknown."
             )
 
+        workspace_obs = parse_workspace_observations(meas_text, as_of=eval_now.date().isoformat(), warnings=state_warnings)
+        candidates = merge_candidates(historical, workspace_obs)
+        local = summarize(load_outcomes(ws), canonical_model_id, warnings=state_warnings)
         result = resolve_lanes(
             candidates,
             provider_states,
@@ -4902,7 +4918,7 @@ def resolve_from_paths(
             account=account,
             reservations=reservations,
             pool_limits=limits,
-            outcomes=summarize(load_outcomes(ws), canonical_model_id),
+            outcomes=local,
         )
 
         pending_unit = None

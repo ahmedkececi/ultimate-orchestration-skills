@@ -97,6 +97,7 @@ TRACKED_LOCAL_EXACT = frozenset(
     {
         ".claude/settings.local.json",
         WORKSPACE_STATE.as_posix(),
+        ".orchestration/pool-limits.json",
         manager_lock.WORKSPACE_LOCK.as_posix(),
         ".orchestration/update-check.json",
         SESSION_STAMP_REL.as_posix(),

@@ -12,6 +12,12 @@ Refresh quota before dispatch and after work finishes. A fresh reading of `0` is
 
 Antigravity's local reader declares `supported_windows: ["five_hour"]`. It prefers provider-reported pool IDs, then uses the Python reader's optional `pool_map` from exact model IDs to verified pool IDs. The built-in fallback groups `gemini-` and `hydrogen-` models under `gemini` and `claude-` models under `claude-agy`. Other models get their own `unmapped:` bucket in the pool report. Only the `gemini` bucket supplies the top-level Gemini quota reading. An unsupported weekly window produces no quota projection. A legacy weekly value may remain on disk with its original timestamp.
 
+## Scores and outcomes
+
+The resolver ignores workspace scores dated after the evaluation day and warns once. With bundled scores, the shared defaults prefer Gemini for knowledge work among equivalent healthy lanes. If Gemini is closed, Claude Opus at high effort can take accuracy and knowledge work.
+
+Unit IDs are case-sensitive. `outcomes.py` counts the latest 40 units per lane by UTC recording time. Date-only rows count from midnight UTC. Unit IDs break ties. Repeated deliveries count once at their earliest time. If rows disagree on the lane or result, the report warns and leaves out that unit.
+
 ## Reserve capacity and record burn
 
 Gate each attempt with `resolve_lanes.py --unit-size <size> --unit <id>`. A successful gate saves the request, resolved lane and pre-dispatch observations under `_pending`. The projection adds outstanding reservations to current usage and the new attempt's estimated burn with its safety margin. Reservations apply per supported window and quota constraint, including a named account and its shared Codex pool when configured.

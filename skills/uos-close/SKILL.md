@@ -25,4 +25,4 @@ Then tell the operator in one line what is closed and until when.
 - Workers that already run may finish. Ask the operator before stopping one.
 - Some work may have no lane left, for example restricted data when Claude is closed. Hold that unit and tell the operator. Do not send it to a pool that may not see it.
 
-`/uos-close` and `/uos-protect` share `.orchestration/pool-limits.json`; closing a protected pool replaces the protection.
+`/uos-close` and `/uos-protect` share `.orchestration/pool-limits.json`. Closing a protected pool replaces the protection. To protect a closed pool, the operator must first reopen it with `/uos-close off claude` (use the pool's name) or wait for the closure to expire.

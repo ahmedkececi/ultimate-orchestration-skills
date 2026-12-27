@@ -9,7 +9,7 @@ Do not record environment failures such as a quota limit or a wrong path.
 """
 
 import argparse
-from datetime import date
+from datetime import datetime, timedelta, timezone
 import json
 import math
 import os
@@ -30,6 +30,15 @@ WEAK_RATE = 0.7
 RECENT = 40  # Older units may describe an earlier model version or earlier briefs.
 
 
+def _recorded_at(row):
+    if "recorded_at" not in row:
+        return datetime.fromisoformat(row["date"]).replace(tzinfo=timezone.utc)
+    stamp = datetime.fromisoformat(row["recorded_at"].replace("Z", "+00:00"))
+    if stamp.utcoffset() != timedelta(0) or stamp.date().isoformat() != row["date"]:
+        raise ValueError("recorded_at must be a UTC time on the recorded date")
+    return stamp
+
+
 def load_outcomes(workspace):
     path = Path(workspace) / OUTCOMES_FILE
     if not path.is_file():
@@ -39,9 +48,12 @@ def load_outcomes(workspace):
         if not isinstance(rows, list):
             raise ValueError("expected an array")
         for row in rows:
-            if (not isinstance(row, dict) or row.keys() != FIELDS or not all(isinstance(v, str) for v in row.values())
+            if (not isinstance(row, dict) or not FIELDS <= row.keys() <= FIELDS | {"recorded_at"}
+                    or not all(isinstance(v, str) for v in row.values())
                     or row["role"] not in ROLES or row["result"] not in ("pass", "fail") or not valid_date(row["date"])):
                 raise ValueError("a row is incomplete")
+            if "recorded_at" in row:
+                _recorded_at(row)
     except (ValueError, RecursionError) as error:
         raise ValueError(f"Invalid {OUTCOMES_FILE}: {error}") from error
     return rows
@@ -55,11 +67,26 @@ def _bounds(passed, total, z=1.645):
     return centre - half, centre + half
 
 
-def summarize(rows, canonical=str):
+def summarize(rows, canonical=str, warnings=None):
     """Return {(role, model, effort): {passed, total, verdict}} from the most recent units."""
+    units = {}
+    conflicts = set()
+    for row in sorted(rows, key=lambda row: (_recorded_at(row), row["unit"])):
+        unit = row["unit"]
+        lane = (row["role"], canonical(row["model"]).lower(), row["effort"].lower())
+        delivery = (lane, row["result"])
+        if units.setdefault(unit, delivery) != delivery:
+            conflicts.add(unit)
+    for unit in sorted(conflicts):
+        message = f"Ignored conflicting outcomes for unit '{unit}'."
+        if warnings is None:
+            print(f"Warning: {message}", file=sys.stderr)
+        else:
+            warnings.append(message)
     lanes = {}
-    for row in rows:
-        lanes.setdefault((row["role"], canonical(row["model"]).lower(), row["effort"].lower()), []).append(row["result"])
+    for unit, (lane, result) in units.items():
+        if unit not in conflicts:
+            lanes.setdefault(lane, []).append(result)
     summary = {}
     for key, results in lanes.items():
         recent = results[-RECENT:]
@@ -90,9 +117,10 @@ def main(argv=None):
             path = safe_output(workspace, OUTCOMES_FILE)
             with state_lock(path):
                 rows = load_outcomes(workspace)
-                if any(old["unit"].lower() == row["unit"].lower() for old in rows):
+                if any(old["unit"] == row["unit"] for old in rows):
                     raise ValueError(f"Unit {row['unit']} is already recorded. Only its first delivery counts.")
-                rows.append({**row, "date": date.today().isoformat()})
+                now = datetime.now(timezone.utc)
+                rows.append({**row, "date": now.date().isoformat(), "recorded_at": now.isoformat()})
                 write_atomic(path, json.dumps(rows, indent=1) + "\n")
         summary = summarize(load_outcomes(workspace))
     except (OSError, ValueError) as error:

@@ -815,12 +815,18 @@ def _fetch_claude_live(token, *, timeout=CLAUDE_HTTP_TIMEOUT, http_opener=None):
         return None, "invalid_url", "refused non-Anthropic or non-HTTPS usage URL"
 
     eff_timeout = min(float(timeout), float(CLAUDE_HTTP_TIMEOUT))
+    try:
+        version = (Path(__file__).resolve().parents[1] / "VERSION").read_text(encoding="utf-8-sig").strip()
+    except (OSError, UnicodeError):
+        version = ""
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        version = "2.0"
     request = urllib.request.Request(
         CLAUDE_USAGE_URL,
         headers={
             "Authorization": f"Bearer {token}",
             "anthropic-beta": "oauth-2025-04-20",
-            "User-Agent": "ultimate-orchestration-skills/2.0",
+            "User-Agent": f"ultimate-orchestration-skills/{version}",
         },
         method="GET",
     )

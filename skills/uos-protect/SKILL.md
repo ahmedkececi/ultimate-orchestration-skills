@@ -24,5 +24,6 @@ Then tell the operator in one line what is protected and until when.
 - The pool still gets work that nothing else can take, such as restricted data that only Claude may see. To stop that too, the operator uses `/uos-close`.
 - An independent review stays independent: a reviewer from the author's own model family never replaces a protected one.
 - The coordinator's own session keeps using its pool.
+- A closed pool refuses protection. The operator must first reopen it with `/uos-close off claude` (use the pool's name) or wait for the closure to expire. Closing a protected pool replaces the protection.
 
 The setting is local to the project, in `.orchestration/pool-limits.json`. Keep that file in `.gitignore`.
