@@ -32,7 +32,10 @@ When lifecycle hooks are enabled (see [Lifecycle Hooks & Autonomous `/goal` Guid
 
 Current checks:
 
-- **External push gate:** Blocks automated `git push` commands (exit `2` on Claude Code / Codex CLI, `decision: "force_ask"` on Antigravity) while allowing quoted commit/grep text. Explicit override: `ORCHESTRATION_ALLOW_PUSH=1` in the client's environment. The inline form passes only for a checkpoint-marked `branch-only` autonomous run pushing to `origin autonomous/<YYYYMMDD-HHMM>`. Package publishing and other remote commands are not checked.
+- **External push gate:** Blocks automated `git push` commands (exit `2` on Claude Code / Codex CLI, `decision: "force_ask"` on Antigravity) while allowing quoted commit/grep text. Explicit override: `ORCHESTRATION_ALLOW_PUSH=1` in the client's environment. The inline form passes only for a checkpoint-marked `branch-only` autonomous run pushing to `origin autonomous/<YYYYMMDD-HHMM>`.
+- **Shell and MCP actions** use [action_gate.py](skills/uos-benchmarks/scripts/action_gate.py). It asks before known publish, merge, deploy, live database, message, spend and delete actions. Patterns can miss wrappers or unfamiliar MCP names and can flag routine cleanup. Claude Code and Codex block with exit `2` and a reason. Antigravity returns `force_ask` or `deny`. While the checkpoint says `AUTONOMOUS ACTIVE`, all approval requests become denials for the Morning Queue.
+- Recursive `rm` skips approval only when every path is relative, contains no `..`, globs, variables or symlinks, and ends in a folder named `node_modules`, `dist`, `build`, `out`, `target`, `coverage`, `.next`, `.turbo`, `.cache`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `__pycache__`, `.venv`, `venv`, `cache`, `tmp` or `temp`. The gate checks paths from the workspace root and does not track `cd` in a shell command.
+- The client environment can allow action classes with `ORCHESTRATION_ALLOW_ACTIONS=publish,merge`. Project rules in `.orchestration/action-gate.json` can still ask or deny by command prefix or tool name. A denial takes priority across the whole call. Invalid rules disable these environment approvals. Push, path and dispatch checks still apply.
 - **Secret & PII path guard:** Blocks file-tool (`Read`, `Grep`, `Glob`, `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `apply_patch`, Antigravity file tools) and shell access to `.env`, `.env.*`, `secrets/`, and `data/pii/` while permitting `.env.example`, `.env.sample`, and `.env.template`, `.env.dist`, `.env.schema`.
 - **Keys and credentials** are blocked in shell and file tools, including `grep_search` and `find_by_name`. This covers files under `.ssh/` except `*.pub`, `known_hosts` and `config`, plus `*.pem`, `*.key`, `*.p12`, `*.pfx`, `.aws/credentials`, `.npmrc`, `.pypirc`, `.netrc`, `.git-credentials` and `service-account*.json`. The check covers searches, copies, archives and globs that include these files in `.ssh` or `.aws`. Listing the folder and using an SSH login key are allowed. Files ending in `.example`, `.sample` or `.template` are exempt. For test certificates, starting the client with `ORCHESTRATION_ALLOW_KEY_FILES=1` disables this entire key and credential check. The secret and PII rules above still apply.
 - **Hook & settings write guard:** Blocks write, edit, patch, or shell-write modifications to `.claude/hooks/`, `.claude/settings.json`, `.claude/settings.local.json`, `.codex/hooks.json`, and `.agents/hooks.json` unless `ORCHESTRATION_ALLOW_HOOK_EDIT=1` is explicitly set. Read-only inspection remains permitted.
@@ -48,7 +51,7 @@ Current checks:
 | Version | Supported |
 | --- | --- |
 | `3.1.x` | Yes |
-| `< 3.3.0` | No — please upgrade via `/uos-update` or [`install.sh`](install.sh) |
+| `< 3.4.0` | No — please upgrade via `/uos-update` or [`install.sh`](install.sh) |
 
 ## Reporting a Vulnerability
 

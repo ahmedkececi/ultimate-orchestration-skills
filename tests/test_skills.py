@@ -535,7 +535,7 @@ class SkillIntegrityTests(unittest.TestCase):
             with self.subTest(preset=preset, check="high-stakes"):
                 self.assertIn("--high-stakes", skill)
             with self.subTest(preset=preset, check="start"):
-                self.assertIn("only when `decision.can_start` is true", skill)
+                self.assertIn("only when it says `Can start: yes`", skill)
                 self.assertNotIn("dispatch_ok", skill)
 
     def test_routing_guidance_in_both_languages(self):

@@ -2381,6 +2381,13 @@ def _completion_boundary(snapshot, finished_at, now):
     return saved, finish
 
 
+def _release_shared(path, unit_id):
+    if path.parts[-2:] == WORKSPACE_STATE.parts:
+        import shared_quota
+
+        shared_quota.release(path.parent.parent, unit_id)
+
+
 @serialized_write(lambda state_path, **kwargs: state_path)
 def record_burn(
     state_path,
@@ -2879,6 +2886,8 @@ def record_burn(
 
     if observation_written or pending_changed or valid_deltas:
         _write_json_atomic(s_path, updated_state)
+        if pending_cleared:
+            _release_shared(s_path, unit_id)
 
     updated_est = estimate_burn(pool, clean_model, norm_effort, norm_size, calibration=cal, now=eval_now)
     summary = {
@@ -3555,6 +3564,8 @@ def resolve_lanes(
         quota_unknown = primary_state is None or any(st.get("quota_unknown", False) for st, _ in constraints)
         deprioritized = any(st["deprioritized"] for st, _ in constraints)
         state_reasons = [f"{prefix}{reason}" for st, prefix in constraints for reason in st["reasons"]]
+        shared_reasons = [reason for st, _ in constraints for reason in st.get("shared_reasons", ())]
+        state_reasons.extend(shared_reasons)
         if primary_state is None:
             state_reasons.append(f"Quota for '{lane_account or pool}' is missing from provider-state.json.")
         effective_state = primary_state["effective_state"] if primary_state is not None else "untracked"
@@ -3654,6 +3665,7 @@ def resolve_lanes(
                 )
 
             if overflow_reasons:
+                overflow_reasons.extend(shared_reasons)
                 excluded.append(
                     {
                         "model": model_name,
@@ -5049,7 +5061,7 @@ def _start_overlap(pending, snapshot, now):
         _set_window_overlap(snapshot, window, group)
 
 
-def _store_pending(result, unit_id, request, path, raw_state, pending, provider_states, now):
+def _store_pending(result, unit_id, request, path, raw_state, pending, provider_states, now, shared_workspace):
     """Persist the selected baseline while the caller holds the state mutex."""
     if path is None:
         reason = "no provider-state.json found"
@@ -5111,7 +5123,18 @@ def _store_pending(result, unit_id, request, path, raw_state, pending, provider_
     snapshot["window_status"] = _burn_window_status(snapshot)
     _start_overlap(pending, snapshot, now)
     pending[unit_id] = snapshot
-    _write_json_atomic(path, {**raw_state, PENDING_KEY: pending})
+    if shared_workspace is not None:
+        import shared_quota
+
+        budgets = snapshot["reservations"][pool]
+        amounts = [budgets.get(window, {}).get("remaining", 0) for window in QUOTA_WINDOWS]
+        shared_quota.reserve(shared_workspace, pool, unit_id, *amounts, now=now)
+    try:
+        _write_json_atomic(path, {**raw_state, PENDING_KEY: pending})
+    except Exception:
+        if shared_workspace is not None:
+            shared_quota.release(shared_workspace, unit_id)
+        raise
     return {"unit": unit_id, "stored": True, "snapshot": snapshot}
 
 
@@ -5213,6 +5236,7 @@ def cancel_unit(state_path, *, unit, now=None, unstarted=False):
         raw_state.pop(PENDING_KEY, None)
     record_unit_status(raw_state, unit_id, "cancelled")
     _write_json_atomic(path, raw_state)
+    _release_shared(path, unit_id)
     return {"mode": "cancel_unit", "unit": unit_id, "cancelled": True}
 
 
@@ -5334,7 +5358,10 @@ def resolve_from_paths(
     # The profile and measurements are read-only. Serialize the actual decision
     # and snapshot against other writers, without creating a mutex for advisory calls.
     writing = unit_id is not None and authorized_lanes is not None and resolved_state_path is not None
-    with state_lock(resolved_state_path) if writing else nullcontext():
+    import shared_quota
+
+    project_lock = state_lock(resolved_state_path) if writing else nullcontext()
+    with project_lock, shared_quota.transaction(ws) as sharing:
         eval_now = now if now is not None else datetime.now(timezone.utc)
         limits = read_limits(ws, eval_now)
 
@@ -5354,6 +5381,20 @@ def resolve_from_paths(
             provider_states, state_warnings = parse_provider_state(raw_state, eval_now, stale_minutes)
             calibration = parse_calibration(raw_state)
             pending, reservations = _reconcile_reservations(parse_pending(raw_state), provider_states, eval_now)
+            if sharing:
+                if writing:
+                    shared_quota.reconcile(ws, pending)
+                for pool, state in provider_states.items():
+                    if not (POOL_ID.fullmatch(pool) or _is_codex_account(pool)) or pool == "unknown":
+                        continue
+                    for window, observation in state["observations"].items():
+                        amount = shared_quota.others(ws, pool, eval_now, source_time=observation["source_time"])[window]
+                        if amount:
+                            totals = reservations[pool]
+                            totals[window] = totals.get(window, 0) + amount
+                            reason = f"another project reserved {amount:g}% ({pool}, {window})"
+                            state.setdefault("shared_reasons", []).append(reason)
+                            state_warnings.append(reason)
             state_loaded = True
         else:
             state_warnings.append(
@@ -5407,7 +5448,8 @@ def resolve_from_paths(
                 "high_stakes": bool(high_stakes),
             }
             pending_unit = _store_pending(
-                result, unit_id, request, resolved_state_path, raw_state, pending, provider_states, eval_now
+                result, unit_id, request, resolved_state_path, raw_state, pending, provider_states, eval_now,
+                ws if sharing else None,
             )
 
     return {

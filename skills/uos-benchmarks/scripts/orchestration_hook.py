@@ -12,6 +12,7 @@ Zero-dependency helper supporting three lifecycle events:
      on sub-agent calls or worker launches such as `claude -p`, `codex exec`, `agy` or `codex_pool.py run`,
      requires a `LANE:`/`ŞERİT:` line with quota `%` and lints any referenced `brief*.md`
      or `--brief <path>` via `brief_lint.structural_errors()`.
+  5. Checks shell and MCP actions for approval or denial.
 - SessionStart:
   Injects a concise `.orchestration/` checkpoint, quota, locked-target, and budget summary
   wrapped in `<untrusted_workspace_state> ... </untrusted_workspace_state>` delimiters and
@@ -684,20 +685,24 @@ def _is_autonomous_branch_push(assignments, args):
     return True
 
 
+def _checkpoint_text(workspace):
+    path = Path(workspace) / CHECKPOINT_REL
+    try:
+        if path.is_symlink() or path.parent.is_symlink():
+            return ""
+        checkpoint = path.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return ""
+    return _strip_fenced_code_blocks(checkpoint)
+
+
 def _push_needs_approval(command, workspace):
     pushes = _git_pushes(command)
     if not pushes or os.environ.get("ORCHESTRATION_ALLOW_PUSH") == "1":
         return False
     if not all(_is_autonomous_branch_push(assignments, args) for assignments, args in pushes):
         return True
-    path = Path(workspace) / CHECKPOINT_REL
-    try:
-        if path.is_symlink() or path.parent.is_symlink():
-            return True
-        checkpoint = path.read_text(encoding="utf-8-sig", errors="replace")
-    except OSError:
-        return True
-    return not AUTONOMOUS_PUSH_MARKER_RE.search(_strip_fenced_code_blocks(checkpoint))
+    return not AUTONOMOUS_PUSH_MARKER_RE.search(_checkpoint_text(workspace))
 
 
 def _is_restricted_path(raw_path, directory_search=False):
@@ -965,7 +970,7 @@ def _is_login_key(prog, previous, tok):
     return tok.startswith("ssh ") and " -i " in tok
 
 
-def _command_touches_restricted_path(command, start=""):
+def _command_touches_restricted_path(command, commands):
     """Return matched restricted rule if a shell command references a restricted path token."""
     if not isinstance(command, str) or not command.strip():
         return None
@@ -975,7 +980,7 @@ def _command_touches_restricted_path(command, start=""):
         if hit:
             return hit
 
-    for cmd, directory, _ in _shell_commands_with_directory(command, start):
+    for cmd, directory, _ in commands:
         directory_search = cmd.prog in ("tree", "find", "rg", "grep", "egrep", "fgrep", "tar", "zip")
         globs = []
         files = _file_arguments(cmd, globs=globs)
@@ -1034,7 +1039,7 @@ def _copied_paths(args):
     )]
 
 
-def _command_writes_protected_hook_path(command, start=""):
+def _command_writes_protected_hook_path(command, commands):
     """Return matched protected hook/settings rule if a shell command writes to one, else None."""
     if not isinstance(command, str) or not command.strip():
         return None
@@ -1047,7 +1052,7 @@ def _command_writes_protected_hook_path(command, start=""):
     def protected(tok, directory):
         return next(filter(None, map(_is_protected_hook_path, _path_candidates(tok, directory))), None)
 
-    for cmd, directory, _ in _shell_commands_with_directory(command, start):
+    for cmd, directory, _ in commands:
         for operator, target in cmd.redirs:
             if ">" in operator:
                 hit = protected(target, directory)
@@ -1391,18 +1396,20 @@ def evaluate_pre_tool_use(payload, workspace=None):
     root = Path(workspace) if workspace else _project_root(ws)
     allow_hook_edit = os.environ.get("ORCHESTRATION_ALLOW_HOOK_EDIT") == "1"
     start = _directory_in_project(ws, root)
+    approval = None
+    actions = None
 
     if tool_lower in SHELL_TOOLS:
         cmd = args.get("command") or args.get("CommandLine") or args.get("cmd") or ""
         if isinstance(cmd, str):
             if _push_needs_approval(cmd, root):
-                return (
-                    "ask",
+                approval = (
                     "Blocked by orchestration safety hook: `git push` requires explicit operator "
                     "approval and is forbidden for automated worker turns. Run it manually, or start the "
-                    "client with ORCHESTRATION_ALLOW_PUSH=1 in its environment for an approved push.",
+                    "client with ORCHESTRATION_ALLOW_PUSH=1 in its environment for an approved push."
                 )
-            restricted_hit = _command_touches_restricted_path(cmd, start)
+            commands = list(_shell_commands_with_directory(cmd, start))
+            restricted_hit = _command_touches_restricted_path(cmd, commands)
             if restricted_hit:
                 return (
                     "deny",
@@ -1410,13 +1417,16 @@ def evaluate_pre_tool_use(payload, workspace=None):
                     f"secret/PII path ({restricted_hit}). Keep secrets out of agent briefs and tool calls.",
                 )
             if not allow_hook_edit:
-                hook_hit = _command_writes_protected_hook_path(cmd, start)
+                hook_hit = _command_writes_protected_hook_path(cmd, commands)
                 if hook_hit:
                     return (
                         "deny",
                         f"Blocked by orchestration safety hook: write access to protected hook/settings "
                         f"path ({hook_hit}) is denied. Set ORCHESTRATION_ALLOW_HOOK_EDIT=1 to override.",
                     )
+            actions = ((part.prog, part.args) for part, _, _ in commands)
+    elif tool_lower.startswith(("mcp_", "mcp.", "mcp:", "mcp/")):
+        actions = [(tool_name, args)]
 
     is_file_tool = tool_lower in FILE_TOOLS or any(k in args for k in FILE_PATH_ARG_KEYS)
     if is_file_tool:
@@ -1465,6 +1475,21 @@ def evaluate_pre_tool_use(payload, workspace=None):
     if lane_decision is not None:
         return lane_decision
 
+    if actions is not None:
+        import action_gate
+
+        rules = action_gate.load_rules(root)
+        for program, arguments in actions:
+            action, reason = action_gate.decide(program, arguments, rules)
+            if action == "deny":
+                return action, reason
+            if action == "ask" and not approval:
+                approval = reason
+    if approval:
+        checkpoint = _checkpoint_text(root)
+        if AUTONOMOUS_ACTIVE_RE.search(checkpoint) or re.search(r"^\s*AUTONOMOUS ACTIVE\s*$", checkpoint, re.MULTILINE):
+            return "deny", f"{approval} AUTONOMOUS ACTIVE: put it in the Morning Queue."
+        return "ask", approval
     return ("allow", None)
 
 

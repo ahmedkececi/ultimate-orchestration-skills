@@ -39,6 +39,19 @@ def run_hook(client, event, payload=None, *, workspace=None, env_extra=None):
 
 
 class PreToolUseHookTests(unittest.TestCase):
+    def test_action_gate_uses_each_client_response(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for payload in ({"tool_name": "Bash", "tool_input": {"command": "true && bash -c 'npm publish'"}},
+                            {"toolCall": {"name": "mcp__mail__send_email", "args": {}}}):
+                for client in ("claude", "codex", "antigravity"):
+                    result = run_hook(client, "pre-tool-use", payload, workspace=tmp,
+                                      env_extra={"ORCHESTRATION_ALLOW_ACTIONS": ""})
+                    if client == "antigravity":
+                        self.assertEqual(json.loads(result.stdout)["decision"], "force_ask")
+                    else:
+                        self.assertEqual(result.returncode, 2)
+                        self.assertIn("approval", result.stderr)
+
     def test_blocks_git_push_across_all_three_clients(self):
         claude_payload = {"tool_name": "Bash", "tool_input": {"command": "git push origin main"}}
         codex_payload = {"tool_name": "Bash", "tool_input": {"command": "npm test && git -C repo push"}}
@@ -255,10 +268,10 @@ class ShellGuardTests(unittest.TestCase):
         checkpoint = Path(self._tmp.name) / orchestration_hook.CHECKPOINT_REL
         checkpoint.parent.mkdir()
         checkpoint.write_text("- **AUTONOMOUS ACTIVE** · end `x` · push `no-push` · skill `s`\n", encoding="utf-8")
-        self.check("ask", (good,))
+        self.check("deny", (good,))
         checkpoint.write_text("- **AUTONOMOUS ACTIVE** · end `x` · push `branch-only` · skill `s`\n", encoding="utf-8")
         self.check("allow", (good, "ORCHESTRATION_ALLOW_PUSH=1 git push origin HEAD:refs/heads/autonomous/20261220-2300"))
-        self.check("ask", (
+        self.check("deny", (
             "git push origin autonomous/20261220-2300",
             "ORCHESTRATION_ALLOW_PUSH=1 git push",
             "ORCHESTRATION_ALLOW_PUSH=1 git push origin",
@@ -271,6 +284,39 @@ class ShellGuardTests(unittest.TestCase):
             "ORCHESTRATION_ALLOW_PUSH=1 git push fork autonomous/20261220-2300",
             good + " && git push origin main",
         ))
+
+    def test_action_gate_reuses_the_shell_parse(self):
+        with mock.patch.object(orchestration_hook, "_shell_commands", wraps=orchestration_hook._shell_commands) as parse:
+            self.assertEqual(self.action("echo x; " * 2000 + "npm publish"), "ask")
+            self.assertLessEqual(parse.call_count, 2)
+
+    def test_project_denial_wins_and_unattended_asks_go_to_the_queue(self):
+        root = Path(self._tmp.name)
+        checkpoint = root / orchestration_hook.CHECKPOINT_REL
+        checkpoint.parent.mkdir()
+        (checkpoint.parent / "action-gate.json").write_text(
+            '{"version":1,"deny":["npm run ship","mcp__repo__delete_issue"]}', encoding="utf-8")
+        self.check("deny", ("npm publish && npm run ship", "git push && npm run ship", "npm publish && cat .env"))
+        self.check("allow", ("npm publish --dry-run", "echo 'npm publish'"))
+        self.assertEqual(orchestration_hook.evaluate_pre_tool_use({"tool_name": "mcp__repo__delete_issue"}, root)[0],
+                         "deny")
+        checkpoint.write_text("```\n- **AUTONOMOUS ACTIVE**\n```\n", encoding="utf-8")
+        self.check("ask", ("npm publish",))
+        checkpoint.write_text("- **AUTONOMOUS ACTIVE**\n", encoding="utf-8")
+        for payload in ({"tool_name": "Bash", "tool_input": {"command": "git push"}},
+                        {"tool_name": "exec_command", "tool_input": {"cmd": "npm publish"}},
+                        {"tool_name": "mcp__mail__send_email"}):
+            action, reason = orchestration_hook.evaluate_pre_tool_use(payload, root)
+            self.assertEqual(action, "deny")
+            self.assertIn("put it in the Morning Queue", reason)
+        checkpoint.write_text("AUTONOMOUS ACTIVE\n", encoding="utf-8")
+        for client in ("claude", "codex", "antigravity"):
+            result = run_hook(client, "pre-tool-use", {"tool_name": "mcp__mail__send_email"}, workspace=root)
+            if client == "antigravity":
+                self.assertEqual(json.loads(result.stdout)["decision"], "deny")
+            else:
+                self.assertEqual(result.returncode, 2)
+            self.assertIn("put it in the Morning Queue", result.stdout + result.stderr)
 
     def test_restricted_files_are_found_and_text_is_not(self):
         self.check("deny", (
@@ -771,6 +817,8 @@ class HookConfigFilesTests(unittest.TestCase):
         self.assertIn("SessionStart", agy_cfg["orchestration-session-start"])
         self.assertIn("PreToolUse", agy_cfg["orchestration-safety-gate"])
         matcher = agy_cfg["orchestration-safety-gate"]["PreToolUse"][0]["matcher"]
+        for group in (claude_cfg["hooks"], codex_cfg["hooks"], agy_cfg["orchestration-safety-gate"]):
+            self.assertRegex("mcp__mail__send_email", group["PreToolUse"][0]["matcher"])
         for tool in ("grep_search", "find_by_name", "invoke_subagent"):
             self.assertIn(tool, matcher.split("|"))
         for group in agy_cfg.values():

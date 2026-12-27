@@ -578,7 +578,7 @@ class HookTests(Workspace):
             ("cp config/notes.md .claude/", "allow"), ("cp .claude/settings.json config/", "allow"),
             ("git -C .claude rm settings.json", "deny"), ("git -C config rm settings.json", "allow"),
             ("find . -name .env", "allow"), ("find . -name .env -exec cat {} +", "deny"),
-            ("find . -name .env | xargs cat", "deny"), ("rm -rf .claude", "deny"), ("rm -rf config", "allow"),
+            ("find . -name .env | xargs cat", "deny"), ("rm -rf .claude", "deny"), ("rm -rf config", "ask"),
             ("bash -o pipefail -c 'git push origin main'", "ask"), ("bash -euo pipefail -c 'cat .env'", "deny"),
             ("bash -o pipefail -c 'ls'", "allow"),
         ):

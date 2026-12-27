@@ -1,0 +1,266 @@
+"""Tests for split commands, client tools and project action rules."""
+
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+
+SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "skills" / "uos-benchmarks" / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import action_gate  # noqa: E402
+import orchestration_hook  # noqa: E402
+
+
+def command(text):
+    cmd, = orchestration_hook._shell_commands(text)
+    return cmd.prog, cmd.args
+
+
+class ClassificationTests(unittest.TestCase):
+    def test_named_commands(self):
+        examples = {
+            "publish": (
+                "npm publish", "pnpm publish", "yarn publish", "twine upload dist/*", "cargo publish",
+                "gem push pkg.gem", "docker push repo/image", "gh release create v1", "gh release edit v1",
+                "gh release delete v1",
+            ),
+            "merge": ("gh pr merge 12", "gh -R owner/repo pr merge --squash"),
+            "deploy": (
+                "vercel --prod", "netlify deploy --prod", "terraform -chdir=infra apply", "terraform destroy",
+                "kubectl --context prod apply -f app.yml", "kubectl delete pod app", "helm install app chart",
+                "kubectl apply --dry-run=none -f app.yml",
+                "helm upgrade app chart", "helm uninstall app", "fly deploy", "firebase deploy", "wrangler deploy",
+            ),
+            "live-db": (
+                "supabase db push", "prisma migrate deploy", "psql -c 'DROP TABLE t'",
+                "mysql -e 'truncate table t'", "sqlite3 app.db 'DELETE FROM t'",
+                "psql -c \"UPDATE t SET v='where'; SELECT * FROM t WHERE id=1\"",
+                "mysql -e 'ALTER TABLE t DROP a'", "psql -c 'GRANT ALL ON t TO app'",
+                "psql -c 'REVOKE ALL ON t FROM app'", "sqlite3 app.db 'DELETE FROM t /* WHERE */'",
+                "psql -c 'UPDATE t SET n=(SELECT n FROM s WHERE id=1)'",
+                "psql -c 'WITH s AS (SELECT * FROM t WHERE id=1) DELETE FROM t'",
+            ),
+            "delete": (
+                "rm -rf src", "rm --recursive build src", "rm -R build/../docs", "rm -r -- -dir",
+                "git clean -fdx", "git -C repo reset --hard HEAD", "git branch -D old", "find . -delete",
+            ),
+            "message": (
+                "mail user@example.org", "sendmail -t", "gh issue comment 4", "gh pr comment 3",
+                "gh issue create", "gh pr create", "curl -X POST https://example.org",
+                "curl -sXDELETE https://localhost.example.org", "curl -d a=b https://example.org",
+                "wget --method=PUT https://example.org", "wget --post-data=a=b https://example.org",
+                "curl --request PATCH http://localhost https://example.org",
+            ),
+            "spend": (
+                "stripe charges create", "stripe payment_intents confirm pi", "paypal payments capture",
+                "gh codespace create",
+            ),
+        }
+        for kind, commands in examples.items():
+            for text in commands:
+                with self.subTest(text=text):
+                    hits = action_gate.classify(*command(text))
+                    self.assertEqual([name for name, reason in hits], [kind])
+                    self.assertTrue(hits[0][1])
+
+    def test_near_misses(self):
+        for text in (
+            "npm pack", "npm run publish", "npm publish --dry-run", "cargo publish --help",
+            "gh release view v1", "gh pr view 12", "gh pr list --search merge", "echo 'gh pr merge'",
+            "vercel", "netlify deploy", "terraform plan", "kubectl get pods", "helm template app",
+            "vercel list --prod", "git reset -- --hard", "git clean -- --force", "rm -- --recursive",
+            "kubectl apply --dry-run=client -f app.yml", "helm upgrade app chart --dry-run=server",
+            "supabase db pull", "prisma migrate status", "sqlite3 app.db 'UPDATE t SET n=0 WHERE id=1'",
+            "mysql -e 'DELETE FROM t WHERE id=1'", "psql -c \"SELECT 'drop table t'\"",
+            "psql -c 'SELECT * FROM t FOR UPDATE'", "psql -c 'SELECT 1 -- DROP TABLE t'",
+            "psql -f drop.sql", "rm -rf .pytest_cache .mypy_cache",
+            "rm -f src/a", "rm -rf ./build dist target .cache tmp pkg/__pycache__",
+            "rm -r cache temp", "git clean -nfd", "git clean -d", "git reset --soft", "git branch -d old",
+            "find . -print", "gh issue list", "curl https://example.org", "wget https://example.org",
+            "curl -X GET -d a=b https://example.org", "curl -X POST https://localhost:3000/api",
+            "curl --json '{}' http://127.0.0.1:8000", "wget --method DELETE 'http://[::1]:8000'",
+            "stripe charges list", "stripe payment_intents retrieve pi", "gh codespace list",
+            "stripe charge list", "stripe get charge",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(action_gate.classify(*command(text)), [])
+
+    def test_recursive_cleanup_requires_only_relative_output_folders(self):
+        for name in ("node_modules", "dist", "build", "out", "target", "coverage", ".next", ".turbo",
+                     ".cache", ".pytest_cache", "__pycache__", ".venv", "venv", ".mypy_cache", ".ruff_cache",
+                     "cache", "tmp", "temp"):
+            with self.subTest(name=name):
+                self.assertEqual(action_gate.classify(*command(f"rm -rf ./pkg/{name}/ -- build")), [])
+        for text in (
+            "rm -rf ./build dist target .cache tmp /tmp/test pkg/__pycache__",
+            "rm -R /tmp/build", "rm --recursive ../dist", "rm -rf pkg/../build",
+            "rm -rf build/source", "rm -rf */dist", "rm -rf ~/build", "rm -rf $DIR/build",
+            "rm -rf x?/build", "rm -rf [ab]/build", "rm -rf -- build src", "rm -rf dist -- ../build",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(action_gate.classify(*command(text)), [("delete", "recursive removal")])
+
+    def test_curl_combined_flags(self):
+        for flags in ("-sd a=b", "-sF f=@x", "-sT x", "-fsSda=b", "-4sFf=@x", "-sTx", "-4sXPOST",
+                      "-XPOST -sGd a=b", "-XPOST --get -d a=b"):
+            with self.subTest(flags=flags):
+                self.assertEqual(action_gate.classify(*command(f"curl {flags} https://example.org")),
+                                 [("message", "curl remote write")])
+        for flags in ("-sGd a=b", "-sId a=b", "-sHContent-Type:data", "-oXPOST", "-sXGET -sd a=b"):
+            with self.subTest(flags=flags):
+                self.assertEqual(action_gate.classify(*command(f"curl {flags} https://example.org")), [])
+
+    def test_request_option_values_are_not_hosts(self):
+        for request, options in (
+            ("curl -X POST", ("-m 5", "--max-time 5", "--connect-timeout 5", "-w '%{http_code}'",
+                              "-b a=b", "-c cookies", "-sH X-Test:1", "-e https://example.org",
+                              "--proxy http://proxy.example.org", "--retry 2", "--output=out.json",
+                              "-sd a=b", "-sF f=@x", "-sT x")),
+            ("wget --method=POST", ("-O out.json", "-t 2", "-T 5", "-qO out.json", "--timeout 5",
+                                    "--output-document out.json", "--body-data a=b", "--tries=2")),
+        ):
+            for option in options:
+                with self.subTest(request=request, option=option):
+                    local = f"{request} {option} http://localhost:3000/api"
+                    self.assertEqual(action_gate.classify(*command(local)), [])
+                    self.assertEqual(action_gate.classify(*command(local + " example.org/api")),
+                                     [("message", request.split()[0] + " remote write")])
+        self.assertEqual(action_gate.classify(*command("wget -d -T 5 https://example.org")), [])
+
+    def test_forced_branch_delete(self):
+        for flags in ("-d -f", "-df", "--delete --force"):
+            with self.subTest(flags=flags):
+                self.assertEqual(action_gate.classify(*command(f"git branch {flags} old")),
+                                 [("delete", "git branch -D")])
+
+    def test_tool_without_input(self):
+        self.assertEqual(action_gate.classify_tool("send_email", None), [("message", "send_email")])
+
+    def test_tool_actions_and_readers(self):
+        for name, kind in (
+            ("mcp__chat__send_message", "message"), ("sendEmail", "message"), ("send-mail", "message"),
+            ("mcp__github__create_issue_comment", "message"), ("post_message", "message"),
+            ("mcp__files__delete_file", "delete"), ("publish_post", "publish"),
+            ("github.create_release", "publish"), ("mcp__github__merge_pull_request", "merge"),
+            ("merge_pr", "merge"),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual([hit[0] for hit in action_gate.classify_tool(name, {})], [kind])
+        for name in ("get_send_message", "list_releases", "read_email", "search_delete_files",
+                     "mcp__chat__draft_message", "create_draft", "mcp__publish__get_post", "merge_preview"):
+            with self.subTest(name=name):
+                self.assertEqual(action_gate.classify_tool(name, {"text": "send_message"}), [])
+        self.assertEqual(action_gate.classify_tool("delete_file", {"dry_run": True}), [])
+
+
+class DecisionTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir=Path(__file__).parent)
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.path = self.root / ".orchestration" / "action-gate.json"
+        env = mock.patch.dict(os.environ, {"ORCHESTRATION_ALLOW_ACTIONS": ""})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def decide(self, text):
+        return action_gate.decide(*command(text), action_gate.load_rules(self.root))
+
+    def test_client_approval_only(self):
+        self.assertEqual(self.decide("npm pack")[0], "allow")
+        self.assertEqual(self.decide("ORCHESTRATION_ALLOW_ACTIONS=publish npm publish")[0], "ask")
+        os.environ["ORCHESTRATION_ALLOW_ACTIONS"] = "publish, merge"
+        self.assertEqual(self.decide("npm publish")[0], "allow")
+        self.assertEqual(self.decide("gh pr merge 1")[0], "allow")
+        self.assertEqual(action_gate.decide("merge_pull_request", {})[0], "allow")
+        self.assertEqual(action_gate.decide("send_email", {})[0], "ask")
+        self.assertEqual(self.decide("terraform apply")[0], "ask")
+
+    def test_cleanup_rejects_files_and_symlinks_at_any_depth(self):
+        (self.root / "pkg").mkdir()
+        (self.root / "build").symlink_to(self.root / "pkg", target_is_directory=True)
+        (self.root / "dist").write_text("keep")
+        self.assertEqual(self.decide("rm -rf pkg/build")[0], "allow")
+        for operand in ("build", "build/target", "dist"):
+            with self.subTest(operand=operand):
+                self.assertEqual(self.decide("rm -rf .cache " + operand)[0], "ask")
+
+    def test_project_prefixes_only_tighten(self):
+        self.path.parent.mkdir()
+        self.path.write_text(json.dumps({
+            "version": 1, "ask": ["npm run release", "npm publish", "terraform"],
+            "deny": ["terraform destroy", "npm run .*"],
+        }), encoding="utf-8")
+        os.environ["ORCHESTRATION_ALLOW_ACTIONS"] = "publish,deploy"
+        self.assertEqual(self.decide("npm run release --tag next")[0], "ask")
+        self.assertEqual(self.decide("npm run release-local")[0], "allow")
+        self.assertEqual(self.decide("npm run 'release now'")[0], "allow")
+        self.assertEqual(self.decide("npm run .*")[0], "deny")
+        self.assertEqual(self.decide("npm publish")[0], "ask")
+        self.assertEqual(self.decide("terraform destroy -auto-approve")[0], "deny")
+        self.assertEqual(self.decide("git reset --hard")[0], "ask")
+
+    def test_project_prefixes_with_global_options(self):
+        self.path.parent.mkdir()
+        self.path.write_text(json.dumps({
+            "version": 1, "ask": ["npm publish", "npm run release", "terraform -chdir=infra"],
+            "deny": ["terraform destroy", "gh pr merge", "npm --silent run test"],
+        }), encoding="utf-8")
+        for allowed in ("", "deploy,publish,merge"):
+            os.environ["ORCHESTRATION_ALLOW_ACTIONS"] = allowed
+            for text, mode, prefix in (
+                ("terraform -chdir=infra destroy", "deny", "terraform destroy"),
+                ("terraform -chdir=prod destroy", "deny", "terraform destroy"),
+                ("gh -R owner/repo pr merge 1", "deny", "gh pr merge"),
+                ("npm -w pkg publish", "ask", "npm publish"),
+                ("npm --silent publish", "ask", "npm publish"),
+                ("npm --silent -w pkg run release", "ask", "npm run release"),
+                ("npm --silent run test", "deny", "npm --silent run test"),
+            ):
+                with self.subTest(allowed=allowed, text=text):
+                    self.assertEqual(self.decide(text), (mode, f"Project {mode} rule for {prefix}"))
+            self.assertEqual(self.decide("npm -w pkg run release-local"), ("allow", None))
+
+    def test_command_iterator(self):
+        self.assertEqual(action_gate.decide("npm", iter(["publish"]))[0], "ask")
+
+    def test_tool_decision_without_input(self):
+        self.assertEqual(action_gate.decide("send_email", None)[0], "ask")
+
+    def test_invalid_rules_require_approval_and_explain_why(self):
+        self.path.parent.mkdir()
+        os.environ["ORCHESTRATION_ALLOW_ACTIONS"] = "publish,merge"
+        for raw, why in (
+            ("{", "JSON"), ('{"version":2}', "version"), ('{"version":true}', "version"),
+            ('{"version":1,"allow":[]}', "unknown"), ('{"version":1,"ask":"npm"}', "ask"),
+            ('{"version":1,"deny":[""]}', "deny"),
+        ):
+            with self.subTest(raw=raw):
+                self.path.write_text(raw, encoding="utf-8")
+                for text in ("npm publish", "gh pr merge 1"):
+                    decision, reason = self.decide(text)
+                    self.assertEqual(decision, "ask")
+                    self.assertIn(why, reason)
+                self.assertEqual(self.decide("npm pack")[0], "allow")
+
+    def test_symlinks_require_approval(self):
+        os.environ["ORCHESTRATION_ALLOW_ACTIONS"] = "publish"
+        self.path.parent.mkdir()
+        self.path.symlink_to(self.root / "missing")
+        for link in (self.path, self.path.parent):
+            if link == self.path.parent:
+                link.rename(self.root / "rules")
+                link.symlink_to(self.root / "missing", target_is_directory=True)
+            decision, reason = self.decide("npm publish")
+            self.assertEqual(decision, "ask")
+            self.assertIn("symlink", reason)
+
+
+if __name__ == "__main__":
+    unittest.main()

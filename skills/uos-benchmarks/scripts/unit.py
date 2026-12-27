@@ -1,0 +1,550 @@
+"""Open, finish or resume a delegated unit from the project root."""
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import shlex
+import sys
+
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import brief_lint
+import codex_pool
+import outcomes
+import read_quota
+import receipt
+import reject_tracker
+import resolve_lanes as lanes
+import shared_quota
+from catalogs import safe_output, write_atomic
+from state_lock import state_lock
+
+
+LOG = ".orchestration/units.jsonl"
+
+
+def load_units(path, *, repair=False):
+    units = {}
+    if not path.exists():
+        return units
+    with path.open("rb") as stream:
+        for number, line in enumerate(stream, 1):
+            if line == b"\t\n":
+                continue
+            try:
+                row = json.loads(line) if line.endswith(b"\n") else None
+            except ValueError:
+                # Only a torn tail or a previously marked cut can be skipped.
+                following = stream.peek(1)
+                if following and not (line.endswith(b"\t\n") or following.startswith(b"\t\n")):
+                    raise
+                if repair and not following and not line.endswith(b"\t\n"):
+                    with path.open("ab") as writer:
+                        writer.write(b"\t\n")
+                row = None
+            if row is None or line.endswith(b"\t\n"):
+                print(f"Warning: ignored cut unit event at line {number}.", file=sys.stderr)
+                continue
+            if row["schema_version"] != 1:
+                raise ValueError(f"Unknown unit schema at line {number}.")
+            item = units.setdefault(row["id"], {})
+            item.update(row)
+            if row["event"] == "started":
+                item["started_at"] = row["time"]
+            elif row["event"] == "finished":
+                item["finished_at"] = row["time"]
+    return units
+
+
+def append_event(path, uid, event, **fields):
+    """The caller holds the log lock."""
+    row = {"schema_version": 1, "id": uid, "event": event, "time": receipt.utc_now(), **fields}
+    with path.open("a+b") as stream:
+        prefix = b""
+        if stream.tell():
+            stream.seek(-1, os.SEEK_END)
+            if stream.read(1) != b"\n":
+                prefix = b"\t\n"
+        stream.write(prefix + json.dumps(row).encode() + b"\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    return row
+
+
+def describe_start(item):
+    lane = item["lane"]
+    print(f"Can start: yes ({item['id']})")
+    print(f"Lane: {lane['model']}:{lane['effort']} ({lane['pool']})")
+    print(f"Account: {item['account']}")
+    print(f"Runner: {lane['runner']}")
+    print(f"Base commit: {item['base']}")
+    print(f"Reservation: {item['id']}")
+    print(f"Afterwards: {lane['verification']} verification, then unit.py finish --unit {item['id']} with result and proof.")
+
+
+def check_target(ws, target, brief, uid):
+    lines = brief_lint.strip_fenced_code_blocks(brief).splitlines()
+    values = reject_tracker.extract_field_values(lines, ("Target", "Hedef"))
+    declared = reject_tracker.plain_target(values[0]).rstrip(" .,;:") if values else ""
+    if declared.lower() in ("none", "yok"):
+        declared = ""
+    if declared and target and declared.casefold() != target.casefold():
+        raise ValueError("Brief target conflicts with --target.")
+    target = target or declared or uid
+    reject_tracker.validate_target_name(target)
+    registry = reject_tracker.load_registry(ws)
+    target = reject_tracker.resolve_target(registry, target)
+    state = reject_tracker.evaluate_entry(registry.get(target))
+    if (state["locked"] or state["park_required"]) and (
+            not declared or reject_tracker.approval_missing(registry[target])):
+        raise ValueError(f"Target {target} is blocked. Record approval and include it in the brief, or reopen it.")
+    if state["escalation_allowed"] and not declared:
+        raise ValueError("Use a brief with Target and Escalation for this target.")
+    return target
+
+
+def check_ownership(ws, units, owned):
+    paths = [(ws / name).resolve() for name in owned]
+    for path in paths:
+        path.relative_to(ws)
+    for item in units.values():
+        if "result" in item:
+            continue
+        for name in item["owned"]:
+            prior = (ws / name).resolve()
+            if any(path == prior or path in prior.parents or prior in path.parents for path in paths):
+                raise ValueError(f"Ownership conflict with {item['id']} on {name!r}.")
+
+
+def selected_lane(report):
+    chosen = report["candidate"] or report["recommended"]
+    if not report["decision"]["can_start"]:
+        reasons = (chosen or {}).get("reasons") or (chosen or {}).get("state_reasons", [])
+        if not chosen:
+            reasons = [reason for reason in report["warnings"] if reason.startswith("another project reserved")]
+        raise ValueError(", ".join(report["decision"]["reason_codes"] + reasons))
+    return chosen
+
+
+def start(ws, path, args):
+    uid = args.unit
+    receipt.receipt_path(ws, uid)
+    if args.account and not args.candidate:
+        raise ValueError("--account requires --candidate.")
+    owned = sorted(set(receipt.owned_path(name) for name in args.owns))
+    brief = (ws / args.brief).read_text(encoding="utf-8-sig") if args.brief else ""
+    request = {key: getattr(args, key) for key in (
+        "role", "unit_size", "difficulty", "high_stakes", "restricted_data", "author_family", "candidate", "account"
+    )}
+    identity = json.dumps([request, args.target, owned, args.brief, brief])
+    digest = hashlib.sha256(identity.encode()).hexdigest()
+    with state_lock(path):
+        units = load_units(path, repair=True)
+        if uid in units:
+            prior = units[uid]
+            if prior["request"] != digest:
+                raise ValueError(f"Request conflict for {uid}.")
+            if prior["event"] != "started":
+                raise ValueError(f"{uid} already finished. Use unit.py show {uid}.")
+            shared_quota.is_enabled()  # An unreadable shared store also blocks a replay.
+            return describe_start(prior)
+        check_ownership(ws, units, owned)
+        target = check_target(ws, args.target, brief, uid)
+        if args.account:
+            request["candidate_pool"] = "codex"
+        if args.brief:
+            preview = lanes.resolve_from_paths(workspace=ws, **request)
+            chosen = preview["candidate"] or preview["recommended"]
+            runner = "codex"
+            if chosen:
+                if chosen["pool"] == "gemini" or (chosen.get("runner") or "").startswith("agy"):
+                    runner = "agy"
+                elif chosen["pool"] == "claude":
+                    runner = "claude"
+                request.update(candidate=f"{chosen['model']}:{chosen['effort']}", candidate_pool=chosen["pool"])
+            lint = brief_lint.lint_brief(brief, runner=runner, files=owned, workspace=ws)
+            if not lint["ok"]:
+                raise ValueError("Brief lint failed: " + " ".join(lint["errors"]))
+            selected_lane(preview)
+        root = os.fsdecode(receipt.git(ws, "rev-parse", "--show-toplevel")).rstrip("\n")
+        if Path(root).resolve() != ws:
+            raise ValueError("Use the Git repository root.")
+        base = receipt.commit(ws, "HEAD")
+        report = lanes.resolve_from_paths(workspace=ws, unit=uid, **request)
+        decision = report["decision"]
+        chosen = selected_lane(report)
+        if not decision["reserved"]:
+            raise ValueError("No reservation was saved.")
+        lane = {key: chosen[key] for key in ("model", "effort", "pool", "runner")}
+        lane["verification"] = decision["required_verification"]
+        try:
+            row = append_event(path, uid, "started", request=digest, role=args.role, size=args.unit_size,
+                               lane=lane, account=chosen.get("account") or lane["pool"], target=target,
+                               owned=owned, base=base)
+        except OSError:
+            lanes.cancel_unit(ws / lanes.WORKSPACE_STATE, unit=uid, unstarted=True)
+            raise
+        describe_start(row)
+
+
+def changed(ws, data):
+    return [name for name, digest in data["fingerprints"].items() if receipt.fingerprint(ws, name) != digest]
+
+
+def current_receipt(ws, item):
+    data = receipt.read_receipt(receipt.receipt_path(ws, item["id"]), item["id"])
+    if data["base"] != item["base"] or data["owned"] != item["owned"]:
+        raise ValueError("Receipt does not match the unit.")
+    receipt.commit(ws, data["base"])
+    return data
+
+
+def check_id(commands, data):
+    # Bind redacted arguments to this receipt without logging the command.
+    return hashlib.sha256(json.dumps([commands, data["finished_at"]]).encode()).hexdigest()
+
+
+def eligible_owner(ws, item, other):
+    if other["base"] == item["base"]:
+        return True
+    if (lanes.parse_iso_utc(other["started_at"]) <= lanes.parse_iso_utc(item["finished_at"])
+            and ("finished_at" not in other
+                 or lanes.parse_iso_utc(other["finished_at"]) >= lanes.parse_iso_utc(item["started_at"]))):
+        return True
+    try:
+        receipt.git(ws, "merge-base", "--is-ancestor", "--", other["base"], item["base"])
+    except ValueError:
+        return False
+    return True
+
+
+def unit_changes(ws, item):
+    changes = receipt.changed_files(ws, item["base"])
+    remaining = {name for name in changes if not receipt.owns(name, item["owned"])}
+    others = {}
+    if not remaining:
+        return changes, others
+    with state_lock(ws / LOG):
+        units = load_units(ws / LOG)
+    # A path can be reassigned after a unit closes. Prefer its latest owner.
+    for other in reversed(units.values()):
+        if other["id"] == item["id"] or not other["owned"]:
+            continue
+        matches = {name for name in remaining if receipt.owns(name, other["owned"])}
+        if matches and eligible_owner(ws, item, other):
+            for name in sorted(matches):
+                others[name] = other["id"]
+                del changes[name]
+            remaining -= matches
+            if not remaining:
+                break
+    return changes, others
+
+
+def proof(ws, item, args, steps):
+    if args.no_receipt is not None:
+        if not args.no_receipt.strip() or args.check or args.accept_flag:
+            raise ValueError("Use --no-receipt with a reason and without checks or flags.")
+        if unit_changes(ws, item)[0]:
+            raise ValueError("--no-receipt requires no changed files.")
+        return {"no_receipt": receipt.redact(args.no_receipt.strip())}
+    path = receipt.receipt_path(ws, args.unit)
+    if args.result == "cancelled" and not args.check:
+        return {}
+    data = None
+    commands = [shlex.split(check) for check in args.check]
+    if path.exists():
+        with state_lock(path):
+            saved = current_receipt(ws, item)
+            same = commands == [check["argv"] for check in saved["checks"]]
+            changes, others = unit_changes(ws, item)
+            if ((args.result != "accepted" or saved["verdict"] != "failed") and not changed(ws, saved)
+                    and saved["fingerprints"].keys() == changes.keys()
+                    and (not commands or same or item.get("check_id") == check_id(commands, saved))):
+                data = saved
+                if args.accept_flag:
+                    flags = {flag["id"]: flag for flag in data["flags"]}
+                    if set(args.accept_flag) - flags.keys():
+                        raise ValueError("Unknown receipt flag.")
+                    for flag in args.accept_flag:
+                        flags[flag]["reason"] = args.reason.strip()
+                    data["verdict"] = receipt.verdict(data)
+                    steps.append("reviewed flags")
+                if args.accept_flag or others != data.get("other_units", {}):
+                    data["other_units"] = others
+                    lanes._write_json_atomic(path, data)
+    if data is None:
+        if args.result == "accepted" and not args.check:
+            raise ValueError("Acceptance requires a proven receipt. Supply --check.")
+        run = argparse.Namespace(unit=args.unit, base=item["base"], owned=item["owned"], timeout=args.timeout,
+                                 check=args.check, accept_flag=args.accept_flag,
+                                 reason=args.reason if args.accept_flag else "")
+        data = receipt.run(ws, run, unit_changes=lambda: unit_changes(ws, item))
+        if commands != [check["argv"] for check in data["checks"]]:
+            with state_lock(ws / LOG):
+                append_event(ws / LOG, args.unit, "receipt", receipt=path.relative_to(ws).as_posix(),
+                             check_id=check_id(commands, data))
+        steps.append("receipt")
+    if args.result == "accepted" and data["verdict"] != "proven":
+        raise ValueError("Acceptance requires a proven receipt. " + " ".join(receipt.summary(data)))
+    return {"receipt": path.relative_to(ws).as_posix()}
+
+
+def refresh_quota(ws, pool):
+    now = datetime.now(timezone.utc)
+    if pool == "claude":
+        reading = read_quota.read_claude(now)
+    elif pool == "gemini":
+        reading = read_quota.read_antigravity(read_quota._resolve_antigravity_daemon_dir(), now)
+    elif pool == "codex":
+        home = os.environ.get("CODEX_HOME")
+        reading = read_quota.read_codex(home or Path.home() / ".codex", now, explicit_codex_home=bool(home))
+    elif lanes._is_codex_account(pool):
+        homes = codex_pool.load_config(codex_pool.resolve_config_path(ws))["homes"]
+        home = next((h for h in homes if codex_pool._account_key(h) == pool), None)
+        if home is None:
+            return False
+        reading = read_quota.read_codex(home["path"], now, explicit_codex_home=True, pool=pool)
+    else:
+        return False
+    path = ws / lanes.WORKSPACE_STATE
+    with state_lock(path):
+        state = read_quota.apply_reading(read_quota.load_state(path), reading)
+        if not reading.get("write_skipped"):
+            lanes._write_json_atomic(path, state)
+            return True
+    return False
+
+
+def burn_snapshot(path, uid, now):
+    """The unit log can outlive its quota snapshot."""
+    state = read_quota.load_state(path) if path.exists() else {}
+    snapshot = lanes.parse_pending(state).get(uid)
+    terminal = lanes._finished_units(state).get(uid)
+    if terminal == "expired" or (snapshot and lanes._expired_pending(snapshot, now)):
+        return snapshot, "burn expired"
+    if not snapshot:
+        return None, "burn already settled" if terminal else "burn snapshot missing"
+    return snapshot, None
+
+
+def settle(ws, item, steps, retry):
+    uid = item["id"]
+    path = ws / lanes.WORKSPACE_STATE
+    snapshot, skipped = burn_snapshot(path, uid, datetime.now(timezone.utc))
+    if snapshot is None:
+        if item["event"] != "closed":
+            shared_quota.release(ws, uid)
+            steps.append(skipped)
+        return
+    if skipped or item["result"] == "cancelled":
+        lanes.cancel_unit(path, unit=uid)
+        steps.append(skipped or "cancelled reservation")
+        return
+    # A previous finish may have saved the reading just before it stopped.
+    burn = lanes.record_burn(path, unit=uid) if retry else None
+    if not burn or not burn["pending_cleared"]:
+        try:
+            if refresh_quota(ws, item["account"]):
+                steps.append("refreshed quota")
+                burn = None
+        except (read_quota.QuotaError, codex_pool.PoolError, OSError):
+            pass
+    if burn is None:
+        burn = lanes.record_burn(path, unit=uid)
+    if burn["pending_cleared"]:
+        steps.append("recorded burn")
+    else:
+        # Keep the observations for a later burn retry without holding capacity.
+        with state_lock(path):
+            state = read_quota.load_state(path)
+            snapshot = state.get(lanes.PENDING_KEY, {}).get(uid)
+            if snapshot and snapshot.get("reservations"):
+                snapshot.pop("reservations")
+                lanes._write_json_atomic(path, state)
+            if item["event"] != "closed":
+                shared_quota.release(ws, uid)
+        steps.append("burn pending")
+
+
+def outcome(ws, item, steps):
+    if item["result"] == "cancelled" or item.get("reject_type") == "env":
+        return
+    path = safe_output(ws, outcomes.OUTCOMES_FILE)
+    with state_lock(path):
+        rows = outcomes.load_outcomes(ws)
+        if any(row["unit"] == item["id"] for row in rows):
+            return
+        now = datetime.now(timezone.utc)
+        rows.append({"unit": item["id"], "role": item["role"], "model": item["lane"]["model"],
+                     "effort": item["lane"]["effort"], "result": "pass" if item["result"] == "accepted" else "fail",
+                     "date": now.date().isoformat(), "recorded_at": now.isoformat()})
+        write_atomic(path, json.dumps(rows, indent=1) + "\n")
+        steps.append("recorded outcome")
+
+
+def finish(ws, path, args):
+    uid = args.unit
+    receipt.receipt_path(ws, uid)
+    steps = []
+    with state_lock(path.with_name("unit-" + uid)):
+        with state_lock(path):
+            item = load_units(path, repair=True).get(uid)
+        if not item:
+            raise ValueError(f"Unknown unit {uid}.")
+        if item.get("result", args.result) != args.result:
+            raise ValueError("Result conflict.")
+        if args.accept_flag and (args.result != "accepted" or not args.reason.strip()):
+            raise ValueError("--accept-flag requires acceptance and --reason.")
+        if "result" not in item and args.result == "rejected" and not (args.reject_type and args.reason.strip()):
+            raise ValueError("Rejection requires --reject-type and --reason.")
+        if "finished_at" not in item:
+            state = ws / lanes.WORKSPACE_STATE
+            now = datetime.now(timezone.utc)
+            snapshot, skipped = burn_snapshot(state, uid, now)
+            if skipped:
+                boundary = snapshot or {"created_at": item["time"]}
+                _, finish_time = lanes._completion_boundary(boundary, args.finished_at, now)
+                finished_at = lanes.format_iso_precise(finish_time or now)
+            else:
+                saved = lanes.mark_unit_finished(state, unit=uid, finished_at=args.finished_at, now=now)
+                finished_at = saved["finished_at"]
+            with state_lock(path):
+                append_event(path, uid, "finished", time=finished_at)
+            item["finished_at"] = finished_at
+            steps.append("recorded finish time")
+        elif args.finished_at and lanes.parse_iso_utc(args.finished_at) != lanes.parse_iso_utc(item["finished_at"]):
+            raise ValueError("Cannot change a recorded completion time.")
+        retry = "result" in item
+        if not retry:
+            fields = proof(ws, item, args, steps)
+            if args.result == "rejected":
+                recorded = reject_tracker.record_rejection(
+                    ws, target=item["target"], unit=uid, event_id=uid, reject_type=args.reject_type,
+                    reason=args.reason, evidence=fields.get("receipt", "") if args.reject_type == "impl" else "")
+                fields["reject_type"] = args.reject_type
+                if not recorded["duplicate"]:
+                    steps.append("recorded rejection")
+            with state_lock(path):
+                item.update(append_event(path, uid, "result", result=args.result, **fields))
+            steps.append("recorded result")
+        settle(ws, item, steps, retry)
+        if item["event"] != "closed":
+            outcome(ws, item, steps)
+            with state_lock(path):
+                append_event(path, uid, "closed")
+            steps.append("released reservation")
+    print(f"{uid} {args.result}: " + (", ".join(steps) or "already complete"))
+
+
+def status(ws, item, pending):
+    uid = item["id"]
+    result = item.get("result")
+    status = result or ("finished" if "finished_at" in item or pending.get("finished_at") else "running")
+    files = []
+    unit_cmd = shlex.join(["python3", "-I", "-B", str(Path(__file__).resolve())])
+    receipt_cmd = shlex.join(["python3", "-I", "-B", str(Path(receipt.__file__).resolve())])
+    command = f"{unit_cmd} show {uid}"
+    if result == "accepted" and item.get("receipt"):
+        try:
+            data = current_receipt(ws, item)
+            files = changed(ws, data)
+            if files or data["verdict"] != "proven":
+                status = "stale"
+        except (ValueError, OSError):
+            status = "stale"
+    if status == "stale":
+        command = f"{receipt_cmd} check --unit {uid}"
+    elif not result:
+        if receipt.receipt_path(ws, uid).exists():
+            command = f"{receipt_cmd} show --unit {uid}"
+        else:
+            command = shlex.join(["git", "diff", item["base"], "--", *item["owned"]])
+    elif item["event"] != "closed" or pending:
+        command = f"{unit_cmd} finish --unit {uid} --result {result}"
+    return {**item, "status": status, "changed": files, "next": command, "burn_pending": bool(result and pending)}
+
+
+def show(ws, path, args):
+    units = load_units(path)
+    if args.command == "show":
+        if args.unit not in units:
+            raise ValueError(f"Unknown unit {args.unit}.")
+        units = {args.unit: units[args.unit]}
+    state = ws / lanes.WORKSPACE_STATE
+    pending = lanes.parse_pending(read_quota.load_state(state)) if units and state.exists() else {}
+    rows = [status(ws, item, pending.get(uid, {})) for uid, item in units.items()]
+    if args.format == "json":
+        print(json.dumps(rows, indent=2))
+        return
+    for row in rows:
+        note = " (do not redo)" if row["status"] == "accepted" else ""
+        if row["burn_pending"]:
+            note += " (burn pending)"
+        if row["changed"]:
+            note += " changed " + ", ".join(repr(name) for name in row["changed"])
+        print(f"{row['id']} {row['status']}{note} · {row['lane']['model']}:{row['lane']['effort']} · {row['account']}")
+        if args.command == "show":
+            print(f"Base: {row['base']}  Target: {row['target']}  Owned: {row['owned']}")
+            print(f"Proof: {row.get('receipt') or row.get('no_receipt') or 'none'}")
+        print(f"Next: {row['next']}")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--workspace", type=Path, default=Path("."))
+    commands = parser.add_subparsers(dest="command", required=True)
+    opening = commands.add_parser("start")
+    opening.add_argument("--unit", required=True)
+    opening.add_argument("--role", choices=lanes.ROLES, required=True)
+    opening.add_argument("--unit-size", choices=lanes.UNIT_SIZES, required=True)
+    opening.add_argument("--difficulty", choices=lanes.DIFFICULTIES, default="normal")
+    opening.add_argument("--high-stakes", action="store_true")
+    opening.add_argument("--restricted-data", action="store_true")
+    opening.add_argument("--author-family")
+    opening.add_argument("--candidate")
+    opening.add_argument("--account")
+    opening.add_argument("--brief")
+    opening.add_argument("--owns", nargs="+", action="extend", default=[])
+    opening.add_argument("--target")
+    closing = commands.add_parser("finish")
+    closing.add_argument("--unit", required=True)
+    closing.add_argument("--result", required=True, choices=("accepted", "rejected", "cancelled"))
+    closing.add_argument("--reject-type", choices=reject_tracker.VALID_TYPES)
+    closing.add_argument("--reason", default="")
+    closing.add_argument("--check", action="append", default=[])
+    closing.add_argument("--timeout", type=float, default=300, metavar="SECONDS", help="Seconds per check (default 300)")
+    closing.add_argument("--accept-flag", action="append", default=[])
+    closing.add_argument("--no-receipt")
+    closing.add_argument("--finished-at")
+    commands.add_parser("list")
+    commands.add_parser("resume")
+    commands.add_parser("show").add_argument("unit")
+    for command in commands.choices.values():
+        command.add_argument("--workspace", type=Path, default=argparse.SUPPRESS)
+        if command not in (opening, closing):
+            command.add_argument("--format", choices=("text", "json"), default="text")
+    args = parser.parse_args(argv)
+    try:
+        ws = args.workspace.resolve()
+        path = safe_output(ws, LOG)
+        if args.command == "start":
+            start(ws, path, args)
+        elif args.command == "finish":
+            finish(ws, path, args)
+        else:
+            show(ws, path, args)
+    except (ValueError, OSError, KeyError, TypeError, RecursionError, OverflowError, read_quota.QuotaError) as error:
+        prefix = "Can start: no" if args.command == "start" else "Unit failed"
+        print(f"{prefix}. {' '.join(str(error).splitlines())}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

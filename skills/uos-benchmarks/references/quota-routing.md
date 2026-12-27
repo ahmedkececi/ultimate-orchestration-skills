@@ -50,6 +50,8 @@ The evidence grade uses only the benchmark rows behind the recommended score. `s
 
 ## Reserve capacity and record burn
 
+Run `shared_quota.py enable` to count reservations from other projects on this computer. The resolver checks and reserves the same account under one shared lock. An unreadable shared file blocks dispatch. Use `shared_quota.py status` to inspect totals. See the [unit workflow](unit-workflow.md) to open and close work.
+
 Gate each attempt with `resolve_lanes.py --unit-size <size> --unit <id>`. A successful gate saves the request, resolved lane and pre-dispatch observations under `_pending`. The projection adds outstanding reservations to current usage and the new attempt's estimated burn with its safety margin. Reservations apply per supported window and quota constraint, including a named account and its shared Codex pool when configured.
 
 An identical pending replay reports `pending_unit.reused: true` and sets `dispatch_ok: false`. A changed request for the same ID conflicts. Use a new ID for a different attempt or after completion, cancellation or expiry. Run `resolve_lanes.py --cancel-unit <id>` to release an abandoned attempt's reservations. Add `--unstarted` if its worker never started.
