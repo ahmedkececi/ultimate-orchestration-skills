@@ -33,6 +33,17 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/uos-benchmarks/scripts/orchestration_hook.py\" --client claude --event stop",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }

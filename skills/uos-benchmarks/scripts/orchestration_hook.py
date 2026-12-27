@@ -1,6 +1,6 @@
 """Cross-client lifecycle hook for Claude Code, Codex CLI, and Antigravity (agy).
 
-Zero-dependency helper supporting three lifecycle events:
+Zero-dependency helper supporting four lifecycle events:
 - PreToolUse:
   1. Guards against worker `git push` commands (bypass: `ORCHESTRATION_ALLOW_PUSH=1`).
   2. Denies access to key files, credentials and restricted paths (`.env`, `.env.*`, `secrets/`, `data/pii/`)
@@ -20,6 +20,9 @@ Zero-dependency helper supporting three lifecycle events:
 - UserPromptSubmit:
   Reads the latest assistant token count from the session transcript tail and emits a 1-line
   handover reminder only when context crosses configured thresholds (default 250k / 330k).
+  Optionally flags a possible unsaved correction for the next session.
+- Stop:
+  Reminds the manager once per finished unit that still needs closing.
 """
 
 import fnmatch
@@ -39,7 +42,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 
 CLIENTS = ("claude", "codex", "antigravity")
-EVENTS = ("pre-tool-use", "session-start", "user-prompt-submit")
+EVENTS = ("pre-tool-use", "session-start", "user-prompt-submit", "stop")
 WORKSPACE_STATE = Path(".orchestration") / "provider-state.json"  # Same path as resolve_lanes.WORKSPACE_STATE.
 CHECKPOINT_REL = Path(".orchestration") / "orchestration-checkpoint.md"
 REJECTS_REL = Path(".orchestration") / "target-rejects.json"
@@ -515,13 +518,14 @@ def _program_name(word):
 
 
 def _unwrap_command(words):
-    """Return (assignments, command words, `env -S` text, folder) after shell keywords and wrapper programs.
+    """Return (assignments, command words, `env -S` text, folder, xargs) after shell keywords and wrappers.
 
     The folder is the one that `env -C` or `sudo -D` selects, or "".
     """
     idx = 0
     assignments = []
     folder = ""
+    xargs = False
     while idx < len(words):
         tok = words[idx]
         if ENV_ASSIGN_RE.match(tok):
@@ -534,6 +538,7 @@ def _unwrap_command(words):
         base = _program_name(tok)
         if base not in WRAPPER_PROGS:
             break
+        xargs = xargs or base == "xargs"
         idx += 1
         flags_with_arg = WRAPPER_FLAGS_WITH_ARG.get(base, frozenset())
         chdir_flag = WRAPPER_CHDIR_FLAGS.get(base)
@@ -544,7 +549,7 @@ def _unwrap_command(words):
                 break
             if base == "env" and (flag.startswith("-S") or flag.startswith("--split-string")):
                 inline = flag.partition("=")[2] if flag.startswith("--") else flag[2:]
-                return assignments, [], " ".join(([inline] if inline else []) + words[idx:]), folder
+                return assignments, [], " ".join(([inline] if inline else []) + words[idx:]), folder, xargs
             if chdir_flag and flag in (chdir_flag, "--chdir"):
                 folder = posixpath.join(folder, words[idx] if idx < len(words) else "")
             elif chdir_flag and flag.startswith("--chdir="):
@@ -555,13 +560,13 @@ def _unwrap_command(words):
                 idx += 1
         if base in ("timeout", "gtimeout"):
             idx += 1  # Duration.
-    return assignments, words[idx:], None, folder
+    return assignments, words[idx:], None, folder, xargs
 
 
 class _ShellCommand:
-    __slots__ = ("assignments", "prog", "args", "redirs", "bodies", "piped", "scope", "folder")
+    __slots__ = ("assignments", "prog", "args", "redirs", "bodies", "piped", "scope", "folder", "xargs")
 
-    def __init__(self, assignments, words, segment, folder=""):
+    def __init__(self, assignments, words, segment, folder="", xargs=False):
         self.assignments = assignments
         self.prog = _program_name(words[0]) if words else ""
         self.args = words[1:]
@@ -570,6 +575,7 @@ class _ShellCommand:
         self.piped = segment.piped
         self.scope = segment.scope
         self.folder = folder
+        self.xargs = xargs
 
 
 def _shell_scripts(cmd):
@@ -608,8 +614,8 @@ def _shell_commands(command, _depth=0, _scope=()):
     """Return every simple command in shell text, including `sh -c`, `eval` and `env -S` scripts."""
     commands = []
     for segment in _split_shell_segments(command, _scope):
-        assignments, words, split_string, folder = _unwrap_command(segment.words)
-        cmd = _ShellCommand(assignments, words, segment, folder)
+        assignments, words, split_string, folder, xargs = _unwrap_command(segment.words)
+        cmd = _ShellCommand(assignments, words, segment, folder, xargs)
         commands.append(cmd)
         scripts = [f"env {split_string}"] if split_string else []
         scope = cmd.scope
@@ -1388,6 +1394,23 @@ def _directory_in_project(directory, root):
     return "" if relative == "." else relative
 
 
+def _shell_actions(commands):
+    """Pass literal input to the command that reads it."""
+    pipe = []
+    for cmd, directory, known in commands:
+        stdin = cmd.bodies or [target for op, target in cmd.redirs if op == "<<<"] or pipe
+        yield cmd.prog, cmd.args, {"directory": directory if known else "", "xargs": cmd.xargs, "stdin": stdin}
+        pipe = []
+        if cmd.piped:
+            if cmd.prog == "cat":
+                pipe = stdin
+            elif cmd.prog in SHELL_TEXT_PROGS:
+                args = cmd.args
+                if args and (args[0] == "-n" or (cmd.prog == "printf" and args[0].startswith("%s"))):
+                    args = args[1:]
+                pipe = [" ".join(args)]
+
+
 def evaluate_pre_tool_use(payload, workspace=None):
     """Inspect a PreToolUse payload and return (action, reason) where action is allow|deny|ask."""
     tool_name, args = _extract_tool_call(payload)
@@ -1424,9 +1447,9 @@ def evaluate_pre_tool_use(payload, workspace=None):
                         f"Blocked by orchestration safety hook: write access to protected hook/settings "
                         f"path ({hook_hit}) is denied. Set ORCHESTRATION_ALLOW_HOOK_EDIT=1 to override.",
                     )
-            actions = ((part.prog, part.args) for part, _, _ in commands)
+            actions = _shell_actions(commands)
     elif tool_lower.startswith(("mcp_", "mcp.", "mcp:", "mcp/")):
-        actions = [(tool_name, args)]
+        actions = [(tool_name, args, {})]
 
     is_file_tool = tool_lower in FILE_TOOLS or any(k in args for k in FILE_PATH_ARG_KEYS)
     if is_file_tool:
@@ -1479,8 +1502,8 @@ def evaluate_pre_tool_use(payload, workspace=None):
         import action_gate
 
         rules = action_gate.load_rules(root)
-        for program, arguments in actions:
-            action, reason = action_gate.decide(program, arguments, rules)
+        for program, arguments, context in actions:
+            action, reason = action_gate.decide(program, arguments, rules, **context)
             if action == "deny":
                 return action, reason
             if action == "ask" and not approval:
@@ -1493,13 +1516,98 @@ def evaluate_pre_tool_use(payload, workspace=None):
     return ("allow", None)
 
 
-def build_session_summary(workspace):
+def _tail_lines(path):
+    with path.open("rb") as stream:
+        offset = max(0, stream.seek(0, os.SEEK_END) - TRANSCRIPT_TAIL_BYTES)
+        stream.seek(offset)
+        raw = stream.read(TRANSCRIPT_TAIL_BYTES)
+    if offset:
+        raw = raw.partition(b"\n")[2]
+    return raw.splitlines(keepends=True)
+
+
+# Session checks adapted from template/.claude/scripts/beyin_v3_corrections.py and
+# beyin_v3_chat_trace.py (avenoxai/avenoxbeyin, MIT License, Copyright (c) 2026 Avenox).
+def _manager_session(client, payload):
+    origin = payload.get("origin")
+    kind = origin.get("kind") if isinstance(origin, dict) else origin
+    if (payload.get("agent_id") or payload.get("agent_type") or payload.get("no_memory")
+            or kind in ("task-notification", "peer", "coordinator")):
+        return False
+    if client == "antigravity":
+        return not payload.get("rootConversationId") or payload["rootConversationId"] == payload.get("conversationId")
+    if client == "claude":
+        if (os.environ.get("CLAUDE_CODE_ENTRYPOINT") != "sdk-cli"
+                and os.environ.get("CLAUDE_CODE_SESSION_ATTENDED", "").lower() not in ("0", "false")):
+            return True
+    elif payload.get("originator") == "codex_exec":
+        return False
+    name = payload.get("transcript_path")
+    if not name:
+        return client == "codex"
+    if name.startswith(("//", "\\\\")):
+        return False
+    path = Path(name)
+    if not path.is_absolute() or path.suffix != ".jsonl" or path.is_symlink() or not path.is_file():
+        return False
+    if client == "claude":
+        # Remote Control shares the unattended environment of claude -p.
+        for line in reversed(_tail_lines(path)):
+            row = json.loads(line)
+            if "entrypoint" in row:
+                return row["entrypoint"] == "remote-control"
+        return False
+    with path.open("rb") as stream:
+        row = json.loads(stream.readline(65537))
+    meta = row.get("payload", {})
+    return (row.get("type") == "session_meta" and meta.get("id") == payload.get("session_id")
+            and meta.get("originator") != "codex_exec" and meta.get("source") != "exec"
+            and not isinstance(meta.get("source"), dict))
+
+
+def _correction_signal(client, event, payload, workspace):
+    if os.environ.get("ORCHESTRATION_CORRECTION_SIGNAL") != "1":
+        return None
+    session = payload.get("session_id") or payload.get("conversationId")
+    if not isinstance(session, str) or not session.strip() or session == "unknown":
+        return None
+    if event == "user-prompt-submit":
+        prompt = payload.get("prompt") if client != "antigravity" else payload.get("lastUserInput")
+        if not isinstance(prompt, str) or len(prompt) > 500 or not re.search(
+                r"\b(?:bundan sonra|her zaman|yanlış anladın|from now on|I told you|that['’]s wrong)\b",
+                " ".join(prompt.split()), re.I):
+            return None
+    import hashlib
+    import time
+    from catalogs import safe_output, write_atomic
+
+    root = Path(workspace) if workspace else _project_root(_extract_workspace(payload))
+    path = safe_output(root, ".orchestration/correction-signal.json")
+    if not path.parent.is_dir() or not _manager_session(client, payload):
+        return None
+    digest = hashlib.sha256(session.encode()).hexdigest()
+    now = time.time()
+    if event == "user-prompt-submit":
+        write_atomic(path, json.dumps({"time": now, "session_hash": digest}) + "\n")
+    elif path.is_file() and path.stat().st_size <= 1024:
+        saved = json.loads(path.read_bytes())
+        when = saved["time"]
+        rules = (root / "CLAUDE.md", root / "AGENTS.md", path.parent / "project-profile.md")
+        if not 0 <= now - when < 7 * 86400 or any(p.is_file() and p.stat().st_mtime > when for p in rules):
+            path.unlink()
+        elif saved["session_hash"] != digest:
+            date = time.strftime("%Y-%m-%d", time.gmtime(when))
+            return f"A correction from {date} may not have been saved. This word match may be wrong."
+    return None
+
+
+def build_session_summary(workspace, correction=None):
     """Build a lean startup summary wrapped in untrusted data delimiters and capped at 9600 UTF-8 bytes."""
     orch_dir = Path(workspace) / ".orchestration"
     if not orch_dir.is_dir() or orch_dir.is_symlink():
         return None
 
-    parts = []
+    parts = [correction] if correction else []
     state_path = Path(workspace) / WORKSPACE_STATE
     if state_path.is_file() and not state_path.is_symlink():
         try:
@@ -1545,7 +1653,7 @@ def build_session_summary(workspace):
         try:
             cp_raw = cp_path.read_bytes()
             cp_text = cp_raw.decode("utf-8-sig", errors="replace")
-            cp_lines = [ln.rstrip() for ln in cp_text.splitlines() if ln.strip()][:MAX_CHECKPOINT_LINES]
+            cp_lines = [ln.rstrip() for ln in cp_text.splitlines() if ln.strip()]
         except OSError:
             cp_raw = b""
             cp_text = ""
@@ -1566,10 +1674,7 @@ def build_session_summary(workspace):
             f"Budget warning: orchestration-checkpoint.md is {len(cp_raw)}B (> {CHECKPOINT_BUDGET_BYTES}B); "
             "run session_audit.py --strict and archive closed sessions."
         )
-    if cp_lines:
-        parts.append("Active checkpoint (.orchestration/orchestration-checkpoint.md):\n" + "\n".join(cp_lines))
-
-    if not parts:
+    if not parts and not cp_lines:
         return None
 
     header = (
@@ -1581,9 +1686,19 @@ def build_session_summary(workspace):
     wrapper_bytes = len(prefix.encode("utf-8")) + len(suffix.encode("utf-8"))
     body_budget = max(0, MAX_SUMMARY_BYTES - wrapper_bytes)
 
-    raw_body = "\n".join(parts).replace(UNTRUSTED_CLOSE_TAG, "&lt;/untrusted_workspace_state&gt;")
-    safe_body = _truncate_utf8_bytes(raw_body, body_budget)
-    return f"{prefix}{safe_body}{suffix}"
+    if cp_lines:
+        parts.append("Active checkpoint (.orchestration/orchestration-checkpoint.md):")
+    shown = cp_lines[:MAX_CHECKPOINT_LINES]
+    body = "\n".join(parts + shown).replace(UNTRUSTED_CLOSE_TAG, "&lt;/untrusted_workspace_state&gt;")
+    while True:
+        omitted = len(cp_lines) - len(shown)
+        noun = "line" if omitted == 1 else "lines"
+        notice = f"\n{omitted} nonempty {noun} omitted from {CHECKPOINT_REL.as_posix()}." if omitted else ""
+        available = body_budget - len(notice.encode("utf-8"))
+        if not shown or len(body.encode("utf-8", errors="replace")) <= available:
+            return f"{prefix}{_truncate_utf8_bytes(body, available)}{notice}{suffix}"
+        shown.pop()
+        body = body.rsplit("\n", 1)[0]
 
 
 def emit_pre_tool_use(client, action, reason):
@@ -1613,7 +1728,7 @@ def _env_positive_int(name, default_value):
     return val if val > 0 else default_value
 
 
-def _assistant_usage_total(line):
+def _assistant_usage_total(line, antigravity=False):
     """Return total input context tokens for a complete assistant JSONL row, else None."""
     if not line.strip():
         return None
@@ -1621,17 +1736,28 @@ def _assistant_usage_total(line):
         row = json.loads(line)
     except (json.JSONDecodeError, RecursionError):
         return None
-    if not isinstance(row, dict) or row.get("type") != "assistant":
+    if not isinstance(row, dict):
         return None
-    msg = row.get("message")
-    usage = msg.get("usage") if isinstance(msg, dict) else None
+    # Antigravity fields from template/.claude/scripts/beyin_v3_context_fill.py
+    # (avenoxai/avenoxbeyin, MIT License, Copyright (c) 2026 Avenox).
+    if antigravity and row.get("type") == "CHECKPOINT" and row.get("source") in (None, "SYSTEM"):
+        return 0  # Older usage belongs to the previous context.
+    if antigravity and row.get("type") == "PLANNER_RESPONSE" and row.get("source") in (None, "MODEL"):
+        usage = row
+        optional = ("cache_read_tokens",)
+    elif row.get("type") == "assistant":
+        msg = row.get("message")
+        usage = msg.get("usage") if isinstance(msg, dict) else None
+        optional = OPTIONAL_USAGE_TOKEN_KEYS
+    else:
+        return None
     if not isinstance(usage, dict):
         return None
     inp = usage.get("input_tokens")
     if isinstance(inp, bool) or not isinstance(inp, int) or inp < 0:
         return None
     total = inp
-    for key in OPTIONAL_USAGE_TOKEN_KEYS:
+    for key in optional:
         val = usage.get(key, 0)
         if val is None:
             val = 0
@@ -1641,7 +1767,7 @@ def _assistant_usage_total(line):
     return total
 
 
-def read_transcript_context_status(transcript_path):
+def read_transcript_context_status(transcript_path, antigravity=False):
     """Return (tokens, uncertainty_reason) for the latest assistant usage row.
 
     The tail window grows from TRANSCRIPT_TAIL_BYTES, doubling up to
@@ -1676,7 +1802,7 @@ def read_transcript_context_status(transcript_path):
                     lines = lines[1:]  # Landed mid-line; the first fragment is incomplete.
                 for raw in reversed(lines):
                     # An unparseable (e.g. partially flushed) line is simply skipped.
-                    total = _assistant_usage_total(raw.decode("utf-8-sig", errors="replace"))
+                    total = _assistant_usage_total(raw.decode("utf-8-sig", errors="replace"), antigravity)
                     if total is not None:
                         return total, None
                 if offset == 0:
@@ -1695,10 +1821,10 @@ def read_transcript_context_tokens(transcript_path):
     return read_transcript_context_status(transcript_path)[0]
 
 
-def build_context_warning(payload):
+def build_context_warning(payload, antigravity=False):
     """Return a 1-line context threshold warning when transcript tokens cross limits, else None."""
     transcript_path = payload.get("transcript_path") or payload.get("transcriptPath")
-    tokens, uncertainty = read_transcript_context_status(transcript_path)
+    tokens, uncertainty = read_transcript_context_status(transcript_path, antigravity)
     if tokens is None:
         if uncertainty:
             return f"[Orchestration Context] measurement unavailable: {uncertainty}; check context size manually."
@@ -1741,6 +1867,96 @@ def emit_session_start(client, summary):
     return 0
 
 
+def _open_units(log):
+    """Fold only units whose start is in the bounded tail. A torn close makes the log uncertain."""
+    units = {}
+    for line in _tail_lines(log):
+        if not line.endswith(b"\n") or line.endswith(b"\t\n"):
+            return {}
+        row = json.loads(line)
+        uid, event = row["id"], row["event"]
+        if row["schema_version"] != 1 or event not in ("started", "finished", "receipt", "result", "closed"):
+            return {}
+        if event == "started":
+            units[uid] = (row, {})
+        elif event == "closed":
+            units.pop(uid, None)
+        elif uid in units:
+            units[uid] = (units[uid][0], row)
+    return units
+
+
+def _stop_reminder(client, payload, workspace):
+    if (client == "antigravity" or os.environ.get("ORCHESTRATION_NO_STOP_REMINDER") == "1"
+            or not payload or payload.get("stop_hook_active") or payload.get("background_tasks")
+            or not _manager_session(client, payload)):
+        return None
+    root = Path(workspace) if workspace else _project_root(_extract_workspace(payload))
+    folder = root / ".orchestration"
+    log = folder / "units.jsonl"
+    if folder.is_symlink() or log.is_symlink() or not log.is_file():
+        return None
+    units = _open_units(log)
+    if not units:
+        return None
+
+    import shlex
+    import receipt
+    from resolve_lanes import parse_iso_utc
+
+    state = root / WORKSPACE_STATE
+    pending = {}
+    if state.exists():
+        if state.is_symlink() or not state.is_file() or state.stat().st_size > TRANSCRIPT_TAIL_BYTES:
+            return None
+        pending = json.loads(state.read_bytes()).get("_pending", {})
+    markers = folder / "stop-reminders"
+    if markers.is_symlink():
+        return None
+    command = shlex.join(["python3", "-I", "-B", str(Path(__file__).resolve().with_name("unit.py"))])
+    reminders = {}
+    for uid, (item, completion) in units.items():
+        path = receipt.receipt_path(root, uid)
+        marker = markers / uid
+        if marker.exists():
+            continue
+        snapshot = pending.get(uid, {})
+        if snapshot.get("started_at") and not snapshot.get("finished_at"):
+            continue
+        started = parse_iso_utc(item["time"])
+        if completion or snapshot.get("finished_at"):
+            if parse_iso_utc(completion["time"] if completion else snapshot["finished_at"]) < started:
+                continue
+        else:
+            if not path.is_file() or path.stat().st_size > TRANSCRIPT_TAIL_BYTES:
+                continue
+            data = receipt.read_receipt(path, uid)
+            if (data["base"] != item["base"] or data["owned"] != item["owned"]
+                    or parse_iso_utc(data["started_at"]) < started):
+                continue
+        finish = f"{command} finish --unit {uid} --result"
+        if completion.get("event") == "result":
+            if completion["result"] not in ("accepted", "rejected", "cancelled"):
+                return None
+            reminders[marker] = f"{finish} {completion['result']}"
+        else:
+            reminders[marker] = (f"Review with {command} show {uid}. Then supply the result and proof for "
+                                 f"{finish} <accepted|rejected|cancelled>.")
+    if not reminders:
+        return None
+    markers.mkdir(exist_ok=True)
+    lines = []
+    for marker, message in reminders.items():
+        try:
+            marker.touch(exist_ok=False)
+        except FileExistsError:
+            continue
+        lines.append(message)
+    if lines:
+        return "Finished units still need closing. Run from the project root.\n" + "\n".join(lines)
+    return None
+
+
 def build_parser():
     import argparse
 
@@ -1763,15 +1979,34 @@ def main(argv=None):
     else:
         args = build_parser().parse_args(argv)
         client, event, workspace = args.client, args.event, args.workspace
+    if event == "stop":
+        try:
+            reason = _stop_reminder(client, _read_stdin_json(), workspace)
+            if reason:
+                print(json.dumps({"decision": "block", "reason": reason}))
+        except Exception:
+            pass
+        return 0
     payload = _read_stdin_json()
     if event == "pre-tool-use":
         action, reason = evaluate_pre_tool_use(payload, workspace=workspace)
         return emit_pre_tool_use(client, action, reason)
+    native_prompt = client == "antigravity" and event == "user-prompt-submit" and (
+        payload.get("hookEventName") == "PreInvocation" or "invocationNum" in payload)
+    if native_prompt and payload.get("invocationNum") != 0:
+        return emit_session_start(client, None)
+    try:
+        correction = _correction_signal(client, event, payload, workspace)
+    except Exception:
+        correction = None
     if event == "user-prompt-submit":
-        warning = build_context_warning(payload)
+        warning = build_context_warning(payload, antigravity=client == "antigravity")
+        if warning and native_prompt:
+            print(json.dumps({"injectSteps": [{"ephemeralMessage": warning}]}))
+            return 0
         return emit_session_start(client, warning)
     workspace = workspace or _project_root(_extract_workspace(payload))
-    summary = build_session_summary(workspace)
+    summary = build_session_summary(workspace, correction)
     return emit_session_start(client, summary)
 
 

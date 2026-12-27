@@ -21,5 +21,14 @@
         ]
       }
     ]
+  },
+  "orchestration-context": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 -I -B ./skills/uos-benchmarks/scripts/orchestration_hook.py --client antigravity --event user-prompt-submit",
+        "timeout": 10
+      }
+    ]
   }
 }

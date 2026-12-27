@@ -285,6 +285,38 @@ class ShellGuardTests(unittest.TestCase):
             good + " && git push origin main",
         ))
 
+    def test_destructive_commands_across_clients(self):
+        (Path(self._tmp.name) / "important.txt").touch()
+        for command, kind in (
+            ("rm important.txt", "delete"), ("git restore .", "delete"), ("git stash clear", "delete"),
+            ("find . -print0 | xargs -0 rm -f", "delete"), ("ssh host 'rm -rf build'", "delete"),
+            ("docker exec DB psql -c 'DROP TABLE x'", "live-db"), ("echo 'DROP TABLE x' | psql", "live-db"),
+            ("psql <<'SQL'\nSELECT 1;\nDROP TABLE x;\nSQL", "live-db"), ("redis-cli FLUSHDB", "live-db"),
+        ):
+            for payload in (
+                {"tool_name": "Bash", "tool_input": {"command": command}},
+                {"tool_name": "exec_command", "tool_input": {"cmd": command}},
+                {"toolCall": {"name": "run_command", "args": {"CommandLine": command}}},
+            ):
+                with self.subTest(payload=payload):
+                    action, reason = orchestration_hook.evaluate_pre_tool_use(payload, self._tmp.name)
+                    self.assertEqual(action, "ask")
+                    self.assertIn(kind, reason)
+
+    def test_removal_uses_the_command_directory(self):
+        folder = Path(self._tmp.name) / "src"
+        folder.mkdir()
+        (folder / "file").touch()
+        self.check("ask", ("cd src && rm file", "env -C src rm file", "xargs rm", "xargs -I {} rm {}"))
+        self.check("allow", ("rm file", "cd src && rm missing", "echo rm | xargs echo"))
+
+    def test_sql_input_only_reaches_its_consumer(self):
+        self.check("ask", ("printf '%s' 'DROP TABLE x' | mysql", "cat <<EOF | psql\nDROP TABLE x;\nEOF",
+                           "echo 'DROP TABLE x' | docker exec -i db psql", "psql <<< 'DROP TABLE x'"))
+        self.check("allow", ("echo 'SELECT 1' | psql", "psql <<EOF\nSELECT 1;\nEOF",
+                             "echo 'DROP TABLE x' | cat; psql", "echo 'DROP TABLE x' | grep z | psql",
+                             "cat <<EOF\nDROP TABLE x;\nEOF", "echo 'SELECT 1' | docker exec -i db psql"))
+
     def test_action_gate_reuses_the_shell_parse(self):
         with mock.patch.object(orchestration_hook, "_shell_commands", wraps=orchestration_hook._shell_commands) as parse:
             self.assertEqual(self.action("echo x; " * 2000 + "npm publish"), "ask")
@@ -465,6 +497,25 @@ class ShellGuardTests(unittest.TestCase):
 
 
 class SessionStartHookTests(unittest.TestCase):
+    def test_counts_whole_nonempty_lines_lost_to_either_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / orchestration_hook.CHECKPOINT_REL
+            path.parent.mkdir()
+            lines = [f"task {i}" for i in range(1, 21)]
+            for extra, omitted in (("", 2), ("🚀" * 2500, 3)):
+                path.write_text("\n \n".join(lines[:17] + [extra + lines[17]] + lines[18:]), encoding="utf-8")
+                summary = run_hook("claude", "session-start", {"cwd": tmp}).stdout.strip()
+                self.assertIn("task 17\n", summary)
+                self.assertEqual("task 18" in summary, not extra)
+                self.assertNotIn("task 19", summary)
+                self.assertIn(f"{omitted} nonempty lines omitted from .orchestration/orchestration-checkpoint.md.\n", summary)
+                self.assertLessEqual(len(summary.encode()), 9600)
+            path.write_text("one\n" + "ş" * 5000, encoding="utf-8")
+            (path.parent / "target-rejects.json").write_text(json.dumps({"x" * 9800: {"status": "LOCKED"}}))
+            summary = run_hook("claude", "session-start", {"cwd": tmp}).stdout.strip()
+            self.assertIn("2 nonempty lines omitted from .orchestration/orchestration-checkpoint.md.", summary)
+            self.assertLessEqual(len(summary.encode()), 9600)
+
     def test_silent_when_no_orchestration_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
             res_cc = run_hook("claude", "session-start", {"cwd": tmp})
@@ -625,6 +676,28 @@ class SessionStartHookTests(unittest.TestCase):
 
 
 class UserPromptSubmitHookTests(unittest.TestCase):
+    def test_antigravity_first_invocation_counts_planner_input_since_checkpoint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tr = Path(tmp) / "conversation.jsonl"
+            payload = {"hookEventName": "PreInvocation", "conversationId": "session", "invocationNum": 0,
+                       "transcriptPath": str(tr), "workspacePaths": [tmp], "lastUserInput": "next"}
+            rows = [{"type": "PLANNER_RESPONSE", "source": "MODEL", "input_tokens": 800000},
+                    {"type": "PLANNER_RESPONSE", "source": "MODEL", "input_tokens": 18000,
+                     "cache_read_tokens": 242000, "output_tokens": 100000},
+                    {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "next"}]
+            tr.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+            def invoke(**fields):
+                result = run_hook("antigravity", "user-prompt-submit", dict(payload, **fields))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return json.loads(result.stdout)
+
+            self.assertIn("260k tokens", invoke()["injectSteps"][0]["ephemeralMessage"])
+            self.assertEqual(invoke(invocationNum=1), {})
+            with tr.open("a") as stream:
+                stream.write('{"type":"CHECKPOINT","source":"SYSTEM"}\n')
+            self.assertEqual(invoke(), {})
+
     def _write_transcript(self, path, input_tokens, cache_read=0, cache_create=0):
         rows = [
             {"type": "user", "message": {"content": "hello"}},
@@ -801,7 +874,170 @@ class UserPromptSubmitHookTests(unittest.TestCase):
             self.assertIsNone(orchestration_hook.build_context_warning({"transcript_path": str(tr)}))
 
 
+class ManagerHookTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.orch = self.root / ".orchestration"
+        self.orch.mkdir()
+        self.log = self.orch / "units.jsonl"
+        self.env = {"CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CODE_SESSION_ATTENDED": "1",
+                    "ORCHESTRATION_NO_STOP_REMINDER": "0", "ORCHESTRATION_CORRECTION_SIGNAL": "0"}
+
+    def hook(self, event, client="claude", **fields):
+        payload = dict({"cwd": str(self.root), "session_id": "private-session"}, **fields)
+        result = run_hook(client, event, payload, env_extra=self.env)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        return result.stdout.strip()
+
+    def event(self, uid, event, **fields):
+        row = dict(schema_version=1, id=uid, event=event, time="2026-01-01T00:00:00.000000Z", **fields)
+        if event == "started":
+            row.update(base="a" * 40, owned=["src"])
+        with self.log.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(row) + "\n")
+
+    def test_stop_waits_then_reminds_once_across_clients_and_sessions(self):
+        self.event("open", "started")
+        self.event("done", "started")
+        self.event("done", "finished")
+        self.event("done", "result", result="accepted")
+        self.event("done", "closed")
+        self.assertEqual(self.hook("stop"), "")
+        self.event("open", "finished")
+        self.event("retry", "started")
+        self.event("retry", "finished")
+        self.event("retry", "result", result="rejected")
+        self.assertEqual(self.hook("stop", stop_hook_active=True), "")
+        self.assertEqual(self.hook("stop", background_tasks=[{"type": "subagent", "status": "running"}]), "")
+        self.env["ORCHESTRATION_NO_STOP_REMINDER"] = "1"
+        self.assertEqual(self.hook("stop"), "")
+        self.env["ORCHESTRATION_NO_STOP_REMINDER"] = "0"
+        nested = self.root / "src"
+        nested.mkdir()
+        answer = json.loads(self.hook("stop", cwd=str(nested)))
+        self.assertEqual(answer["decision"], "block")
+        self.assertIn("unit.py finish --unit open", answer["reason"])
+        self.assertIn("unit.py finish --unit retry --result rejected", answer["reason"])
+        self.assertNotIn("--unit done", answer["reason"])
+        self.assertEqual(self.hook("stop", "codex", session_id="another"), "")
+        self.event("later", "started")
+        (self.orch / "provider-state.json").write_text(json.dumps({
+            "_pending": {"later": {"finished_at": "2026-01-01T00:02:00Z"}, "other": {"finished_at": "2026-01-01T00:02:00Z"}}
+        }))
+        reason = json.loads(self.hook("stop", "codex"))["reason"]
+        self.assertIn("unit.py finish --unit later", reason)
+        self.assertNotIn("other", reason)
+
+    def test_stop_requires_matching_receipt_and_intact_log(self):
+        self.event("check", "started")
+        folder = self.orch / "receipts"
+        folder.mkdir()
+        path = folder / "check.json"
+        data = dict(schema_version=1, unit="check", base="b" * 40, head="b" * 40, owned=["src"],
+                    started_at="2026-01-02T00:00:00.000000Z", finished_at="2026-01-02T00:01:00.000000Z",
+                    checks=[], fingerprints={}, outside_owned=[], flags=[], verdict="failed")
+        path.write_text(json.dumps(data))
+        self.assertEqual(self.hook("stop"), "")
+        path.write_text(json.dumps(dict(data, base="a" * 40)))
+        saved = self.log.read_bytes()
+        self.log.write_bytes(saved + b'{"event":')
+        self.assertEqual(self.hook("stop"), "")
+        self.log.write_bytes(saved)
+        self.assertIn("unit.py finish --unit check", self.hook("stop"))
+
+    def test_stop_defers_on_conflicting_or_damaged_completion_evidence(self):
+        self.event("job", "started")
+        self.event("job", "finished")
+        valid = self.log.read_bytes()
+        self.log.write_bytes(valid.replace(b"2026-01-01", b"bad"))
+        self.assertEqual(self.hook("stop"), "")
+        self.log.write_bytes(valid)
+        state = self.orch / "provider-state.json"
+        state.write_text(json.dumps({"_pending": {"job": {"started_at": "2026-01-01T00:00:00Z"}}}))
+        self.assertEqual(self.hook("stop"), "")
+        state.write_text("{}")
+        tr = self.root / "session.jsonl"
+        tr.write_text(json.dumps({"type": "session_meta", "payload": {
+            "id": "private-session", "originator": "codex_cli_rs", "source": "cli"}}) + "\n")
+        self.assertIn("unit.py finish --unit job --result", self.hook("stop", "codex", transcript_path=str(tr)))
+
+    def test_worker_sessions_neither_record_nor_receive_reminders(self):
+        self.event("open", "started")
+        self.event("open", "finished")
+        self.env["ORCHESTRATION_CORRECTION_SIGNAL"] = "1"
+        tr = self.root / "worker.jsonl"
+        tr.write_text(json.dumps({"type": "session_meta", "payload": {
+            "id": "private-session", "originator": "codex_exec"}}) + "\n")
+        for client, env, fields in (
+            ("claude", {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}, {}),
+            ("claude", {"CLAUDE_CODE_SESSION_ATTENDED": "false"}, {}),
+            ("claude", {}, {"agent_id": "child"}),
+            ("codex", {}, {"originator": "codex_exec"}),
+            ("codex", {}, {"transcript_path": str(tr)}),
+        ):
+            with mock.patch.dict(self.env, env):
+                self.assertEqual(self.hook("stop", client, **fields), "")
+                self.hook("user-prompt-submit", client, prompt="I told you before", **fields)
+        self.assertEqual(list(self.orch.iterdir()), [self.log])
+        self.hook("user-prompt-submit", prompt="that's wrong")
+        self.assertEqual(self.hook("session-start", "codex", originator="codex_exec", session_id="new"), "")
+        self.assertIn("word match", self.hook("session-start", session_id="new"))
+
+    def test_correction_leaves_uninitialized_workspace_alone(self):
+        self.orch.rmdir()
+        self.env["ORCHESTRATION_CORRECTION_SIGNAL"] = "1"
+        self.assertEqual(self.hook("user-prompt-submit", prompt="From now on keep functions short."), "")
+        self.assertFalse(self.orch.exists())
+        self.assertEqual(self.hook("session-start", session_id="later"), "")
+
+    def test_correction_is_opt_in_private_and_expires(self):
+        import hashlib
+
+        self.hook("user-prompt-submit", prompt="from now on, private text")
+        self.env["ORCHESTRATION_CORRECTION_SIGNAL"] = "1"
+        for text in ("hello", "from now on".ljust(501)):
+            self.hook("user-prompt-submit", prompt=text)
+        self.assertEqual(list(self.orch.iterdir()), [])
+        for cue in ("BUNDAN SONRA", "her zaman", "YANLIŞ ANLADIN", "from now on", "I told you", "that's wrong"):
+            self.hook("user-prompt-submit", prompt=(cue + " private text").ljust(500))
+            path, = self.orch.iterdir()
+            state = json.loads(path.read_text())
+            self.assertEqual(set(state), {"time", "session_hash"})
+            self.assertEqual(state["session_hash"], hashlib.sha256(b"private-session").hexdigest())
+            self.assertEqual(self.hook("session-start"), "")
+            later = self.hook("session-start", "codex", session_id="new")
+            self.assertIn(datetime.fromtimestamp(state["time"], timezone.utc).date().isoformat(), later)
+            self.assertIn("word match", later)
+            self.assertIn("may be wrong", later)
+            self.assertNotIn("private text", later)
+            state["time"] -= 7 * 86400
+            path.write_text(json.dumps(state))
+            self.assertEqual(self.hook("session-start", session_id="new"), "")
+            self.assertFalse(path.exists())
+
+    def test_each_rule_file_clears_the_correction(self):
+        self.env["ORCHESTRATION_CORRECTION_SIGNAL"] = "1"
+        for rule in ("CLAUDE.md", "AGENTS.md", ".orchestration/project-profile.md"):
+            self.hook("user-prompt-submit", prompt="Bundan sonra kısa yaz.")
+            signal = self.orch / "correction-signal.json"
+            self.assertTrue(signal.exists())
+            (self.root / rule).write_text("short")
+            self.assertNotIn("word match", self.hook("session-start", session_id="later"))
+            self.assertFalse(signal.exists())
+
+
 class HookConfigFilesTests(unittest.TestCase):
+    def test_stop_and_antigravity_prompt_events(self):
+        for client, path in (("claude", "hooks/hooks.json"), ("codex", "examples/hooks/codex-hooks.json")):
+            hook = json.loads((REPO_ROOT / path).read_text())["hooks"]["Stop"][0]["hooks"][0]
+            self.assertIn(f"--client {client} --event stop", hook["command"])
+            self.assertEqual(hook["timeout"], 10)
+        groups = json.loads((REPO_ROOT / "examples/hooks/antigravity-hooks.json").read_text())
+        hook, = [group["PreInvocation"][0] for group in groups.values() if "PreInvocation" in group]
+        self.assertIn("--client antigravity --event user-prompt-submit", hook["command"])
+
     def test_shipped_hook_templates_are_valid_json(self):
         claude_cfg = json.loads((REPO_ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))
         self.assertIn("SessionStart", claude_cfg["hooks"])

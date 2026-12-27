@@ -41,6 +41,14 @@ def make_msg(ts: str, msg_type: str, content, **extra):
     return rec
 
 
+def queued(ts, prompt, kind="human", **extra):
+    return {
+        "timestamp": ts,
+        "type": "attachment",
+        "attachment": {"type": "queued_command", "prompt": prompt, "origin": {"kind": kind}, **extra},
+    }
+
+
 def create_symlink_or_skip(
     test_case: unittest.TestCase, link_path: Path, target_path: Path, is_dir: bool = False
 ):
@@ -443,6 +451,136 @@ class MemoryAuditTests(unittest.TestCase):
     def _close_extraction(self, summary):
         closed = run_cli("--close", str(summary))
         self.assertEqual(closed.returncode, 0, closed.stderr)
+
+    def test_only_human_sessions_support_a_rule(self):
+        root, project, out_dir, transcript = self._cursor_fixture()
+        ts = "2026-12-20T12:00:00Z"
+        write_jsonl(transcript, [
+            queued(ts, [{"type": "text", "text": "Use short names 123456"}, {"type": "tool_result", "text": "skip"}]),
+            make_msg(ts, "assistant", "Understood"),
+        ])
+        write_jsonl(transcript.with_name("other.jsonl"), [
+            make_msg(ts, "user", "Use short names", textNotTyped=True, mayNotBeTyped=True),
+        ])
+        noise = [make_msg(ts, "assistant", "skip")]
+        for kind in ("agent", "task", "task-notification", "peer", "coordinator"):
+            noise.extend([queued(ts, "skip", kind), make_msg(ts, "user", "skip", origin={"kind": kind})])
+        for flag in ("isMeta", "isSynthetic", "isSidechain", "isCompactSummary", "hostSaysNotTyped",
+                     "textNotTyped", "mayNotBeTyped"):
+            noise.extend([make_msg(ts, "user", "skip", **{flag: True}), queued(ts, "skip", **{flag: True}),
+                          {**queued(ts, "skip"), flag: True}])
+        write_jsonl(transcript.with_name("noise.jsonl"), noise)
+        summary = self._run_extraction(root, project, out_dir, "--since", "2026-12-19")
+        text = summary.read_text(encoding="utf-8")
+        self.assertIn("USER: Use short names [REDACTED]", text)
+        self.assertIn("ASSISTANT: Understood", text)
+        self.assertEqual(text.count("USER: Use short names"), 2)
+        self.assertIn("2 sessions", text)
+        self.assertNotIn("skip", text)
+
+    def test_client_notices_and_unknown_origins_are_not_operator_text(self):
+        root, project, out_dir, transcript = self._cursor_fixture()
+        ts = "2026-12-20T12:00:00Z"
+        write_jsonl(transcript, [
+            make_msg(ts, "user", "[Request interrupted by user]"),
+            make_msg(ts, "user", "[Request interrupted by user for tool use]"),
+            make_msg(ts, "user", "Another Claude session sent a message: hidden"),
+            queued(ts, "Another Claude session sent a message: hidden"),
+            make_msg(ts, "user", "hidden", origin={"kind": "future"}),
+            queued(ts, "hidden", "future"),
+            queued(ts, "hidden", "task-notification"),
+            queued("2026-12-18T12:00:00Z", "hidden", "future"),
+            make_msg(ts, "user", "Explain [Request interrupted by user]"),
+        ])
+        run = self._extract(project, out_dir, root, "--since", "2026-12-19")
+        summary = Path(run["summary_path"])
+        text = summary.read_text(encoding="utf-8")
+        self._close_extraction(summary)
+        self.assertEqual(text.count("USER:"), 1)
+        self.assertIn("USER: Explain [Request interrupted by user]", text)
+        self.assertNotIn("hidden", text + json.dumps(run))
+        self.assertEqual(run["skipped_unknown_origins"], 2)
+        self.assertIn("Skipped 2 rows with unknown origin", text)
+
+    def test_queued_copies_pair_once_before_redaction(self):
+        root, project, out_dir, transcript = self._cursor_fixture()
+        ts = "2026-12-20T12:00:00Z"
+        write_jsonl(transcript, [
+            queued(ts, "pair"), make_msg("2026-12-20T12:00:05Z", "user", "pair", uuid="copy"),
+            queued(ts, "pair"),
+            make_msg(ts, "user", "reverse"), queued(ts, "reverse"),
+            queued(ts, "later"), make_msg("2026-12-20T12:00:06Z", "user", "later"),
+            queued(ts, "Order 111111"), make_msg(ts, "user", "Order 222222"),
+            {**queued(ts, "separate"), "sessionId": "a"}, make_msg(ts, "user", "separate", sessionId="b"),
+            queued(ts, "again"), make_msg(ts, "assistant", "OK"), make_msg(ts, "user", "again"),
+            queued(ts, "repeat"), queued(ts, "repeat"),
+        ])
+        text = self._run_extraction(root, project, out_dir, "--since", "2026-12-19").read_text(encoding="utf-8")
+        self.assertEqual(text.count("USER: reverse"), 1)
+        for prompt in ("pair", "later", "Order [REDACTED]", "separate", "again", "repeat"):
+            self.assertEqual(text.count("USER: " + prompt), 2, prompt)
+
+    def test_queued_copy_across_close_and_rewrite(self):
+        root, project, out_dir, transcript = self._cursor_fixture()
+        ts = "2026-12-20T12:00:00Z"
+        rows = [queued(ts, "old"), {**queued("2026-12-20T12:00:01Z", "new"), "uuid": "queued"}]
+        write_jsonl(transcript, rows)
+        first = self._run_extraction(root, project, out_dir, "--since", ts)
+        text = first.read_text(encoding="utf-8")
+        self.assertIn("USER: new", text)
+        self.assertNotIn("USER: old", text)
+        self._close_extraction(first)
+        cursor_path = next((out_dir / "state").glob("*.json"))
+        cursor = json.loads(cursor_path.read_text(encoding="utf-8"))
+        self.assertIn("id:queued", cursor["seen_ids"])
+        self.assertEqual(cursor["files"][transcript.name]["offset"], transcript.stat().st_size)
+        copy = make_msg("2026-12-20T12:00:02Z", "user", "new", uuid="copy")
+        write_jsonl(transcript, rows + [copy, queued(ts, "late")])
+        second = self._run_extraction(root, project, out_dir)
+        text = second.read_text(encoding="utf-8")
+        self.assertNotIn("USER: new", text)
+        self.assertIn("USER: late", text)
+        self._close_extraction(second)
+        write_jsonl(transcript, [copy, queued(ts, "late")])
+        replay = self._run_extraction(root, project, out_dir)
+        self.assertNotIn("## Session", replay.read_text(encoding="utf-8"))
+
+    def test_old_cursor_rechecks_user_history_before_an_append(self):
+        root, project, out_dir, transcript = self._cursor_fixture()
+        ts = "2026-12-20T12:00:00Z"
+        peer = make_msg(ts, "user", "peer", origin={"kind": "peer"}, uuid="p")
+        write_jsonl(transcript, [peer])
+        data = transcript.read_bytes()
+        state = out_dir / "state"
+        state.mkdir(parents=True)
+        digest = hashlib.sha256(project.encode()).hexdigest()[:12]
+        (state / f"{project}-{digest}.json").write_text(json.dumps({
+            "schema": 1, "project": project, "timestamp": ts, "seen_ids": ["id:p"],
+            "files": {transcript.name: {"offset": len(data), "has_user": True,
+                                        "prefix_sha256": hashlib.sha256(data).hexdigest()}},
+        }), encoding="utf-8")
+        answer = make_msg(ts, "assistant", "response")
+        write_jsonl(transcript, [peer, answer])
+        summary = self._run_extraction(root, project, out_dir)
+        self.assertNotIn("## Session", summary.read_text(encoding="utf-8"))
+        self._close_extraction(summary)
+        write_jsonl(transcript, [peer, answer, queued(ts, "real question")])
+        text = self._run_extraction(root, project, out_dir).read_text(encoding="utf-8")
+        self.assertIn("USER: real question", text)
+        self.assertIn("ASSISTANT: response", text)
+        self.assertNotIn("USER: peer", text)
+
+    def test_old_fingerprint_does_not_hide_a_new_operator_repeat(self):
+        root, project, out_dir, transcript = self._cursor_fixture()
+        ts = "2026-12-20T12:00:00Z"
+        original = make_msg(ts, "user", "continue")
+        write_jsonl(transcript, [original])
+        self._close_extraction(self._run_extraction(root, project, out_dir, "--since", "2026-12-19"))
+        # The old scanner gave a peer the same fingerprint as an ordinary user.
+        write_jsonl(transcript, [{**original, "origin": {"kind": "peer"}}, queued(ts, "wait"), original])
+        text = self._run_extraction(root, project, out_dir).read_text(encoding="utf-8")
+        self.assertEqual(text.count("USER: continue"), 1)
+        self.assertEqual(text.count("USER: wait"), 1)
 
     def test_redacted_same_timestamp_rows_survive_append_and_rewrite(self):
         root, project, out_dir, transcript = self._cursor_fixture()

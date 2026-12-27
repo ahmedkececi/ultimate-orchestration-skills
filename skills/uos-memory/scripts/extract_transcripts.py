@@ -75,6 +75,9 @@ HOOK_NOTICE_RE = re.compile(
     r"(?:\s*$|\s*[:(\[]|\s+(?:feedback|blocked|success|additional context|(?:blocking )?error:))",
     re.IGNORECASE,
 )
+CLIENT_NOTICES = ("[request interrupted by user", "another claude session sent a message:")
+CLIENT_FLAGS = ("isMeta", "isCompactSummary", "isSidechain")
+AGENT_ORIGINS = ("agent", "task", "task-notification", "peer", "coordinator")
 
 SUMMARY_FILE = "memory-audit-summary.md"
 MARKER_FILE = ".memory-audit-run"
@@ -275,6 +278,9 @@ def message_id(record: dict, file_name: str, msg_type: str, ts: str, cleaned: st
     ):
         if isinstance(value, str) and value:
             return "id:" + value.encode("utf-8", errors="backslashreplace").decode("utf-8")
+    # Queued rows must not renumber ordinary fingerprints in existing cursors.
+    if record.get("type") == "attachment":
+        msg_type = "queued_command"
     digest = hashlib.sha256(
         "\x1f".join((file_name, msg_type, ts, cleaned)).encode("utf-8", errors="replace")
     ).hexdigest()
@@ -321,6 +327,13 @@ def _verified_prefix(stream, prior: dict):
     return digest
 
 
+# Row flags and copy window from avenoxai/avenoxbeyin extras/ruya/ozet.py (MIT, Copyright (c) 2026 Avenox).
+def _not_typed(record):
+    # Mobile input sets both flags together.
+    flags = record.get("textNotTyped"), record.get("mayNotBeTyped")
+    return record.get("hostSaysNotTyped") or (any(flags) and not all(flag is True for flag in flags))
+
+
 def _conversation_row(raw: bytes):
     """Parse a transcript line into (record, type, timestamp text, datetime), or None when it is no message."""
     try:
@@ -331,19 +344,50 @@ def _conversation_row(raw: bytes):
         return None
     ts = record.get("timestamp")
     msg_type = record.get("type")
-    if (
-        not isinstance(ts, str)
-        or not ts
-        or msg_type not in ("user", "assistant")
-        or record.get("isSidechain")
-        or record.get("isMeta")
-        or record.get("isCompactSummary")
-    ):
+    if not isinstance(ts, str) or msg_type not in ("user", "assistant", "attachment"):
         return None
+    if any(record.get(flag) for flag in CLIENT_FLAGS):
+        return None
+    if msg_type == "attachment":
+        attachment = record.get("attachment")
+        if not isinstance(attachment, dict) or attachment.get("type") != "queued_command":
+            return None
+        if any(attachment.get(flag) for flag in CLIENT_FLAGS):
+            return None
+        record["message"] = {"content": attachment.get("prompt")}
+        msg_type = "user"
     try:
         return record, msg_type, ts, parse_iso_utc(ts)
     except ValueError:
         return None
+
+
+def _excluded_origin(record):
+    if record["type"] == "assistant":
+        return "client" if record.get("isSynthetic") else None
+    sources = (record, record["attachment"]) if record["type"] == "attachment" else (record,)
+    for source in sources:
+        if source.get("isSynthetic") or _not_typed(source):
+            return "client"
+        if source is record and "origin" not in source:
+            continue  # Ordinary user rows predate origin metadata.
+        origin = source.get("origin")
+        kind = origin.get("kind") if isinstance(origin, dict) else None
+        if kind in AGENT_ORIGINS:
+            return "agent"
+        if kind != "human":
+            return "unknown"
+    return None
+
+
+def _queued_copy(previous, row):
+    first, second = previous[0], row[0]
+    return (
+        first["type"] != second["type"]
+        and first.get("sessionId") == second.get("sessionId")
+        and abs(previous[3] - row[3]) <= timedelta(seconds=5)
+        and extract_text(first["message"]["content"]) == extract_text(second["message"]["content"])
+    )
 
 
 def _message_text(record: dict) -> str:
@@ -351,6 +395,8 @@ def _message_text(record: dict) -> str:
     message = record.get("message")
     content = message.get("content") if isinstance(message, dict) else None
     cleaned = sanitize_text(extract_text(content))
+    if record.get("type") != "assistant" and cleaned.lower().startswith(CLIENT_NOTICES):
+        return ""
     return "" if CLIENT_TAG_RE.match(cleaned) or HOOK_NOTICE_RE.match(cleaned) else cleaned
 
 
@@ -383,7 +429,7 @@ def iter_messages(since: datetime, project: str, root=None, counters=None, state
       - untracked (late-arriving) files are scanned from byte 0;
       - any message whose identity is already in `seen_ids` or was yielded this run is skipped.
     `pending` (dict) receives "files" (per-file end offsets) and "ids" (identities of
-    yielded messages) to be committed by `close_run()`.
+    yielded messages and their copies) to be committed by `close_run()`.
     """
     files, skipped = list_transcript_files(resolve_project_dir(project, root))
     if counters is not None:
@@ -411,6 +457,7 @@ def iter_messages(since: datetime, project: str, root=None, counters=None, state
         ids = []
         occurrences = None
         has_user = False
+        previous = None
         start = 0
         saved_offset = 0
         prefix = None
@@ -428,11 +475,17 @@ def iter_messages(since: datetime, project: str, root=None, counters=None, state
                             if pending is not None and not isinstance(prior.get("prefix_sha256"), str):
                                 pending["files"][name] = {**prior, "prefix_sha256": prefix.hexdigest()}
                             continue
-                        # Recover user history from the prefix if the old cursor did not record it.
-                        has_user = bool(prior.get("has_user"))
                         saved_offset = prior_offset
-                        if has_user:
+                        # Older cursors may have counted peer messages as user history.
+                        if "last_user_offset" in prior:
+                            has_user = bool(prior.get("has_user"))
                             start = prior_offset
+                            last = prior["last_user_offset"]
+                            if isinstance(last, int) and 0 <= last < start:
+                                stream.seek(last)
+                                row = _conversation_row(stream.readline(start - last))
+                                if row and row[1] == "user" and not _excluded_origin(row[0]) and _message_text(row[0]):
+                                    previous = (row, last, None)
 
             if start == 0:
                 prefix = hashlib.sha256()
@@ -448,19 +501,21 @@ def iter_messages(since: datetime, project: str, root=None, counters=None, state
                 line_start = offset
                 offset += len(raw)
                 prefix.update(raw)
+                adjacent, previous = previous, None
                 row = _conversation_row(raw)
                 if row is None:
                     continue
                 record, msg_type, ts, msg_dt = row
                 is_new = line_start >= saved_offset and (incremental or msg_dt > since)
-                has_own_id = not message_id(record, name, msg_type, ts, "").startswith("fp:")
-                if not is_new and has_own_id and (msg_type == "assistant" or has_user):
-                    continue
+                excluded = _excluded_origin(record)
+                if excluded == "unknown" and is_new and counters is not None:
+                    counters["skipped_unknown_origins"] = counters.get("skipped_unknown_origins", 0) + 1
+                if excluded or (not is_new and offset != saved_offset and (msg_type == "assistant" or has_user)):
+                    if not message_id(record, name, msg_type, ts, "").startswith("fp:"):
+                        continue
                 cleaned = _message_text(record)
                 if not cleaned:
                     continue
-                if msg_type == "user":
-                    has_user = True
                 ident = message_id(record, name, msg_type, ts, cleaned)
                 if ident.startswith("fp:"):
                     # Redaction can make different rows identical. Number occurrences
@@ -471,11 +526,27 @@ def iter_messages(since: datetime, project: str, root=None, counters=None, state
                     occurrences[ident] = occurrence
                     if occurrence > 1:
                         ident = f"{ident}:{occurrence}"
-                if not is_new or ident in seen:
+                # Old cursors numbered peer rows too. Reserve their positions without emitting them.
+                if excluded:
+                    continue
+                # Pair adjacent copies once. Keep both identities in case a rewrite drops one.
+                copy = False
+                if msg_type == "user":
+                    has_user = True
+                    if adjacent and _queued_copy(adjacent[0], row):
+                        copy = True
+                    elif is_new or ident in seen:
+                        previous = (row, line_start, ident if is_new and ident not in seen else None)
+                if not is_new:
+                    continue
+                if ident in seen:
+                    if copy and adjacent[2] and adjacent[2] != ident:
+                        chunks.pop()  # The second copy was already reviewed under its own ID.
                     continue
                 seen.add(ident)
                 ids.append(ident)
-                chunks.append((ts, "USER" if msg_type == "user" else "ASSISTANT", cleaned))
+                if not copy:
+                    chunks.append((ts, "USER" if msg_type == "user" else "ASSISTANT", cleaned))
             anchor = _anchor(stream, offset)
 
         if pending is not None and (has_user or not chunks):
@@ -485,13 +556,15 @@ def iter_messages(since: datetime, project: str, root=None, counters=None, state
                 **_file_state(st),
                 "offset": offset,
                 "has_user": has_user,
+                "last_user_offset": previous[1] if previous else None,
                 "anchor": anchor,
                 "prefix_sha256": prefix.hexdigest(),
             }
-        if has_user and chunks:
+        if has_user:
             if pending is not None:
                 pending["ids"].extend(ids)
-            yield file_path, chunks
+            if chunks:
+                yield file_path, chunks
         elif ids:
             seen.difference_update(ids)  # Assistant-only files never yielded these messages.
 
@@ -916,6 +989,9 @@ def extract_project(args) -> dict:
         f"Temporary file. Remove after review: "
         f"python3 -I -B extract_transcripts.py --close {summary_path}\n"
     )
+    unknown = counters.get("skipped_unknown_origins", 0)
+    if unknown:
+        header += f"Skipped {unknown} {'row' if unknown == 1 else 'rows'} with unknown origin.\n"
     summary_fd = os.open(str(summary_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(summary_fd, "w", encoding="utf-8") as handle:
         handle.write(header + "\n".join(sections))
@@ -927,6 +1003,7 @@ def extract_project(args) -> dict:
         "sessions": session_count,
         "chars": sum(len(s) for s in sections),
         "skipped_links": counters.get("skipped_links", 0),
+        "skipped_unknown_origins": unknown,
         "summary_path": str(summary_path),
         "review_note": str(note_path) if note_path else None,
         "close_cmd": f"python3 -I -B extract_transcripts.py --close {summary_path}",

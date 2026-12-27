@@ -69,6 +69,61 @@ class ClassificationTests(unittest.TestCase):
                     self.assertEqual([name for name, reason in hits], [kind])
                     self.assertTrue(hits[0][1])
 
+    def test_destructive_commands(self):
+        examples = {
+            "delete": (
+                "git restore .", "git restore FILE", "git restore --staged --worktree FILE",
+                "git checkout -- .", "git checkout .", "git checkout -- FILE", "git checkout HEAD -- FILE",
+                "git stash drop", "git stash clear", "find . -name '*.log' -exec rm {} +",
+                "find . -execdir /bin/rm -f {} \\;", "shred FILE", "truncate -s 0 FILE",
+                "truncate --size=0 FILE", "unlink FILE", "dd if=input of=FILE",
+                "docker volume rm data", "docker system prune --volumes", "docker compose down -v",
+                "docker compose -f compose.yml down --volumes",
+                "python3 -c 'import shutil; shutil.rmtree(path)'", "python3 -c 'os.remove(path)'",
+                "python3 -c 'os.unlink(path)'", "node -e 'fs.rm(path)'", "node -e 'fs.rmSync(path)'", "node -e 'fs.unlinkSync(path)'",
+                """node -e 'require("fs").rmSync("src", {recursive: true})'""",
+                """node -e 'require("node:fs/promises").unlink("a")'""",
+                "node -e 'fs.promises.rm(path)'", "ssh HOST 'rm -rf /srv/app'", "ssh -p 22 host 'rm -rf build'",
+                "docker exec app rm -rf dist", "kubectl exec app -- rm file",
+                "ssh host 'cd /srv/app && rm -rf build'", "ssh host 'uptime; sudo true; rm notes'",
+                "docker exec app sh -c 'cd /data && rm -rf old'", "kubectl exec app -- bash -lc 'rm -rf /data'",
+            ),
+            "live-db": (
+                "docker exec DB psql -c 'DROP TABLE x'", "docker compose exec -T DB psql -c 'DROP TABLE x'",
+                "kubectl -n prod exec DB -c db -- psql -c 'DROP TABLE x'", "ssh host 'redis-cli FLUSHALL'",
+                "redis-cli FLUSHALL", "redis-cli -h host -n 1 flushdb", "mongosh --eval 'db.dropDatabase()'",
+                "mongo test --eval 'db.users.drop()'",
+            ),
+            "publish": ("ssh host 'npm publish'", "docker exec -u user app npm publish"),
+        }
+        for kind, commands in examples.items():
+            for text in commands:
+                with self.subTest(text=text):
+                    self.assertEqual([hit[0] for hit in action_gate.classify(*command(text))], [kind])
+
+    def test_harmless_commands(self):
+        for text in (
+            "git checkout BRANCH", "git checkout -b x", "git stash", "git stash list",
+            "git restore --staged", "git restore --staged FILE", "git restore -S FILE", "git restore --help",
+            "find . -name x -exec grep rm {} +", "rm -f", "dd if=file", "truncate -s +10 FILE",
+            "docker ps", "docker compose down", "docker system prune", "docker volume rm --help",
+            "docker compose --dry-run down -v", "docker exec DB psql -c 'SELECT 1'",
+            "kubectl exec db -- psql -c 'SELECT 1'", "ssh host 'echo rm -rf /srv'",
+            "ssh host 'cd /srv && ls | grep rm'", "docker exec app sh -c 'ls -la && df -h'", "ssh host",
+            "ssh host 'npm publish --dry-run'", "python3 -c 'print(1)'", "node -e 'fs.readFile(path)'",
+            "redis-cli GET FLUSHALL", "mongo --eval 'db.users.find()'", "shred --help",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(action_gate.classify(*command(text)), [])
+
+    def test_inline_code_can_mention_removal(self):
+        for text in (
+            """python3 -c 'print("os.remove(path)")'""", """node -e 'console.log("fs.rm(path)")'""",
+            """mongosh --eval 'print("db.users.drop()")'""",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(action_gate.classify(*command(text)), [])
+
     def test_near_misses(self):
         for text in (
             "npm pack", "npm run publish", "npm publish --dry-run", "cargo publish --help",
@@ -181,6 +236,48 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(action_gate.decide("merge_pull_request", {})[0], "allow")
         self.assertEqual(action_gate.decide("send_email", {})[0], "ask")
         self.assertEqual(self.decide("terraform apply")[0], "ask")
+
+    def test_file_removal_checks_local_files(self):
+        (self.root / "important.txt").touch()
+        (self.root / "docs").mkdir()
+        (self.root / "docs/a.md").touch()
+        (self.root / "pkg/build/sub").mkdir(parents=True)
+        (self.root / "pkg/build/sub/file").touch()
+        (self.root / "dist").symlink_to(self.root, target_is_directory=True)
+        scratch = self.root / "scratch"
+        scratch.mkdir()
+        (scratch / "note").touch()
+        with mock.patch.object(tempfile, "tempdir", str(scratch)):
+            for text in ("rm important.txt", "rm -f -- important.txt", "rm missing important.txt",
+                         "rm dist/important.txt", "rm pkg/build/../../important.txt",
+                         "rm docs/*.md", "rm -f ./impor?ant.txt", "rm docs/[ab].md"):
+                with self.subTest(text=text):
+                    self.assertEqual(self.decide(text)[0], "ask")
+            for text in ("rm missing", "rm docs/*.txt", "rm pkg/build/sub/*", "rm pkg/build/sub/file", f"rm '{scratch}/note'", "rm --help important.txt"):
+                with self.subTest(text=text):
+                    self.assertEqual(self.decide(text)[0], "allow")
+
+    def test_checkout_of_an_existing_file(self):
+        (self.root / "notes.md").touch()
+        for text in ("git checkout notes.md", "git checkout HEAD notes.md"):
+            self.assertEqual(self.decide(text)[0], "ask")
+        for text in ("git checkout main", "git checkout -b notes", "git checkout -b missing.md"):
+            self.assertEqual(self.decide(text)[0], "allow")
+
+    def test_removal_arguments_expand_like_in_a_shell(self):
+        (self.root / "b [1]").mkdir()
+        for name in ("one.md", "two.md"):
+            (self.root / "b [1]" / name).touch()
+        home = str(self.root / "home")
+        with mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}):
+            self.assertEqual(list(action_gate._expand(self.root, "", "~/a.txt")), [home + "/a.txt"])
+        self.assertEqual(sorted(action_gate._expand(self.root, "b [1]", "*.md")), ["*.md", "one.md", "two.md"])
+
+    def test_output_file_cannot_escape_through_a_link(self):
+        (self.root / "build").mkdir()
+        (self.root / "build/link").symlink_to(self.root, target_is_directory=True)
+        (self.root / "file").touch()
+        self.assertEqual(self.decide("rm build/link/file")[0], "ask")
 
     def test_cleanup_rejects_files_and_symlinks_at_any_depth(self):
         (self.root / "pkg").mkdir()
