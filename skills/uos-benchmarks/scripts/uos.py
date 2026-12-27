@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -28,7 +29,7 @@ WORDS = {
            "Terminal penceresi açılamadı. Projenin terminalinde şunu yaz: uos t",
            "Kendi terminalinde: uos tarayıcıda, uos t olduğun yerde açar."),
 }
-SANDBOX = ("Codex runs this command in its sandbox, which blocks the panel. Run the same command again outside the sandbox: "
+SANDBOX = ("The sandbox of this client blocks the panel. Run the same command again outside the sandbox: "
            "ask the user for that approval. Do not try another way.")
 
 
@@ -175,7 +176,9 @@ def main(argv=None):
         if made:
             print(f"Command: uos ({made[0]})" + ("" if made[1] else f"\nNot in PATH yet: {made[0].parent}"))
         return 0
-    if os.environ.get("CODEX_SANDBOX") or os.environ.get("CODEX_SANDBOX_NETWORK_DISABLED"):
+    try:  # Codex keeps its sandbox variables after an approval, so they prove nothing.
+        socket.create_server(("127.0.0.1", 0)).close()
+    except OSError:
         print(SANDBOX)
         return 3
     workspace = args.workspace.resolve() if args.workspace else project(Path.cwd())

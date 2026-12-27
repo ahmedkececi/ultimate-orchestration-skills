@@ -29,8 +29,6 @@ class CommandTests(unittest.TestCase):
                                       "LOCALAPPDATA": str(self.root / "local")})
         env.start()
         self.addCleanup(env.stop)
-        for name in ("CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED"):
-            os.environ.pop(name, None)
 
     def install(self, name):
         script = self.root / name / ".claude" / "skills" / "uos-benchmarks" / "scripts" / "uos.py"
@@ -94,8 +92,8 @@ class CommandTests(unittest.TestCase):
         self.assertEqual([call.args[0][-2:] for call in web.call_args_list], [["--lang", "tr"]] * 2)
         self.assertEqual(terminal.call_args.args[0][-1], "tr")
 
-    def test_codex_sandbox_gets_a_clear_next_step(self):
-        with patch.dict(os.environ, {"CODEX_SANDBOX": "seatbelt"}), patch("builtins.print") as output:
+    def test_a_sandbox_gets_a_clear_next_step(self):
+        with patch.object(uos.socket, "create_server", side_effect=PermissionError), patch("builtins.print") as output:
             self.assertEqual(uos.main(["--workspace", str(self.home)]), 3)
         self.assertIn("outside the sandbox", output.call_args.args[0])
 
