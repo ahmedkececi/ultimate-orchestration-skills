@@ -23,6 +23,7 @@ import re
 import shlex
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from urllib.parse import unquote
 
 # Isolated mode (python3 -I) leaves the script directory off sys.path; add it for sibling imports.
@@ -30,6 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import check_updates  # noqa: E402
 import manager_lock  # noqa: E402
+import notify  # noqa: E402
 from markdown_blocks import FENCED, classify_lines, strip_fenced_code_blocks, without_examples  # noqa: E402
 import plan as planner  # noqa: E402
 import reject_tracker  # noqa: E402
@@ -63,6 +65,7 @@ CHECKPOINT_REL = Path(".orchestration") / "orchestration-checkpoint.md"
 LEDGER_REL = Path(".orchestration") / "orchestration-ledger.md"
 DEFAULT_BACKLOG_REL = Path(".orchestration") / "backlog.md"
 SESSION_STAMP_REL = Path(".orchestration") / "session-stamp.json"
+SCHEDULED_REL = Path(".orchestration") / "scheduled-check.json"
 CLOSING_REL = Path(".orchestration") / "closing-times.json"
 UNITS_MARKER = "<!-- orchestration-units:v1 -->"
 PENDING_BACKUPS_REL = Path(".orchestration") / "pending-backups"
@@ -106,6 +109,7 @@ TRACKED_LOCAL_EXACT = frozenset(
         manager_lock.WORKSPACE_LOCK.as_posix(),
         ".orchestration/update-check.json",
         SESSION_STAMP_REL.as_posix(),
+        SCHEDULED_REL.as_posix(),
         CLOSING_REL.as_posix(),
     }
 )
@@ -510,8 +514,6 @@ def _launcher_reasons(workspace, homes, thresholds, model, effort, account, now,
     """
     import codex_pool
 
-    if not homes:
-        return ["every seat in codex-pool.json has expired"]
     reasons = []
     for home in homes:
         if account is not None and codex_pool._account_key(home) != account:
@@ -536,7 +538,7 @@ def _launcher_reasons(workspace, homes, thresholds, model, effort, account, now,
     return reasons
 
 
-def check_lanes(workspace, now, measurements=None):
+def check_lanes(workspace, now, measurements=None, *, scheduled=False):
     """Confirm that the resolver and the Codex launcher accept this workspace's configuration."""
     try:
         report = resolve_from_paths(workspace=workspace, now=now)
@@ -581,18 +583,26 @@ def check_lanes(workspace, now, measurements=None):
                 if not lane_homes:
                     blocked.append(f"{model}:{effort} ({pool}): seat {pinned.group(1)} is not usable in {config}")
                     continue
+            if launcher and not lane_homes:
+                blocked.append(f"{model}:{effort} ({pool}): every seat in codex-pool.json has expired")
+                continue
             gates = (
                 (account, resolve_from_paths(
                     workspace=workspace, now=now, candidate=f"{model}:{effort}", candidate_pool=pool,
                     account=account, role=role, unit_size="xs",
-                )["candidate"])
+                ))
                 for role in lane["roles"]
                 for account in (None, *(sorted(lane_seats) if pool == "codex" else ()))
             )
             reasons, unmeasured_pool = [], []
-            for account, gate in gates:
+            for account, result in gates:
+                gate = result["candidate"]
                 refused = gate["reasons"]
-                if gate["dispatch_ok"]:
+                if scheduled:
+                    # Only session startup needs fresh quota and a live launcher check.
+                    if result["decision"]["reason_codes"] in (["ready"], ["stale"]):
+                        break
+                elif gate["dispatch_ok"]:
                     refused = _launcher_reasons(
                         workspace, lane_homes, thresholds, model, effort, account, now, measured) if launcher else []
                     if not refused:
@@ -734,6 +744,7 @@ def _inspect_pending_file(workspace, state_path, now, age_delta, *, apply, dry_r
         pools[key] = pool
 
     pending = data.get(PENDING_KEY)
+    open_over_24h = 0
     stale = []
     kept = []
     unknown_age = []
@@ -744,6 +755,8 @@ def _inspect_pending_file(workspace, state_path, now, age_delta, *, apply, dry_r
                 age = now - parse_iso_utc(created_at, "created_at")
             except ValueError:
                 age = None
+            if age is not None and age > timedelta(hours=24) and not entry.get("finished_at"):
+                open_over_24h += 1
             if age is None or age < timedelta(0):
                 unknown_age.append(unit_id)
                 kept.append(unit_id)
@@ -761,6 +774,7 @@ def _inspect_pending_file(workspace, state_path, now, age_delta, *, apply, dry_r
             **empty,
             "exists": True,
             "pools": pools,
+            "open_over_24h": open_over_24h,
             "stale": sorted(stale),
             "kept": sorted(kept),
             "unknown_age": sorted(unknown_age),
@@ -800,6 +814,7 @@ def _inspect_pending_file(workspace, state_path, now, age_delta, *, apply, dry_r
 
     return {
         "exists": True,
+        "open_over_24h": open_over_24h,
         "stale": sorted(stale),
         "kept": sorted(kept),
         "unknown_age": sorted(unknown_age),
@@ -1310,6 +1325,7 @@ def run_audit(
     autonomous_plan=None,
     end_time=None,
     write_stamp=True,
+    scheduled=False,
     now=None,
 ):
     ws = Path(workspace).resolve()
@@ -1342,6 +1358,7 @@ def run_audit(
         ws, max_age_hours=max_age_hours, prune=prune_pending, dry_run=dry_run, now=now
     )
     budget = check_context_budget(ws, backlog_rel, verify_rel)
+    budget["document_warnings"] = len(budget["warnings"])
     if pending.get("error"):
         readiness = {"ready": False, "status": "invalid", "reason": pending["error"]}
     elif pending.get("pool_errors"):
@@ -1359,7 +1376,7 @@ def run_audit(
         }
     else:
         readiness = {"ready": True, "status": "ready", "reason": None}
-    lanes = check_lanes(ws, now, pending.get("measurements"))
+    lanes = check_lanes(ws, now, pending.get("measurements"), scheduled=scheduled)
     budget["warnings"].extend(lanes["unmeasured"])
     if pending["stale"] and not (prune_pending and not dry_run):
         budget["warnings"].append(
@@ -1418,7 +1435,7 @@ def run_audit(
             ws, now, plan.pop("units", None), plan.get("error"), readiness, budget["warnings"], closing
         )
 
-    return {
+    report = {
         "workspace": str(ws),
         "environment": environment,
         **night,
@@ -1442,6 +1459,118 @@ def run_audit(
         "health": health,
         "update": update_report,
     }
+    path = ws / SCHEDULED_REL
+    if write_stamp and not dry_run and path.is_file():
+        try:
+            with state_lock(path):
+                last = _read_scheduled(path, _scheduled_counts(report))
+                if last["unseen"]:
+                    report["scheduled_check"] = last["problems"]
+                    last["unseen"] = False
+                    _write_json_atomic(path, last)
+        except (OSError, ValueError, RecursionError):
+            pass  # An optional notice must not block session startup.
+    return report
+
+
+def _scheduled_counts(report):
+    budget, quota = report["context_budget"], report["quota"]
+    return {
+        "context errors": len(budget["over"]),
+        "context warnings": budget["document_warnings"],
+        "units open over 24h": quota.get("open_over_24h", 0),
+        "stale reservations": len(quota["stale"]),
+        "unknown ages": len(quota["unknown_age"]),
+        "quota issues": int(not report["readiness"]["ready"]),
+        "lane errors": int(bool(report["lanes"]["error"])),
+        "unmeasured lanes": len(report["lanes"]["unmeasured"]),
+        "manager lock errors": int(report["lock"]["state"] == "error"),
+        "target errors": int(bool(report["targets"]["error"])),
+        "locked or parked targets": len(report["targets"]["locked_or_parked"]),
+        "tracked local files": len(report["git"]["tracked_local_files"]),
+        "yellow health": int(report["health"]["level"] == "YELLOW"),
+        "red health": int(report["health"]["level"] == "RED"),
+    }
+
+
+def _read_scheduled(path, counts):
+    try:
+        last = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {"problems": {}, "notified": {}, "unseen": False}
+    if (not isinstance(last, dict) or not isinstance(last.get("problems"), dict)
+            or not isinstance(last.get("notified"), dict) or type(last.get("unseen")) is not bool
+            or any(k not in counts or type(n) is not int or n <= 0 for k, n in last["problems"].items())
+            or not last["notified"].keys() <= last["problems"].keys()):
+        raise ValueError("Invalid scheduled check.")
+    for stamp in last["notified"].values():
+        parse_iso_utc(stamp)
+    return last
+
+
+def _problem_text(counts):
+    return ", ".join(f"{kind}: {count}" for kind, count in counts.items())
+
+
+def _scheduled_audit(args, now):
+    # The resolver prunes expired shared reservations even on advisory calls.
+    import panel
+    import shared_quota
+
+    shared = panel.read_shared()
+    with TemporaryDirectory() as folder:
+        copy = Path(folder) / "shared-quota.json"
+        if shared is not None:
+            shared_quota._save(copy, shared)
+        env = {"ORCHESTRATION_SHARED_QUOTA": str(copy),
+               "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1"}
+        previous = {key: os.environ.get(key) for key in env}
+        try:
+            os.environ.update(env)
+            return run_audit(args.workspace, now=now, max_age_hours=args.max_age_hours, health_days=args.health_days,
+                             dry_run=True, check_update=False, write_stamp=False, scheduled=True)
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+
+def _scheduled_check(args):
+    ws = Path(args.workspace).resolve()
+    path = ws / SCHEDULED_REL
+    if not ws.is_dir() or path.parent.is_symlink() or path.is_symlink():
+        raise ValueError("Invalid scheduled check location.")
+    now = datetime.now(timezone.utc)
+    report = _scheduled_audit(args, now)
+    if report["health"]["sample_state"] == "git_error":
+        raise ValueError("Git history unavailable.")
+    counts = _scheduled_counts(report)
+    problems = {kind: n for kind, n in counts.items() if n}
+    changes = problems
+    if not args.dry_run:
+        with state_lock(path):
+            last = _read_scheduled(path, counts)
+            old = last["problems"]
+            notified = {k: t for k, t in last["notified"].items() if k in problems}
+            changes = {k: n for k, n in counts.items() if bool(n) != (k in old)}
+            if args.notify:
+                cutoff = now.astimezone().date() - timedelta(days=7)
+                for kind, count in problems.items():
+                    if kind not in notified or parse_iso_utc(notified[kind]).astimezone().date() <= cutoff:
+                        changes[kind] = count
+                        notified[kind] = now.isoformat()
+            unseen = bool(problems) and (last["unseen"] or bool(problems.keys() - old.keys()))
+            _write_json_atomic(path, {"checked_at": now.isoformat(), "problems": problems,
+                                      "notified": notified, "unseen": unseen})
+            if args.notify and changes:
+                notify.send("UOS", _problem_text(changes))
+    if args.format == "json":
+        print(json.dumps({"problems": problems}))
+    elif changes:
+        print(_problem_text(changes))
+    return 4 if problems else 0
 
 
 def _night_lines(report):
@@ -1533,6 +1662,8 @@ def format_text(report):
     )
 
     lines = [lock_line, quota_line, docs_line, git_line, budget_line, targets_line, health_line]
+    if report.get("scheduled_check"):
+        lines.append("Scheduled check: " + _problem_text(report["scheduled_check"]))
     if "plan" in report:
         plan = report["plan"]
         if plan["valid"]:
@@ -1568,6 +1699,9 @@ def build_parser():
         description="One-command orchestration startup, context-budget, and 7-day health audit."
     )
     parser.add_argument("--workspace", default=".", help="Repository workspace root (default: .)")
+    parser.add_argument("--scheduled", action="store_true",
+                        help="Check offline without starting a session. Exit 4 if attention is needed.")
+    parser.add_argument("--notify", action="store_true", help="Send local notifications with --scheduled.")
     parser.add_argument("--strict", action="store_true",
                         help="Fail on budget or structural errors and, with --autonomous, a blocked first unit.")
     parser.add_argument(
@@ -1613,6 +1747,17 @@ def main(argv=None):
     _configure_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.notify and not args.scheduled:
+        parser.error("--notify requires --scheduled")
+    if args.scheduled:
+        try:
+            if args.record_closing is not None or args.health_days < 1:
+                raise ValueError("Invalid scheduled check options.")
+            return _scheduled_check(args)
+        except (OSError, ValueError, OverflowError, RecursionError, TypeError, AttributeError):
+            print("Scheduled check failed", file=sys.stderr)
+            return 1
 
     if args.record_closing is not None:
         path = Path(args.workspace) / CLOSING_REL
