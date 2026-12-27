@@ -47,7 +47,8 @@ RETRY = timedelta(hours=6)
 FORGOTTEN_UNIT = timedelta(days=3)
 MAX_NOTICES = 3
 QUIET = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
-DETACHED = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
+# CREATE_NO_WINDOW instead of DETACHED_PROCESS, or each program that the installer starts opens a console window.
+DETACHED = ({"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
             if os.name == "nt" else {"start_new_session": True})
 PLUGIN, SOURCE, WORKTREE, LINKED = "plugin", "source", "worktree", "linked"
 REASONS = {
@@ -57,11 +58,32 @@ REASONS = {
     LINKED: "a skill folder is a link",
     "off": "automatic updates are off",
     "unsigned": "this version has no signing key",
-    "windows": "this is not available on Windows yet",
-    "tools": "sh or ssh-keygen is missing",
+    "tools": "sh or ssh-keygen is missing" + (". Install Git for Windows" if os.name == "nt" else ""),
     "edited": "installed skill files were changed by hand",
     "failed": "this release did not install or run here",
 }
+
+
+def tools():
+    """Return (sh, ssh-keygen, environment), or None.
+
+    On Windows both come from Git for Windows. Its tools go first on PATH, because Windows has its own `find` and
+    `sort`. Only absolute PATH entries count, so a file in the project cannot take the place of a tool.
+    """
+    if os.name != "nt":
+        found = shutil.which("sh"), shutil.which("ssh-keygen")
+        return (*found, dict(os.environ)) if all(found) else None
+    folders = [Path(p) for p in os.environ.get("PATH", "").split(os.pathsep) if p and Path(p).is_absolute()]
+    roots = [parent for folder in folders if (folder / "git.exe").is_file() for parent in folder.parents]
+    for variable, rest in (("ProgramFiles", "Git"), ("LOCALAPPDATA", "Programs/Git")):
+        if os.environ.get(variable):
+            roots.append(Path(os.environ[variable]) / rest)
+    for root in roots:
+        programs = root / "usr" / "bin"
+        if (programs / "sh.exe").is_file() and (programs / "ssh-keygen.exe").is_file():
+            path = os.pathsep.join([str(programs), str(root / "mingw64" / "bin"), os.environ.get("PATH", "")])
+            return str(programs / "sh.exe"), str(programs / "ssh-keygen.exe"), {**os.environ, "PATH": path}
+    return None
 
 
 def home(skills=SKILLS):
@@ -137,11 +159,9 @@ def blocker(state, skills=SKILLS, signers=SIGNERS):
         return owner
     if state.get("off") or os.environ.get("ORCHESTRATION_NO_AUTO_UPDATE", "").strip().lower() in ("1", "true", "yes", "on"):
         return "off"
-    if os.name == "nt":
-        return "windows"
     if not signers.is_file():
         return "unsigned"
-    if not shutil.which("sh") or not shutil.which("ssh-keygen"):
+    if not tools():
         return "tools"
     known = state.get("fingerprint", {})
     if known.get("version") == version_of(skills) and known.get("sha256") != fingerprint(skills):
@@ -203,12 +223,13 @@ def download(url):
 
 def verify(sums, signature, archive, version, signers=SIGNERS):
     """The signature covers SHA256SUMS, which names the version and the archive's hash."""
+    _, keygen, env = tools()
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "SHA256SUMS.sig"
         path.write_bytes(signature)
         result = subprocess.run(
-            ["ssh-keygen", "-Y", "verify", "-f", str(signers), "-I", SIGNER, "-n", NAMESPACE, "-s", str(path)],
-            input=sums, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+            [keygen, "-Y", "verify", "-f", signers.as_posix(), "-I", SIGNER, "-n", NAMESPACE, "-s", path.as_posix()],
+            input=sums, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
     if result.returncode:
         raise ValueError("The release signature is not valid")
     if sums.decode("ascii").split() != [hashlib.sha256(archive).hexdigest(), f"uos-{version}.tar.gz"]:
@@ -256,12 +277,13 @@ def runs(skills):
 def wanted(release, skills=SKILLS):
     """Keep the installed set and add helpers that are new in this release for the installed managers."""
     names = installed(skills)
+    shell, _, env = tools()
     for manager in MANAGERS:
         if f"uos-{manager}" not in names:
             continue
         plan = subprocess.run(
-            ["sh", str(release / "install.sh"), "--source", str(release), "--dir", str(skills),
-             "--preset", manager, "--dry-run"], capture_output=True, text=True, encoding="utf-8", timeout=60)
+            [shell, (release / "install.sh").as_posix(), "--source", release.as_posix(), "--dir", skills.as_posix(),
+             "--preset", manager, "--dry-run"], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", timeout=60)
         if plan.returncode:
             raise ValueError("The new installer refused this folder")
         for name in re.findall(r"^  - ([a-z0-9-]+)$", plan.stdout, re.MULTILINE):
@@ -302,7 +324,9 @@ def stage(version, skills=SKILLS, signers=SIGNERS, fetch=download):
 
 
 def _installer(folder, *args):
-    return subprocess.Popen(["sh", str(folder / "staged" / "install.sh"), *args], **QUIET, **DETACHED)
+    shell, _, env = tools()
+    return subprocess.Popen([shell, (folder / "staged" / "install.sh").as_posix(), *args], env=env,
+                            cwd=folder, **QUIET, **DETACHED)
 
 
 def apply(skills=SKILLS, signers=SIGNERS, wait=5.0):
@@ -322,7 +346,7 @@ def apply(skills=SKILLS, signers=SIGNERS, wait=5.0):
         names = [name for name in state.get("skills", []) if re.fullmatch(r"uos-[a-z0-9-]+", name)]
         before = installed(skills)
         # A client may stop its hook early. The installer runs on its own, so it is never cut in half.
-        child = _installer(folder, "--source", str(folder / "staged"), "--dir", str(skills),
+        child = _installer(folder, "--source", (folder / "staged").as_posix(), "--dir", skills.as_posix(),
                            "--skills", " ".join(names), "--ref", f"v{version}")
         try:
             code = child.wait(wait)
@@ -336,7 +360,7 @@ def apply(skills=SKILLS, signers=SIGNERS, wait=5.0):
             shutil.rmtree(folder / "staged", ignore_errors=True)
             return version
         if version_of(skills) != old:
-            _installer(folder, "--rollback", "--dir", str(skills), "--skills", " ".join(before)).wait()
+            _installer(folder, "--rollback", "--dir", skills.as_posix(), "--skills", " ".join(before)).wait()
         state["failed"] = [*state.get("failed", []), version][-10:]
         state.pop("staged", None)
         save_state(state, skills)

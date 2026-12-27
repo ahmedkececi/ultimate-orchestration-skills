@@ -28,14 +28,17 @@ def git(*args):
     subprocess.run(["git", *args], check=True, capture_output=True)
 
 
-@unittest.skipIf(sys.platform == "win32" or not shutil.which("ssh-keygen"), "needs sh and ssh-keygen")
+TOOLS = auto_update.tools()
+
+
+@unittest.skipUnless(TOOLS, "needs sh and ssh-keygen")
 class AutoUpdateTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.shared = tempfile.TemporaryDirectory()
         cls.base = Path(cls.shared.name).resolve()
         cls.key = cls.base / "key"
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "test", "-f", str(cls.key)], check=True)
+        subprocess.run([TOOLS[1], "-q", "-t", "ed25519", "-N", "", "-C", "test", "-f", str(cls.key)], check=True)
         cls.files = cls.release(cls.base / "good", NEW)
 
     @classmethod
@@ -44,14 +47,14 @@ class AutoUpdateTests(unittest.TestCase):
 
     @classmethod
     def signers(cls, path):
-        path.write_text("uos-release " + cls.key.with_suffix(".pub").read_text())
+        path.write_bytes(b"uos-release " + cls.key.with_suffix(".pub").read_bytes())
 
     @classmethod
     def release(cls, folder, version, change=None):
         root = folder / f"uos-{version}"
         shutil.copytree(REPO_ROOT / "skills", root / "skills", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy(REPO_ROOT / "install.sh", root)
-        (root / "skills" / "uos-benchmarks" / "VERSION").write_text(version + "\n")
+        (root / "skills" / "uos-benchmarks" / "VERSION").write_bytes(version.encode() + b"\n")
         cls.signers(root / "skills" / "uos-benchmarks" / "references" / "release-signers")
         if change:
             change(root)
@@ -60,8 +63,8 @@ class AutoUpdateTests(unittest.TestCase):
             bundle.add(root, root.name)
         archive = data.getvalue()
         sums = folder / "SHA256SUMS"
-        sums.write_text(f"{hashlib.sha256(archive).hexdigest()}  uos-{version}.tar.gz\n")
-        subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", str(cls.key), "-n", "uos-release", str(sums)],
+        sums.write_bytes(f"{hashlib.sha256(archive).hexdigest()}  uos-{version}.tar.gz\n".encode())
+        subprocess.run([TOOLS[1], "-q", "-Y", "sign", "-f", str(cls.key), "-n", "uos-release", str(sums)],
                        check=True, capture_output=True)
         return {"SHA256SUMS": sums.read_bytes(), "SHA256SUMS.sig": (folder / "SHA256SUMS.sig").read_bytes(),
                 f"uos-{version}.tar.gz": archive}
@@ -155,10 +158,10 @@ class AutoUpdateTests(unittest.TestCase):
     def test_bad_downloads_are_refused(self):
         archive = f"uos-{NEW}.tar.gz"
         stranger = self.project.parent / "stranger"
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(stranger)], check=True)
+        subprocess.run([TOOLS[1], "-q", "-t", "ed25519", "-N", "", "-f", str(stranger)], check=True)
         sums = self.project.parent / "SHA256SUMS"
         sums.write_bytes(self.files["SHA256SUMS"])
-        subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", str(stranger), "-n", "uos-release", str(sums)],
+        subprocess.run([TOOLS[1], "-q", "-Y", "sign", "-f", str(stranger), "-n", "uos-release", str(sums)],
                        check=True, capture_output=True)
         other_key = sums.with_name("SHA256SUMS.sig").read_bytes()
         cases = {
@@ -202,7 +205,7 @@ class AutoUpdateTests(unittest.TestCase):
         def extra(root):
             shutil.copytree(root / "skills/uos-close", root / "skills/uos-extra")
             script = root / "install.sh"
-            script.write_text(script.read_text().replace("uos-protect uos-close\"", "uos-protect uos-close uos-extra\""))
+            script.write_bytes(script.read_bytes().replace(b"uos-protect uos-close\"", b"uos-protect uos-close uos-extra\""))
 
         self.stage(files=self.release(self.project.parent / "extra", NEW, extra))
         self.assertEqual(self.apply(), NEW)

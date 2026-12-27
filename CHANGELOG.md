@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- UOS updates itself. A new release is downloaded in the background, its signature is checked, and it is installed when the next session starts and no work is open. The old version comes back if the new one does not run. Then the manager says what is new and which steps are left for you. This starts after the update to this version, so 4.3.1 needs `/uos-update` one last time. Turn it off with `auto_update.py off`. The Claude Code plugin needs its own auto-update turned on once. On Windows you still run `/uos-update`.
+- UOS updates itself. A new release is downloaded in the background, its signature is checked, and it is installed when the next session starts and no work is open. The old version comes back if the new one does not run. Then the manager says what is new and which steps are left for you. This starts after the update to this version, so 4.3.1 needs `/uos-update` one last time. Turn it off with `auto_update.py off`. The Claude Code plugin needs its own auto-update turned on once. On Windows it needs Git for Windows.
 - New UOS reminders are added to existing Codex and Antigravity hook files, once, with a copy of the old file. Codex asks you to approve them in `/hooks`.
 - `web_panel.py` opens the live panel in a local browser, read only, in English or Turkish, on a computer or a phone-sized window. `--demo` shows invented data. See `examples/live-panel.md`.
 - `connect_ai.py` connects another model that speaks the Anthropic Messages or OpenAI Responses API. A model gets work only after a small trial. A paid connection needs a monthly budget, and the key stays in your environment. See `references/connect-ai.md`.
