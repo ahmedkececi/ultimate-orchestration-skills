@@ -211,11 +211,26 @@ class AutoUpdateTests(unittest.TestCase):
             shutil.copytree(root / "skills/uos-close", root / "skills/uos-extra")
             script = root / "install.sh"
             script.write_bytes(script.read_bytes().replace(b"uos-close uos-panel\"", b"uos-close uos-panel uos-extra\""))
+            script = root / "skills/uos-benchmarks/scripts/auto_update.py"
+            script.write_bytes(script.read_bytes().replace(b'"uos-fable", ', b'"uos-extra", "uos-fable", ', 1))
 
         self.stage(files=self.release(self.project.parent / "extra", NEW, extra))
         self.assertEqual(self.apply(), NEW)
         self.assertTrue((self.skills / "uos-extra" / "SKILL.md").is_file())
         self.assertFalse((self.skills / "uos-memory").exists())
+        # The new version knows uos-extra and the old one did not. That is no edit by hand.
+        status = subprocess.run([sys.executable, "-I", "-B", str(self.skills / "uos-benchmarks/scripts/auto_update.py"),
+                                 "status"], capture_output=True, text=True, check=True)
+        self.assertIn("Automatic updates: yes", status.stdout)
+
+    def test_an_update_from_4_5_0_is_no_edit(self):
+        old = [name for name in auto_update.installed(self.skills) if name != "uos-panel"]
+        for names in (old, None):  # Written by 4.5.0 during the update, or by 4.6.0 after an install by hand.
+            record = {"version": OLD, "sha256": auto_update.fingerprint(self.skills, names)}
+            self.assertFalse(auto_update.edited(record, self.skills))
+        with (self.skills / "uos-sol" / "SKILL.md").open("a") as stream:
+            stream.write("my own rule")
+        self.assertTrue(auto_update.edited(record, self.skills))
 
     def test_reasons_to_leave_the_install_alone(self):
         def reason():

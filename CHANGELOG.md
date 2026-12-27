@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [4.6.1] - 2026-12-27
+
+### Fixed
+
+- After the automatic update from 4.5.0 to 4.6.0 the updater took the new `uos-panel` folder for an edit by hand and stopped later automatic updates. The record of installed files now names the skills it covers. An install that already updated itself to 4.6.0 needs `/uos-update` one last time.
+
 ## [4.6.0] - 2026-12-27
 
 ### Added

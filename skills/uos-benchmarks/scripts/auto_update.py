@@ -122,15 +122,32 @@ def installed(skills=SKILLS):
     return sorted(p.name for p in skills.iterdir() if p.name in KNOWN and (p / "SKILL.md").is_file())
 
 
-def fingerprint(skills=SKILLS):
+def fingerprint(skills=SKILLS, names=None):
     digest = hashlib.sha256()
-    for name in installed(skills):
+    for name in installed(skills) if names is None else sorted(names):
         for path in sorted((skills / name).rglob("*")):
             if "__pycache__" in path.parts or path.name == ".DS_Store" or not path.is_file():
                 continue
             digest.update(path.relative_to(skills).as_posix().encode() + b"\0")
             digest.update(hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()
+
+
+def record(version, skills=SKILLS):
+    """The files as installed, with the skills this covers: a newer updater knows more names than the one that wrote it."""
+    names = installed(skills)
+    return {"version": version, "sha256": fingerprint(skills, names), "skills": names}
+
+
+def edited(known, skills=SKILLS):
+    if known.get("version") != version_of(skills):
+        return False
+    names = known.get("skills")
+    if isinstance(names, list):
+        return known.get("sha256") != fingerprint(skills, [str(name) for name in names])
+    # Up to 4.6.0 the record had no names, and an update from 4.5.0 left out the new uos-panel.
+    names = installed(skills)
+    return known.get("sha256") not in (fingerprint(skills, names), fingerprint(skills, [n for n in names if n != "uos-panel"]))
 
 
 def _repository(skills):
@@ -163,8 +180,7 @@ def blocker(state, skills=SKILLS, signers=SIGNERS):
         return "unsigned"
     if not tools():
         return "tools"
-    known = state.get("fingerprint", {})
-    if known.get("version") == version_of(skills) and known.get("sha256") != fingerprint(skills):
+    if edited(state.get("fingerprint", {}), skills):
         return "edited"
     return None
 
@@ -355,7 +371,7 @@ def apply(skills=SKILLS, signers=SIGNERS, wait=5.0):
         if code == 0 and version_of(skills) == version and runs(skills):
             state.pop("staged", None)
             state["from"] = old
-            state["fingerprint"] = {"version": version, "sha256": fingerprint(skills)}
+            state["fingerprint"] = record(version, skills)
             save_state(state, skills)
             shutil.rmtree(folder / "staged", ignore_errors=True)
             return version
@@ -382,7 +398,7 @@ def remember(workspace, skills=SKILLS):
     changed = known != state.get("workspaces")
     state["workspaces"] = known
     if state.get("fingerprint", {}).get("version") != version:
-        state["fingerprint"] = {"version": version, "sha256": fingerprint(skills)}
+        state["fingerprint"] = record(version, skills)
         changed = True
     if changed:
         with file_mutex(home(skills) / ".lock", timeout_sec=0.2):
