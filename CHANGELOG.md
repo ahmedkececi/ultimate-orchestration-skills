@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `logins.py` finds every Claude, Codex and Gemini login on this computer, also in folders such as `~/.codex-work`, and shows its quota. `--add` lists them in the project. The manager does this during the first setup and asks once which ones to use.
+
+### Changed
+
+- `panel.py` and `web_panel.py` read the quota when they open and every ten minutes. Before, a new project showed nothing until someone read the quota by hand.
+- In a project that is not set up yet, both panels show the logins of this computer and say what to do next. They write nothing there.
+- The first setup also starts when `.orchestration/` exists without a project profile.
+
 ## [4.4.0] - 2026-12-27
 
 ### Added

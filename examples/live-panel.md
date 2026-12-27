@@ -22,8 +22,9 @@ Add `--workspace ../other` to watch another project. The panel asks no model and
 - **Units** shows running, waiting and finished units. Press `enter` for changed files, checks, tokens and cost.
 - **Spend** is described below.
 
-The panel shows the last saved reading. It turns gray after 15 minutes. `r` writes a new one to
-`.orchestration/provider-state.json`. Codex reports its quota only when it runs, so that value can stay old.
+The panel reads the quota when it opens and then every ten minutes. This asks no model. `r` reads it at once.
+For accounts of the project the reading goes to `.orchestration/provider-state.json`. It turns gray after 15 minutes.
+In a project without a UOS profile the panel finds the logins of this computer and shows them. It writes nothing there. Codex reports its quota only when it runs, so that value can stay old.
 
 The first lines tell how you stand. "At this pace" needs readings at least ten minutes apart while the panel is open.
 A weekly quota that restarts within 24 hours with 20% or more left is named, because the rest is lost.
@@ -42,7 +43,7 @@ The panel opens in your browser. It listens only on `127.0.0.1` and picks a free
 Use `--port 8765` to choose a port or `--no-open` to open the printed link yourself.
 Keep the link private. It contains the access token. Stop the server with `Ctrl-C`.
 
-The page reads saved quota and units every five seconds. Spend uses the same local logs and cache as the terminal.
+The panel reads the quota by itself, like the terminal panel. The page is updated every five seconds. Spend uses the same local logs and cache as the terminal.
 Select a provider for account resets or a unit for files, checks, tokens and cost.
 Use the language button to switch between English and Turkish. The page is read-only.
 For screenshots, add `--demo`. It shows only invented data and skips your project and logs.
@@ -116,8 +117,9 @@ Başka bir proje için `--workspace ../other` ekle. Panel model kullanmaz ve tok
 - **İşler** çalışan, bekleyen ve biten işleri gösterir. `enter` ile değişen dosyalar, testler, token ve maliyet açılır.
 - **Harcama** aşağıda anlatılıyor.
 
-Panel son kaydedilen ölçümü gösterir. Ölçüm 15 dakikadan eskiyse rengi solar. `r` yeni ölçümü
-`.orchestration/provider-state.json` dosyasına yazar. Codex kotasını yalnızca çalışırken bildirir, bu yüzden o değer eski kalabilir.
+Panel açılınca ve sonra on dakikada bir kotayı kendisi okur. Bunun için model kullanmaz. `r` hemen okur.
+Projedeki hesapların ölçümü `.orchestration/provider-state.json` dosyasına yazılır. 15 dakikadan eskiyse rengi solar.
+UOS profili olmayan bir projede panel, bu bilgisayardaki girişleri bulup gösterir. O projeye hiçbir şey yazmaz. Codex kotasını yalnızca çalışırken bildirir, bu yüzden o değer eski kalabilir.
 
 İlk satırlar durumunu anlatır. "Bu hızla" tahmini için panel açıkken en az on dakika arayla iki ölçüm gerekir.
 Haftalık kota 24 saat içinde yenilenecekse ve en az %20'si duruyorsa panel bunu söyler, çünkü kalanı yanar.
@@ -136,7 +138,7 @@ Panel tarayıcında açılır. Yalnızca `127.0.0.1` adresinde dinler ve boş bi
 Bağlantı noktasını seçmek için `--port 8765`, yazdırılan bağlantıyı kendin açmak için `--no-open` kullan.
 Bağlantı erişim anahtarını içerir. Kimseyle paylaşma. Sunucuyu `Ctrl-C` ile durdur.
 
-Sayfa kayıtlı kotayı ve işleri beş saniyede bir okur. Harcama için terminalle aynı yerel kayıtları ve önbelleği kullanır.
+Panel, terminal paneli gibi kotayı kendisi okur. Sayfa beş saniyede bir yenilenir. Harcama için terminalle aynı yerel kayıtları ve önbelleği kullanır.
 Hesapların yenilenme süreleri için sağlayıcıyı, dosyalar, kontroller, token ve maliyet için işi seç.
 Dil düğmesiyle Türkçe ve İngilizce arasında geçiş yapabilirsin. Sayfa salt okunurdur.
 Ekran görüntüsü için `--demo` ekle. Bu mod yalnızca örnek verileri gösterir, projeni ve kayıtlarını okumaz.

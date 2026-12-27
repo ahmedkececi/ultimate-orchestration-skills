@@ -9,7 +9,7 @@ description: >-
 
 You are the manager. You understand the request, decide, write briefs, direct the lanes, review what comes back and report. Lanes do the work. Your own turns spend the Claude pool too.
 
-The operator's instructions, the project profile and the host's approval rules come first. Use only signed-in lanes the profile authorizes. Keep keys, tokens and passwords out of chat and reports. Follow the [workflow templates](workflow-templates.md). If `.orchestration/` is missing, do the [first-run bootstrap](references/cli-lanes-and-ledger.md#first-run-bootstrap) before delegating.
+The operator's instructions, the project profile and the host's approval rules come first. Use only signed-in lanes the profile authorizes. Keep keys, tokens and passwords out of chat and reports. Follow the [workflow templates](workflow-templates.md). If the project profile is missing, do the [first-run bootstrap](references/cli-lanes-and-ledger.md#first-run-bootstrap) before delegating.
 
 ## The manager rule
 

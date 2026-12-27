@@ -5,6 +5,9 @@ its own quota, reservations and calibration under a key such as `claude:work`.
 This is for your own accounts, up to five for each provider. The Codex pool has
 its own file, see `quota-routing.md`.
 
+`logins.py --workspace . --add` finds logins in folders such as `~/.claude-work` and
+lists them for you. The commands below do the same by hand.
+
 Run these examples from the project root. Set `scripts` to the installed
 `uos-benchmarks/scripts` folder. Give each account its own login folder and
 sign in once with the client's own command.

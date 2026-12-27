@@ -132,6 +132,13 @@ class Reader:
         self.screen.settings["notify"] = False
         self.away = {}
 
+    def hints(self):
+        view, hints = copy(self.screen), {}
+        for lang, words in (("en", dashboard.EN), ("tr", dashboard.TR)):
+            view.lang, view.words = lang, words
+            hints[lang] = view.hint()
+        return hints
+
     def snapshot(self, now):
         screen = self.screen
         if self.demo:
@@ -157,7 +164,7 @@ class Reader:
                                            "reset": (w["reset"] - now).total_seconds() if w["reset"] else None}
                 groups[provider].append(row)
         return {"demo": self.demo, "project": "Sample shop" if self.demo else screen.workspaces[0].name,
-                "time": now.isoformat(), "groups": groups, "managers": screen.data["managers"],
+                "time": now.isoformat(), "groups": groups, "hints": self.hints(), "managers": screen.data["managers"],
                 "colors": {p: dashboard.mix(*v, .4) for p, v in dashboard.SHADES.items()},
                 "old": dashboard.OLD, "full": dashboard.FULL,
                 "advice": {"en": advice(screen, now, "en", dashboard.EN, "No recent quota readings."),

@@ -1,4 +1,16 @@
 {
+  "4.5.0": {
+    "automatic": [
+      "The panels read the quota by themselves, when they open and every ten minutes.",
+      "In a new project the panel shows the Claude, Codex and Gemini logins of this computer at once."
+    ],
+    "optional": [
+      {
+        "what": "More Codex, Claude or Gemini accounts of this computer in this project",
+        "say": "add my other accounts"
+      }
+    ]
+  },
   "4.4.0": {
     "automatic": [
       "UOS updates itself between sessions. It never does so while work is open, and it keeps a backup.",

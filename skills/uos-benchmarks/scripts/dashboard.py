@@ -3,6 +3,7 @@
 
 import argparse
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import json
 import os
@@ -23,6 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import accounts
 from catalogs import _configure_stdio
 from codex_pool import PoolError, ends_soon, load_config
+import logins
 from markdown_blocks import strip_fenced_code_blocks
 import manager_lock
 import notify
@@ -39,6 +41,7 @@ WINDOWS = lanes.QUOTA_WINDOWS
 OLD = 900  # Seconds. The text panel uses the same limit.
 FULL = 90
 SPEND_EVERY = 300
+QUOTA_EVERY = 600  # Before a reading counts as old.
 AWAY = 600
 MIN_WIDTH, MAX_WIDTH = 60, 110
 BROKEN = (OSError, ValueError, TypeError, LookupError, AttributeError, RecursionError, OverflowError,
@@ -89,7 +92,10 @@ EN = {
     "k notes": "notifications", "on": "on", "off": "off", "k period": "day week month", "periods": "d w m",
     "notes on": "Notifications are on.", "no notes": "This system has no notifier.", "failed read": "Not read: {a}",
     "note done": "{u} is done: {r}", "note wait": "{u} is waiting for you", "d": "d", "h": "h", "m": "m", "s": "s",
-    "days": "{n}d",
+    "days": "{n}d", "reading": "Reading your quota…",
+    "no logins": "No Claude, Codex or Gemini login found on this computer. Sign in to one of them. The panel looks again.",
+    "not set up": "This project is not set up yet. Start the manager, for example with /uos-opus. It asks which accounts to use.",
+    "no units": "No units yet. They appear here when the manager gives work to other models.",
 }
 TR = {
     "general": "Genel", "jobs": "İşler", "spend": "Harcama", "other": "Diğer", "main": "ana", "live": "canlı",
@@ -121,6 +127,10 @@ TR = {
     "k period": "gün hafta ay", "periods": "g h a", "notes on": "Bildirimler açık.",
     "no notes": "Bu sistemde bildirim aracı yok.", "failed read": "Okunamadı: {a}", "note done": "{u} bitti: {r}",
     "note wait": "{u} seni bekliyor", "d": "g", "h": "sa", "m": "dk", "s": "sn", "days": "{n} gün",
+    "reading": "Kotan okunuyor…",
+    "no logins": "Bu bilgisayarda Claude, Codex veya Gemini girişi bulunamadı. Birinde oturum aç, panel yeniden bakar.",
+    "not set up": "Bu proje henüz kurulmadı. Yöneticiyi başlat, örneğin /uos-opus ile. Hangi hesapları kullanacağını sorar.",
+    "no units": "Henüz iş yok. Yönetici başka modellere iş verdikçe burada görünür.",
 }
 
 
@@ -279,7 +289,7 @@ def account_keys(ws, pools):
             yield "other", key, key, True
 
 
-def collect(workspaces, now):
+def collect(workspaces, now, unlisted=()):
     """Everything the screen shows, read from local files."""
     shared = panel.read_shared()
     work = {ws: panel.read_work(ws) for ws in workspaces}
@@ -334,6 +344,12 @@ def collect(workspaces, now):
                 found[provider, key] = account
             else:
                 old["used"] |= account["used"]
+    listed = {provider for provider, _ in found}
+    for place, (provider, key, name, entry) in enumerate(unlisted):
+        if provider not in listed:
+            windows = {window: {**read_window(entry, window, now), "held": 0} for window in WINDOWS}
+            found[provider, key] = {"provider": provider, "key": key, "name": name, "seat": False, "rank": place,
+                                    "windows": windows, "used": False, "flag": "", "unlisted": True}
     jobs.sort(key=lambda item: ("running", "review", "waiting", "done").index(item["kind"]))
     return {"groups": group_accounts(found, now), "jobs": jobs, "managers": managers,
             "projects": {ws: {"units": unit.load_units(ws / unit.LOG), "outcomes": panel.load_outcomes(ws)}
@@ -353,7 +369,7 @@ def group_accounts(found, now):
         if provider != "other" or account["known"]:
             groups[provider].append(account)
     for group in groups.values():  # The first one with room and without work is next in line.
-        free = [a for a in group if not a["used"] and not a["full"] and a["known"]]
+        free = [a for a in group if not a["used"] and not a["full"] and a["known"] and not a.get("unlisted")]
         if free and len(group) > 1:
             min(free, key=lambda a: order(a, now))["next"] = True
     return {p: groups[p] for p in NAMES if groups.get(p)}
@@ -424,6 +440,29 @@ def refresh(workspaces):
     return failed
 
 
+def find_unlisted(workspaces):
+    """Logins for a project that no manager has set up yet. They are shown and never written to the project."""
+    listed = set()
+    for ws in workspaces:
+        if (ws / ".orchestration" / "project-profile.md").exists():
+            return []  # The operator chose the accounts.
+        listed |= {row[0] for row in account_keys(ws, panel.read_work(ws)[0])}
+    now = datetime.now().astimezone()
+
+    def read(login):
+        try:
+            return logins.read(login, now)
+        except (*BROKEN, unit.read_quota.QuotaError):
+            return {}
+
+    found = [login for login in logins.find() if login["pool"] not in listed]
+    with ThreadPoolExecutor(4) as pool:
+        entries = list(pool.map(read, found))
+    # The `agy` client can be installed without a login, so an unread Gemini is left out.
+    return [(login["pool"], logins.key_of(login), login["name"] if login["own"] else "", entry)
+            for login, entry in zip(found, entries) if entry or not login["own"] and login["pool"] != "gemini"]
+
+
 # --- Screen ----------------------------------------------------------------------------------------------------------
 
 class Dashboard:
@@ -443,7 +482,8 @@ class Dashboard:
         self.costs = {}
         self.opened = None
         self.processes = {}
-        self.next_spend = 0.0
+        self.next_spend = self.next_quota = 0.0
+        self.unlisted = []
 
     # Words and numbers
 
@@ -480,7 +520,7 @@ class Dashboard:
 
     def update(self, now):
         try:
-            self.data = collect(self.workspaces, now)
+            self.data = collect(self.workspaces, now, self.unlisted)
             self.broken = False
         except BROKEN:
             self.broken = True
@@ -553,6 +593,9 @@ class Dashboard:
         if time.monotonic() >= self.next_spend:
             self.next_spend = time.monotonic() + SPEND_EVERY
             self.start("spend", "spend.py", "--format", "report")
+        if time.monotonic() >= self.next_quota:
+            self.next_quota = time.monotonic() + QUOTA_EVERY
+            self.start("quota", "dashboard.py", "--refresh")
         for name, (process, output) in list(self.processes.items()):
             if process.poll() is None:
                 continue
@@ -570,7 +613,10 @@ class Dashboard:
             else:
                 failed = [key.partition(":")[2] or key for key in data["failed"]]
                 self.message = self.t("failed read", a=", ".join(failed)) if failed else ""
+                self.unlisted = data["found"]
                 self.update(now)
+                if self.data and not self.data["groups"]:
+                    self.next_quota = time.monotonic() + 60  # Someone may be signing in.
 
     def price(self, now):
         self.costs = {}
@@ -781,6 +827,13 @@ class Dashboard:
             row.add(" " + self.t("ends self"))
         return [row]
 
+    def hint(self):
+        """What is missing before the manager can work here."""
+        groups = self.data["groups"]
+        if not groups:
+            return self.t("reading" if "quota" in self.processes else "no logins")
+        return self.t("not set up") if any(a.get("unlisted") for g in groups.values() for a in g) else ""
+
     def general(self, now):
         inner = self.width - 4
         size = (inner - 29) // 2
@@ -800,6 +853,8 @@ class Dashboard:
         body = [(line, None) for row in self.advice(now) for line in wrap(row, self.width)]
         if self.away:
             body.append((Row().add(" " + self.away, "white", bold=True), None))
+        if self.hint():
+            body += [(line, None) for line in wrap(Row().add(" " + self.hint(), "dim"), self.width)]
         body.append((Row(), None))
         if len(lines) > 1:
             body += self.box(self.t("quota"), lines)
@@ -973,7 +1028,8 @@ class Dashboard:
             jobs = [item for item in self.data["jobs"] if item["kind"] == kind]
             if not jobs:
                 if kind == "running":
-                    body += self.box(self.t(kind), [Row().add(self.t("nothing"), "dim")])
+                    text = self.t("nothing" if self.data["jobs"] else "no units")
+                    body += self.box(self.t(kind), wrap(Row().add(text, "dim"), self.width - 4, 0))
                 continue
             lines = []
             for item in jobs[:4] if short and kind != "waiting" else jobs:
@@ -1339,7 +1395,13 @@ def main(argv=None):
     parser.add_argument("--workspace", type=Path, action="append", required=True)
     parser.add_argument("--refresh", action="store_true", required=True, help="Read the quota of all listed accounts.")
     args = parser.parse_args(argv)
-    print(json.dumps({"failed": refresh([path.resolve() for path in args.workspace])}))
+    workspaces = [path.resolve() for path in args.workspace]
+    failed = refresh(workspaces)
+    try:
+        found = find_unlisted(workspaces)
+    except BROKEN:
+        found = []
+    print(json.dumps({"failed": failed, "found": found}))
 
 
 if __name__ == "__main__":

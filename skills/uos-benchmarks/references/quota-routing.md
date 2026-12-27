@@ -70,7 +70,7 @@ In scanned Codex session logs, a verified matching `account_id` takes precedence
 
 When changing an already bound account on a home, finish existing reservations under the original account or choose a separate home. Use a reading that identifies the new account. A successful account change resets only that home's calibration. When a pool with `account: null` first binds to an explicit account, the new reading is saved and can block dispatch if usage is high. Existing open units for the pool are marked `account_unverified: true`. Their burn can release reservations while skipping calibration. Refresh and rerun the gate if the launcher reports a changed or unverified identity.
 
-Set up the workspace profile and provider state before using `--write`. Configure `.orchestration/codex-pool.json` with the signed-in Codex homes.
+Set up the workspace profile and provider state before using `--write`. `logins.py` lists the signed-in homes `~/.codex` and `~/.codex-*`, and `logins.py --workspace . --add` writes them to `.orchestration/codex-pool.json`. An existing file stays as it is. You can also write it by hand.
 
 ```json
 {

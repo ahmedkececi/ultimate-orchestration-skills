@@ -276,8 +276,7 @@ function quotaRow(p, group, mode) {
 }
 function quota() {
   const groups = Object.entries(data.groups);
-  if (!groups.length) return [section(t("quota"), [empty(local("No saved quota yet. Read quota in the terminal panel.",
-                                                             "Kayıtlı kota yok. Terminal panelinde kotayı oku."))])];
+  if (!groups.length) return [section(t("quota"), [empty(data.hints[lang])])];
   const general = tab === "general", nodes = [];
   const [headline, ending, dot] = data.advice[lang][tab];
   const summary = div("summary", el("h1","",headline || (general ? t("quota") : label(tab))));
@@ -288,6 +287,7 @@ function quota() {
   }
   nodes.push(summary);
   if (ending) nodes.push(div("dim",dot ? marker(dot) : null,dot ? " " : null,ending));
+  if (general && data.hints[lang]) nodes.push(div("dim",data.hints[lang]));
   if (general && data.away[lang]) nodes.push(div("",data.away[lang]));
   if (general) nodes.push(section(t("quota"),groups.map(([p,g])=>quotaRow(p,g,"general"))));
   else {
@@ -338,7 +338,7 @@ function jobs() {
     if (!found.length && kind!=="running") continue;
     const shown = tab==="general" && kind!=="waiting" ? found.slice(0,4) : found;
     const rows = shown.map(j=>jobRow(j));
-    if (!rows.length) rows.push(empty(local("No units running.","Çalışan iş yok.")));
+    if (!rows.length) rows.push(empty(data.jobs.length ? local("No units running.","Çalışan iş yok.") : t("no units")));
     if (found.length>shown.length) rows.push(button("more-"+kind,()=>go("jobs"),"line",t("more",{n:found.length-shown.length})));
     (tab==="general" && kind!=="running" ? columns : nodes).push(section(t(provider ? "on these" : kind),rows,String(found.length),kind==="waiting" ? "warn" : ""));
   }

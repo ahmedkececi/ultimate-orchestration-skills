@@ -85,6 +85,7 @@ All scripts live in `skills/uos-benchmarks/scripts/` (or your installed `uos-ben
 | `plan.py --workspace . --units FILE` | Order approved units against a read-only quota snapshot before starting anything | [Planning](skills/uos-benchmarks/references/planning.md) |
 | `panel.py --workspace . [--interval 5] [--once]` | Live tabs for quota, each account, units and spend in a second terminal, with optional notifications | [Live panel](examples/live-panel.md) |
 | `web_panel.py --workspace . [--demo]` | Open the read-only panel in a local browser. Use `--demo` for invented data | [Browser panel](examples/live-panel.md#browser-panel) |
+| `logins.py --workspace . [--add]` | Find every Claude, Codex and Gemini login on this computer with its quota, and list them in the project | [Quota routing](skills/uos-benchmarks/references/quota-routing.md#route-a-named-codex-account) |
 | `spend.py --workspace . [--days 30]` | Add up the tokens in local Claude, Codex and Gemini logs and price them as API calls | [Spend](examples/live-panel.md#spend) |
 | `read_quota.py --source all --write` | Refresh Codex logs, Claude OAuth/cache and Antigravity RPC, or `--source manual` for one pool | [Quota routing](skills/uos-benchmarks/references/quota-routing.md) |
 | `resolve_lanes.py --workspace . --role ROLE --unit-size SIZE` | Rank authorized lanes with `--difficulty easy`, `--high-stakes`, `--restricted-data`, `--compact` | [Decision fields](skills/uos-benchmarks/references/quota-routing.md#read-the-decision) |

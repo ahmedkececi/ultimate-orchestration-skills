@@ -85,6 +85,7 @@ Tüm betikler `skills/uos-benchmarks/scripts/` (veya kurulu `uos-benchmarks/scri
 | `plan.py --workspace . --units DOSYA` | Onaylı işleri salt okunur kota görüntüsüne göre sırala; hiçbir şey başlatmaz veya ayırmaz | [Planlama](skills/uos-benchmarks/references/planning.md) |
 | `panel.py --workspace . [--interval 5] [--once] [--lang tr]` | İkinci terminalde kota, her hesap, işler ve harcama için canlı sekmeler; istersen bildirim | [Canlı panel](examples/live-panel.md#canlı-panel) |
 | `web_panel.py --workspace . [--demo]` | Salt okunur paneli yerel tarayıcıda aç. Örnek veriler için `--demo` kullan | [Tarayıcı paneli](examples/live-panel.md#tarayıcı-paneli) |
+| `logins.py --workspace . [--add]` | Bu bilgisayardaki tüm Claude, Codex ve Gemini girişlerini kotalarıyla bul, projeye ekle | [Kota yönlendirme](skills/uos-benchmarks/references/quota-routing.md#route-a-named-codex-account) |
 | `spend.py --workspace . [--days 30]` | Yerel Claude, Codex ve Gemini kayıtlarındaki tokenları topla, API fiyatıyla göster | [Harcama](examples/live-panel.md#harcama) |
 | `read_quota.py --source all --write` | Codex günlüğü, Claude OAuth/önbelleği ve Antigravity RPC’sini yenile veya `--source manual` ile tek havuz yaz | [Kota yönlendirme](skills/uos-benchmarks/references/quota-routing.md) |
 | `resolve_lanes.py --workspace . --role ROL --unit-size BOYUT` | Yetkili şeritleri `--difficulty easy`, `--high-stakes`, `--restricted-data`, `--compact` ile sırala | [Karar alanları](skills/uos-benchmarks/references/quota-routing.md#read-the-decision) |
