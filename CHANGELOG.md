@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [4.5.0] - 2026-12-27
+
 ### Added
 
 - `logins.py` finds every Claude, Codex and Gemini login on this computer, also in folders such as `~/.codex-work`, and shows its quota. `--add` lists them in the project. The manager does this during the first setup and asks once which ones to use.
