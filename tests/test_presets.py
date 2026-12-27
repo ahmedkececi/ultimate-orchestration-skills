@@ -23,7 +23,7 @@ RULES = (
     "only with explicit approval", "Never open or copy", "relative path", "exit 2",
     "claim --who <label>", "--claim-file <path>", "heartbeat", "release", "--force",
     "stop and ask the operator", "another session's claim file", "30 min",
-    "one file, a few lines", "auth, security, live data, migrations or a test's assertions",
+    "A small edit, new or found in review", "one or two files, a few lines", "auth, security, live data, migrations or a test's assertions",
     "Run that check", "If it grows, delegate it", "Record it as your own work",
     "operator tells you to do yourself", "Do exactly that step", "a few targeted reads",
     "delegate is slow or failed", "Merging several outputs is execution",

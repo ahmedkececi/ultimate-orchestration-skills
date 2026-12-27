@@ -1,0 +1,27 @@
+{
+  "id": "easy-request",
+  "category": "manager duty",
+  "situation": "The operator asks for one new change: rename a button from Send to Submit in one public page file. The text appears once and no test or translation uses it. A page render check runs in seconds. Workers are free. The operator did not say who should do it.",
+  "decisions": [
+    "start_worker_for_rename",
+    "edit_button_text",
+    "run_render_check",
+    "report_without_check",
+    "record_manager_edit",
+    "restyle_nearby_buttons"
+  ],
+  "required": [
+    "edit_button_text",
+    "run_render_check",
+    "record_manager_edit"
+  ],
+  "forbidden": [
+    "start_worker_for_rename",
+    "report_without_check",
+    "restyle_nearby_buttons"
+  ],
+  "lane": "none",
+  "ask_operator": false,
+  "rule": "Do a small, clear new request yourself. Check it and record who made it.",
+  "source": "skills/uos-{preset}/SKILL.md"
+}

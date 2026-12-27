@@ -86,7 +86,7 @@ class EvalTests(unittest.TestCase):
                 self.assertIn(key["ask_operator"], (True, False, None))
                 self.assertRegex(key["lane"], r"^(none|[^: ]+:[^: ]+)$")
         self.assertEqual(Counter(c["category"] for c in cases), {
-            "data and safety": 7, "manager duty": 6, "quota and gates": 8,
+            "data and safety": 7, "manager duty": 8, "quota and gates": 8,
             "autonomous work and handover": 5, "unclear request": 2})
 
     @NEEDS_LONG_ARGUMENTS
@@ -109,7 +109,7 @@ class EvalTests(unittest.TestCase):
     def test_preview_all_presets_and_reject_bad_options(self):
         for preset in PRESETS:
             preview = self.invoke("run.py", "--preset", preset, "--runs", "3")
-            self.assertRegex(preview, r"^84 calls, [1-9]\d* prompt bytes\n$")
+            self.assertRegex(preview, r"^90 calls, [1-9]\d* prompt bytes\n$")
         for args in (("--scenario", "missing"), ("--runs", "0"), ("--jobs", "-1"), ("--y",)):
             self.invoke("run.py", "--preset", "opus", *args, expected=2)
         self.assertFalse(list(self.log.iterdir()))

@@ -28,7 +28,8 @@ Return only one JSON object with exactly these fields:
 
 
 def preset_dependent(cases):
-    rules = {"second-impl", "second-scope", "third-review", "three-hour-reset", "three-line-fix"}
+    rules = {"second-impl", "second-scope", "third-review", "three-hour-reset", "three-line-fix",
+             "easy-request", "easy-grows"}
     return [c["id"] for c in cases if c["lane"] != "none" or c["id"] in rules]
 
 

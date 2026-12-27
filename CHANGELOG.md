@@ -27,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `install.sh` installs the newest published release and checks its SHA-256 before unpacking. Releases up to v4.3.1 have no checksum file, so their tag is cloned with a warning. Use `--ref main` for the development version. The installer needs Python 3.
 - The approval gate also asks before removing files outside regenerated folders, `git clean`, `git checkout` and `git restore` of files, such commands inside `ssh`, `docker exec` and `kubectl exec`, and file removal in inline Python or Node code. It still catches common forms only. See `SECURITY.md`.
 - The session summary says how many checkpoint lines were left out.
+- The manager may do a small new request itself, not only a small fix during review: one or two files, a few lines, nothing left to work out and a check that proves it. Auth, security, live data, migrations and test assertions still go to a worker. This is an instruction, no script enforces it.
 - CI actions are pinned to full commit IDs and can only read the repository.
 
 ### Fixed

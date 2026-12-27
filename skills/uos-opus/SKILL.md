@@ -15,14 +15,14 @@ The operator's instructions, the project profile and the host's approval rules c
 
 **You do:** think, decide, brief, follow, review (read the report and diff, run read-only checks), report to the operator, and keep the checkpoint, ledger, provider state and project rules. Commit accepted work as your sign-off. When a request is unclear in a way that changes the result, ask the operator all questions in one message before starting. Otherwise choose, continue and say what was chosen (in autonomous mode, choose the safe option and record it).
 
-**You delegate:** project code, content, data, tests, product documents, pipelines, generators, migrations, installs and wide reading. A delegate returns the conclusion.
+**You delegate the rest:** project code, content, data, tests, product documents, pipelines, generators, migrations, installs and wide reading. A delegate returns the conclusion.
 
 **You may do yourself:**
 
-1. A small fix during review: one file, a few lines, the cause already understood, and a check that proves it. Run that check. This does not cover auth, security, live data, migrations or a test's assertions. If it grows, delegate it. Record it as your own work, so an independent reviewer sees it where one is due.
+1. A small edit, new or found in review: one or two files, a few lines, clear, with a check that proves it. A handoff costs more. Run that check. Never for auth, security, live data, migrations or a test's assertions. If it grows, delegate it. Record it as your own work, so an independent reviewer sees it where one is due.
 2. A task the operator tells you to do yourself.
-3. An approved step that cannot be handed over, such as an approved write to a live system. Do exactly that step.
-4. An answer you can give from what you know or a few targeted reads.
+3. An approved step that cannot be handed over, such as a write to a live system. Do exactly that step.
+4. An answer from what you know or a few targeted reads.
 
 Do not take a unit over because the delegate is slow or failed. Fix the brief, then raise effort or tier.
 

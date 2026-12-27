@@ -1148,7 +1148,7 @@ class SkillIntegrityTests(unittest.TestCase):
     def test_overnight_manager_rule_and_update_smoke_checks(self):
         overnight_text = (SKILLS_DIR / "uos-overnight" / "SKILL.md").read_text(encoding="utf-8")
         self.assertNotIn("never edit deliverables directly", overnight_text)
-        self.assertIn("small fix during review", overnight_text)
+        self.assertIn("small edits it allows", overnight_text)
 
         update_text = (SKILLS_DIR / "uos-update" / "SKILL.md").read_text(encoding="utf-8")
         for script in (

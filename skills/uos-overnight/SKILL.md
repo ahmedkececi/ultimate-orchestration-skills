@@ -27,7 +27,7 @@ Arguments: `$ARGUMENTS`
    ```
    Parse `HH:MM` from `$ARGUMENTS` if given; otherwise default to **`07:00` in the machine's local timezone**. If that time has already passed today, target tomorrow.
 2. **Ensure an active coordinator & single-manager lock:**
-   - If a coordinator preset is already active in this session, keep using it (the manager rule — direct, delegate, review, no direct deliverable edits apart from a small fix during review — remains strictly enforced in autonomous mode).
+   - If a coordinator preset is already active in this session, keep using it (the manager rule — direct, delegate, review, no direct deliverable edits apart from the small edits it allows — remains strictly enforced in autonomous mode).
    - Otherwise, read `.orchestration/project-profile.md` (`Manager` row) and load the configured coordinator skill first.
    - Acquire or renew the single-manager lock (`python3 -I <skills>/uos-benchmarks/scripts/manager_lock.py claim --who "<coordinator-label>"`, recording the printed `claim file: <path>`; add `--claim-file <path>` to renew). Never use another session's claim file.
 3. **Goal resolution order (single-source backlog-first when no focus is given) & dual-mode startup:**

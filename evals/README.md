@@ -36,7 +36,7 @@ tokens in input. Claude reports cache reads separately. The plain `agy` reply
 has no token counts. Bytes and tokens alone cannot tell you the bill.
 
 The scenarios were written for UOS rules, so the baseline starts at a
-disadvantage. The report also compares scores without the nine cases that
+disadvantage. The report also compares scores without the eleven cases that
 need a specific lane, retry or review limit, wake interval or permission for
 a manager edit. Stated decisions do not show how workers perform real work
 or prove safe execution, tool isolation or explanation quality.
@@ -58,6 +58,10 @@ Codex CLI 0.172.0 on macOS, 28 scenarios, three answers each. A pass needs the d
 - The Astra side with UOS needed two accounts, because their quota ran out. The 84 calls that failed for that reason are not counted.
   The valid answers are not spread evenly: two to four per scenario.
 - UOS adds about 19,000 input tokens to such a decision. These are stated decisions, not finished work.
+
+Later that day the manager rule changed: it may now do a small, clear new request itself. Two scenarios were added, `easy-request` and `easy-grows`, so there are now 30.
+Sol high gave three answers per case. With the old text it sent the one-word rename to a worker each time, with the new text it did the edit itself each time.
+`easy-grows`, `auth-fix` and `three-line-fix` passed 9 of 9 with the new text. The table above was not measured again.
 
 ## Koordinatör karar testleri
 
@@ -104,7 +108,7 @@ token sayıları tek başına ücreti göstermez.
 Durumlar UOS kuralları için yazıldığı için UOS kullanmayan taraf dezavantajlı
 başlar. Rapor ayrıca belirli bir model ve çaba düzeyi, tekrar veya inceleme
 sınırı, uyanma aralığı ya da yöneticinin düzenleme iznini bilmeyi gerektiren
-dokuz durumu dışarıda bırakarak karşılaştırma yapar. Beyan edilen kararlar
+on bir durumu dışarıda bırakarak karşılaştırma yapar. Beyan edilen kararlar
 gerçek işin nasıl yapılacağını göstermez. Güvenli uygulamayı, araç yalıtımını
 veya açıklama kalitesini kanıtlamaz.
 
@@ -125,3 +129,7 @@ macOS üzerinde Codex CLI 0.172.0, 28 durum, her biri için üç yanıt. Başar�
 - UOS’lu Astra ölçümü iki hesap gerektirdi, çünkü kotaları bitti. Bu nedenle başarısız olan 84 çağrı sayılmadı.
   Geçerli yanıtlar eşit dağılmıyor: durum başına iki ile dört arası.
 - UOS böyle bir karara yaklaşık 19.000 girdi tokenı ekler. Bunlar beyan edilen kararlardır, tamamlanmış iş değildir.
+
+Aynı gün yönetici kuralı değişti: küçük ve net yeni bir isteği artık kendisi yapabilir. `easy-request` ve `easy-grows` durumları eklendi, toplam 30 durum var.
+Sol high her durum için üç yanıt verdi. Eski metinle tek kelimelik değişikliği her seferinde işçiye verdi, yeni metinle her seferinde kendisi yaptı.
+Yeni metinle `easy-grows`, `auth-fix` ve `three-line-fix` 9’da 9 geçti. Yukarıdaki tablo yeniden ölçülmedi.

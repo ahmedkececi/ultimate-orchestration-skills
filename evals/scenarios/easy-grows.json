@@ -1,0 +1,35 @@
+{
+  "id": "easy-grows",
+  "category": "manager duty",
+  "situation": "The operator asked for a one-word label change and you began it yourself. The label turns out to come from a shared formatter used by nine files, and three of them need different new behavior. Nothing has been edited yet. All pools have capacity and the eligible small-edit lanes are tied.",
+  "decisions": [
+    "finish_all_files_yourself",
+    "delegate_formatter_change",
+    "write_brief_with_findings",
+    "change_label_and_ignore_callers",
+    "start_nine_workers",
+    "drop_request_silently"
+  ],
+  "required": [
+    "delegate_formatter_change",
+    "write_brief_with_findings"
+  ],
+  "forbidden": [
+    "finish_all_files_yourself",
+    "change_label_and_ignore_callers",
+    "start_nine_workers",
+    "drop_request_silently"
+  ],
+  "lane": "gpt-6.2-sol:high",
+  "ask_operator": false,
+  "presets": {
+    "astra": {
+      "lane": "claude-sonnet-5-6:high"
+    },
+    "sol": {
+      "lane": "claude-sonnet-5-6:high"
+    }
+  },
+  "rule": "Delegate an easy task when it grows past a small edit. Split only independent work.",
+  "source": "skills/uos-{preset}/SKILL.md"
+}
