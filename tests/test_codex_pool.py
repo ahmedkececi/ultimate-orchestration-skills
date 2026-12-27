@@ -814,7 +814,9 @@ class CodexPoolTests(unittest.TestCase):
             "observed_at": datetime.now(timezone.utc).isoformat(),
             "supported_windows": ["five_hour"],
         }
-        state["_calibration"] = {"pools": {"codex": {"samples": 1, "five_hour_per_m": 6, "weekly_per_m": 20}}}
+        state["_calibration"] = {"pools": {"codex": {
+            "samples": 1, "five_hour_per_m": 6, "weekly_per_m": 20, "updated_at": datetime.now(timezone.utc).isoformat(),
+        }}}
 
         for margin, home_total, shared_total in ((None, 91, 90.5), (2, 94, 95)):
             with self.subTest(margin=margin):

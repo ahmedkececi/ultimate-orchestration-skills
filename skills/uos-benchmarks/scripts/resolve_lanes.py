@@ -1810,19 +1810,19 @@ def _write_json_atomic(path, payload):
         raise ValueError(f"Refusing to write provider state through symlink parent: {target.parent}")
     mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else _default_file_mode()
     contents = json.dumps(payload, indent=2, ensure_ascii=True, allow_nan=False) + "\n"
-    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent, delete=False) as handle:
-        temp = Path(handle.name)
-        try:
+    handle = NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent, delete=False)
+    temp = Path(handle.name)
+    try:
+        with handle:  # Windows can neither replace nor delete a file that is still open.
             handle.write(contents)
             handle.flush()
             os.fsync(handle.fileno())
-            handle.close()
-            os.chmod(temp, mode)
-            if target.is_symlink():
-                raise ValueError(f"Refusing to overwrite symlink: {target}")
-            os.replace(temp, target)
-        finally:
-            temp.unlink(missing_ok=True)
+        os.chmod(temp, mode)
+        if target.is_symlink():
+            raise ValueError(f"Refusing to overwrite symlink: {target}")
+        os.replace(temp, target)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def _validate_unit_id(unit_id):
