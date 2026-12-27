@@ -32,6 +32,21 @@ A weekly quota that restarts within 24 hours with 20% or more left is named, bec
 Notifications are off until you press `n`. You then hear when a unit is done or needs you, while the panel is open.
 macOS uses `osascript`, Windows a toast message, and Linux `notify-send`. macOS may ask you to allow them for Script Editor.
 
+## Browser panel
+
+```sh
+python3 -B skills/uos-benchmarks/scripts/web_panel.py --workspace .
+```
+
+The panel opens in your browser. It listens only on `127.0.0.1` and picks a free port.
+Use `--port 8765` to choose a port or `--no-open` to open the printed link yourself.
+Keep the link private. It contains the access token. Stop the server with `Ctrl-C`.
+
+The page reads saved quota and units every five seconds. Spend uses the same local logs and cache as the terminal.
+Select a provider for account resets or a unit for files, checks, tokens and cost.
+Use the language button to switch between English and Turkish. The page is read-only.
+For screenshots, add `--demo`. It shows only invented data and skips your project and logs.
+
 ## Spend
 
 The tab adds up the tokens in the local logs of the last 30 days and prices them as API calls.
@@ -110,6 +125,21 @@ Haftalık kota 24 saat içinde yenilenecekse ve en az %20'si duruyorsa panel bun
 
 Bildirimler sen `n` tuşuna basana kadar kapalıdır. Sonra panel açıkken bir iş bittiğinde veya seni beklediğinde haber gelir.
 macOS `osascript`, Windows kendi bildirimini, Linux `notify-send` kullanır. macOS, Script Editor için izin isteyebilir.
+
+## Tarayıcı paneli
+
+```sh
+python3 -B skills/uos-benchmarks/scripts/web_panel.py --workspace .
+```
+
+Panel tarayıcında açılır. Yalnızca `127.0.0.1` adresinde dinler ve boş bir bağlantı noktası seçer.
+Bağlantı noktasını seçmek için `--port 8765`, yazdırılan bağlantıyı kendin açmak için `--no-open` kullan.
+Bağlantı erişim anahtarını içerir. Kimseyle paylaşma. Sunucuyu `Ctrl-C` ile durdur.
+
+Sayfa kayıtlı kotayı ve işleri beş saniyede bir okur. Harcama için terminalle aynı yerel kayıtları ve önbelleği kullanır.
+Hesapların yenilenme süreleri için sağlayıcıyı, dosyalar, kontroller, token ve maliyet için işi seç.
+Dil düğmesiyle Türkçe ve İngilizce arasında geçiş yapabilirsin. Sayfa salt okunurdur.
+Ekran görüntüsü için `--demo` ekle. Bu mod yalnızca örnek verileri gösterir, projeni ve kayıtlarını okumaz.
 
 ## Harcama
 

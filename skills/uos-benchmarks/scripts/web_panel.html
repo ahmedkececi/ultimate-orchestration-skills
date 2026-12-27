@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UOS</title>
+<style nonce="NONCE">
+:root {
+  color-scheme: light dark;
+  --paper:#fafbfd; --ink:#161c27; --text:#364154; --dim:#556174; --rule:#c7cfda;
+  --track:#e2e7ef; --hover:#edf1f7; --good:#12643f; --bad:#ad2924; --warn:#875100; --focus:#185ac5;
+}
+@media (prefers-color-scheme:dark) {
+  :root {
+    --paper:#12151b; --ink:#f4f6f9; --text:#c4cad5; --dim:#a3aec0; --rule:#3a4250;
+    --track:#272e3c; --hover:#212836; --good:#7fdca4; --bad:#ff8a80; --warn:#f4c95d; --focus:#80bcff;
+  }
+}
+* { box-sizing:border-box; min-width:0 }
+body {
+  max-width:1112px; margin:auto; padding:0 36px 40px; background:var(--paper); color:var(--text);
+  font:15px/1.45 system-ui,sans-serif; font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
+}
+button {
+  background:none; border:0; padding:0; color:inherit; font:inherit; font-variant-numeric:inherit;
+  text-align:left; cursor:pointer; border-radius:4px; overflow-wrap:anywhere;
+}
+button:hover { background:var(--hover); color:var(--ink) }
+:focus-visible { outline:3px solid var(--focus); outline-offset:2px }
+b,strong,legend,h1 { color:var(--ink); font-weight:650 }
+small,.dim { font-size:.88rem; color:var(--dim) }
+.good { color:var(--good) }
+.bad { color:var(--bad) }
+.warn { color:var(--warn) }
+.mono,.name,.amount,code { font-family:ui-monospace,"SFMono-Regular",Consolas,monospace }
+header,nav,.line,.label,.periods,.meter,.summary,.caption,.brand { display:flex; align-items:center; gap:12px }
+header { padding:25px 0 16px; flex-wrap:wrap }
+.brand { margin-right:auto; font-size:1.05rem; color:var(--dim) }
+.brand b { font-size:1.23rem; font-weight:800; letter-spacing:-.04em }
+#demo { border:1px solid; border-radius:4px; padding:2px 7px; font-size:.76rem; font-weight:700 }
+#status::before,.dot { display:inline-block; width:9px; height:9px; border-radius:50%; background:currentColor }
+#status::before { content:""; margin-right:7px }
+#status { font-size:.87rem }
+#language,.back { border:1px solid var(--rule); padding:5px 10px; font-weight:600; font-size:.86rem }
+#alert { color:var(--bad); font-weight:650; position:sticky; top:0; background:var(--paper); z-index:1 }
+#alert:not(:empty) { padding:10px 0; border-bottom:1px solid }
+nav { gap:5px; padding-bottom:14px; border-bottom:1px solid var(--rule); flex-wrap:wrap }
+nav button { padding:7px 14px; font-weight:600 }
+nav button[aria-current] { background:var(--ink); color:var(--paper) }
+nav small { margin-left:7px; font:inherit; font-weight:450 }
+nav button[aria-current] small { color:inherit }
+.summary { margin:23px 0 0; flex-wrap:wrap; justify-content:space-between }
+h1 { margin:0; font-size:clamp(1.18rem,3vw,1.55rem); letter-spacing:-.025em; line-height:1.28 }
+.summary + .dim { margin-top:5px }
+fieldset { border:1px solid var(--rule); border-radius:7px; padding:5px 14px 10px; margin:18px 0 0; min-inline-size:0 }
+legend { padding:0 8px; font-size:1rem }
+legend small { margin-left:10px; font-weight:500 }
+.line,.quota,.job,.money { padding:7px 8px; width:100% }
+.line,.caption { justify-content:space-between }
+.line > :last-child { text-align:right }
+.label { gap:9px; font-weight:650; color:var(--ink) }
+.dot { flex:none }
+.diamond { border-radius:1px; transform:rotate(45deg); margin:0 2px }
+.quota,.job,.money { display:grid; gap:22px; align-items:center }
+.quota { grid-template-columns:1.05fr 2fr 2fr; padding-block:10px }
+.quota + .quota { border-top:1px solid var(--rule) }
+.note { margin-top:4px; display:block; font-size:.8rem; line-height:1.4 }
+.caption { margin-bottom:4px; gap:6px; font-size:.82rem; color:var(--dim); flex-wrap:wrap }
+.track { display:flex; flex:1; overflow:hidden; height:12px; background:var(--track); border-radius:2px }
+.held { border-block:3px dotted var(--text) }
+.amount { font-weight:650; font-size:.96rem; text-align:right; min-width:4ch }
+.job { grid-template-columns:1fr 1.2fr 1.4fr; gap:16px }
+.job .meter { grid-column:3 }
+.job .track { height:9px }
+.job .name { color:var(--ink); font-size:.9rem }
+.job .status { grid-column:2/-1 }
+.job .time { min-width:13ch; text-align:right }
+.name { display:flex; gap:10px; align-items:center }
+.name > :first-child { flex:none; text-align:center; font-weight:700 }
+.empty { padding:8px; color:var(--dim) }
+.periods { margin-top:20px; flex-wrap:wrap }
+.periods button { padding:6px 12px; border-bottom:3px solid transparent; border-radius:0 }
+.periods [aria-pressed=true] { border-color:var(--good) }
+.periods strong { display:block; font-size:1.35rem }
+.money { grid-template-columns:1fr 3fr 7em 4em }
+.money .amount,.stats { text-align:right }
+.stats { display:grid; grid-template-columns:repeat(4,1fr); gap:5px }
+.model { grid-template-columns:1.35fr 1fr 6em 2.7fr }
+.chart { height:158px; display:flex; gap:clamp(2px,.5vw,7px); margin:12px 8px 5px; border-bottom:1px solid var(--rule) }
+.chart button { flex:1; display:flex; flex-direction:column-reverse; border-radius:0 }
+.chart button[aria-pressed=true] { outline:2px solid var(--ink); outline-offset:1px }
+.chart button:focus-visible { outline:3px solid var(--focus); outline-offset:2px }
+.chart span { width:100%; border-top:1px solid var(--paper) }
+#day { text-align:center; padding:5px; font-size:.88rem }
+@media (min-width:801px) { .mobile { display:none } }
+@media (max-width:800px) {
+  body { padding-inline:18px }
+  nav button { padding:7px 9px }
+  .quota,.job,.money { gap:12px }
+  .model { grid-template-columns:1.5fr 1fr 6em }
+  .stats { grid-column:1/-1; text-align:left }
+  .stats.titles { display:none }
+  .job { grid-template-columns:1fr 1fr }
+  .job .meter { grid-column:1/-1 }
+}
+@media (max-width:600px) {
+  body { padding-inline:12px; font-size:14px }
+  header { padding:14px 0 10px; gap:8px }
+  .brand { flex-basis:100% }
+  #status { margin-left:auto }
+  nav { display:grid; grid-template-columns:repeat(3,1fr); gap:3px }
+  nav button { text-align:center; padding:7px 2px }
+  nav small { font-size:.8rem; margin-left:4px }
+  fieldset { padding:3px 5px 6px; margin-top:14px }
+  .summary { margin-top:16px; gap:6px }
+  .quota { grid-template-columns:1fr 1fr; gap:6px 14px; align-items:start }
+  .quota > :first-child { grid-column:1/-1; display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+  .note { margin:2px 0 0 }
+  .meter { gap:6px }
+  .job { gap:4px 8px; padding-block:9px }
+  .job + .job { border-top:1px solid var(--rule) }
+  .periods { gap:4px }
+  .periods button { flex:1; padding:6px 2px }
+  .periods strong { font-size:1.05rem }
+  .money { grid-template-columns:1.3fr 1fr auto auto; gap:8px }
+  .model { grid-template-columns:1.6fr 1fr auto }
+  .line { flex-wrap:wrap; gap:4px 10px }
+  .caption,.note,small,.dim { font-size:.8rem }
+}
+@media (prefers-reduced-motion:reduce) {
+  * { scroll-behavior:auto; animation:none; transition:none }
+}
+</style>
+<header>
+  <div class="brand"><b>UOS</b><span id="project"></span><span id="demo" class="warn" hidden></span></div>
+  <span id="status" class="good"></span>
+  <button id="language"></button>
+</header>
+<div id="alert" role="alert"></div>
+<nav></nav>
+<main></main>
+<script nonce="NONCE">
+"use strict";
+const $ = selector => document.querySelector(selector);
+let lang = navigator.language.toLowerCase().startsWith("tr") ? "tr" : "en";
+let data, tab = "general", opened = null, period = 30, day = null, problem = "";
+let previousScroll = 0, previousKey;
+const local = (en, tr) => lang === "tr" ? tr : en;
+const number = (v, digits=0) => v.toLocaleString(lang, {minimumFractionDigits:digits, maximumFractionDigits:digits});
+const usd = v => v == null ? "–" : "$" + number(v, v < 10 ? 2 : 0);
+const pct = v => local(number(v) + "%", "%" + number(v));
+const t = (word, values={}) => (data.words[lang][word] || word).replace(/\{(\w+)\}/g, (_, k) => values[k]);
+const label = p => ({claude:"Claude", codex:"Codex", gemini:"Gemini"})[p] || t(p);
+const name = a => a.name || t("main");
+const sum = values => values.reduce((a,b) => a + b, 0);
+const rgb = color => "rgb(" + color.map(Number).join(",") + ")";
+function duration(value) {
+  if (value == null) return "–";
+  const seconds = Math.max(0, Math.floor(value)), minutes = Math.floor(seconds/60);
+  if (seconds >= 172800) return t("days", {n:Math.round(seconds/86400)});
+  if (minutes >= 60) return Math.floor(minutes/60) + t("h") + " " + String(minutes%60).padStart(2,"0") + t("m");
+  return minutes ? minutes + t("m") : seconds + t("s");
+}
+
+function el(tag, cls="", ...children) {
+  const node = document.createElement(tag);
+  node.className = cls;
+  for (const child of children) {
+    if (child == null) continue;
+    if (child instanceof Node) node.append(child);
+    else {
+      const text = document.createTextNode("");
+      text.textContent = String(child);
+      node.append(text);
+    }
+  }
+  return node;
+}
+const span = (cls, ...children) => el("span", cls, ...children);
+const div = (cls, ...children) => el("div", cls, ...children);
+function button(key, action, cls, ...children) {
+  const node = el("button", cls, ...children);
+  node.key = key;
+  node.onclick = action;
+  return node;
+}
+function section(title, rows, detail="", cls="") {
+  const heading = el("legend", cls, title, detail ? el("small",cls,detail) : null);
+  return el("fieldset", "", heading, ...rows);
+}
+const empty = message => div("empty", message || t("nothing"));
+function marker(color, diamond=false) {
+  const node = span(diamond ? "dot diamond" : "dot");
+  node.style.backgroundColor = rgb(color);
+  return node;
+}
+function track(parts, held=0) {
+  const bar = span("track");
+  for (const [value, color] of parts) {
+    const part = span("");
+    part.style.width = Math.min(100, Math.max(0,value)) + "%";
+    part.style.backgroundColor = rgb(color);
+    bar.append(part);
+  }
+  if (held) {
+    const part = span("held");
+    part.style.width = Math.min(held, Math.max(0,100-sum(parts.map(p=>p[0])))) + "%";
+    bar.append(part);
+  }
+  return bar;
+}
+
+function windowMeter(group, key, color) {
+  const known = group.filter(a => a.windows[key].pct != null);
+  const readings = known.map(a => a.windows[key]);
+  const held = sum(group.map(a => a.windows[key].held)) / group.length;
+  const used = sum(readings.map(w=>w.pct)) / readings.length;
+  const resets = readings.map(w=>w.reset).filter(v=>v != null);
+  const age = Math.max(...readings.map(w=>w.age));
+  const parts = color ? [[known.length ? used : 0, color]]
+                      : known.map(a=>[a.windows[key].pct/known.length,a.color]);
+  const level = used + held;
+  const cls = level >= data.full ? "bad" : level >= 75 ? "warn" : "";
+  const reset = group.length > 1 ? local("Next reset","İlk yenileme") : local("Reset","Yenileme");
+  const notes = [known.length ? pct(Math.max(0,100-level)) + local(" left"," kaldı") : t("no reading")];
+  if (held) notes.push("+" + pct(held) + local(" reserved"," ayrıldı"));
+  if (resets.length) notes.push(reset + " " + duration(Math.min(...resets)));
+  if (age > data.old) notes.push(t("read", {t:duration(age)}));
+  const windowName = key === "weekly" ? local("Week","Hafta") : t("5h");
+  return span("", span("caption", windowName+" ", known.length ? span("",local("Used","Kullanım")) : null),
+    span("meter", track(parts, held), span("amount " + cls, known.length ? pct(used) : "–")),
+    span("note " + (age > data.old ? "warn" : "dim"), notes.join(" · ")));
+}
+function quotaRow(p, group, mode) {
+  const a = group[0], account = mode === "account", color = account ? a.color : data.colors[p];
+  const first = span("", span("label", marker(color,!account), account ? name(a) : label(p)));
+  if (account) {
+    const state = a.flag || (!a.known ? "no reading" : a.full ? "is full" : a.used ? "in use" : a.next ? "next" : "");
+    if (state) first.append(span("note " + (a.full ? "bad" : a.flag ? "warn" : "dim"), t(state)));
+  } else {
+    const full = group.filter(a=>a.full).length;
+    const used = group.filter(a=>a.used && a.name);
+    if (used.length) first.append(span("note dim", t("now") + " ", ...used.map(a => span("",marker(a.color)," ",name(a)," "))));
+    if (full) first.append(span("note bad", t("full",{n:full})));
+    if (group.length === 1 && a.flag) first.append(span("note warn", t(a.flag)));
+  }
+  const cells = ["five_hour","weekly"].map(k=>windowMeter(group,k,mode==="combined" ? null : color));
+  return mode === "general" ? button("pool-"+p,()=>go(p),"quota",first,...cells) : div("quota",first,...cells);
+}
+function quota() {
+  const groups = Object.entries(data.groups);
+  if (!groups.length) return [section(t("quota"), [empty(local("No saved quota yet. Read quota in the terminal panel.",
+                                                             "Kayıtlı kota yok. Terminal panelinde kotayı oku."))])];
+  const general = tab === "general", nodes = [];
+  const [headline, ending, dot] = data.advice[lang][tab];
+  const summary = div("summary", el("h1","",headline || (general ? t("quota") : label(tab))));
+  if (general) {
+    const count = key => data.jobs.filter(j=>j.kind===key).length;
+    summary.append(span("dim",t("running")+" "+count("running")+"   ·   ",
+      span(count("waiting") ? "warn" : "", t("waiting")+" "+count("waiting"))));
+  }
+  nodes.push(summary);
+  if (ending) nodes.push(div("dim",dot ? marker(dot) : null,dot ? " " : null,ending));
+  if (general && data.away[lang]) nodes.push(div("",data.away[lang]));
+  if (general) nodes.push(section(t("quota"),groups.map(([p,g])=>quotaRow(p,g,"general"))));
+  else {
+    const group = data.groups[tab];
+    if (group.length > 1) nodes.push(section(t("all",{p:label(tab)}),[quotaRow(tab,group,"combined")]));
+    nodes.push(section(t("accounts"),group.map(a=>quotaRow(tab,[a],"account")),group.length));
+  }
+  return nodes;
+}
+
+const accountOf = job => Object.values(data.groups).flat().find(a=>a.key===job.account);
+const phrase = job => job.words.filter(Boolean).map(w=>Array.isArray(w) ? t(w[0])+" "+w[1] : t(w)).join(" · ");
+function jobRow(job, detail=false) {
+  const a = accountOf(job), color = a?.color || data.colors[job.provider] || data.colors.other;
+  const running = job.kind === "running", waiting = job.kind === "waiting", bad = job.words.includes("rejected");
+  const mark = running ? marker(color) : waiting ? span("warn","!") : job.kind==="review" ? span("dim","○")
+                     : bad ? span("bad","×") : span("good","✓");
+  const fields = [span("name",mark,span("",job.id))];
+  const place = [job.model, a?.name].filter(Boolean).join(" · ");
+  if (running) {
+    const late = job.expected && job.elapsed > 2*job.expected;
+    const timing = [duration(job.elapsed)];
+    if (job.expected) timing.push(duration(job.expected));
+    fields.push(span("dim",place || "–"),span("meter",track([[job.expected ? 100*job.elapsed/job.expected : 0,color]]),
+      span("time " + (late ? "warn" : "dim"),timing.join(" / "),late ? local(" late"," gecikti") : "")));
+  } else {
+    const text = [phrase(job)];
+    if (detail || tab==="jobs") text.push(place);
+    if (detail && job.elapsed != null) text.push(t("took",{t:duration(job.elapsed)}));
+    if (!detail && tab==="jobs" && job.cost) text.push(usd(job.cost.usd));
+    fields.push(span(waiting ? "status warn" : "status dim",text.filter(Boolean).join(" · ")));
+  }
+  if (detail) return div("job",...fields);
+  return button("job-"+job.id,()=>{
+    previousScroll = scrollY;
+    previousKey = "job-"+job.id;
+    opened = job.id;
+    render();
+    window.scrollTo(0,0);
+    $(".back").focus({preventScroll:true});
+  },"job",...fields);
+}
+function jobs() {
+  const nodes = [], provider = data.groups[tab];
+  for (const kind of ["running","review","waiting","done"]) {
+    if (provider && kind!=="running") continue;
+    const found = data.jobs.filter(j=>j.kind===kind && (!provider || j.provider===tab || provider.includes(accountOf(j))));
+    if (!found.length && kind!=="running") continue;
+    const shown = tab==="general" && kind!=="waiting" ? found.slice(0,4) : found;
+    const rows = shown.map(j=>jobRow(j));
+    if (!rows.length) rows.push(empty(local("No units running.","Çalışan iş yok.")));
+    if (found.length>shown.length) rows.push(button("more-"+kind,()=>go("jobs"),"line",t("more",{n:found.length-shown.length})));
+    nodes.push(section(t(provider ? "on these" : kind),rows,String(found.length),kind==="waiting" ? "warn" : ""));
+  }
+  if (tab==="jobs") {
+    nodes.push(section(t("manager"),data.managers.map(([,holder,expired,auto])=>
+      div("line",holder || t("unlocked"),span(expired?"warn":"good",[expired?t("expired"):"",auto?t("autonomous"):""].filter(Boolean).join(" · "))))));
+  }
+  return nodes;
+}
+function back() {
+  opened = null;
+  render();
+  window.scrollTo(0,previousScroll);
+  focusKey(previousKey);
+}
+function details() {
+  const job = data.jobs.find(j=>j.id===opened);
+  const rows = [div("summary",el("h1","",opened),button("back",back,"back","← ",local("Back","Geri")))];
+  if (!job) return [...rows,empty(local("This unit is no longer listed.","Bu iş artık listede yok."))];
+  if (job.target) rows.push(div("dim",job.target));
+  const cost = job.cost;
+  const usage = div("line",t("tokens",{n:cost ? number(cost.tokens) : "–"}),
+    span("",t("as api")," ",cost?.shared ? t("about")+" " : "",el("b","mono",usd(cost?.usd))));
+  rows.push(section(t(job.kind),[jobRow(job,true),usage]));
+  const files = job.files.map(([file,added,removed])=>div("line",el("code","",file),
+    span("mono",span("good",added ? "+"+added : t("new")),Number(removed) ? span("bad"," −"+removed) : null)));
+  rows.push(section(t("files"),files.length ? files : [empty(t("no files"))],String(files.length)));
+  const checks = job.checks.map(c=>div("line",el("code",c.ok?"good":"bad",c.ok?"✓ ":"× ",c.command),duration(c.seconds)));
+  for (const [kind,file,line,ok] of job.flags) checks.push(div("line",span(ok?"good":"warn",ok?"✓ ":"! ",kind),file+":"+line));
+  rows.push(section(local("Checks","Kontroller"),checks.length ? checks : [empty(t("no proof"))],t(job.verdict)));
+  return rows;
+}
+
+function chart(daily) {
+  const most = Math.max(...Object.values(daily).map(row=>sum(Object.values(row))));
+  if (!most) return section(t("by day"),[empty()]);
+  const bars = div("chart"), dates = Object.keys(daily);
+  const selected = daily[day] ? day : dates[dates.length-1];
+  let caption;
+  for (const [date,row] of Object.entries(daily)) {
+    const text = [date,usd(sum(Object.values(row))),...Object.entries(row).map(([p,v])=>label(p)+" "+usd(v))].join(" · ");
+    const bar = button("day-"+date,()=>{day=date; render()}, "");
+    bar.title = text;
+    bar.setAttribute("aria-label",text);
+    bar.setAttribute("aria-pressed",date===selected);
+    if (date===selected) caption=text;
+    for (const [provider,value] of Object.entries(row)) {
+      if (!value) continue;
+      const segment = span("");
+      segment.style.height = value*100/most+"%";
+      segment.style.backgroundColor = rgb(data.colors[provider] || data.colors.other);
+      bar.append(segment);
+    }
+    bars.append(bar);
+  }
+  const line = div("",caption);
+  line.id = "day";
+  return section(t("by day"),[bars,div("line dim",span("",dates[0]),span("",t("today"))),line],usd(most));
+}
+function spending() {
+  if (!data.spend) return [empty(t("counting long"))];
+  const {periods,daily,unpriced,unread} = data.spend;
+  const title = n => n===1 ? t("today") : t("last",{n});
+  const tabs = div("periods");
+  for (const n of [1,7,30]) {
+    const item = button("period-"+n,()=>{period=n; render()},"",title(n),el("strong",n===period?"good":"",usd(periods[n].total)));
+    item.setAttribute("aria-pressed",period===n);
+    tabs.append(item);
+  }
+  const {total,providers,models} = periods[period];
+  const rows = providers.map(([p,value])=>div("money",span("label",marker(data.colors[p],true),label(p)),
+    track([[100*value/(providers[0][1]||1),data.colors[p]]]),span("amount",usd(value)),span("dim",pct(100*value/(total||1)))));
+  const nodes = [tabs,div("summary dim",local("Estimated API value across local projects. This is not a bill.",
+                                              "Yerel projelerin tahmini API karşılığı. Bu bir fatura değildir.")),
+    section(title(period),rows.length?rows:[empty(local("No priced usage in local logs.","Yerel kayıtlarda fiyatlı kullanım yok."))],t("as api")),
+    chart(daily)];
+  const headings = ["first","per unit","time","units"].map(k=>t(k));
+  const cards = models.some(m=>m[3]?.total);
+  const list = [];
+  if (cards) list.push(div("money model",span(""),span(""),span(""),span("stats titles dim",...headings.map(v=>span("",v)))));
+  for (const [p,model,value,card] of models) {
+    const values = card?.total ? [pct(card.passed*100/card.total),usd(card.usd),duration(card.seconds),card.total] : [];
+    const stats = span("stats",...values.map((v,i)=>span("",el("small","mobile",headings[i]," "),v)));
+    list.push(div("money"+(cards?" model":""),span("label",marker(data.colors[p]),model),
+      track([[100*value/(models[0][2]||1),data.colors[p]]]),span("amount",usd(value)),stats));
+  }
+  if (!cards) list.push(empty(t("no cards")));
+  nodes.push(section(t("models"),list));
+  if (unpriced.length) nodes.push(div("line dim",t("unpriced",{m:unpriced.join(", ")})));
+  if (unread) nodes.push(div("line warn",t("unread",{n:unread})));
+  return nodes;
+}
+
+// Patch changed text and bars in place. Keep focus when a unit moves between sections.
+function patch(parent, children) {
+  children.forEach((next,i)=>{
+    const old = parent.childNodes[i];
+    if (!old) parent.append(next);
+    else if (old.nodeName!==next.nodeName || old.key!==next.key) old.replaceWith(next);
+    else if (old.nodeType===Node.TEXT_NODE) {
+      if (old.data!==next.data) old.data=next.data;
+    } else {
+      for (const name of old.getAttributeNames()) if (!next.hasAttribute(name)) old.removeAttribute(name);
+      for (const {name,value} of next.attributes) {
+        if (old.getAttribute(name)===value) continue;
+        if (name==="style") old.style.cssText=next.style.cssText;
+        else old.setAttribute(name,value);
+      }
+      old.onclick=next.onclick;
+      patch(old, Array.from(next.childNodes));
+    }
+  });
+  while (parent.childNodes.length>children.length) parent.lastChild.remove();
+}
+function focusKey(key) {
+  const found = Array.from(document.querySelectorAll("button")).find(node=>node.key===key);
+  (found || $("nav [aria-current]"))?.focus({preventScroll:true});
+}
+function go(next) {
+  tab=next;
+  opened=null;
+  render();
+  window.scrollTo(0,0);
+  focusKey("tab-"+tab);
+}
+const tabs = () => ["general",...Object.keys(data.groups),"jobs","spend"];
+function render() {
+  document.documentElement.lang=lang;
+  $("#language").textContent=local("TR","EN");
+  $("#language").title=local("Türkçe","English");
+  $("#alert").textContent=problem==="offline" ? local("Server stopped or unreachable. Updates paused.","Sunucu durdu veya bağlantı kesildi. Güncellemeler duraklatıldı.")
+    : problem==="invalid" ? local("Cannot read the project. Updates paused.","Proje okunamadı. Güncellemeler duraklatıldı.") : "";
+  if (!data) {
+    $("#status").textContent=problem ? "" : local("Loading…","Yükleniyor…");
+    return;
+  }
+  $("#project").textContent=data.project;
+  $("#demo").hidden=!data.demo;
+  $("#demo").textContent=local("DEMO · Sample data","DEMO · Örnek veriler");
+  const stamp=new Date(data.time).toLocaleTimeString(lang,{hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false});
+  $("#status").className=problem ? "bad" : "good";
+  $("#status").textContent=(problem ? local("Last update","Son güncelleme") : t("live"))+" "+stamp;
+  const focus=document.activeElement?.key;
+  if (!tabs().includes(tab)) tab="general";
+  patch($("nav"),tabs().map((p,i)=>{
+    const group=data.groups[p];
+    const node=button("tab-"+p,()=>go(p),"",label(p),group ? el("small","",group.length) : null);
+    node.setAttribute("aria-keyshortcuts",i+1);
+    if (tab===p) {
+      node.setAttribute("aria-current","page");
+      if (group) {
+        node.style.backgroundColor=rgb(data.colors[p]);
+        node.style.color="#10131a";
+      }
+    }
+    return node;
+  }));
+  const body = opened!==null ? details() : tab==="spend" ? spending() : [...(tab==="jobs"?[]:quota()),...jobs()];
+  patch($("main"),body);
+  if (focus && document.activeElement.key!==focus) focusKey(focus);
+}
+$("#language").onclick=()=>{lang=local("tr","en"); render()};
+document.addEventListener("keydown",event=>{
+  if (!data || event.altKey || event.metaKey || event.ctrlKey) return;
+  const key=event.key, list=tabs();
+  if (key==="Escape" && opened!==null) back();
+  else if (/^[1-9]$/.test(key) && list[key-1]) go(list[key-1]);
+  else if (event.target.closest("nav") && ["ArrowLeft","ArrowRight"].includes(key)) {
+    event.preventDefault();
+    go(list[(list.indexOf(tab)+(key==="ArrowRight"?1:-1)+list.length)%list.length]);
+  }
+});
+async function update() {
+  const controller=new AbortController(), timeout=setTimeout(()=>controller.abort(),6000);
+  try {
+    const response=await fetch("data",{cache:"no-store",signal:controller.signal,redirect:"error"});
+    if (response.ok) {
+      data=await response.json();
+      problem="";
+    } else problem=response.status===503 ? "invalid" : "offline";
+  } catch {
+    problem="offline";
+  } finally {
+    clearTimeout(timeout);
+    setTimeout(update,5000);
+  }
+  render();
+}
+render();
+update();
+</script>
+</html>

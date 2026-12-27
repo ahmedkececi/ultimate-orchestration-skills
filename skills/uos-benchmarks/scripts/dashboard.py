@@ -334,6 +334,13 @@ def collect(workspaces, now):
                 found[provider, key] = account
             else:
                 old["used"] |= account["used"]
+    jobs.sort(key=lambda item: ("running", "review", "waiting", "done").index(item["kind"]))
+    return {"groups": group_accounts(found, now), "jobs": jobs, "managers": managers,
+            "projects": {ws: {"units": unit.load_units(ws / unit.LOG), "outcomes": panel.load_outcomes(ws)}
+                         for ws in workspaces}}
+
+
+def group_accounts(found, now):
     groups = defaultdict(list)
     for (provider, _), account in sorted(found.items()):
         colors = ACCOUNTS[provider]
@@ -349,10 +356,7 @@ def collect(workspaces, now):
         free = [a for a in group if not a["used"] and not a["full"] and a["known"]]
         if free and len(group) > 1:
             min(free, key=lambda a: order(a, now))["next"] = True
-    jobs.sort(key=lambda item: ("running", "review", "waiting", "done").index(item["kind"]))
-    return {"groups": {p: groups[p] for p in NAMES if groups.get(p)}, "jobs": jobs, "managers": managers,
-            "projects": {ws: {"units": unit.load_units(ws / unit.LOG), "outcomes": panel.load_outcomes(ws)}
-                         for ws in workspaces}}
+    return {p: groups[p] for p in NAMES if groups.get(p)}
 
 
 def newest(account):
@@ -378,13 +382,13 @@ def job(ws, kind, uid, words, item, lane, target, account, times):
             "expected": times.get(panel.model_effort(model, effort)) if model and effort else None}
 
 
-def job_details(item):
+def job_details(item, *, git_env=None):
     """Changed files with line counts, and the receipt. Git runs without taking a lock."""
     ws, data = item["ws"], item["item"]
     files, proof = [], None
     if not data:
         return files, proof
-    env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
+    env = {**os.environ, **(git_env or {}), "GIT_OPTIONAL_LOCKS": "0"}
     for command in (["diff", "--no-ext-diff", "--no-renames", "--numstat", data["base"], "--", *data["owned"]],
                     ["ls-files", "--others", "--exclude-standard", "--", *data["owned"]]):
         if not data["owned"]:
@@ -423,7 +427,7 @@ def refresh(workspaces):
 # --- Screen ----------------------------------------------------------------------------------------------------------
 
 class Dashboard:
-    def __init__(self, workspaces, lang="en", color="true", ascii=False):
+    def __init__(self, workspaces, lang="en", color="true", ascii=False, settings=None):
         self.workspaces = workspaces
         self.lang, self.color, self.ascii = lang, color, ascii
         self.words = TR if lang == "tr" else EN
@@ -435,7 +439,7 @@ class Dashboard:
         self.history = defaultdict(list)
         self.known = None
         self.away = self.message = ""
-        self.settings = load_settings()
+        self.settings = load_settings() if settings is None else settings
         self.costs = {}
         self.opened = None
         self.processes = {}
@@ -832,9 +836,7 @@ class Dashboard:
             row.add(" · " if row else "", "dim").put(part)
         return row
 
-    def provider(self, now):
-        group = self.data["groups"][self.tab]
-        inner, body = self.width - 4, []
+    def provider_advice(self, group, now):
         soon = [a for a in group if a["opens"]]
         row = Row().add(" ")
         if soon:
@@ -847,8 +849,12 @@ class Dashboard:
         following = next((a for a in group if a.get("next")), None)
         if following:
             row.add(self.t("then", a=self.name(following)))
-        body += [(line, None) for text in ([row] if row.width > 1 else []) + self.ending(group, now)
-                 for line in wrap(text, self.width)]
+        return ([row] if row.width > 1 else []) + self.ending(group, now)
+
+    def provider(self, now):
+        group = self.data["groups"][self.tab]
+        inner = self.width - 4
+        body = [(line, None) for text in self.provider_advice(group, now) for line in wrap(text, self.width)]
         body.append((Row(), None))
 
         if len(group) > 1 and self.tab != "other":
@@ -1110,7 +1116,7 @@ class Dashboard:
         rows.append(Row().add(" " * 8).add(self.t("ago", n=len(columns) - 1), "dim").to(end - width_of(last)).add(last, "dim"))
         return rows
 
-    def models(self, found, inner):
+    def model_rows(self, found):
         cards = {}
         for ws, project in self.data["projects"].items() if self.data else ():
             try:
@@ -1124,7 +1130,10 @@ class Dashboard:
         for (provider, model), usd in found:
             key = lanes.canonical_model_id(model).lower()
             merged.setdefault(key, [provider, model, 0.0])[2] += usd
-        rows = sorted(merged.items(), key=lambda item: -item[1][2])[:7]
+        return sorted(merged.items(), key=lambda item: -item[1][2])[:7], cards
+
+    def models(self, found, inner):
+        rows, cards = self.model_rows(found)
         if not rows:
             return [Row().add(self.t("nothing"), "dim")]
         shown = any(cards.get(key, {}).get("total") for key, _ in rows) and inner >= 72

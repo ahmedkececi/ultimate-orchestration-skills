@@ -172,6 +172,28 @@ class PanelTests(unittest.TestCase):
         path.write_bytes(b'{"schema_version":2}\n')
         self.assertIn("last good frame", self.panel.frame(NOW, 80))
 
+    def test_linked_computer_quota_and_reading_are_read_only(self):
+        now = datetime.now(timezone.utc)
+        reset = (now + timedelta(hours=1)).isoformat()
+        folder = self.root / "sync"
+        folder.mkdir()
+        args = ["link", "--folder", str(folder)]
+        with patch("sys.stdout", io.StringIO()):
+            shared_quota.main(args)
+            with patch.dict(os.environ, ORCHESTRATION_SHARED_QUOTA=str(self.root / "other/shared.json")):
+                shared_quota.main(args)
+                shared_quota.reserve(self.ws, "codex", "away", 8, 0, now)
+                shared_quota.share_readings(self.ws, {"codex": {"observed_at": now.isoformat(),
+                                            "five_hour_pct": 55, "resets_at": reset}}, now)
+        write(self.state, "provider-state.json", {"codex": {"observed_at": (now - timedelta(minutes=1)).isoformat(),
+                                                           "five_hour_pct": 25, "resets_at": reset}})
+        before = tree(self.root)
+        with patch.object(shared_quota, "state_lock", side_effect=AssertionError("panel took a lock")):
+            frame = self.panel.frame(now, 100)
+        self.assertIn("+8% other projects", frame)
+        self.assertIn("55%", frame)
+        self.assertEqual(tree(self.root), before)
+
     def test_other_projects_use_private_snapshot_without_lock_or_pruning(self):
         write(self.state, "provider-state.json", {"claude": {"observed_at": READ, "five_hour_pct": 40},
                                                 "_pending": {"here": attempt("claude")}})

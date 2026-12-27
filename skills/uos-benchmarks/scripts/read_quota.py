@@ -2527,6 +2527,15 @@ def build_parser():
     return parser
 
 
+def share_codex(workspace, state, now):
+    import shared_quota
+
+    try:
+        shared_quota.share_readings(workspace, state, now)
+    except (OSError, ValueError):
+        print("Warning: could not share the Codex reading.", file=sys.stderr)
+
+
 def main(argv=None):
     _configure_stdio()
     parser = build_parser()
@@ -2637,6 +2646,7 @@ def main(argv=None):
                     if written:
                         _write_json_atomic(path, state)
                         summary["written_pools"] = written
+                        share_codex(args.workspace, state, now)
 
             if args.format == "json":
                 print(json.dumps(summary, indent=2, ensure_ascii=True))
@@ -2697,6 +2707,8 @@ def main(argv=None):
                 state = apply_reading(load_state(path), reading)
                 if not reading.get("write_skipped"):
                     _write_json_atomic(path, state)
+                    if args.source == "codex":
+                        share_codex(args.workspace, state, now)
     except (QuotaError, ValueError, OSError) as err:
         if args.source == "codex" and args.format == "json":
             print(json.dumps({"error_kind": getattr(err, "kind", "error"), "error": str(err)}))
