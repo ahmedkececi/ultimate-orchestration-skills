@@ -1404,7 +1404,7 @@
         <div>
           <div class="section-kicker" data-i18n="simKicker">Deterministic Routing Sandbox</div>
           <h2 class="section-title" data-i18n="simTitle">Interactive Quota &amp; Lane Simulator</h2>
-          <p class="section-sub" data-i18n="simSub">Mirrors <code>skills/uos-benchmarks/scripts/resolve_lanes.py</code> and the bundled Nov 2026 benchmark reference.</p>
+          <p class="section-sub" data-i18n="simSub">Mirrors <code>skills/uos-benchmarks/scripts/resolve_lanes.py</code> and the bundled Dec 26, 2026 benchmark reference.</p>
         </div>
       </div>
 
@@ -1459,7 +1459,7 @@
             <div class="seg-group seg-sm" id="scopeButtons">
               <button type="button" class="seg-btn active" data-scope="profile" data-i18n="scopeProfile">Profile (3 Subs)</button>
               <button type="button" class="seg-btn" data-scope="expanded" data-i18n="scopeExpanded">+ DeepSeek API</button>
-              <button type="button" class="seg-btn" data-scope="advisory" data-i18n="scopeAdvisory">All 20 (Advisory)</button>
+              <button type="button" class="seg-btn" data-scope="advisory" data-i18n="scopeAdvisory">All (Advisory)</button>
             </div>
             <div class="guard-note" id="scopeNote"></div>
           </div>
@@ -1621,6 +1621,43 @@
               <pre class="code-pre mono" id="stateJsonPreview"></pre>
             </div>
           </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- v3.1 POOL CONTROLS, LOCAL OUTCOMES & EVIDENCE GRADE -->
+    <section class="section" id="v31-controls">
+      <div class="section-head">
+        <div>
+          <div class="section-kicker" data-i18n="v31Kicker">Also in v3.1 CLI</div>
+          <h2 class="section-title" data-i18n="v31Title">Pool Controls, Local Outcomes &amp; Evidence Grade</h2>
+          <p class="section-sub" data-i18n="v31Sub">Features enforced by the local skills and <code>resolve_lanes.py</code> beyond the browser sandbox.</p>
+        </div>
+      </div>
+
+      <div class="install-grid">
+        <div class="install-card">
+          <h3>
+            <span data-i18n="v31PoolsTitle">Save or close a pool</span>
+            <span class="badge b-modeled">/uos-protect · /uos-close</span>
+          </h3>
+          <p data-i18n="v31PoolsDesc">/uos-protect moves delegated work to other pools while keeping that subscription for work only it can do. /uos-close stops all delegated work to it without touching the coordinator's own session.</p>
+        </div>
+
+        <div class="install-card">
+          <h3>
+            <span data-i18n="v31OutcomesTitle">Results from your own project</span>
+            <span class="badge b-measured">outcomes.py</span>
+          </h3>
+          <p data-i18n="v31OutcomesDesc">outcomes.py records accepted and rejected first deliveries in .orchestration/lane-outcomes.json. Once a lane has enough results, a low pass rate lowers its rank only if a healthy alternative can take the work.</p>
+        </div>
+
+        <div class="install-card">
+          <h3>
+            <span data-i18n="v31EvidenceTitle">Evidence grade</span>
+            <span class="badge b-equivalent">strong · fair · weak</span>
+          </h3>
+          <p data-i18n="v31EvidenceDesc">When resolve_lanes.py recommends a lane, it grades the evidence as strong, fair or weak based on whether scores come from your workspace or the bundled snapshot and how many local outcomes are on record.</p>
         </div>
       </div>
     </section>
@@ -1822,7 +1859,7 @@
       <div class="cta-banner">
         <div>
           <h3 style="margin:0 0 4px; font-size:1.12rem;" data-i18n="ctaTitle">Ready to run deterministic multi-agent orchestration in your repo?</h3>
-          <p style="margin:0; font-size:0.88rem; color:var(--text-dim);" data-i18n="ctaSub">Explore the full README, offline benchmark walkthrough, and zero-dependency test suite (200+ tests) on GitHub.</p>
+          <p style="margin:0; font-size:0.88rem; color:var(--text-dim);" data-i18n="ctaSub">Explore the full README, offline benchmark walkthrough, and zero-dependency test suite on GitHub.</p>
         </div>
         <div class="cta-actions">
           <a class="btn-primary" href="https://github.com/ahmedkececi/ultimate-orchestration-skills" target="_blank" rel="noopener noreferrer" data-i18n="ctaGithub">View on GitHub</a>
@@ -1833,7 +1870,7 @@
   </main>
 
   <footer>
-    <span data-i18n="footerLeft">Bundled historical benchmark snapshot (Nov 15 &amp; 19, 2026) attributed to Artificial Analysis · MIT License</span>
+    <span data-i18n="footerLeft">Bundled benchmark reference (Dec 26, 2026) attributed to Artificial Analysis · MIT License</span>
     <span data-i18n="footerRight">100% client-side · Zero telemetry · Zero external dependencies</span>
   </footer>
 
@@ -2050,7 +2087,7 @@
 
           simKicker: "Deterministic Routing Sandbox",
           simTitle: "Interactive Quota & Lane Simulator",
-          simSub: "Mirrors skills/uos-benchmarks/scripts/resolve_lanes.py and the bundled Nov 2026 benchmark reference.",
+          simSub: "Mirrors skills/uos-benchmarks/scripts/resolve_lanes.py and the bundled Dec 26, 2026 benchmark reference.",
           scenarioLabel: "Scenarios:",
           scNormal: "Normal Day",
           scCodex91: "Codex 91% Weekly Cap",
@@ -2065,10 +2102,10 @@
           lblLaneScopeHint: "3 subs vs +API",
           scopeProfile: "Profile (3 Subs)",
           scopeExpanded: "+ DeepSeek API",
-          scopeAdvisory: "All 20 (Advisory)",
+          scopeAdvisory: "All {n} (Advisory)",
           scopeNoteProfile: "Uses the 3 subscription pools authorized in project-profile.example.md (Codex + Claude + Gemini/Antigravity, $0 API).",
           scopeNoteExpanded: "Adds the optional metered DeepSeek API (deepseek-flash) as a 4th pool for publishable coding and bulk/PDF work.",
-          scopeNoteAdvisory: "Simulates no authorization block: ranks all 20 bundled models for reference only (no automatic recommendation).",
+          scopeNoteAdvisory: "Simulates no authorization block: ranks all {n} bundled lanes for reference only (no automatic recommendation).",
           lblRole: "Task Role",
           roleCoding: "Coding",
           roleReasoning: "Reasoning",
@@ -2222,7 +2259,7 @@
 
           assumptionsTitle: "Transparent assumptions & exact formulas (honest breakdown)",
           assumptionsHtml: `
-            <p><strong>What is measured vs. modeled:</strong> Only <em>Upfront Skill Context Saved</em> is directly measured from this repository's files (<code>SKILL.md</code> bytes vs deferred <code>references/*.md</code> bytes: 62.1%–67.3% across presets). Runway multiplier, flagship quota reduction, and session token savings are <strong>transparent planning models</strong>, not guaranteed billing measurements.</p>
+            <p><strong>What is measured vs. modeled:</strong> Only <em>Upfront Skill Context Saved</em> is directly measured from this repository's files (<code>SKILL.md</code> bytes vs deferred <code>references/*.md</code> bytes: {min}%–{max}% across presets). Runway multiplier, flagship quota reduction, and session token savings are <strong>transparent planning models</strong>, not guaranteed billing measurements.</p>
             <ul>
               <li><strong>Task offload suitability:</strong> Routine coding <code>78%</code>, Complex reasoning <code>35%</code>, PDF/docs <code>85%</code>, Bulk cleanup/verification <code>90%</code>.</li>
               <li><strong>Active pool capture factor:</strong> 1 pool = <code>28%</code> (same pool, lighter tier at ~0.55× burn weight), 2 pools = <code>78%</code>, 3 pools = <code>90%</code>, 4 pools = <code>95%</code>.</li>
@@ -2240,11 +2277,21 @@
           instClaudePluginDesc: "Install the full coordinator & updater bundle directly from the repo marketplace inside Claude Code.",
           instNpxDesc: "Install both coordinator options plus the live benchmark updater via Vercel Skills CLI.",
           instShDesc: "POSIX shell one-liner — no Node.js required. Copies coordinator + updater folders cleanly.",
+          v31Kicker: "Also in v3.1 CLI",
+          v31Title: "Pool Controls, Local Outcomes & Evidence Grade",
+          v31Sub: "Features enforced by the local skills and resolve_lanes.py beyond the browser sandbox.",
+          v31PoolsTitle: "Save or close a pool",
+          v31PoolsDesc: "/uos-protect moves delegated work to other pools while keeping that subscription for work only it can do. /uos-close stops all delegated work to it without touching the coordinator's own session.",
+          v31OutcomesTitle: "Results from your own project",
+          v31OutcomesDesc: "outcomes.py records accepted and rejected first deliveries in .orchestration/lane-outcomes.json. Once a lane has enough results, a low pass rate lowers its rank only if a healthy alternative can take the work.",
+          v31EvidenceTitle: "Evidence grade",
+          v31EvidenceDesc: "When resolve_lanes.py recommends a lane, it grades the evidence as strong, fair or weak based on whether scores come from your workspace or the bundled snapshot and how many local outcomes are on record.",
+
           ctaTitle: "Ready to run deterministic multi-agent orchestration in your repo?",
-          ctaSub: "Explore the full README, offline benchmark walkthrough, and zero-dependency test suite (200+ tests) on GitHub.",
+          ctaSub: "Explore the full README, offline benchmark walkthrough, and zero-dependency test suite on GitHub.",
           ctaGithub: "View on GitHub",
           ctaDemo: "Offline Demo",
-          footerLeft: "Bundled historical benchmark snapshot (Nov 15 & 19, 2026) attributed to Artificial Analysis · MIT License",
+          footerLeft: "Bundled benchmark reference (Dec 26, 2026) attributed to Artificial Analysis · MIT License",
           footerRight: "100% client-side · Zero telemetry · Zero external dependencies"
         },
 
@@ -2268,7 +2315,7 @@
 
           simKicker: "Deterministik Yönlendirme Alanı",
           simTitle: "Etkileşimli Kota ve Hat Simülatörü",
-          simSub: "skills/uos-benchmarks/scripts/resolve_lanes.py kurallarını ve paketli Kasım 2026 benchmark referansını birebir uygular.",
+          simSub: "skills/uos-benchmarks/scripts/resolve_lanes.py kurallarını ve paketli 26 Aralık 2026 benchmark referansını birebir uygular.",
           scenarioLabel: "Senaryolar:",
           scNormal: "Normal Gün",
           scCodex91: "Codex %91 Haftalık Eşik",
@@ -2283,10 +2330,10 @@
           lblLaneScopeHint: "3 abonelik vs +API",
           scopeProfile: "Profil (3 Abonelik)",
           scopeExpanded: "+ DeepSeek API",
-          scopeAdvisory: "Tümü 20 (Danışma)",
+          scopeAdvisory: "Tümü {n} (Danışma)",
           scopeNoteProfile: "project-profile.example.md içindeki 3 abonelik havuzunu kullanır (Codex + Claude + Gemini/Antigravity, $0 API).",
           scopeNoteExpanded: "3 aboneliğe ek olarak yayınlanabilir kodlama ve toplu işler için isteğe bağlı ücretli DeepSeek API (deepseek-flash) 4. havuzunu açar.",
-          scopeNoteAdvisory: "Yetki bloğu olmadan çalışmayı simüle eder: arşivdeki 20 modelin tamamını yalnızca bilgi amaçlı sıralar (otomatik öneri vermez).",
+          scopeNoteAdvisory: "Yetki bloğu olmadan çalışmayı simüle eder: arşivdeki {n} hattın tamamını yalnızca bilgi amaçlı sıralar (otomatik öneri vermez).",
           lblRole: "Görev Rolü",
           roleCoding: "Kodlama",
           roleReasoning: "Muhakeme",
@@ -2440,7 +2487,7 @@
 
           assumptionsTitle: "Şeffaf varsayımlar ve açık formüller (dürüst kırılım)",
           assumptionsHtml: `
-            <p><strong>Ölçülen ve modellenen ayrımı:</strong> Yalnızca <em>Başlangıç Skill Bağlam Tasarrufu</em> bu deponun gerçek dosyalarından doğrudan ölçülmüştür (<code>SKILL.md</code> boyutu vs isteğe bağlı yüklenen <code>references/*.md</code> boyutu: profiller genelinde %62,1–%67,3). Kota ömrü çarpanı, amiral gemisi kota tasarrufu ve oturum token tasarrufu <strong>şeffaf planlama modelleridir</strong>, garanti edilen fatura ölçümü değildir.</p>
+            <p><strong>Ölçülen ve modellenen ayrımı:</strong> Yalnızca <em>Başlangıç Skill Bağlam Tasarrufu</em> bu deponun gerçek dosyalarından doğrudan ölçülmüştür (<code>SKILL.md</code> boyutu vs isteğe bağlı yüklenen <code>references/*.md</code> boyutu: profiller genelinde %{min}–%{max}). Kota ömrü çarpanı, amiral gemisi kota tasarrufu ve oturum token tasarrufu <strong>şeffaf planlama modelleridir</strong>, garanti edilen fatura ölçümü değildir.</p>
             <ul>
               <li><strong>Görev devredilebilirlik oranları:</strong> Rutin kodlama <code>%78</code>, Karmaşık muhakeme <code>%35</code>, PDF/doküman <code>%85</code>, Toplu temizlik/doğrulama <code>%90</code>.</li>
               <li><strong>Aktif havuz aktarım katsayısı:</strong> 1 havuz = <code>%28</code> (aynı havuz, ~0,55× tüketimli hafif kademe), 2 havuz = <code>%78</code>, 3 havuz = <code>%90</code>, 4 havuz = <code>%95</code>.</li>
@@ -2458,11 +2505,21 @@
           instClaudePluginDesc: "Tüm koordinatör ve benchmark güncelleyici paketini Claude Code içinden doğrudan kurun.",
           instNpxDesc: "Vercel Skills CLI ile her iki koordinatör seçeneğini ve canlı benchmark güncelleyicisini kurun.",
           instShDesc: "Node.js gerektirmeyen POSIX shell tek satır kurulumu. Koordinatör ve güncelleyici klasörlerini temizce kopyalar.",
+          v31Kicker: "v3.1 CLI'da Ayrıca",
+          v31Title: "Havuz Kontrolleri, Yerel Sonuçlar ve Kanıt Düzeyi",
+          v31Sub: "Tarayıcı simülatörünün ötesinde yerel skill'ler ve resolve_lanes.py tarafından uygulanan özellikler.",
+          v31PoolsTitle: "Bir havuzu koru veya kapat",
+          v31PoolsDesc: "/uos-protect delege edilen işi diğer havuzlara kaydırır, o aboneliği yalnızca kendisinin yapabileceği işlere saklar. /uos-close yöneticinin kendi oturumuna dokunmadan o havuza giden tüm işi durdurur.",
+          v31OutcomesTitle: "Kendi projenin sonuçları",
+          v31OutcomesDesc: "outcomes.py ilk teslimlerin kabul veya ret sonucunu .orchestration/lane-outcomes.json dosyasına kaydeder. Yeterli sonuç biriktiğinde başarı oranı düşük bir hat, yalnızca işi alabilecek sağlıklı bir alternatif varsa sıralamada geriler.",
+          v31EvidenceTitle: "Kanıt düzeyi",
+          v31EvidenceDesc: "resolve_lanes.py bir hat önerdiğinde kanıtı strong, fair veya weak olarak derecelendirir; puanların kendi çalışma alanından mı yoksa paketli özetten mi geldiğine ve kayıtlı yerel sonuç sayısına bakar.",
+
           ctaTitle: "Deponuzda deterministik çoklu ajan orkestrasyonuna hazır mısınız?",
-          ctaSub: "GitHub'da tam README'yi, çevrimdışı benchmark demosunu ve sıfır-bağımlılıklı test paketi (200+ test) koleksiyonunu inceleyin.",
+          ctaSub: "GitHub'da tam README'yi, çevrimdışı benchmark demosunu ve sıfır bağımlılıklı test paketini inceleyin.",
           ctaGithub: "GitHub'da İncele",
           ctaDemo: "Çevrimdışı Demo",
-          footerLeft: "Paketli tarihsel benchmark özeti (15 & 19 Kasım 2026) Artificial Analysis kaynaklıdır · MIT Lisansı",
+          footerLeft: "Paketli benchmark referansı (26 Aralık 2026) Artificial Analysis kaynaklıdır · MIT Lisansı",
           footerRight: "%100 istemci taraflı · Sıfır telemetri · Sıfır harici bağımlılık"
         }
       };
@@ -3456,7 +3513,7 @@
           `<span class="badge b-modeled">${esc(t("presetAuthCount", { n: authCount }))}</span>`;
         const scopeNoteKey = state.scope === "expanded" ? "scopeNoteExpanded" : (state.scope === "advisory" ? "scopeNoteAdvisory" : "scopeNoteProfile");
         const scopeNoteEl = document.getElementById("scopeNote");
-        if (scopeNoteEl) scopeNoteEl.textContent = t(scopeNoteKey);
+        if (scopeNoteEl) scopeNoteEl.textContent = t(scopeNoteKey, { n: BUNDLED_CANDIDATES.length });
 
         // Role CLI flags & Author Family visibility
         document.getElementById("roleCliFlag").textContent = "--role " + state.role;
@@ -3947,7 +4004,12 @@
           sav: savedBarPct
         });
 
-        document.getElementById("assumptionsBody").innerHTML = t("assumptionsHtml");
+        const pcts = Object.values(PRESETS).map((p) => p.measuredUpfrontPct);
+        const fmtPct = (v) => (state.lang === "tr" ? v.toFixed(1).replace(".", ",") : v.toFixed(1));
+        document.getElementById("assumptionsBody").innerHTML = t("assumptionsHtml", {
+          min: fmtPct(Math.min(...pcts)),
+          max: fmtPct(Math.max(...pcts))
+        });
         renderMixSliders();
         syncEstimatorButtons();
       }
@@ -3985,7 +4047,7 @@
         document.title = t("pageTitle");
         document.querySelectorAll("[data-i18n]").forEach((el) => {
           const key = el.getAttribute("data-i18n");
-          el.textContent = t(key);
+          el.textContent = t(key, { n: BUNDLED_CANDIDATES.length });
         });
         document.getElementById("langEn").classList.toggle("active", state.lang === "en");
         document.getElementById("langTr").classList.toggle("active", state.lang === "tr");

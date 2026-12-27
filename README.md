@@ -84,12 +84,12 @@ flowchart LR
 
 | Metric | Impact | Basis |
 | --- | --- | --- |
-| **Upfront skill context load** | **~49–55% fewer tokens** | *Measured* — lossless progressive disclosure splitting `SKILL.md` + on-demand `references/` |
+| **Upfront skill text load** | **61.4–87.6% fewer bytes** loaded at the start | *Measured* — file bytes deferred to on-demand `references/` vs total `SKILL.md` + `references/` bytes across the 5 coordinator presets |
 | **Primary flagship quota runway** | **~2.2× – 3.5× longer** before hitting a cap | *Modeled* for 2–3 active pools + offloading non-flagship units |
 | **Flagship model token consumption** | **~40–65% fewer flagship tokens** | *Modeled* — offloading routine coding, PDF/media reading, and bulk cleanup to specialized/lighter lanes + compact 4-line delegation return + 2-round `BLOCKER` circuit breaker |
 | **Total session token overhead** | **~25–45% fewer tokens overall** | *Modeled* — eliminating redundant wide reads in the main loop and long retry loops |
 
-*Methodology note:* Upfront skill context reduction is measured directly from this repository's progressive-disclosure split. Quota runway and token ranges are modeled estimates for typical 2–3 pool workflows and vary by task mix, active subscriptions, and effort levels. Try the [interactive simulator](https://ahmedkececi.github.io/ultimate-orchestration-skills/) to calculate custom estimates for your own stack.
+*Methodology note:* Upfront skill text reduction is measured in UTF-8 file bytes (not tokens) directly from `SKILL.md` and `references/*.md` across this repository's five coordinator presets (checked in `tests/test_matrix.py`). Quota runway and token ranges are modeled estimates for typical 2–3 pool workflows and vary by task mix, active subscriptions, and effort levels. Try the [interactive simulator](https://ahmedkececi.github.io/ultimate-orchestration-skills/) to calculate custom estimates for your own stack.
 
 ### What makes it different
 
@@ -379,12 +379,12 @@ flowchart LR
 
 | Metrik | Etki | Dayanak |
 | --- | --- | --- |
-| **Başlangıç skill bağlam yükü** | **~%49–55 daha az token** | *Ölçüldü* — `SKILL.md` + gerektiğinde yüklenen `references/` ile kayıpsız aşamalı yükleme |
+| **Başlangıç skill metin yükü** | Başlangıçta **%61,4–87,6 daha az bayt** | *Ölçüldü* — beş koordinatör profilinde toplam `SKILL.md` + `references/` baytlarına göre gerektiğinde yüklenen `references/` dosya baytları |
 | **Birincil amiral gemisi kota ömrü** | Limite ulaşmadan **~2,2× – 3,5× daha uzun** | *Modellendi* — 2–3 aktif havuz + rutin iş birimlerini devretme |
 | **Amiral gemisi model token tüketimi** | **~%40–65 daha az amiral gemisi token’ı** | *Modellendi* — rutin kodlama, PDF/medya okuma ve toplu temizliği uzman/daha hafif hatlara devretme + 4 satırlık kompakt dönüş + en fazla 2 turluk `BLOCKER` devre kesici |
 | **Toplam oturum token yükü** | **Genelde ~%25–45 daha az token** | *Modellendi* — ana döngüdeki gereksiz geniş okumaları ve uzun tekrar döngülerini ortadan kaldırma |
 
-*Yöntem notu:* Başlangıç skill bağlam tasarrufu doğrudan bu depodaki aşamalı yükleme ayrımından ölçülmüştür. Kota ömrü ve token aralıkları tipik 2–3 havuzlu iş akışları için modellenmiş tahminlerdir; görev dağılımına, aktif aboneliklere ve efor seviyelerine göre değişir. Kendi yığının için özel tahmin hesaplamak üzere [etkileşimli simülatörü](https://ahmedkececi.github.io/ultimate-orchestration-skills/) deneyebilirsin.
+*Yöntem notu:* Başlangıç skill metni azaltımı, token olarak değil, bu depodaki beş koordinatör profilinin `SKILL.md` ve `references/*.md` dosyalarından doğrudan UTF-8 dosya baytı olarak ölçülmüştür (`tests/test_matrix.py` ile doğrulanır). Kota ömrü ve token aralıkları tipik 2–3 havuzlu iş akışları için modellenmiş tahminlerdir; görev dağılımına, aktif aboneliklere ve efor seviyelerine göre değişir. Kendi yığının için özel tahmin hesaplamak üzere [etkileşimli simülatörü](https://ahmedkececi.github.io/ultimate-orchestration-skills/) deneyebilirsin.
 
 ### Neyi farklı yapıyor?
 

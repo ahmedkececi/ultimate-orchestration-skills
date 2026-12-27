@@ -140,6 +140,36 @@ class BrowserSimulatorTests(unittest.TestCase):
                 self.assertEqual((int(skill_bytes), int(ref_bytes)), (skill, refs))
                 self.assertEqual(float(deferred_pct), round(100 * refs / (skill + refs), 1))
 
+    def test_readme_concrete_impact_matches_measured_skill_bytes(self):
+        def size(path):
+            return len(path.read_bytes().replace(b"\r\n", b"\n"))
+
+        pcts = []
+        for name in EXAMPLE_FAMILIES:
+            folder = ROOT / "skills" / f"uos-{name}"
+            skill = size(folder / "SKILL.md")
+            refs = sum(size(path) for path in (folder / "references").glob("*.md"))
+            pcts.append(round(100 * refs / (skill + refs), 1))
+        low, high = min(pcts), max(pcts)
+
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        en_section = readme[readme.index("### Concrete impact"):readme.index("### What makes it different")]
+        tr_section = readme[readme.index("### Somut etki"):readme.index("### Neyi farklı yapıyor?")]
+
+        en_upfront_row = next(line for line in en_section.splitlines() if "Upfront skill" in line)
+        self.assertIn(f"{low:.1f}–{high:.1f}%", en_upfront_row)
+        self.assertIn("byte", en_upfront_row.lower())
+        self.assertNotIn("token", en_upfront_row.lower())
+        self.assertEqual(en_section.count("*Modeled*"), 3)
+
+        tr_low = f"{low:.1f}".replace(".", ",")
+        tr_high = f"{high:.1f}".replace(".", ",")
+        tr_upfront_row = next(line for line in tr_section.splitlines() if "Başlangıç skill" in line)
+        self.assertIn(f"%{tr_low}–{tr_high}", tr_upfront_row)
+        self.assertIn("bayt", tr_upfront_row.lower())
+        self.assertNotIn("token", tr_upfront_row.lower())
+        self.assertEqual(tr_section.count("*Modellendi*"), 3)
+
     @unittest.skipUnless(NODE, "Node.js is needed to execute the published simulator JavaScript")
     def test_cold_start_burn_estimates_match_python(self):
         models = (

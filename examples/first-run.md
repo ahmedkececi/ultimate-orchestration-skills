@@ -55,22 +55,31 @@ What the output demonstrates:
 - **Coding:** Astra manages this example project. The profile's authorization
   block allows the specified Opus, Sonnet and Sol efforts as workers (with
   `gpt-6.2-sol` `xhigh` reserved for `--role reasoning`). For `--role coding`,
-  `gpt-6.2-sol` (`high`, score `82`) and `claude-opus-5-6` (`high`, proxy score `81`)
-  are within the ±3-point equivalence band (`equivalent`), and because Codex is
-  at `91%` weekly usage (above the unified `90%` move threshold -> `deprioritized`),
-  `resolve_lanes.py` recommends healthy `claude-opus-5-6 (high)` (`42%`
-  headroom) first.
+  `resolve_lanes.py` recommends healthy `claude-opus-5-6` (`high`, score `95`,
+  `42%` headroom) first, with `claude-opus-5-6` (`medium`, score `94`) inside
+  the ±3-point equivalence band (`equivalent`). `claude-sonnet-5-6` (`high`,
+  score `88`) falls below that band. `gpt-6.2-sol` (`high`, score `76`) is
+  `below (+1 verification)` because its score trails Opus by 19 points and
+  `deprioritized` because Codex weekly usage is `91%`, above the `90%` move
+  threshold. That usage also triggers the suggestion to offer
+  `/uos-close chatgpt` to the operator. The evidence grade is `weak` because
+  the sample has no local results and uses bundled scores.
 - **Cross-family review:** Both `gemini-4-neon (high)` (Google family, score
-  `85.6`, `60%` headroom) and `claude-opus-5-6 (high)` (Claude family, `42%`
-  headroom) are authorized for review outside the author's OpenAI family, so
-  `gemini-4-neon (high)` ranks first. The authorized Sol reviewer is flagged
-  `same-family`.
+  `84.7`, `60%` headroom) and `claude-opus-5-6 (high)` (Claude family, score
+  `85.3`, `42%` headroom) are authorized for review outside the author's OpenAI
+  family and sit within the ±3-point equivalence band, so
+  `gemini-4-neon (high)` ranks first on higher headroom. The authorized Sol
+  reviewer (`gpt-6.2-sol` `high`, score `67.3`) is flagged `same-family` and
+  `deprioritized`.
 - **Pre-dispatch projected overflow & post-unit EWMA calibration:** Passing
   `--unit-size l` projects `current + estimated_burn × safety_margin` against
   the unified `95%` stop mark before dispatch — on `examples/provider-state.json`
-  Codex's projected weekly usage crosses `95%` (`projected-overflow` ->
-  `blocked`, just like a calibrated ~`11%` `l` unit at `89%` five-hour), so
-  healthy `claude-opus-5-6 (high)` is selected before work begins. After a unit
+  Codex's projected weekly usage reaches `96.32%` (`projected-overflow` ->
+  excluded, just like a calibrated ~`11%` `l` unit at `89%` five-hour). Among
+  the remaining equivalent Claude lanes, healthy `claude-opus-5-6 (medium)`
+  (score `94`, projected headroom `35.35%`) beats `claude-opus-5-6 (high)`
+  (score `95`, projected headroom `34.02%`) because `medium` leaves more
+  projected headroom before work begins. After a unit
   finishes, log real before/after usage to a writable state file so future
   estimates automatically calibrate to your plan (skipping EWMA updates if a
   window reset occurred):
@@ -215,7 +224,7 @@ python3 -I -B "$scripts/resolve_lanes.py" --workspace . --role coding \
 Yazım başarılı olduğunda JSON çıktısında `candidate.dispatch_ok` ve `pending_unit.stored` alanlarını kontrol edin. İkisi de `true` ise aynı hesabı çalıştırın. Hesap son kontrolde engellenirse `resolve_lanes.py --cancel-unit oku-001` ile rezervasyonu bırakın ve başka bir hesabı yeni deneme kimliğiyle değerlendirin.
 
 ```sh
-python3 -I -B "$scripts/codex_pool.py" --workspace . run --home work1 -- \
+python3 -I -B "$scripts/codex_pool.py" --workspace . run --home work1 --unit oku-001 -- \
   exec -m gpt-6.2-sol -c model_reasoning_effort=high -s read-only -- \
   'README.md dosyasında açıklanan kota pencerelerini listele.' < /dev/null
 ```
@@ -226,4 +235,12 @@ python3 -I -B "$scripts/codex_pool.py" --workspace . run --home work1 -- \
 
 Yukarıdaki [çevrimdışı komutu](#preview-model-data-offline) Git ve Python 3.9+ ile çalıştırabilirsin. `awk` filtresi yalnızca canlı çalışma alanı tablolarını gösterir; boru (`|`) kısmını kaldırırsan üstte tarihsel arşiv, altta JSON gözlemleriyle birlikte tam çıktıyı görebilirsin. Doğrulanmamış testler `-` görünür; değerler gösterim amaçlıdır.
 
-[Kota devri örneğinde](#follow-a-quota-handoff) ilk havuz birleşik taşıma eşiğine (**%90** taşıma / **%95** durdurma — hem 5 saatlik hem haftalık pencerede) ulaşınca veya iş öncesi `--unit-size` kontrolü `projected-overflow` (`>= %95`) işaretleyince kalan iş yetkili ikinci havuza aktarılır. [Çevrimdışı hat çözümleme](#resolve-lanes-deterministically-offline) bölümündeki `resolve_lanes.py` komutları bu eşiği, `--unit-size l` taşma korumasını ve çapraz aile inceleme sıralamasını örnek `provider-state.json` üzerinde doğrudan gösterir: `--role coding` için `gpt-6.2-sol` (`high`, skor `82`) ile `claude-opus-5-6` (`high`, önceki sürümden alınan skor `81`) ±3 puanlık eşdeğerlik bandında (`equivalent`) yer alır ve Codex haftalık `%91` kullanımla (`%90` taşıma eşiğinin üzerinde -> `deprioritized`, `--unit-size l` ile `projected-overflow` -> `blocked`) olduğu için `resolve_lanes.py` ilk sırada sağlıklı `claude-opus-5-6 (high)` (`%42` kalan kota) hattını önerir. İş bitince kotayı yenileyip gönderimden önce ayrılan deneme için `--record-burn --unit <id> --format json` çalıştır. `pending_cleared` değeri `false` ise `window_status` alanını kontrol et, `pending_windows` ve `pending_scopes` alanlarındaki ölçümleri yenile ve aynı kimlikle tekrar çalıştır. Sıfırlanan pencere EWMA hesabına girmez. `.orchestration/orchestration-checkpoint.md` içindeki devir kaydı hangi dosyaların kaldığını, havuzların durumunu ve yeni ajanın ilk neyi kontrol edeceğini gösterir.
+[Kota devri örneğinde](#follow-a-quota-handoff) ilk havuz birleşik taşıma eşiğine (**%90** taşıma / **%95** durdurma — hem 5 saatlik hem haftalık pencerede) ulaşınca veya iş öncesi `--unit-size` kontrolü `projected-overflow` (`>= %95`) işaretleyince kalan iş yetkili ikinci havuza aktarılır.
+
+[Çevrimdışı hat çözümleme](#resolve-lanes-deterministically-offline) bölümündeki `resolve_lanes.py` komutları bu eşiği, `--unit-size l` taşma korumasını ve çapraz aile inceleme sıralamasını örnek `provider-state.json` üzerinde doğrudan gösterir: `--role coding` için sağlıklı `claude-opus-5-6` (`high`, skor `95`, `%42` kalan kota) ilk sırada önerilir. `claude-opus-5-6` `medium` (skor `94`) ±3 puanlık eşdeğerlik bandındadır.
+
+`gpt-6.2-sol` (`high`, skor `76`) puan farkı nedeniyle `below (+1 verification)` olur. Codex haftalık kullanımı `%91` olduğu için (`%90` taşıma eşiğinin üzerinde) ayrıca `deprioritized` olur ve çözücü kullanıcıya `/uos-close chatgpt` önerilmesini yazar. `--unit-size l` çalıştırmasında Codex `%96,32` öngörülen kullanımla `projected-overflow` olarak dışlanır ve daha fazla öngörülen kalan kota (`%35,35`) nedeniyle `claude-opus-5-6` (`medium`, skor `94`) seçilir.
+
+Henüz bu projeden kayıtlı sonuç bulunmadığı ve canlı benchmark güncellemesi yerine paketli skorlar kullanıldığı için kanıt düzeyi `weak` olarak bildirilir.
+
+İş bitince kotayı yenileyip gönderimden önce ayrılan deneme için `--record-burn --unit <id> --format json` çalıştır. `pending_cleared` değeri `false` ise `window_status` alanını kontrol et, `pending_windows` ve `pending_scopes` alanlarındaki ölçümleri yenile ve aynı kimlikle tekrar çalıştır. Sıfırlanan pencere EWMA hesabına girmez. `.orchestration/orchestration-checkpoint.md` içindeki devir kaydı hangi dosyaların kaldığını, havuzların durumunu ve yeni ajanın ilk neyi kontrol edeceğini gösterir.
