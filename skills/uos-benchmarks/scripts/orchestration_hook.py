@@ -3,13 +3,13 @@
 Zero-dependency helper supporting three lifecycle events:
 - PreToolUse:
   1. Guards against worker `git push` commands (bypass: `ORCHESTRATION_ALLOW_PUSH=1`).
-  2. Denies access to restricted secret/PII paths (`.env`, `.env.*`, `secrets/`, `data/pii/`)
+  2. Denies access to key files, credentials and restricted paths (`.env`, `.env.*`, `secrets/`, `data/pii/`)
      across shell commands and file tools (including `apply_patch` and `NotebookEdit`).
   3. Protects hook & settings files (`.claude/hooks/`, `.claude/settings.json`,
      `.claude/settings.local.json`, `.codex/hooks.json`, `.agents/hooks.json`) against
      write/edit/patch/shell-write access (read-only allowed; bypass: `ORCHESTRATION_ALLOW_HOOK_EDIT=1`).
   4. Optional opt-in `LANE:` / `ŞERİT:` dispatch gate (`ORCHESTRATION_ENFORCE_LANE_GATE=1`):
-     on `Agent`/`Task` or shell invocations of `codex exec` / `agy` / `codex_pool.py run`,
+     on sub-agent calls or worker launches such as `claude -p`, `codex exec`, `agy` or `codex_pool.py run`,
      requires a `LANE:`/`ŞERİT:` line with quota `%` and lints any referenced `brief*.md`
      or `--brief <path>` via `brief_lint.structural_errors()`.
 - SessionStart:
@@ -21,7 +21,6 @@ Zero-dependency helper supporting three lifecycle events:
   handover reminder only when context crosses configured thresholds (default 250k / 330k).
 """
 
-import argparse
 import fnmatch
 import itertools
 import json
@@ -49,12 +48,17 @@ MAX_TRANSCRIPT_TAIL_BYTES = 8 * 1024 * 1024
 DEFAULT_CTX_WARN_TOKENS = 250_000
 DEFAULT_CTX_HANDOVER_TOKENS = 330_000
 OPTIONAL_USAGE_TOKEN_KEYS = ("cache_read_input_tokens", "cache_creation_input_tokens")
-ALLOWED_ENV_SUFFIXES = (".example", ".sample", ".template", ".dist", ".schema")
+TEMPLATE_SUFFIXES = (".example", ".sample", ".template")
+ALLOWED_ENV_SUFFIXES = TEMPLATE_SUFFIXES + (".dist", ".schema")
 
 SHELL_TOOLS = {"bash", "run_command", "shell", "exec_command", "terminal"}
-READ_ONLY_FILE_TOOLS = {"read", "read_file", "view_file", "grep", "glob"}
-# Search tools name files through a glob rather than a path argument.
-SEARCH_GLOB_ARG_KEYS = {"grep": "glob", "glob": "pattern"}
+SEARCH_GLOB_ARG_KEYS = {
+    "grep": ("glob",),
+    "glob": ("pattern",),
+    "grep_search": ("Includes", "includes", "glob"),
+    "find_by_name": ("Pattern", "pattern"),
+}
+READ_ONLY_FILE_TOOLS = {"read", "read_file", "view_file"} | set(SEARCH_GLOB_ARG_KEYS)
 WRITE_FILE_TOOLS = {
     "write",
     "edit",
@@ -67,7 +71,7 @@ WRITE_FILE_TOOLS = {
     "notebookedit",
 }
 FILE_TOOLS = READ_ONLY_FILE_TOOLS | WRITE_FILE_TOOLS
-DISPATCH_TOOLS = {"agent", "task", "mcp__ccd_session__start_session"}
+DISPATCH_TOOLS = {"agent", "task", "invoke_subagent", "mcp__ccd_session__start_session"}
 
 FILE_PATH_ARG_KEYS = (
     "file_path",
@@ -75,6 +79,12 @@ FILE_PATH_ARG_KEYS = (
     "Path",
     "TargetFile",
     "AbsolutePath",
+    "SearchPath",
+    "SearchDirectory",
+    "searchPath",
+    "searchDirectory",
+    "search_path",
+    "search_directory",
     "notebook_path",
     "NotebookPath",
 )
@@ -690,15 +700,19 @@ def _push_needs_approval(command, workspace):
     return not AUTONOMOUS_PUSH_MARKER_RE.search(_strip_fenced_code_blocks(checkpoint))
 
 
-def _is_restricted_path(raw_path):
+def _is_restricted_path(raw_path, directory_search=False):
     """Return a short matched rule if raw_path targets a secret/PII location, else None."""
     if not isinstance(raw_path, str) or not raw_path.strip():
         return None
     norm = raw_path.strip().strip("\"'").replace("\\", "/")
-    return _restricted_rule(norm) or _restricted_rule(posixpath.normpath(norm))
+    return _restricted_rule(norm, directory_search) or _restricted_rule(posixpath.normpath(norm), directory_search)
 
 
-def _restricted_rule(norm):
+def _allowed_ssh_file(basename):
+    return basename in ("known_hosts", "config") or basename.endswith((".pub", *TEMPLATE_SUFFIXES))
+
+
+def _restricted_rule(norm, directory_search=False):
     parts = [p for p in norm.split("/") if p and p != "."]
     if not parts:
         return None
@@ -720,6 +734,23 @@ def _restricted_rule(norm):
     for i in range(len(lower_parts) - 1):
         if lower_parts[i] == "data" and lower_parts[i + 1] == "pii":
             return "data/pii/"
+
+    if basename.endswith(TEMPLATE_SUFFIXES) or os.environ.get("ORCHESTRATION_ALLOW_KEY_FILES") == "1":
+        return None
+    if directory_search and basename in (".ssh", ".aws"):
+        # Reading the folder contents is equivalent to naming folder/*.
+        basename = "*"
+        lower_parts.append(basename)
+    if ".ssh" in lower_parts[:-1] and not _allowed_ssh_file(basename):
+        return ".ssh/"
+    if basename.endswith((".pem", ".key", ".p12", ".pfx")):
+        return "private key or certificate"
+    if len(lower_parts) > 1 and lower_parts[-2] == ".aws" and fnmatch.fnmatchcase("credentials", basename):
+        return ".aws/credentials"
+    if basename in (".npmrc", ".pypirc", ".netrc", ".git-credentials"):
+        return basename
+    if basename.startswith("service-account") and basename.endswith(".json"):
+        return "service-account*.json"
 
     return None
 
@@ -812,6 +843,9 @@ def _shell_commands_with_directory(command, start=""):
 
 
 def _enter_directory(directory, known, target):
+    if target.startswith(("~/", "$HOME/", "${HOME}/")):
+        # Keep the path below home for the guard without treating it as a project folder for briefs.
+        directory, known, target = "", False, target.split("/", 1)[1]
     if not _is_static_path(target):
         return "", False
     return posixpath.normpath(posixpath.join(directory, target)), known or posixpath.isabs(target)
@@ -826,10 +860,11 @@ def _short_option(prog, tok):
     return next(((char, tok[pos + 1:]) for pos, char in enumerate(tok[1:], 1) if char in with_value), None)
 
 
-def _file_arguments(cmd, *, searched_only=False):
+def _file_arguments(cmd, *, searched_only=False, globs=None):
     """Drop arguments that are text, patterns or commit messages rather than files.
 
     searched_only also drops the files that options of a search program name, such as a pattern file.
+    globs collects the file filters of a directory search.
     """
     args = cmd.args
     if cmd.prog in SHELL_TEXT_PROGS:
@@ -858,7 +893,7 @@ def _file_arguments(cmd, *, searched_only=False):
         return kept
     if cmd.prog in SHELL_PATTERN_PROGS:
         flags_with_arg = SHELL_PATTERN_PROGS[cmd.prog]
-        has_pattern = any(
+        has_pattern = (cmd.prog == "rg" and "--files" in args) or any(
             tok in ("--regexp", "--expression") or tok in SHELL_PATTERN_FILE_FLAGS
             or tok.startswith(("--regexp=", "--expression=", "--file=", "--from-file="))
             or (_short_option(cmd.prog, tok) or " ")[0] in "ef"
@@ -881,16 +916,22 @@ def _file_arguments(cmd, *, searched_only=False):
                     idx += 1
                 if value and not searched_only and (option == "f" or (cmd.prog == "rg" and option == "g")):
                     kept.append(value)
+                    if option == "g" and globs is not None:
+                        globs.append(value)
             elif tok in ("--regexp", "--expression") or tok in flags_with_arg or tok in SHELL_LONG_FLAGS_WITH_ARG:
                 idx += 1
             elif tok in SHELL_GLOB_FLAGS or tok in SHELL_PATTERN_FILE_FLAGS:
                 if not searched_only:
                     kept.extend(args[idx:idx + 1])
+                if tok in SHELL_GLOB_FLAGS and globs is not None:
+                    globs.extend(args[idx:idx + 1])
                 idx += 1
             elif tok.startswith(("--regexp=", "--expression=")):
                 continue
             elif tok.startswith("-") or has_pattern:
                 kept.append(tok)
+                if globs is not None and tok.partition("=")[0] in SHELL_GLOB_FLAGS:
+                    globs.append(tok.partition("=")[2])
             else:
                 has_pattern = True
         return kept
@@ -913,6 +954,17 @@ def _reads_current_directory(cmd):
     return all(tok.startswith("-") for tok in _file_arguments(cmd, searched_only=True))
 
 
+def _is_login_key(prog, previous, tok):
+    """Only the identity argument authenticates a transfer. The source still needs checking."""
+    if prog == "ssh-add" or (prog in ("ssh", "scp") and previous == "-i"):
+        return True
+    if prog == "git" and tok.startswith(("GIT_SSH_COMMAND=", "core.sshCommand=")):
+        tok = tok.partition("=")[2]
+    elif prog != "rsync" or not re.fullmatch(r"-[a-zA-Z]*e", previous):
+        return False
+    return tok.startswith("ssh ") and " -i " in tok
+
+
 def _command_touches_restricted_path(command, start=""):
     """Return matched restricted rule if a shell command references a restricted path token."""
     if not isinstance(command, str) or not command.strip():
@@ -924,24 +976,35 @@ def _command_touches_restricted_path(command, start=""):
             return hit
 
     for cmd, directory, _ in _shell_commands_with_directory(command, start):
+        directory_search = cmd.prog in ("tree", "find", "rg", "grep", "egrep", "fgrep", "tar", "zip")
+        globs = []
+        files = _file_arguments(cmd, globs=globs)
+        if globs and all(not g.startswith("!") and _allowed_ssh_file(posixpath.basename(g).lower()) for g in globs):
+            directory_search = False
         if _reads_current_directory(cmd):
-            hit = _is_restricted_path(directory)
+            hit = _is_restricted_path(directory, directory_search)
             if hit:
                 return hit
+        sources = ()
+        if cmd.prog in ("cp", "mv", "scp", "rsync"):
+            _, copied = _copy_operands(files)
+            sources = set(copied)
         # Inspect KEY=VAL values too (e.g. FILE=.env cmd).
-        tokens = cmd.assignments + _file_arguments(cmd) + [
-            target for operator, target in cmd.redirs if operator != "<<<"
-        ]
-        for tok in tokens:
+        tokens = cmd.assignments + files
+        redirs = [target for operator, target in cmd.redirs if operator != "<<<"]
+        for idx, tok in enumerate(tokens + redirs):
             for candidate in _path_candidates(tok, directory):
-                hit = _is_restricted_path(candidate)
+                hit = _is_restricted_path(candidate, directory_search or tok in sources)
+                if hit in (".ssh/", "private key or certificate") and idx < len(tokens):
+                    if _is_login_key(cmd.prog, tokens[idx - 1] if idx else "", tok):
+                        continue
                 if hit:
                     return hit
     return None
 
 
-def _copied_paths(args):
-    """Return the paths that `cp`, `mv`, `ln`, `install` or `rsync` may write, for a file or a folder target."""
+def _copy_operands(args):
+    """Separate the destination from the sources, including an explicit target directory."""
     target, sources, idx = None, [], 0
     while idx < len(args):
         tok = args[idx]
@@ -955,10 +1018,16 @@ def _copied_paths(args):
             target = tok[2:]
         elif not tok.startswith("-"):
             sources.append(tok)
-    if target is None:
-        if not sources:
-            return []
+    if target is None and sources:
         target = sources.pop()
+    return target, sources
+
+
+def _copied_paths(args):
+    """Return the paths that `cp`, `mv`, `ln`, `install` or `rsync` may write, for a file or a folder target."""
+    target, sources = _copy_operands(args)
+    if target is None:
+        return []
     return [target, *(
         posixpath.join(target.replace("\\", "/"), posixpath.basename(source.replace("\\", "/").rstrip("/")))
         for source in sources
@@ -1049,10 +1118,13 @@ def _asks_for_help(args, value_flags=None):
 
 
 def _launches_worker(cmd):
-    """Return True if one command launches `codex exec`, `agy`, or `codex_pool.py run`."""
+    """Return True if one command launches a worker CLI or wrapper."""
     prog = cmd.prog
     rest = cmd.args
 
+    if prog == "claude":
+        own = rest[:rest.index("--")] if "--" in rest else rest
+        return any(tok in ("-p", "--print") for tok in own) and not _asks_for_help(own, ())
     if prog == "codex":
         flags_with_arg = {
             "-C", "-c", "-m", "-p", "-s", "-a", "--model", "--profile", "--cd", "--config", "--sandbox",
@@ -1074,41 +1146,27 @@ def _launches_worker(cmd):
             break
     elif prog == "agy":
         return not (rest[:1] == ["-v"] or _asks_for_help(rest))
-    elif prog in ("python", "python3"):
-        flags_with_arg = {"-W", "-X", "--check-hash-based-pycs"}
+    elif prog in ("python", "python3", "node"):
+        configured = os.environ.get("ORCHESTRATION_WORKER_SCRIPTS", "")
+        scripts = {name.strip().lower() for name in configured.split(",") if name.strip()}
+        if prog == "node":
+            flags_with_arg = {"-e", "--eval", "-r", "--require", "-C", "--conditions"}
+        else:
+            scripts.update(("codex_pool.py", "agy.py"))
+            flags_with_arg = {"-W", "-X", "--check-hash-based-pycs"}
         j = 0
         while j < len(rest):
             tok = rest[j]
-            if tok in ("-c", "-m"):
-                j = len(rest)
-                break
+            if prog != "node" and tok in ("-c", "-m"):
+                return False
             if tok in flags_with_arg:
                 j += 2
                 continue
             if tok.startswith("-"):
                 j += 1
                 continue
-            script_base = os.path.basename(tok).lower()
-            tail = rest[j + 1 :]
-            if script_base in ("codex_pool.py", "agy.py") and _runs_worker(script_base, tail):
-                return True
-            break
-    elif prog == "node":
-        flags_with_arg = {"-e", "--eval", "-r", "--require", "-C", "--conditions"}
-        j = 0
-        while j < len(rest):
-            tok = rest[j]
-            if tok in flags_with_arg:
-                j += 2
-                continue
-            if tok.startswith("-"):
-                j += 1
-                continue
-            script_base = os.path.basename(tok).lower()
-            tail = rest[j + 1 :]
-            if script_base in ("agy.mjs", "codex-havuz.mjs") and _runs_worker(script_base, tail):
-                return True
-            break
+            script_base = os.path.basename(tok.replace("\\", "/")).lower()
+            return script_base in scripts and _runs_worker(script_base, rest[j + 1:])
 
     return False
 
@@ -1216,6 +1274,8 @@ def _evaluate_lane_gate(tool_lower, args, payload, workspace, project_root):
     if tool_lower in DISPATCH_TOOLS:
         declarations = list(_strings_in(args))
         prompt = args.get("prompt") if isinstance(args.get("prompt"), str) else ""
+        if tool_lower == "invoke_subagent":
+            prompt = "\n".join(declarations)
     elif tool_lower in SHELL_TOOLS:
         cmd = args.get("command") or args.get("CommandLine") or args.get("cmd") or ""
         folders = _worker_directories(cmd) if isinstance(cmd, str) else []
@@ -1312,9 +1372,12 @@ def _evaluate_lane_gate(tool_lower, args, payload, workspace, project_root):
 
 
 def _directory_in_project(directory, root):
-    """Return the client's directory relative to the project root, or "" at the root itself."""
+    """Return the client's project-relative directory, keeping credential folders above the root."""
     try:
-        relative = Path(directory).resolve().relative_to(Path(root).resolve()).as_posix()
+        root = Path(root).resolve()
+        if any(part.lower() in (".ssh", ".aws") for part in root.parts):
+            return Path(directory).resolve().as_posix()
+        relative = Path(directory).resolve().relative_to(root).as_posix()
     except (OSError, RuntimeError, ValueError):
         return ""
     return "" if relative == "." else relative
@@ -1364,16 +1427,22 @@ def evaluate_pre_tool_use(payload, workspace=None):
                 target_paths.append(val)
         if tool_lower == "apply_patch":
             target_paths.extend(_extract_apply_patch_paths(args))
-        search_glob = args.get(SEARCH_GLOB_ARG_KEYS.get(tool_lower))
-        if isinstance(search_glob, str):
-            target_paths.append(search_glob)
-        if not target_paths and tool_lower in SEARCH_GLOB_ARG_KEYS:
-            target_paths.append(".")  # The search covers the client's own directory.
+        directory_search = False
+        if tool_lower in SEARCH_GLOB_ARG_KEYS:
+            search_dir = target_paths[0].replace("\\", "/") if target_paths else "."
+            patterns = [p for key in SEARCH_GLOB_ARG_KEYS[tool_lower] for p in _strings_in(args.get(key)) if p]
+            if tool_lower == "find_by_name":
+                for key in ("Extensions", "extensions"):
+                    patterns.extend("*." + ext.lstrip(".") for ext in _strings_in(args.get(key)) if ext)
+            directory_search = not patterns
+            target_paths.extend(posixpath.join(search_dir, pattern) for pattern in patterns)
+            if not target_paths:
+                target_paths.append(".")  # The search covers the client's own directory.
         if start:
             target_paths.extend([posixpath.join(start, val.replace("\\", "/")) for val in target_paths])
 
         for val in target_paths:
-            hit = _is_restricted_path(val)
+            hit = _is_restricted_path(val, directory_search)
             if hit:
                 return (
                     "deny",
@@ -1648,6 +1717,8 @@ def emit_session_start(client, summary):
 
 
 def build_parser():
+    import argparse
+
     parser = argparse.ArgumentParser(
         description="Cross-client orchestration lifecycle hook (Claude Code, Codex CLI, Antigravity)."
     )
@@ -1659,18 +1730,24 @@ def build_parser():
 
 def main(argv=None):
     _configure_stdio()
-    parser = build_parser()
-    args = parser.parse_args(argv)
+    argv = sys.argv[1:] if argv is None else argv
+    # The shipped hooks always use this exact form. Keep argparse for all other command lines.
+    if (len(argv) == 4 and argv[0] == "--client" and argv[1] in CLIENTS
+            and argv[2] == "--event" and argv[3] in EVENTS):
+        client, event, workspace = argv[1], argv[3], None
+    else:
+        args = build_parser().parse_args(argv)
+        client, event, workspace = args.client, args.event, args.workspace
     payload = _read_stdin_json()
-    if args.event == "pre-tool-use":
-        action, reason = evaluate_pre_tool_use(payload, workspace=args.workspace)
-        return emit_pre_tool_use(args.client, action, reason)
-    if args.event == "user-prompt-submit":
+    if event == "pre-tool-use":
+        action, reason = evaluate_pre_tool_use(payload, workspace=workspace)
+        return emit_pre_tool_use(client, action, reason)
+    if event == "user-prompt-submit":
         warning = build_context_warning(payload)
-        return emit_session_start(args.client, warning)
-    workspace = args.workspace or _project_root(_extract_workspace(payload))
+        return emit_session_start(client, warning)
+    workspace = workspace or _project_root(_extract_workspace(payload))
     summary = build_session_summary(workspace)
-    return emit_session_start(args.client, summary)
+    return emit_session_start(client, summary)
 
 
 if __name__ == "__main__":
