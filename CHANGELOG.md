@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-12-27
+
+### Added
+
+- `accounts.py` records which Claude or Gemini login a project uses, for example a work and a private one. Quota readings, reservations, calibration and the panel keep a named account apart from the others. See `references/accounts.md`.
+
+UOS never switches between accounts of Claude or Gemini on its own, also not when one is full. The providers' terms do not clearly allow it, and OpenAI forbids circumventing rate limits. The Codex pool works as before; its guide now asks you to read those terms first.
+
+### Known limits
+
+- This was tested with fake homes and one real login per provider. It was not tried with a second real account.
+- Antigravity has no option for a second login folder, so a Gemini account is only a name. Sign in to the right account yourself.
+
 ## [4.0.0] - 2026-12-27
 
 ### Added
