@@ -7,14 +7,14 @@
   },
   "metadata": {
     "description": "Portable multi-agent orchestration skills with capability-based routing, proactive subscription quota balancing, and cross-family review.",
-    "version": "3.1.0"
+    "version": "3.1.1"
   },
   "plugins": [
     {
       "name": "ultimate-orchestration-skills",
       "source": "./",
       "description": "Coordinator presets (Opus, Mythos/Fable, Sol, Astra, Neon), live benchmark updater, and provider onboarding skills for zero-proxy multi-agent orchestration.",
-      "version": "3.1.0",
+      "version": "3.1.1",
       "author": {
         "name": "Ahmed Kececi",
         "url": "https://ahmedkececi.com"

@@ -6,6 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [3.1.1] - 2026-12-27
+
+### Fixed
+
+- Raw benchmark imports use one checklist and one rubric, so three models with all ten tests produce 12 profile scores instead of 6. Results of different cohorts or editions no longer combine, wrong units and dates in the future are refused, and an import that yields no profile says why.
+- The optional worker gate also sees `claude -p`. Your own launcher scripts are named in `ORCHESTRATION_WORKER_SCRIPTS`; two script names from a private setup are gone.
+- The hook protects common key files (`.ssh`, `.aws/credentials`, `*.pem` and similar) against reading, searching, copying and archiving. Logging in with a key, public keys and folder listings stay allowed. It recognises common command forms and is not a sandbox. It also starts faster (264 to 207 ms).
+- Fable, Sol, Astra and Neon now state the rules that only Opus had: unpublished client documents are restricted data, and workers do not send messages or spend money.
+- Fallback tables no longer carry "below" labels from old scores. The resolver compares the current ones. The example profiles list Sonnet `medium`.
+- `/uos-protect` no longer reopens a closed pool. Limits stop at their end time.
+- Outcomes are read in time order, count a unit once, treat unit IDs as case-sensitive and set aside contradictory rows with a warning. The file order no longer changes a verdict.
+- Accuracy and knowledge work has a Claude fallback when Gemini is closed.
+- `session_audit.py` reports a tracked `pool-limits.json`.
+- The site and the first-run walkthrough show the scores of December 26, 2026 and the v3.1 commands. The README states the smaller upfront text in bytes, as measured, and marks the other figures as estimates.
+
+### Changed
+
+- A coordinator asks all open questions in one message before it starts when a request is unclear in a way that changes the result. Project profiles have an end-to-end check.
+- `python3 -B tests/run_parallel.py` runs the suite in parallel. Every test file also runs alone, and CI finds its own file lists.
+
+### Upgrade notes
+
+- A workspace score with a wrong unit stops the resolver with a message that names the row. Correct that row by hand.
+- v3.1.0 and older reject an outcomes file that has `recorded_at` rows. Update every client that shares a project.
+
 ## [3.1.0] - 2026-12-26
 
 ### Changed

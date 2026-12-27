@@ -394,6 +394,7 @@ class CliIntegrationTests(unittest.TestCase):
                             claude = {name for name in ranked(path, profile, restricted_data=restricted) if "claude" in name}
                             self.assertEqual(claude, {
                                 f"claude-opus-{version}:high", f"claude-opus-{version}:medium", f"claude-sonnet-{version}:high",
+                                f"claude-sonnet-{version}:medium",
                             })
             # Without a profile, replaced models do not compete with current ones.
             self.assertFalse([name for name in ranked(refresh.BASELINE, None) if "5-5" in name and "haiku" not in name])
