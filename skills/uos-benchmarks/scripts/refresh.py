@@ -2,15 +2,18 @@
 
 import argparse
 from collections import defaultdict
-from contextlib import nullcontext
-from datetime import date, timedelta
+from contextlib import redirect_stderr
+from datetime import date, datetime, timedelta, timezone
+from io import StringIO
 import json
 import math
 import os
 from pathlib import Path
 import re
+from shutil import copyfile
 import statistics
 import sys
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 # Isolated mode (python3 -I) leaves the script directory off sys.path; add it for sibling imports.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -21,6 +24,8 @@ from catalogs import (
     official_url, read_json, registry, rows as require_list, safe_output, valid_date,
     valid_url, validate_provider, verify_scan, workspace_path, write_atomic,
 )
+from outcomes import OUTCOMES_FILE
+from pool_limits import LIMITS_FILE
 from profiles import with_profiles
 from state_lock import state_lock
 
@@ -413,6 +418,157 @@ def scoped_input(args, workspace, incoming):
     return audit
 
 
+def lane_name(row):
+    return f"{row['model']}:{row['effort']}@{row['pool']}" if row else "none"
+
+
+def reference_changes(before, after):
+    def values(row):
+        role = before["role"]
+        profiles = ("accuracy", "reasoning", "knowledge") if role == "review" else (role,)
+        return {**{key: row["profiles"][key] for key in profiles},
+                "s/task": row["latency_s"], "timing": row["latency_kind"]}
+
+    def cell(value):
+        if value is None:
+            return "missing"
+        return value if isinstance(value, str) else display(value)
+
+    old = {lane_name(row): values(row) for row in before["ranked"]}
+    new = {lane_name(row): values(row) for row in after["ranked"]}
+    for name in sorted(old.keys() | new.keys()):
+        if name not in old or name not in new:
+            yield f"{name} {'added' if name in new else 'removed'}"
+            continue
+        for field, a in old[name].items():
+            b = new[name][field]
+            if a != b:
+                yield f"{name} {field} {cell(a)} -> {cell(b)}"
+
+
+def routing_effects(workspace, rendered, *, preview, reference):
+    from resolve_lanes import ROLES, dispatch_ok, resolve_from_paths
+
+    def decision(report):
+        ranked = report["ranked"]
+        scored = sum(row["score"] is not None for row in ranked)
+        starts = sum(dispatch_ok(row, authorized=not report["advisory"]) for row in ranked)
+        return lane_name(report["recommended"]), scored, starts
+
+    proposed = workspace / "proposed.md"
+    proposed.write_text(rendered, encoding="utf-8")
+    now = datetime.now(timezone.utc)
+    # Compare against the last known quota even after the live dispatch cutoff.
+    stale_minutes = timedelta.max // timedelta(minutes=1)
+    lines = []
+    loss = False
+    for role in ROLES:
+        for restricted in (False, True):
+            options = dict(workspace=workspace, role=role, restricted_data=restricted, now=now,
+                           unit_size="m", stale_minutes=stale_minutes)
+            before = resolve_from_paths(**options)
+            after = resolve_from_paths(**options, measurements_path=proposed)
+
+            old, new = decision(before), decision(after)
+            if old == new and not preview:
+                continue
+            line = (f"{role} (restricted {'on' if restricted else 'off'}) recommended {old[0]} -> {new[0]}, "
+                    f"scored {old[1]} -> {new[1]}, startable {old[2]} -> {new[2]} (medium unit)")
+            if (old[1] and not new[1]) or (old[2] and not new[2]):
+                loss = True
+                if after["score_basis"] == "workspace":
+                    line += (f". In cohort {after['score_cohort']}, workspace scores exist for "
+                             f"{new[1]} of {len(after['ranked'])} lanes")
+                elif not new[1]:
+                    line += ". No comparable cohort or reference scores remain"
+                else:
+                    line += ". No scored lane can start a medium unit"
+            lines.append(line)
+            if reference and old != new:
+                lines.extend(f"  {change}" for change in reference_changes(before, after))
+    return lines, loss
+
+
+def prepare_import(baseline, previous, prior_audit, incoming, audit):
+    older = (audit is not None and prior_audit is not None
+             and audit["checked_on"] < prior_audit["checked_on"])
+    merged = merge(previous, incoming, older=older)
+    data = drop_low_effort(merged)
+    dropped = sum(len(merged[group]) - len(data[group]) for group in KEYS)
+    if dropped:
+        print(f"Left out {dropped} low-effort rows.", file=sys.stderr)
+    data = with_profiles(data, incoming=incoming["measurements"])
+    if older:
+        print(f"Kept the newer catalog check of {prior_audit['checked_on']}.", file=sys.stderr)
+        audit = prior_audit
+    summary = f"{len(data['models'])} releases, {len(data['measurements'])} observations."
+    if audit is not None:
+        state = "complete against registered sources" if audit["complete"] else "incomplete"
+        summary += f" Catalog coverage: {state}. See the Latest catalog check section for details."
+    return render(baseline, data, audit if audit is not None else prior_audit), summary
+
+
+def refresh_workspace(args, workspace, output, incoming, audit):
+    from resolve_lanes import WORKSPACE_PROFILE, WORKSPACE_STATE
+
+    reference = args.compare_reference or args.use_installed_reference
+    readonly = args.preview or (reference and not args.use_installed_reference)
+    while True:
+        with TemporaryDirectory() as folder:
+            snapshot = Path(folder)
+            (snapshot / DESTINATION).parent.mkdir()
+            for path in (WORKSPACE_PROFILE, WORKSPACE_STATE, LIMITS_FILE, OUTCOMES_FILE, DESTINATION):
+                if (workspace / path).is_file():
+                    copyfile(workspace / path, snapshot / path)
+            saved = snapshot / DESTINATION
+            baseline, previous, prior_audit = read_previous(saved)
+            original = saved.read_bytes() if saved.exists() else None
+            notices = StringIO()
+            if reference:
+                installed = BASELINE.read_text(encoding="utf-8-sig").rstrip()
+                if baseline.rstrip() == installed:
+                    print("No routing changes. The project already uses the installed reference.")
+                    return
+                generated = saved.read_text(encoding="utf-8-sig").partition(DELIMITER)[2]
+                rendered = installed + "\n" + DELIMITER + generated
+            else:
+                with redirect_stderr(notices):
+                    rendered, summary = prepare_import(baseline, previous, prior_audit, incoming, audit)
+            lines, loss = routing_effects(snapshot, rendered, preview=args.preview, reference=reference)
+
+        messages = notices.getvalue().splitlines()
+        warning = "Use --accept-loss to save anyway."
+        if readonly:
+            print(notices.getvalue(), end="", file=sys.stderr)
+            print("\n".join(lines) or "No routing changes.")
+            if loss:
+                print(warning, file=sys.stderr)
+            if args.preview and not reference:
+                print("\n" + rendered, end="")
+            return
+        if loss and not args.accept_loss:
+            if messages:
+                print(" ".join(messages), file=sys.stderr)
+            print("\n".join(lines), file=sys.stderr)
+            print(f"Nothing saved. {warning}", file=sys.stderr)
+            sys.exit(3)
+        with state_lock(output):
+            # Another import may have finished while the resolver ran. Recheck its merged result.
+            if (output.read_bytes() if output.exists() else None) != original:
+                continue
+            if messages:
+                print(" ".join(messages), file=sys.stderr)
+            if lines:
+                print("\n".join(lines), flush=True)
+            if reference:
+                with NamedTemporaryFile(dir=output.parent, prefix=output.name + ".", suffix=".bak", delete=False) as backup:
+                    backup.write(original)
+                summary = f"Installed reference saved. Backup: {backup.name}"
+            write_atomic(output, rendered)
+            print(f"{output}: {summary}")
+            return
+
+
 def _configure_stdio():
     for stream in (sys.stdin, sys.stdout, sys.stderr):
         if stream is not None and hasattr(stream, "reconfigure"):
@@ -432,8 +588,13 @@ def main():
     scope.add_argument("--catalog-report", help="Import chosen models from this verified catalog report.")
     parser.add_argument("--select", action="append", help="Exact model ID chosen from --catalog-report. Repeat for each choice.")
     parser.add_argument("--provider-entry", help="Provider registration JSON for a provider-scoped --model import.")
-    parser.add_argument("--preview", action="store_true", help="Print the merged document without writing.")
+    parser.add_argument("--preview", action="store_true", help="Show routing and the merged document without writing.")
+    parser.add_argument("--accept-loss", action="store_true", help="Save even if a role loses all scores or starts.")
+    parser.add_argument("--compare-reference", action="store_true", help="Show routing with the installed reference.")
+    parser.add_argument("--use-installed-reference", action="store_true", help="Back up and replace the project reference.")
     args = parser.parse_args()
+    if (args.compare_reference or args.use_installed_reference) and (args.input or args.model or args.catalog_report):
+        parser.error("Run reference commands separately from score imports.")
     if args.select and not args.catalog_report:
         parser.error("--select requires --catalog-report.")
     if args.provider_entry and not args.model:
@@ -445,6 +606,8 @@ def main():
     try:
         workspace = workspace_path(args.workspace)
         output = safe_output(workspace, DESTINATION)
+        if args.compare_reference or args.use_installed_reference:
+            return refresh_workspace(args, workspace, output, None, None)
         if args.catalog_report and args.input is None:
             incoming = normalize({})
         else:
@@ -452,29 +615,7 @@ def main():
         audit = scoped_input(args, workspace, incoming)
         if audit is None and not any(incoming.values()):
             raise ValueError("No verified release or measurement rows to import.")
-        with nullcontext() if args.preview else state_lock(output):
-            baseline, previous, prior_audit = read_previous(output)
-            older = (audit is not None and prior_audit is not None
-                     and audit["checked_on"] < prior_audit["checked_on"])
-            merged = merge(previous, incoming, older=older)
-            data = drop_low_effort(merged)
-            dropped = sum(len(merged[group]) - len(data[group]) for group in KEYS)
-            if dropped:
-                print(f"Left out {dropped} low-effort rows.", file=sys.stderr)
-            data = with_profiles(data, incoming=incoming["measurements"])
-            if older:
-                print(f"Kept the newer catalog check of {prior_audit['checked_on']}.", file=sys.stderr)
-                audit = prior_audit
-            rendered = render(baseline, data, audit if audit is not None else prior_audit)
-            if not args.preview:
-                write_atomic(output, rendered)
-        if args.preview:
-            print(rendered, end="")
-        else:
-            print(f"{output}: {len(data['models'])} releases, {len(data['measurements'])} observations.")
-            if audit is not None:
-                state = "complete against registered sources" if audit["complete"] else "incomplete"
-                print(f"Catalog coverage: {state}. See the Latest catalog check section for details.")
+        refresh_workspace(args, workspace, output, incoming, audit)
     except (ValueError, OSError, TypeError, KeyError, OverflowError, RecursionError) as error:
         parser.exit(1, f"Refresh failed: {error}\n")
 

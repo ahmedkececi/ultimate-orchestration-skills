@@ -32,6 +32,27 @@ python3 -I scripts/catalogs.py verify --workspace /path/to/project --input scan.
 
 The helper checks each registered provider, source, reference version and observed ID. It returns only verified models with dates strictly after their reference date and reports incomplete coverage separately. Show these models to the user and wait for a selection. After selection, collect `benchmark_checks` and any found `measurements` for the selected IDs only. Pass each chosen ID as a separate `--select` argument with `--catalog-report`. Model rows come from the verified report. The helper rejects an empty selection when the report contains candidates, IDs outside the verified list, and observations for unselected models. The program checks structure, date order and source coverage against the submitted evidence. Live lookups and confirmation of what each source says are the agent's responsibility.
 
+## Check routing before saving
+
+```sh
+python3 -I scripts/refresh.py --workspace /path/to/project --input observations.json --preview
+```
+
+Add `--preview` to any import to see the routing changes and the merged document without saving. The resolver checks each role with restricted data off and on. Each line shows the recommended lane, the number of scored lanes and how many could start a medium unit, before and after the import.
+
+The comparison uses the last known quota readings on both sides, regardless of age. It still excludes readings marked stale by the source or invalidated by a reset. It reserves nothing. Live dispatch still checks freshness.
+
+A normal import shows only changed roles. One workspace score can leave the other lanes without a comparable score. If a role loses its last score or its last lane that could start, the command saves nothing and exits with code 3. Add matched scores for the missing lanes or repeat with `--accept-loss` to save anyway.
+
+## Compare the project reference
+
+```sh
+python3 -I scripts/refresh.py --workspace /path/to/project --compare-reference
+python3 -I scripts/refresh.py --workspace /path/to/project --use-installed-reference
+```
+
+The first command lists changed decisions and the score or timing rows behind them. It changes nothing. The second saves a separate `.bak` copy beside the old file before replacing its historical section. Workspace observations and the catalog check stay in place. The same loss check applies. Run these commands separately from score imports.
+
 ## Register a provider
 
 Use the provider command to verify official catalog, release-history and runtime documentation before making a registration. Save these fields as a JSON object.
