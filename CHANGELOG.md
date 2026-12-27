@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [4.6.0] - 2026-12-27
+
 ### Added
 
 - `/uos-panel` opens the panel from the chat, in the browser or with `/uos-panel t` in a terminal window. Codex has no `/` commands for skills: use `!uos` or `$uos-panel` there.
