@@ -20,6 +20,10 @@ import check_updates  # noqa: E402
 import reject_tracker  # noqa: E402
 import session_audit  # noqa: E402
 
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
 from test_router3 import lanes, route, stamp  # noqa: E402
 from test_resolve_lanes import authorized_lane, profile_text  # noqa: E402
 

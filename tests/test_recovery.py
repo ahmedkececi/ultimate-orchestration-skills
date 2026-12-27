@@ -8,6 +8,10 @@ import sys
 import tempfile
 import unittest
 
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
 from test_resolve_lanes import SCRIPTS_DIR, authorized_lane, profile_text, resolve_lanes
 
 import manager_lock

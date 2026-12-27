@@ -4,8 +4,13 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
+
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
 
 from test_resolve_lanes import authorized_lane, profile_text, resolve_lanes
 from test_records_commit_guard import _git, run_guard

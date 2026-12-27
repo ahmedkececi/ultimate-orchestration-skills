@@ -4,10 +4,15 @@ from contextlib import redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
+
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
 
 from test_read_quota import FIVE_RESET, NOW, WEEK_RESET, event, read_quota, run, write_log
 from test_resolve_lanes import authorized_lane, profile_text, resolve_lanes

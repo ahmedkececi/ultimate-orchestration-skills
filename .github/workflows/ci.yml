@@ -35,62 +35,34 @@ jobs:
 
       - name: Check Python syntax
         run: |
-          python -B -m py_compile \
-            skills/uos-memory/scripts/extract_transcripts.py \
-            skills/uos-benchmarks/scripts/benchmarks.py \
-            skills/uos-benchmarks/scripts/brief_lint.py \
-            skills/uos-benchmarks/scripts/catalogs.py \
-            skills/uos-benchmarks/scripts/check_updates.py \
-            skills/uos-benchmarks/scripts/codex_pool.py \
-            skills/uos-benchmarks/scripts/json_query.py \
-            skills/uos-benchmarks/scripts/manager_lock.py \
-            skills/uos-benchmarks/scripts/markdown_blocks.py \
-            skills/uos-benchmarks/scripts/orchestration_hook.py \
-            skills/uos-benchmarks/scripts/read_quota.py \
-            skills/uos-benchmarks/scripts/records_commit_guard.py \
-            skills/uos-benchmarks/scripts/refresh.py \
-            skills/uos-benchmarks/scripts/reject_tracker.py \
-            skills/uos-benchmarks/scripts/resolve_lanes.py \
-            skills/uos-benchmarks/scripts/session_audit.py \
-            tests/test_brief_lint.py \
-            tests/test_check_updates.py \
-            tests/test_codex_pool.py \
-            tests/test_hooks.py \
-            tests/test_json_query.py \
-            tests/test_manager_lock.py \
-            tests/test_memory_audit.py \
-            tests/test_read_quota.py \
-            tests/test_records_commit_guard.py \
-            tests/test_reject_tracker.py \
-            tests/test_resolve_lanes.py \
-            tests/test_resolve_lanes_benchmarks.py \
-            tests/test_resolve_lanes_quota.py \
-            tests/test_script_isolation.py \
-            tests/test_session_audit.py \
-            tests/test_skills.py \
-            tests/test_updater.py
+          python -B -c '
+          import pathlib, py_compile
+          files = sorted(
+              p for root in ("skills", "tests") for p in pathlib.Path(root).rglob("*.py")
+          )
+          assert files, "No Python files found"
+          for p in files:
+              py_compile.compile(str(p), doraise=True)
+          print(f"Compiled {len(files)} Python files")
+          '
 
-      - name: Validate bundled JSON files
+      - name: Validate JSON files
         run: |
-          python -B -c "
+          python -B -c '
           import json, pathlib
-          for p in [
-              '.claude-plugin/plugin.json',
-              '.claude-plugin/marketplace.json',
-              'skills/uos-benchmarks/references/benchmark-suite.json',
-              'skills/uos-benchmarks/references/provider-catalogs.json',
-              'examples/measurements.json',
-              'examples/provider-state.json',
-              'hooks/hooks.json',
-              'examples/hooks/codex-hooks.json',
-              'examples/hooks/antigravity-hooks.json',
-          ]:
-              json.loads(pathlib.Path(p).read_text(encoding='utf-8'))
-              print('Valid JSON:', p)
-          "
+          skip = {".git", "node_modules"}
+          files = sorted(
+              p for p in pathlib.Path(".").rglob("*.json")
+              if not (skip & set(p.parts))
+          )
+          assert files, "No JSON files found"
+          for p in files:
+              json.loads(p.read_text(encoding="utf-8"))
+              print("Valid JSON:", p.as_posix())
+          '
 
       - name: Run unit tests
-        run: python -B -m unittest discover -s tests -v
+        run: python -B tests/run_parallel.py
 
       - name: Smoke test offline measurement preview
         run: |

@@ -12,9 +12,12 @@ The most useful reports show where an installation, quota handoff or model selec
 Before opening a pull request, run the zero-dependency test suite and the offline preview smoke check from the repository root (Python 3.9+):
 
 ```sh
-python3 -m unittest discover -s tests -v
+python3 -B tests/run_parallel.py
 python3 -B skills/uos-benchmarks/scripts/refresh.py \
   --workspace . --input examples/measurements.json --preview > /dev/null
 ```
+
+The runner finds `test*.py` files with valid Python module names in `tests/` and its subpackages. Each subpackage needs an `__init__.py`.
+Pass `-j N` to `tests/run_parallel.py` to set the worker count, or run a single module with `python3 -B -m unittest tests.<module>`.
 
 Keep examples free of credentials, account identifiers and private source material. Check that any change to user-facing instructions includes matching updates in both English and Turkish sections of [README.md](README.md).
