@@ -1,4 +1,13 @@
-# Fable Orchestration — CLI Lanes, Model Notes & Routing Ledger
+<!-- Generated from tools/presets/ -->
+# Mythos/Fable Orchestration — CLI Lanes, Model Notes & Routing Ledger
+
+## First-run bootstrap
+
+When `.orchestration/` is missing, or during initial setup: Do not stall, ask where `.orchestration/` files are, or silently fall back past an uninstalled or signed-out CLI that the operator wants to use. Creating `.orchestration/` management records and running CLI readiness checks are part of the manager's setup duties. Run these four steps in order before delegating the first unit:
+1. **Detect local CLIs, auth & available model IDs:** Run read-only checks for `claude`, `codex`, and `agy` (plus `gemini` if used) — `command -v claude codex agy`, `CI=true claude auth status --text`, `codex login status`, and `agy --help` (or active Antigravity session) — note the live model IDs actually supported by each installed CLI/account, and show the operator a compact status table (`CLI | Installed | Signed in`).
+2. **Ask which pools to enable:** Ask the operator in one short message to confirm: (a) which CLIs/pools they want to use for this project (never force installing unused tools), (b) writable paths, restricted paths, and whether the repo already maintains a task backlog or deferred verification file (so we point to it instead of creating a duplicate), and (c) verification/test commands and the end-to-end check (how to start and test the real app, or a verify skill/command) — or offer to start from the [project profile example](../project-profile.example.md) defaults.
+3. **Install & sign in to wanted CLIs before starting:** For any **wanted** CLI that is missing, link the vendor's official install page (see [CLI installation and login](#cli-installation-and-login)) and ask the operator to install it. Do not install CLIs yourself. For any **wanted** CLI that is installed but not signed in, pause and ask the operator to sign in interactively in their terminal (`claude` -> `/login`, `codex login`, or `agy auth login` / `agy`; never paste API keys or tokens into chat), then re-verify auth status once they confirm.
+4. **Create `.orchestration/` & proceed:** Write `.orchestration/project-profile.md` authorizing only the verified, signed-in, approved lanes in its `<!-- orchestration-lanes:v1 -->` JSON block — mapping reference model names from `project-profile.example.md` to the exact live model IDs actually supported by the operator's installed CLIs/accounts so no lane fails with "model not found" — point `Task backlog` to the repo's existing task tracker if one exists (or initialize `.orchestration/backlog.md` from `workflow-templates.md` when none exists; never create a competing duplicate list), initialize `.orchestration/provider-state.json` (`status: "up"`, `observed_at: null` until live usage is checked), suggest adding `.orchestration/provider-state.json`, `.orchestration/manager-lock.json`, `.orchestration/update-check.json`, `.orchestration/session-stamp.json`, `.orchestration/pool-limits.json`, `.orchestration/autonomous-*.md`, `.orchestration/manager-claims/`, and `.orchestration/pending-backups/` to `.gitignore` (machine-local quota, lock and cache state; the checkpoint, ledger and backlog stay committed so the operator can review them), note that repo-specific skill overrides can live in `.orchestration/skill-local/<skill>.md` (survives upstream skill updates), and proceed with the operator's task (or report ready and wait if no task was given yet).
 
 ## CLI lanes
 
@@ -69,6 +78,22 @@ client pointed at `https://api.deepseek.com`, or an Anthropic-compatible
 harness pointed at `https://api.deepseek.com/anthropic`, with model
 `deepseek-flash` (catalog ID `deepseek-v4.1-flash-1214`). Ramp concurrency
 rather than opening at full width.
+
+Set `model:` on every Agent, Workflow `agent()` and `meta.phases` entry.
+For a scoped second eye use the configured runner, for example
+`--model gemini-4-neon-medium`. Use `codex exec -m gpt-6.3-astra` for advice.
+
+Use the live IDs approved in the profile. Claude aliases include `opus`
+(`claude-opus-5-6`), `sonnet` (`claude-sonnet-5-6`) and `haiku` (`claude-haiku-5-5`).
+DeepSeek V4.1 Flash is `deepseek-flash` (`deepseek-v4.1-flash-1214`).
+Use its highest reasoning setting for large or long-prompt batches,
+Haiku or Luna overflow and low-stakes checks only. There is no V4.1 Pro here. Do not route
+to the older, lower-ranked `deepseek-v4-pro` (`deepseek-v4-pro-0813`).
+
+Run CLI workers, including background jobs, non-interactively (`CI=true` and `< /dev/null`).
+Allow 5–10 minutes for small or medium units and 15 for heavy review or
+complex work. Follow [timeout recovery](quota-and-failover.md#2-act-on-the-class)
+if a worker hangs.
 
 When assigning fleet lanes, stamp the model, effort and concurrency per lane
 in the spec so the launch is mechanical and no routing decision happens at

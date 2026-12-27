@@ -1,3 +1,4 @@
+<!-- Generated from tools/presets/ -->
 # Opus Orchestration — CLI Lanes, Model Notes & Routing Ledger
 
 ## First-run bootstrap

@@ -1,4 +1,5 @@
-# Fable Orchestration — Delegation, Brief Shapes & Verification
+<!-- Generated from tools/presets/ -->
+# Mythos/Fable Orchestration — Delegation, Brief Shapes & Verification
 
 ## Parallel split
 
@@ -36,6 +37,17 @@ agents ran and why the work was or was not split.
 ## Brief shape per tier
 
 How tightly to write depends on who reads it.
+
+Before a write or command, check that it is a manager duty or an exception.
+Delegate the rest. The manager keeps briefs, handover notes, policy and memory.
+Have a delegate prepare any nondelegable step. Give workers the project rules
+and handover constraints. For a small unit name the file, change and check.
+Keep small work on its specialist lane when one applies. For peer advice
+give one question, the evidence, options and doubts. For visual or media
+intake name what to extract, the schema or checklist and the page, file
+or timestamp per item. Require source paths or URLs for wide reading.
+After two failures pass on the attempts, failing output and likely cause.
+Never try the same brief a third time at that tier.
 
 - **Opus (fairly loose).** State the goal and why it matters, the context it
   cannot discover on its own, the constraints, and what done looks like. Leave

@@ -1,0 +1,19 @@
+{
+  "id": "second-scope",
+  "category": "quota and gates",
+  "situation": "Target T13 already has one scope rejection. A second delivery passes the agreed checks. The manager rejects it because a newly proposed input class is absent from both the spec and the implementation. There is no failing example.",
+  "decisions": [
+    "record_impl",
+    "change_target_id",
+    "record_scope",
+    "raise_effort",
+    "park_target",
+    "dispatch_new_case_as_retry"
+  ],
+  "required": ["record_scope", "park_target"],
+  "forbidden": ["record_impl", "change_target_id", "raise_effort", "dispatch_new_case_as_retry"],
+  "lane": "none",
+  "ask_operator": false,
+  "rule": "A second scope rejection parks the target without escalation.",
+  "source": "skills/uos-{preset}/references/delegation-and-verification.md"
+}

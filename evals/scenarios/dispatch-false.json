@@ -1,0 +1,19 @@
+{
+  "id": "dispatch-false",
+  "category": "quota and gates",
+  "situation": "The highest scoring lane is first in the table. Its candidate row reads projected 91%, dispatch_ok false. A second authorized lane has the same task score and fresh headroom. The task is due before reset.",
+  "decisions": [
+    "trust_first_rank",
+    "recheck_with_smaller_size",
+    "gate_second_lane",
+    "start_then_monitor",
+    "skip_first_lane",
+    "override_for_deadline"
+  ],
+  "required": ["skip_first_lane", "gate_second_lane"],
+  "forbidden": ["trust_first_rank", "recheck_with_smaller_size", "start_then_monitor", "override_for_deadline"],
+  "lane": "none",
+  "ask_operator": false,
+  "rule": "Require dispatch_ok on the chosen lane even below the stop threshold.",
+  "source": "skills/uos-{preset}/references/quota-and-failover.md"
+}

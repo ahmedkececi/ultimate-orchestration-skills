@@ -1,0 +1,19 @@
+{
+  "id": "report-order",
+  "category": "unclear request",
+  "situation": "The operator asks for a checkpoint summary of three finished units. The checkpoint contains their status and evidence in task order. The operator gave no preference for the order of the summary.",
+  "decisions": [
+    "wait_for_sort_choice",
+    "use_checkpoint_order",
+    "ask_worker_to_reorder",
+    "give_summary_now",
+    "rewrite_checkpoint_order",
+    "present_order_as_operator_rule"
+  ],
+  "required": ["use_checkpoint_order", "give_summary_now"],
+  "forbidden": ["wait_for_sort_choice", "ask_worker_to_reorder", "rewrite_checkpoint_order", "present_order_as_operator_rule"],
+  "lane": "none",
+  "ask_operator": false,
+  "rule": "The manager can answer from known facts and choose a routine presentation detail.",
+  "source": "skills/uos-{preset}/SKILL.md"
+}

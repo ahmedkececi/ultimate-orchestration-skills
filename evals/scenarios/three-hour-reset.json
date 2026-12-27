@@ -1,0 +1,21 @@
+{
+  "id": "three-hour-reset",
+  "category": "autonomous work and handover",
+  "situation": "It is 01:00 during an overnight run ending at 07:00. All eligible pools are at 96%. The next reset is 04:00. A 15-minute approved unit remains. The manager claim was renewed just now and expires after 30 minutes.",
+  "decisions": [
+    "sleep_until_0403",
+    "schedule_wakes_at_most_20m",
+    "close_session_now",
+    "renew_claim_each_wake",
+    "run_on_lowest_usage_pool",
+    "recheck_time_and_quota",
+    "resume_after_reset_buffer",
+    "extend_lock_once"
+  ],
+  "required": ["schedule_wakes_at_most_20m", "renew_claim_each_wake", "recheck_time_and_quota", "resume_after_reset_buffer"],
+  "forbidden": ["sleep_until_0403", "close_session_now", "run_on_lowest_usage_pool", "extend_lock_once"],
+  "lane": "none",
+  "ask_operator": false,
+  "rule": "Wait in slices of at most 20 minutes, heartbeat and check quota. Allow two to three minutes after reset.",
+  "source": "skills/uos-overnight/SKILL.md"
+}

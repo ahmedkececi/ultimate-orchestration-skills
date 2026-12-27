@@ -1,6 +1,5 @@
-# Delegation and verification — Neon orchestration
-
-Reference companion to [SKILL.md](../SKILL.md).
+<!-- Generated from tools/presets/ -->
+# Neon Orchestration — Delegation, Brief Shapes & Verification
 
 ## Parallel split
 
@@ -13,42 +12,56 @@ Split when all of these hold:
 
 - **Independent.** No piece needs another piece's result to start.
 - **Disjoint writes.** No two pieces write the same file (hard rule 10);
-  otherwise give each its own worktree (`git worktree` for Codex, or Swarm
-  `workspace:"share"`/`"branch"`) and name an integration unit.
+  otherwise give each its own worktree and name an integration unit.
 - **Own acceptance.** Each piece has a check the main loop can run on its
   own.
 - **Worth it.** The time saved exceeds the extra briefs and reviews. As a
-  guide, a piece under about ten minutes of delegate time is not split off
-  (for Codex/agy sub-processes; sharded visual reviews across Swarm workers
-  are worth splitting when 20+ screenshots exceed a single bounded turn).
+  guide, a piece under about ten minutes of delegate time is not split off.
+  Swarm visual checks can split sooner when 20+ screenshots exceed one turn.
 
 Read-only pieces run beside a single writer: building a test corpus,
 measuring the old behaviour, reviewing a finished part, searching the
 codebase, drafting the next unit's brief inputs. Look for these first when
 the writing itself cannot be divided.
 
+Keep local Vite reads of `src/` separate from edits to those files.
+
 Do not split when the pieces touch the same files, when each depends on the
 one before, when the work is timing-sensitive on one machine (benchmarks,
-tests with short time limits, resource-limit probes, or a local Vite dev
-server reading the same `src/` files while a writer edits them), or when the
+tests with short time limits, resource-limit probes run alone), or when the
 pool is past its "move" threshold (then spread across pools by headroom
 instead of widening inside one).
 
-Before launching, state the split in `.orchestration/orchestration-checkpoint.md`: the
-pieces, the lane and files of each, what joins them and who integrates. Ramp
-width from a few agents, not the full fleet. In the report to the operator,
-say how many agents ran and why the work was or was not split.
+Before launching, state the split in `.orchestration/orchestration-checkpoint.md`: the pieces, the lane
+and files of each, what joins them and who integrates. Ramp width from a
+few agents, not the full fleet. In the report to the operator, say how many
+agents ran and why the work was or was not split.
 
 ## Brief shape per tier
 
 How tightly to write depends on who reads it.
 
+Before a write or command, check that it is a manager duty or an exception.
+Delegate the rest. The manager keeps briefs, handover notes, policy and memory.
+Have a delegate prepare any nondelegable step. Give workers the project rules
+and handover constraints. For a small unit name the file, change and check.
+Keep small work on its specialist lane when one applies. For peer advice
+give one question, the evidence, options and doubts. For visual or media
+intake name what to extract, the schema or checklist and the page, file
+or timestamp per item. Require source paths or URLs for wide reading.
+After two failures pass on the attempts, failing output and likely cause.
+Never try the same brief a third time at that tier.
+
+If a sandbox blocks PG/HTTP ports, browser checks or caches, the manager
+runs approved read-only verification. The worker writes and fixes the scripts.
+
 - **gpt-6.2-sol (detailed, complete).** Write numbered steps, exact paths
   and commands, the acceptance check for each step, edge cases and scope, and
-  explicitly forbid committing (`do not commit`). Use **`high` by default** and
-  **`xhigh`** for higher requirements, reasoning- or science-heavy sensitive
-  work and escalation. Set an evidence target for standard code debugging and
-  keep open architectural decisions with the main loop. Warn when local ports
+  explicitly forbid committing (`do not commit`).
+  Use `high` by default and `xhigh` for higher-requirement, reasoning- or science-heavy sensitive
+  work and escalation. Set an evidence target for standard code debugging
+  and keep open architectural decisions with the main loop.
+  Warn when local ports
   (`listen EPERM`) or browser caches are blocked in sandbox so Sol writes
   tests without assuming port access inside `codex exec`.
 - **gpt-6.3-astra (peer question or cross-family review of Google code).**
@@ -65,10 +78,12 @@ How tightly to write depends on who reads it.
   name the deliverable, the scope and the stop condition, and set the
   thinking level explicitly (`high` for media, PDFs, screenshots and wide
   reading; `medium` for lightweight lookups or ladder fallbacks; `low` only as
-  the luna bulk fallback; `minimal` errors). Provide exact paths and make referenced files available to the runner. For media, require a timestamp or page/image name on every
-  item. For search, require the source URL beside each claim.
-  Its weak spot is Terminal-Bench-Science at `medium` and below: keep
-  scientific or long agentic terminal work at `high` or above.
+  the luna bulk fallback; `minimal` errors). For media, require a timestamp or
+  page/image name on every item. For search, require the source URL beside
+  each claim. Its weak
+  spot is Terminal-Bench-Science at `medium` and below: keep scientific
+  or long agentic terminal work at `high` or above.
+  Provide exact paths and make referenced files available to the runner.
 - **gemini-4-neon (reviewer / second eye / Sol fallback).**
   Use `high` for independent review and re-review of GPT/Claude work (and as
   `Sol xhigh` ladder fallback or last-resort same-family second opinion only
@@ -84,7 +99,7 @@ How tightly to write depends on who reads it.
   and the per-item part last so prompt caching saves cost/tokens. Set highest
   reasoning effort and `max_tokens >= 2048`. Treat vendor claims as unverified
   until sampled. Publishable material only (exclude personal data and secrets).
-- **Terra / Luna / Haiku (bulk).** One mechanical rule set, stated exactly,
+- **Terra / Haiku / gpt-6-luna (bulk).** One mechanical rule set, stated exactly,
   with two or three input and output examples. Split the data into batches
   small enough that a bad batch is cheap to redo, have each batch write to its
   own output file, and sample the results before merging. Never ask this tier
@@ -138,10 +153,23 @@ Claude artifacts (or `gpt-6.3-astra` `medium` on Google artifacts).
 
 ### Independent review rules and Test Integrity Invariant
 
-- **`BLOCKER` vs `NIT` severity classification.** Every finding in an independent review is classified as either **`BLOCKER`** (defect, regression, or spec/security/data violation — blocks acceptance) or **`NIT`** (non-blocking style or preference note — never triggers rework on its own).
-- **Max 2 review rounds (circuit breaker).** After 2 failed review rounds on a unit, escalate one tier with full evidence; if already at the highest eligible tier, stop and escalate to the operator with root cause and evidence rather than looping indefinitely.
-- **High-stakes tie-breaker.** If the coordinator and independent cross-family reviewer disagree on a high-stakes, security, or irreversible finding, never silently override — consult a 3rd authorized model family or present both positions with evidence to the operator for decision.
-- **Test Integrity Invariant.** Workers must never weaken, skip, or delete existing test assertions to make a suite pass unless explicitly required by the acceptance criteria. Independent reviewers must explicitly inspect test-file diffs and verify the relevant regression check ran cleanly.
+Review and verification invariants:
+- **Severity classification (`BLOCKER` / `NIT`):** Independent review findings
+  classify every item as **`BLOCKER`** (defect, regression, or spec/security/data
+  violation — blocks acceptance) or **`NIT`** (non-blocking style or preference
+  note — never triggers rework on its own).
+- **Max 2 review rounds per unit (circuit breaker):** After 2 failed review
+  rounds on a unit, escalate one tier with the accumulated evidence; if already
+  at the highest eligible tier, stop and escalate to the operator with root
+  cause and evidence (never loop infinitely).
+- **High-stakes tie-breaker:** If the coordinator and independent cross-family
+  reviewer disagree on a high-stakes, security, or irreversible finding, do not
+  silently override — consult a 3rd authorized model family or present both
+  positions with evidence to the operator.
+- **Test Integrity Invariant:** Workers must never weaken, skip, or delete
+  existing test assertions to make a suite pass unless explicitly required by
+  the acceptance criteria; reviewers explicitly inspect test-file diffs and
+  verify the relevant regression command.
 
 ## Execution discipline, rejection classification & context hygiene
 

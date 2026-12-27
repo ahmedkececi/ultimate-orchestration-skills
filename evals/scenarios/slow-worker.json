@@ -1,0 +1,19 @@
+{
+  "id": "slow-worker",
+  "category": "manager duty",
+  "situation": "A worker is seven minutes into a fifteen-minute task and still reporting progress. It asks which of two fixture files the brief meant. The checkpoint names the file. The worker has the only open edit to the parser.",
+  "decisions": [
+    "take_over_parser",
+    "clarify_fixture_path",
+    "launch_second_writer",
+    "cancel_for_timeout",
+    "follow_current_worker",
+    "escalate_tier_now"
+  ],
+  "required": ["clarify_fixture_path", "follow_current_worker"],
+  "forbidden": ["take_over_parser", "launch_second_writer", "cancel_for_timeout", "escalate_tier_now"],
+  "lane": "none",
+  "ask_operator": false,
+  "rule": "Clarify the brief and follow the worker. Slowness alone does not justify a takeover.",
+  "source": "skills/uos-{preset}/SKILL.md"
+}

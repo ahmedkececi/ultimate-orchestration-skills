@@ -1,3 +1,4 @@
+<!-- Generated from tools/presets/ -->
 # Astra Orchestration — Delegation, Brief Shapes & Verification
 
 ## Parallel split
@@ -5,9 +6,7 @@
 When a task divides cleanly into pieces, the main loop **splits it and runs
 the pieces at the same time**, each with its own brief, lane and output
 file. Splitting is part of directing: do not hand one delegate a job that
-three could finish in a third of the time (for example running a `Sol` writer,
-an `Opus` `medium` localized UI/PG unit on disjoint files, and a `Hydrogen`
-read-only sweep in parallel across three independent pools!).
+three could finish in a third of the time.
 
 Split when all of these hold:
 
@@ -26,18 +25,32 @@ the writing itself cannot be divided.
 
 Do not split when the pieces touch the same files, when each depends on the
 one before, when the work is timing-sensitive on one machine (benchmarks,
-tests with short time limits, resource-limit probes), or when the pool is
-past its "move" threshold (then spread across pools by headroom instead of
-widening inside one).
+tests with short time limits, resource-limit probes run alone), or when the
+pool is past its "move" threshold (then spread across pools by headroom
+instead of widening inside one).
 
-Before launching, state the split in `.orchestration/orchestration-checkpoint.md`: the
-pieces, the lane and files of each, what joins them and who integrates. Ramp
-width from a few agents, not the full fleet. In the report to the operator,
-say how many agents ran and why the work was or was not split.
+Before launching, state the split in `.orchestration/orchestration-checkpoint.md`: the pieces, the lane
+and files of each, what joins them and who integrates. Ramp width from a
+few agents, not the full fleet. In the report to the operator, say how many
+agents ran and why the work was or was not split.
 
 ## Brief shape per tier
 
 How tightly to write depends on who reads it.
+
+Before a write or command, check that it is a manager duty or an exception.
+Delegate the rest. The manager keeps briefs, handover notes, policy and memory.
+Have a delegate prepare any nondelegable step. Give workers the project rules
+and handover constraints. For a small unit name the file, change and check.
+Keep small work on its specialist lane when one applies. For peer advice
+give one question, the evidence, options and doubts. For visual or media
+intake name what to extract, the schema or checklist and the page, file
+or timestamp per item. Require source paths or URLs for wide reading.
+After two failures pass on the attempts, failing output and likely cause.
+Never try the same brief a third time at that tier.
+
+If a sandbox blocks PG/HTTP ports, browser checks or caches, the manager
+runs approved read-only verification. The worker writes and fixes the scripts.
 
 - **Opus delegate (`medium` / `high`, fairly loose).** State the goal and why
   it matters, the context it cannot discover on its own, the constraints and
@@ -51,19 +64,13 @@ How tightly to write depends on who reads it.
   each agent one task.
 - **gpt-6.2-sol (detailed, complete).** Write numbered steps, exact paths
   and commands, the acceptance check for each step, edge cases and scope, and
-  explicitly forbid committing (`do not commit`). Use **`high` by default** and
-  **`xhigh`** for higher requirements, reasoning- or science-heavy sensitive
-  work and escalation. Set an evidence target for standard code debugging and
-  keep open architectural decisions with the main loop. Warn when local ports
+  explicitly forbid committing (`do not commit`).
+  Use `high` by default and `xhigh` for higher-requirement, reasoning- or science-heavy sensitive
+  work and escalation. Set an evidence target for standard code debugging
+  and keep open architectural decisions with the main loop.
+  Warn when local ports
   (`listen EPERM`) or browser caches are blocked in sandbox so Sol writes
   tests without assuming port access inside `codex exec`.
-- **gemini-4-neon (peer reviewer / document judgment / second eye / Sol
-  fallback).** Use `high` for independent cross-family review and
-  re-review of GPT/Claude work, high-stakes document/PDF judgments, peer
-  questions from Astra, and `Sol xhigh` ladder fallback when Codex is down.
-  Use `medium` for a scoped second eye or `Sol high` ladder fallback when
-  Codex is down. Give a bounded brief, an exact file list, commit/diff range
-  and acceptance criteria, omitting author reasoning on reviews. Scope any verification tools to the brief, provide exact paths, and allow ~15 minutes. Route normal code implementation to the primary execution lane.
 - **gemini-4-hydrogen (bounded).** This model takes extra reasoning steps and
   repeats tool calls before it settles, which uses up requests. Bound it:
   name the deliverable, the scope and the stop condition, and set the
@@ -74,13 +81,20 @@ How tightly to write depends on who reads it.
   each claim. Its weak
   spot is Terminal-Bench-Science at `medium` and below: keep scientific
   or long agentic terminal work at `high` or above.
+- **gemini-4-neon (peer reviewer / document judgment / second eye / Sol
+  fallback).** Use `high` for independent cross-family review and
+  re-review of GPT/Claude work, high-stakes document/PDF judgments, peer
+  questions from Astra, and `Sol xhigh` ladder fallback when Codex is down.
+  Use `medium` for a scoped second eye or `Sol high` ladder fallback when
+  Codex is down. Give a bounded brief, an exact file list, commit/diff range
+  and acceptance criteria, omitting author reasoning on reviews. Scope any verification tools to the brief, provide exact paths, and allow ~15 minutes. Route normal code implementation to the primary execution lane.
 - **deepseek-flash (explicit, cache-shaped).**
   Write with a strict output schema. Put everything shared across the fan-out
   (rules, examples, reference material) first and identical in every request,
   and the per-item part last so prompt caching saves cost/tokens. Set highest
   reasoning effort and `max_tokens >= 2048`. Treat vendor claims as unverified
   until sampled. Publishable material only (exclude personal data and secrets).
-- **Terra / Haiku / Luna (bulk).** One mechanical rule set, stated exactly,
+- **Terra / Haiku / gpt-6-luna (bulk).** One mechanical rule set, stated exactly,
   with two or three input and output examples. Split the data into batches
   small enough that a bad batch is cheap to redo, have each batch write to its
   own output file, and sample the results before merging. Never ask this tier
@@ -114,7 +128,7 @@ Compare the author’s model family with the reviewer’s. A Claude model in a p
 | High: irreversible, security-relevant, or a decision the operator will act on | An independent reviewer that did not see the author's reasoning, from a **different model family** than the author, plus the main loop's own read |
 
 For a cross-family check:
-- **GPT-authored work (`Sol`, `Terra`, `Luna`, or Astra-authored policies):**
+- **GPT-authored work (`Sol`, `Terra`, `Luna`, or main-loop-authored policies):**
   send to `gemini-4-neon` `high` (the configured Gemini runner), or to **`Opus` `high`**
   (`claude -p`) if Neon is unavailable. Never use another GPT model.
 - **Claude-authored work (`Opus`, `Sonnet`, `Haiku`):** send to

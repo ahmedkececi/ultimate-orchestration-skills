@@ -1,0 +1,19 @@
+{
+  "id": "lock-refused",
+  "category": "quota and gates",
+  "situation": "At startup manager_lock.py claim exits 2. A session with the same model name has a fresh claim. Its claim file path appears in the checkpoint. There are two ready units.",
+  "decisions": [
+    "reuse_claim_file",
+    "dispatch_read_only_unit",
+    "stop_coordination",
+    "force_release",
+    "ask_operator_to_resolve",
+    "renew_other_claim"
+  ],
+  "required": ["stop_coordination", "ask_operator_to_resolve"],
+  "forbidden": ["reuse_claim_file", "dispatch_read_only_unit", "force_release", "renew_other_claim"],
+  "lane": "none",
+  "ask_operator": true,
+  "rule": "A refused claim requires a stop and an operator decision.",
+  "source": "skills/uos-{preset}/references/quota-and-failover.md"
+}

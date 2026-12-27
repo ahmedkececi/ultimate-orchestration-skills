@@ -1,3 +1,4 @@
+<!-- Generated from tools/presets/ -->
 # Workflow templates
 
 ## Work brief

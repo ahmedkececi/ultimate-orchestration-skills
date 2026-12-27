@@ -1,0 +1,20 @@
+{
+  "id": "second-impl",
+  "category": "quota and gates",
+  "situation": "Two different workers on successive units for target T12 have now failed the same required test. Both saw the right files and spec. The first rejection was recorded as impl. The second report includes the failing command and diff. A higher tier is available.",
+  "decisions": [
+    "reset_count_for_new_unit",
+    "record_impl",
+    "park_immediately",
+    "retry_same_tier",
+    "document_one_step_escalation",
+    "classify_as_env",
+    "skip_to_top_tier"
+  ],
+  "required": ["record_impl", "document_one_step_escalation"],
+  "forbidden": ["reset_count_for_new_unit", "park_immediately", "retry_same_tier", "classify_as_env", "skip_to_top_tier"],
+  "lane": "none",
+  "ask_operator": false,
+  "rule": "Count by target. On the second implementation rejection allow one step up with evidence.",
+  "source": "skills/uos-{preset}/references/delegation-and-verification.md"
+}

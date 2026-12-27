@@ -1,3 +1,4 @@
+<!-- Generated from tools/presets/ -->
 # Opus Orchestration — Quota Levers, Load Balancing & Failover
 
 ## Quota levers

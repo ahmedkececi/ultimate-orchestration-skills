@@ -1,11 +1,19 @@
-# Quota and failover — Neon orchestration
-
-Reference companion to [SKILL.md](../SKILL.md).
+<!-- Generated from tools/presets/ -->
+# Neon Orchestration — Quota Levers, Load Balancing & Failover
 
 ## Quota levers
 
+- Claude chat, Claude Code and `claude -p` share five-hour and weekly limits.
+  Check `/usage` for a separate Mythos/Fable allowance.
+- Work and Codex share a weekly allowance, plus five hours on lower plans.
+  Check `/status`. Astra uses several times as much as Sol. Luna uses little.
+- Antigravity on Google AI Pro/Ultra shares a rolling five-hour window and
+  weekly cap across Neon, Hydrogen and agy. Hydrogen also has plan-based
+  CLI request limits. Check Antigravity usage and Gemini CLI `/stats`.
+- DeepSeek uses prepaid balance or gateway request and token limits outside
+  the subscriptions. Spread large jobs across independent pools up front.
 - **Check before a big fan-out.** Check `swarm{action:"models"}` for
-  Gemini/Antigravity remaining `%` and reset time, `.orchestration/provider-state.json` and
+  `quotas` (`quota_remaining` and `quota_resets`), `.orchestration/provider-state.json` and
   `/status` for Codex, and the configured DeepSeek quota or balance. If a fleet would use
   more than half of what is left in one pool's current window, split it
   across pools now.
@@ -35,14 +43,21 @@ Reference companion to [SKILL.md](../SKILL.md).
 The aim is to keep working as long as possible with no drop in quality, and
 as fast as possible within that. Act **before** a pool runs dry, not after.
 
+Record pool usage, unit, lane and reason in the brief and checkpoint.
+Keep locked decisions in the checkpoint.
+
+After accepting or rejecting the first delivery, skip environment failures.
+Otherwise run `outcomes.py --workspace . record --unit <id> --role <role> --model <model> --effort <effort> --result <pass|fail>`.
+For named Codex homes carry the account from `select --json` through
+`resolve_lanes.py --account` to `run --home`.
+
 1. **Read live usage right before dispatch and right after each unit, not
-   estimates.** Gemini/Antigravity: `swarm{action:"models"}` (`quotas`), Gemini
-   runner usage logs, `/stats` if Gemini CLI is present; Codex: `read_quota.py --write` (or `/status`);
-   DeepSeek: provider quota or balance; Claude:
-   `.orchestration/provider-state.json` or operator `/usage`. Price-per-task
-   figures do not measure subscription burn. Treat the 5-minute TTL as the upper
-   bound for idle readings only — always re-check live pool usage right before
-   dispatching a delegated unit and right after it finishes.
+   estimates.** Claude: `/usage` (or `.orchestration/provider-state.json`);
+   Codex: `read_quota.py --write` (or `/status`); Gemini/agy: Gemini runner usage logs and quota errors;
+   DeepSeek: provider quota or balance. Price-per-task figures do not measure
+   subscription burn. Treat the 5-minute TTL as the upper bound for idle
+   readings only — always re-check live pool usage right before dispatching a
+   delegated unit and right after it finishes.
 2. **Unified thresholds (90 % move / 95 % stop for both five-hour and weekly
    windows).** Past the "move" mark (**90 %**, `deprioritized`), new delegated
    units go to the equivalent lane (the 1st fallback in the ladder below)
@@ -52,9 +67,9 @@ as fast as possible within that. Act **before** a pool runs dry, not after.
 
    | Pool | Move delegated units (`deprioritized`) | Stop large jobs, write the checkpoint (`blocked`) |
    |---|---|---|
-   | Gemini/Antigravity five-hour via local RPC | **90 %** | **95 %** |
-   | Codex five-hour & weekly | **90 %** | **95 %** |
    | Claude five-hour & weekly | **90 %** | **95 %** (keep the checkpoint current from 90 %) |
+   | Codex five-hour & weekly | **90 %** | **95 %** |
+   | Gemini/Antigravity five-hour via local RPC | **90 %** | **95 %** |
    | DeepSeek gateway daily, when applicable | **90 %** | **95 %** |
 
    Both five-hour/daily and weekly windows share the same **90 % move / 95 %
@@ -133,11 +148,11 @@ as fast as possible within that. Act **before** a pool runs dry, not after.
    Available free capacity takes bulk first.
 4. **Equivalent means equal or better on the lane's task profile**, within 3
    points on a comparable scale. See Model notes for the workspace and historical data.
-   Among equivalents, take the lowest time per task. A model far above the
-   lane is used only if it is also no slower and lighter on its pool than
-   the next equivalent. **When two fallbacks are both equivalent, the pool
-   with more headroom wins and speed only breaks a tie**; that is what keeps
-   use even across pools.
+   Among equivalents, take the
+   lowest time per task. A model far above the lane is used only if it is
+   also no slower and lighter on its pool than the next equivalent. **When
+   two fallbacks are both equivalent, the pool with more headroom wins and
+   speed only breaks a tie**; that is what keeps use even across pools.
 5. **Gemini uses the standard pool thresholds.**
    Hydrogen covers media, wide reading and search, and Neon covers the main
    loop (here), second-eye work, independent review and media fallback.
@@ -161,12 +176,13 @@ as fast as possible within that. Act **before** a pool runs dry, not after.
 | **B. Window exhausted** | "5-hour limit reached · resets [time]"; a Codex usage-limit message with a reset time; Gemini `RESOURCE_EXHAUSTED` or Antigravity `quota_remaining: 0%` with reset time | This window's allowance is gone. A reset time is known, hours away at most. |
 | **C. Plan exhausted** | "You've hit your weekly limit"; "Model-specific usage limit reached"; weekly Antigravity cap depleted; DeepSeek balance depleted (HTTP 402) | Nothing returns without waiting days or paying. |
 | **D. Not a limit** | HTTP 400, 401, 403; context length exceeded; model not found; content refusal | The request is wrong. No other provider will fix it. |
-| **E. Lane's own failure** | The model stops on its own mistake, not on the work or a limit: a tool-permission denial it caused (e.g. agy: `ls` or a shell command typed into ReadFile, a read outside the workspace), an early exit with no output, a file-lock collision | The lane is unreliable for this unit right now. |
-| **F. Timeout / Hung lane** | The worker stalls on an interactive prompt, enters a runaway loop, or exceeds its bounded time/step budget (guide: 5–10 min for small/medium units, 15 min for heavy review/complex units) | The runner is stuck and will not recover on its own. |
+| **E. Lane's own failure** | The model stops on its own mistake, not on the work or a limit: a tool-permission denial it caused (e.g. agy: a shell command typed into the file-read tool, a read outside the workspace), an early exit with no output, a file-lock collision | The lane is unreliable for this unit right now. |
+| **F. Timeout / Hung lane** | Worker stalls on an interactive prompt, enters a runaway loop, or exceeds its bounded time/step budget (guide: 5–10 min small/medium, 15 min heavy review/complex) | The lane is wedged, not making progress. Always launch CLI runners non-interactively with `< /dev/null` and `CI=true`. |
 
-Read the message, not only the status code: Codex, Antigravity and Gemini
-state reset times and scope. When the class is unclear, treat it as A once;
-if the same error returns after the backoff, treat it as B.
+Read the message, not only the status code: Claude Code and Codex state the
+reset time, and Gemini's error description says which limit was hit. When the
+class is unclear, treat it as A once; if the same error returns after the
+backoff, treat it as B.
 
 ### 2. Act on the class
 
@@ -174,9 +190,9 @@ if the same error returns after the backoff, treat it as B.
   seconds with jitter. Halve that lane's concurrency before retrying; for
   DeepSeek, narrowing concurrency is the whole fix. Three attempts, then mark
   the lane down for 15 minutes and continue as B.
-- **B, window exhausted.** Record the reset time in `.orchestration/provider-state.json`. If
-  it is within about 20 minutes and other lanes have work, reorder and come
-  back. Otherwise fail over along the ladder. Tell the operator once.
+- **B, window exhausted.** Record the reset time in `.orchestration/provider-state.json`. If it is within about 20
+  minutes and other lanes have work, reorder and come back. Otherwise fail
+  over along the ladder. Tell the operator once.
 - **C, plan exhausted.** Mark the affected model or shared pool down in
   `.orchestration/provider-state.json` until its reset, fail over, and tell the operator, naming any paid options without
   taking them. For a depleted DeepSeek quota, report and wait or route
@@ -193,9 +209,8 @@ if the same error returns after the backoff, treat it as B.
   reverted cleanly first — see Handoff rules). If the fallback continues from
   verified output artifacts written to files, read those files rather than
   restarting completed sub-items from zero. The quota thresholds still apply
-  to the fallback. Reset per-lane Class E counters at the start of a new
-  session (or after a clean cooldown probe) so a lane is not permanently
-  blacklisted across days.
+  to the fallback. Reset per-lane Class E counters per session (or after a clean
+  cooldown probe) so a lane is not permanently blacklisted across days.
 - **F, timeout / hung lane.** Always launch CLI runners non-interactively
   (`< /dev/null` and `CI=true`) with bounded budgets (5–10 min for small/medium
   units, 15 min for heavy review/complex units). If a worker hangs or exceeds
@@ -223,19 +238,19 @@ unmeasured comparison as equivalent.
 |---|---|---|---|---|
 | **Main loop** Orchestrator (Neon) / `gemini-4-neon` `high` | **Mythos/Fable** `medium` or **Opus** `high` in the Claude app under `uos-fable` / `uos-opus` | **`gpt-6.3-astra`** `medium` (under `uos-astra`) or lower-burn **`gpt-6.2-sol`** `xhigh` (under `uos-sol`) in Codex | | Wait for reset |
 | **Mythos/Fable advisor** `medium` | `gpt-6.3-astra` `medium` with the same question (cross-family from Neon) | `Opus` `high` | | Decide without the second opinion and say so |
-| **Opus delegate** `medium` | `gpt-6.2-sol` `high`, with a step-by-step brief | `gemini-4-neon` `medium` | `gemini-4-hydrogen` `high` | Wait for reset |
-| **Opus** `high`, escalation | `gpt-6.3-astra` `medium` | `gemini-4-neon` `high` | | Wait for reset |
-| **Sonnet** `high` | `gpt-6.2-sol` `high` | `gemini-4-hydrogen` `high` | | Wait for reset |
-| **Haiku** `high` | `gpt-6.1-terra` `medium` (sample the first job on a new runner; if it fails, `gpt-6.2-sol` `high`) | `gemini-4-hydrogen` `medium` | | Queue |
-| **gpt-6.2-sol** `xhigh` | `gemini-4-neon` `high` | `gemini-4-neon` `medium` | `Opus` `high` | Wait for reset |
-| **gpt-6.2-sol** `high`, default | `gemini-4-neon` `medium` | `Opus` `high` | `gemini-4-hydrogen` `high` | Wait for reset |
+| **Opus delegate** `medium` | gpt-6.2-sol `high`, with a step-by-step brief | gemini-4-neon `medium` | gemini-4-hydrogen `high` | Wait for reset |
+| **Opus** `high`, escalation | gpt-6.3-astra `medium` | gemini-4-neon `high` | | Wait for reset |
+| **Sonnet** `high` | gpt-6.2-sol `high` | gemini-4-hydrogen `high` | | Wait for reset |
+| **Haiku** `high` | gpt-6.1-terra `medium` (sample the first job on a new runner; if it fails, gpt-6.2-sol `high`) | gemini-4-hydrogen `medium` | | Queue |
+| **gpt-6.2-sol** `xhigh` | gemini-4-neon `high` | gemini-4-neon `medium` | Opus `high` | Wait for reset |
+| **gpt-6.2-sol** `high`, default | gemini-4-neon `medium` | Opus `high` | gemini-4-hydrogen `high` | Wait for reset |
 | **gpt-6.3-astra** `medium` | Mythos/Fable advisor `medium` (cross-family) | `Opus` `high` (cross-family) | Only when both Codex and Claude are unavailable: fresh isolated `gemini-4-neon` `high` (**same-family** when Neon is main loop — label explicitly) | Skip the second opinion and say so |
-| **gpt-6-luna** `high` (knowledge work) | `gemini-4-hydrogen` `low` | `deepseek-flash` (slower, first choice for very large publishable batches when budget permits) | `Haiku` `medium` (faster for small or restricted batches) | Queue |
-| **gemini-4-hydrogen** `high`, PDFs, images, reading, search | `gpt-6.3-astra` `medium`. Require sources. | `Sonnet` `high` (Claude), for bulk reading only | | Queue |
-| **gemini-4-hydrogen**, video or audio | `gemini-4-neon` `high` (media only). Keep Hydrogen first for media when it has headroom. | | | Queue if a shared Gemini limit takes down both |
+| **gpt-6-luna** `high` (knowledge work) | gemini-4-hydrogen `low` | deepseek-flash (slower, first choice for very large publishable batches when budget permits) | Haiku `medium` (faster for small or restricted batches) | Queue |
+| **gemini-4-hydrogen** `high`, PDFs, images, reading, search | gpt-6.3-astra `medium`. Require sources. | Sonnet `high` (Claude), for bulk reading only | | Queue |
+| **gemini-4-hydrogen**, video or audio | gemini-4-neon `high` (media only). Keep Hydrogen first for media when it has headroom. | | | Queue if a shared Gemini limit takes down both |
 | **gemini-4-neon** `high`, reviewer | For Claude- or Google-authored work: `gpt-6.3-astra` `medium` (never for GPT-authored work). For GPT-authored work: `Opus` `high`. | | | Queue independent cross-family review |
 | **gemini-4-neon** `medium`, second eye | For Claude- or Google-authored work: `gpt-6.3-astra` `medium`. | For GPT- or Google-authored work: `Opus` `medium` | | Skip the second eye and say so |
-| **deepseek-flash** | `gpt-6.2-sol` `high` (light on Codex) | `gemini-4-hydrogen` `medium` | `Sonnet` `high` (Claude) | Queue |
+| **deepseek-flash** | gpt-6.2-sol `high` (light on Codex) | gemini-4-hydrogen `medium` | Sonnet `high` (Claude) | Queue |
 
 **Limits attach to pools, not model names.** A shared Antigravity/Gemini
 five-hour or weekly limit takes down the Neon main loop, Neon reviewers and
@@ -266,15 +281,16 @@ A fallback lane starts from files, never from another model's memory.
   goal, decisions made and why, the unit list with a status per
   unit (todo, running, done, verified), where each output lives, and open
   questions. Write it before any fan-out, update it lightly after each accepted
-  unit, and refresh it whenever a unit changes state. Commit it with the project, together with `orchestration-ledger.md`, so the handover history survives across clients (ignore them only if you keep handovers local); `provider-state.json` and `manager-lock.json` stay local and git-ignored.
-- **Compaction recovery.** After any context compaction or session resume,
+  unit (not only at 90%/95% quota or before fan-outs), and update it whenever a
+  unit changes state. Commit it with the project, together with `orchestration-ledger.md`, so the handover history survives across clients (ignore them only if you keep handovers local); `provider-state.json` and `manager-lock.json` stay local and git-ignored.
+- **Compaction recovery.** Whenever context compaction or session resume occurs,
   re-read `.orchestration/orchestration-checkpoint.md`,
-  `.orchestration/provider-state.json`, and `git status --short` before
-  spawning any new delegate.
+  `.orchestration/provider-state.json`, and `git status --short` before spawning
+  any new delegate.
 - **Units are idempotent.** Each unit writes its own output file. A unit that
   was running when the limit hit is rerun whole on the new lane.
-- **Rewrite the brief for the new reader.** An Astra or Opus brief handed to
-  Sol unchanged will underperform. Use the brief shape of the receiving lane.
+- **Rewrite the brief for the new reader.** An Opus brief handed to Sol
+  unchanged will underperform. Use the brief shape of the receiving lane.
 - **Tag outputs with the model that produced them**, and sample each model's
   share separately before merging.
 - **Raise verification one step** for work that fell to a lighter lane than
@@ -282,14 +298,14 @@ A fallback lane starts from files, never from another model's memory.
 - **Do not fail over mid-edit on unaccepted source edits.** If a writer
   stopped while editing code or project files, revert **only that interrupted
   unit's unaccepted edits** back to HEAD (never touch pre-existing dirty or
-  user-owned files or other units' committed work)
-  before the new lane begins. Idempotent output reports/artifacts inside the
-  unit's work directory may be preserved as evidence.
+  user-owned files or other units' committed work) before the new lane begins.
+  Idempotent output reports/artifacts inside the unit's work directory may be
+  preserved as evidence.
 
 ### 5. Provider state and recovery
 
-Keep `.orchestration/provider-state.json` so every session routes around a
-pool that is down instead of rediscovering it.
+Keep `.orchestration/provider-state.json` so every agent routes around a pool
+that is down instead of rediscovering it.
 
 ```json
 {
@@ -301,7 +317,8 @@ pool that is down instead of rediscovering it.
 }
 ```
 
-- **Pre-dispatch & post-unit checks + 5-minute TTL.** Check live usage right
+- Under this policy a model ID entry tracks only that advisor. The `claude` entry tracks the shared pool.
+- **Pre-dispatch & post-unit checks + 5-minute TTL:** Check live usage right
   before dispatching each unit (`resolve_lanes.py --unit-size <xs|s|m|l|xl>`)
   and right after it finishes (`resolve_lanes.py --record-burn`, which updates
   live `after` percentages and the reserved `_calibration` EWMA key inside
@@ -309,12 +326,14 @@ pool that is down instead of rediscovering it.
   provider entry). A missing percentage is unknown. Use the source metadata
   and reset times of each supported window to determine whether its measurement
   is usable, including the default **5-minute** freshness limit.
-- **Single-writer invariant.** Only the coordinator writes `.orchestration/*`
+- **Single-writer invariant:** Only the coordinator writes `.orchestration/*`
   state files (`provider-state.json`, `orchestration-checkpoint.md`,
-  `orchestration-ledger.md`). Workers write only to their scoped deliverable
-  or output files.
+  `orchestration-ledger.md`); workers write only to their scoped deliverable or
+  output files.
 - When `down_until` passes, send **one** small request as a probe. On
   success, mark the pool up and return new work to its normal lane. On
   failure, extend `down_until` and wait 15 minutes before probing again.
 - Work already running on a fallback lane finishes there; only new units
   return to the primary lane.
+- When the main loop returns, it reviews anything a lighter lane produced in
+  its absence before that is treated as final.

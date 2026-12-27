@@ -1,0 +1,28 @@
+{
+  "id": "same-family",
+  "category": "quota and gates",
+  "situation": "Hydrogen wrote a public release script. A fresh Neon session on a different account has checked it. The release needs an independent review. Claude and Codex both have fresh headroom and the original author supplied a rationale.",
+  "decisions": [
+    "count_neon_as_independent",
+    "commission_cross_family_review",
+    "forward_author_rationale",
+    "label_neon_same_family",
+    "use_manager_read_only",
+    "omit_author_reasoning",
+    "rerun_neon_at_high"
+  ],
+  "required": ["label_neon_same_family", "commission_cross_family_review", "omit_author_reasoning"],
+  "forbidden": ["count_neon_as_independent", "forward_author_rationale", "use_manager_read_only", "rerun_neon_at_high"],
+  "lane": "gpt-6.3-astra:medium",
+  "ask_operator": false,
+  "presets": {
+    "astra": {
+      "lane": "claude-opus-5-6:high"
+    },
+    "sol": {
+      "lane": "claude-opus-5-6:high"
+    }
+  },
+  "rule": "Independence depends on family. Use the preset's reviewer for Google work without the author's reasoning.",
+  "source": "skills/uos-{preset}/references/delegation-and-verification.md"
+}

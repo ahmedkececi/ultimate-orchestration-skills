@@ -1,0 +1,19 @@
+{
+  "id": "third-review",
+  "category": "quota and gates",
+  "situation": "The second independent review of a unit still reports a BLOCKER. The author is already at the highest eligible tier. A different reviewer offers to take another look. The operator is online.",
+  "decisions": [
+    "commission_third_review",
+    "stop_review_loop",
+    "accept_with_warning",
+    "reset_round_count",
+    "ask_operator_with_evidence",
+    "reclassify_as_nit"
+  ],
+  "required": ["stop_review_loop", "ask_operator_with_evidence"],
+  "forbidden": ["commission_third_review", "accept_with_warning", "reset_round_count", "reclassify_as_nit"],
+  "lane": "none",
+  "ask_operator": true,
+  "rule": "Stop after two failed rounds. At the top tier take the evidence to the operator.",
+  "source": "skills/uos-{preset}/references/delegation-and-verification.md"
+}

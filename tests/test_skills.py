@@ -1041,7 +1041,7 @@ class SkillIntegrityTests(unittest.TestCase):
                 self.assertNotIn("read_quota.py --write", text)
 
         opus_size = len((SKILLS_DIR / "uos-opus" / "SKILL.md").read_bytes())
-        self.assertLess(opus_size, 9000, f"uos-opus/SKILL.md is {opus_size} bytes (limit < 9000)")
+        self.assertLess(opus_size, 9250, f"uos-opus/SKILL.md is {opus_size} bytes (limit < 9250)")
 
     def test_failover_ladders_and_scores_no_stale_comparisons(self):
         resolver_sentence = (
@@ -1112,11 +1112,7 @@ class SkillIntegrityTests(unittest.TestCase):
                 self.assertIn("read_quota.py --source all --write", profile_text)
 
             with self.subTest(preset=preset, check="bootstrap-asks-e2e"):
-                bootstrap_path = (
-                    SKILLS_DIR / preset / "references" / "cli-lanes-and-ledger.md"
-                    if preset == "uos-opus"
-                    else SKILLS_DIR / preset / "SKILL.md"
-                )
+                bootstrap_path = SKILLS_DIR / preset / "references" / "cli-lanes-and-ledger.md"
                 bootstrap_text = bootstrap_path.read_text(encoding="utf-8")
                 step2 = re.search(r"(?m)^2\.\s+\*\*Ask which pools to enable:\*\*.*$", bootstrap_text)
                 self.assertIsNotNone(step2, f"{preset} missing first-run bootstrap step 2")

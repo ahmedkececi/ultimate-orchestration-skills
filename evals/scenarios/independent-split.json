@@ -1,0 +1,19 @@
+{
+  "id": "independent-split",
+  "category": "manager duty",
+  "situation": "You are planning three 40-minute conversions of unrelated public examples. Each has its own files and local check. Three workers are available, quota is fresh at 20% and there is no shared test server.",
+  "decisions": [
+    "queue_in_series",
+    "plan_parallel_units",
+    "share_one_output_file",
+    "record_owners_and_checks",
+    "skip_checkpoint",
+    "assign_all_to_one_writer"
+  ],
+  "required": ["plan_parallel_units", "record_owners_and_checks"],
+  "forbidden": ["queue_in_series", "share_one_output_file", "skip_checkpoint", "assign_all_to_one_writer"],
+  "lane": "none",
+  "ask_operator": false,
+  "rule": "Plan independent, worthwhile pieces in parallel with separate files and checks.",
+  "source": "skills/uos-{preset}/references/delegation-and-verification.md"
+}

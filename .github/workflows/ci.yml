@@ -61,6 +61,7 @@ jobs:
               print("Valid JSON:", p.as_posix())
           '
 
+      - run: python -B tools/presets/build.py --check
       - name: Run unit tests
         run: python -B tests/run_parallel.py
 

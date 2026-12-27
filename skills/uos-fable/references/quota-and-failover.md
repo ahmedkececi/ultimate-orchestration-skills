@@ -1,11 +1,22 @@
-# Fable Orchestration — Quota Levers, Load Balancing & Failover
+<!-- Generated from tools/presets/ -->
+# Mythos/Fable Orchestration — Quota Levers, Load Balancing & Failover
 
 ## Quota levers
 
+- Claude chat, Claude Code and `claude -p` share five-hour and weekly limits.
+  Check `/usage` for a separate Mythos/Fable allowance.
+- Work and Codex share a weekly allowance, plus five hours on lower plans.
+  Check `/status`. Astra uses several times as much as Sol. Luna uses little.
+- Antigravity on Google AI Pro/Ultra shares a rolling five-hour window and
+  weekly cap across Neon, Hydrogen and agy. Hydrogen also has plan-based
+  CLI request limits. Check Antigravity usage and Gemini CLI `/stats`.
+- DeepSeek uses prepaid balance or gateway request and token limits outside
+  the subscriptions. Spread large jobs across independent pools up front.
 - **Check before a big fan-out.** Look at remaining allowance in each pool.
   If a fleet would plausibly use more than half of what is left in one pool's
   current window, split it across pools now.
-- **Keep volume out of the Claude pool.** Reading goes to Gemini, bulk to
+- **Keep volume out of the Claude pool.** The main loop lives there now.
+  Reading goes to Gemini, bulk to
   luna or DeepSeek, mechanical GPT-shaped execution to Sol. Claude delegates
   are for work that needs Claude-tier judgment.
 - **Protect the main loop's share.** When the Claude pool or the selected Mythos/Fable model’s own limit runs low, the main loop's own
@@ -23,6 +34,11 @@
 
 The aim is to keep working as long as possible with no drop in quality, and
 as fast as possible within that. Act **before** a pool runs dry, not after.
+
+After accepting or rejecting the first delivery, skip environment failures.
+Otherwise run `outcomes.py --workspace . record --unit <id> --role <role> --model <model> --effort <effort> --result <pass|fail>`.
+For named Codex homes carry the account from `select --json` through
+`resolve_lanes.py --account` to `run --home`.
 
 1. **Read live usage right before dispatch and right after each unit, not
    estimates.** Claude: `/usage` (or `.orchestration/provider-state.json`);
@@ -181,8 +197,8 @@ provider excluded by the hard rule on data. Use a different company's
 model, or the same model through another client with independent capacity.
 Hydrogen video/audio may use Neon under the media exception below.
 
-Check the current workspace measurements described in Model notes. Compare
-the actual model and effort on the needed task profiles, then use comparable
+Check the current workspace measurements described in Model notes. Resolve Mythos/Fable to the configured exact model and effort. Compare
+that model on the needed task profiles, then use comparable
 task times and live headroom as described above. The listed order reflects
 the default fallback sequence; a refreshed, comparable result may change the
 ranking among eligible lanes. Add a newly measured model only if the project
@@ -223,10 +239,10 @@ The operator talks to the main loop through the Claude app, and the app
 stops answering when the Claude pool is down, so the main loop cannot hand
 over at that moment. The handover is prepared **before** it is needed:
 
-1. **At 90 % of either the Claude five-hour or weekly window (stop mark 95 %, or earlier on `projected-overflow`)**, the main loop
-   brings `.orchestration/orchestration-checkpoint.md` and the handover note up to date
-   (goal, decisions, units with status, outputs, decisions still open), and
-   commits, so a successor needs nothing from Claude.
+1. **At 90 % of either the Claude five-hour or weekly window (stop mark 95 %, or earlier on `projected-overflow`)**,
+   the main loop brings `.orchestration/orchestration-checkpoint.md` and the handover note
+   up to date (goal, decisions, units with status, outputs, decisions still
+   open), and commits, so a successor needs nothing from Claude.
 2. If the pool goes down and the reset is within about 30 minutes, the
    operator waits. Rebuilding the stack on another family costs more.
 3. Otherwise the operator opens Codex in the project folder with
@@ -291,6 +307,7 @@ that is down instead of rediscovering it.
 }
 ```
 
+- Track the selected Mythos/Fable limit under its exact model ID and shared usage under `claude`.
 - **Pre-dispatch & post-unit checks + 5-minute TTL:** Check live usage right
   before dispatching each unit (`resolve_lanes.py --unit-size <xs|s|m|l|xl>`)
   and right after it finishes (`resolve_lanes.py --record-burn`, which updates

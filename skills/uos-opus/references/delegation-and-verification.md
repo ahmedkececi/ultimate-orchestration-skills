@@ -1,3 +1,4 @@
+<!-- Generated from tools/presets/ -->
 # Opus Orchestration — Delegation, Brief Shapes & Verification
 
 ## Parallel split

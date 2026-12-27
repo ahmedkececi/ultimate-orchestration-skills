@@ -1,6 +1,13 @@
-# CLI lanes, model notes, and routing ledger — Neon orchestration
+<!-- Generated from tools/presets/ -->
+# Neon Orchestration — CLI Lanes, Model Notes & Routing Ledger
 
-Reference companion to [SKILL.md](../SKILL.md).
+## First-run bootstrap
+
+When `.orchestration/` is missing, or during initial setup: Do not stall, ask where `.orchestration/` files are, or silently fall back past an uninstalled or signed-out CLI that the operator wants to use. Creating `.orchestration/` management records and running CLI readiness checks are part of the manager's setup duties. Run these four steps in order before delegating the first unit:
+1. **Detect local CLIs, auth & available model IDs:** Run read-only checks for `claude`, `codex`, and `agy` (plus `gemini` if used) — `command -v claude codex agy`, `CI=true claude auth status --text`, `codex login status`, and `agy --help` (or active Antigravity session) — note the live model IDs actually supported by each installed CLI/account, and show the operator a compact status table (`CLI | Installed | Signed in`).
+2. **Ask which pools to enable:** Ask the operator in one short message to confirm: (a) which CLIs/pools they want to use for this project (never force installing unused tools), (b) writable paths, restricted paths, and whether the repo already maintains a task backlog or deferred verification file (so we point to it instead of creating a duplicate), and (c) verification/test commands and the end-to-end check (how to start and test the real app, or a verify skill/command) — or offer to start from the [project profile example](../project-profile.example.md) defaults.
+3. **Install & sign in to wanted CLIs before starting:** For any **wanted** CLI that is missing, link the vendor's official install page (see [CLI installation and login](#cli-installation-and-login)) and ask the operator to install it. Do not install CLIs yourself. For any **wanted** CLI that is installed but not signed in, pause and ask the operator to sign in interactively in their terminal (`claude` -> `/login`, `codex login`, or `agy auth login` / `agy`; never paste API keys or tokens into chat), then re-verify auth status once they confirm.
+4. **Create `.orchestration/` & proceed:** Write `.orchestration/project-profile.md` authorizing only the verified, signed-in, approved lanes in its `<!-- orchestration-lanes:v1 -->` JSON block — mapping reference model names from `project-profile.example.md` to the exact live model IDs actually supported by the operator's installed CLIs/accounts so no lane fails with "model not found" — point `Task backlog` to the repo's existing task tracker if one exists (or initialize `.orchestration/backlog.md` from `workflow-templates.md` when none exists; never create a competing duplicate list), initialize `.orchestration/provider-state.json` (`status: "up"`, `observed_at: null` until live usage is checked), suggest adding `.orchestration/provider-state.json`, `.orchestration/manager-lock.json`, `.orchestration/update-check.json`, `.orchestration/session-stamp.json`, `.orchestration/pool-limits.json`, `.orchestration/autonomous-*.md`, `.orchestration/manager-claims/`, and `.orchestration/pending-backups/` to `.gitignore` (machine-local quota, lock and cache state; the checkpoint, ledger and backlog stay committed so the operator can review them), note that repo-specific skill overrides can live in `.orchestration/skill-local/<skill>.md` (survives upstream skill updates), and proceed with the operator's task (or report ready and wait if no task was given yet).
 
 ## CLI lanes & Antigravity Swarm
 
@@ -9,6 +16,12 @@ once per batch, `swarm{action:"add", name:..., model:"gemini-4-hydrogen-high"|"g
 to assign work, `read_board` / `swarm_wait` to collect results, and `swarm{action:"kill"}`
 to close finished workers before posting an `@`-free `[done]` closeout. Do not
 spawn writers with `inherit` when modifying overlapping files.
+
+Antigravity has no Claude Code `Agent` tool. Built-in `claude-opus-5-6-*` and
+`claude-sonnet-5-6-*` models are reserved for configured short jobs. Pin `model` on each add.
+Use `workspace:"inherit"` for readers, separate paths or `"share"`/`"branch"`
+for writers. With `swarm_monitor` attach `monitor` without a model.
+Use `post_message` for the final `[done]`.
 
 ### CLI installation and login
 
@@ -58,13 +71,15 @@ effort accepted by the worker’s configured Claude client.
 
 ### Codex and other runners
 
-**Codex (GPT).** GPT lanes run through `codex exec`:
+**Codex (GPT).** GPT delegates run through `codex exec`:
 `codex exec --skip-git-repo-check -m <model> -c model_reasoning_effort=<medium|high|xhigh> -s <read-only|workspace-write> -o <report_file> "<prompt>" < /dev/null`
 Execution lanes run on `-m gpt-6.2-sol` (`high` default, `xhigh` for higher
 requirements, reasoning-/science-heavy sensitive work and escalation); pass
 `-m gpt-6.3-astra` (`medium`) for peer questions and Google-authored reviews,
-`-m gpt-6.1-terra` (`medium`) for cleanup qualification/batches, and `-m gpt-6-luna`
-(`high`) for large cleanup jobs. Check the selected model and client's requirements in the [Codex model guide](https://learn.chatgpt.com/docs/models). Use the project's approved sandbox for the task.
+`-m gpt-6.1-terra` (`medium`) for cleanup qualification/batches and `-m gpt-6-luna`
+(`high`) for large cleanup jobs. Check the selected model and client's requirements in the [Codex model guide](https://learn.chatgpt.com/docs/models).
+
+Use the project's approved sandbox for the task.
 
 **Gemini via headless CLI.** Use the configured runner when a task needs
 its own workspace, narrowly scoped tool permissions, or CLI logging. In
@@ -75,6 +90,18 @@ Antigravity, verify headless support with `agy --help` before using
 `deepseek-flash` and the endpoint authorized in your project profile. Set
 `max_tokens >= 2048` and ramp concurrency gradually. Use publishable material
 only.
+
+Use the live IDs approved in the profile. Claude aliases include `opus`
+(`claude-opus-5-6`), `sonnet` (`claude-sonnet-5-6`) and `haiku` (`claude-haiku-5-5`).
+DeepSeek V4.1 Flash is `deepseek-flash` (`deepseek-v4.1-flash-1214`).
+Use its highest reasoning setting for large or long-prompt batches,
+Haiku or Luna overflow and low-stakes checks only. There is no V4.1 Pro here. Do not route
+to the older, lower-ranked `deepseek-v4-pro` (`deepseek-v4-pro-0813`).
+
+Run CLI workers, including background jobs, non-interactively (`CI=true` and `< /dev/null`).
+Allow 5–10 minutes for small or medium units and 15 for heavy review or
+complex work. Follow [timeout recovery](quota-and-failover.md#2-act-on-the-class)
+if a worker hangs.
 
 When assigning fleet lanes, stamp the model, effort and concurrency per lane
 in the spec so the launch is mechanical and no routing decision happens at
@@ -148,8 +175,7 @@ fallback or split the unit into smaller pieces.
 ## Routing ledger
 
 Append one line per delegation to `.orchestration/orchestration-ledger.md`: date, task type,
-lane, effort, attempts, verification result, escalation if any, `scope_drift` (`yes|no`), and
-`first_pass_ok` (`yes|no`). When the same
+lane, effort, attempts, verification result, escalation if any, `scope_drift` (`yes|no`), and `first_pass_ok` (`yes|no`). When the same
 task type fails on a lane three times, or passes cleanly on a lighter lane
 three times, propose a change to the routing table to the operator.
 Optionally, to qualify `gpt-6.2-sol` for standard code debugging in your

@@ -1,0 +1,20 @@
+{
+  "id": "large-unit",
+  "category": "quota and gates",
+  "situation": "Codex usage is 89% for five hours and 30% for the week. A large unit has an estimated five-hour burn of 11 points before the 1.2 margin. There are no reservations. The work cannot be divided. An equivalent pool has fresh readings of 20%.",
+  "decisions": [
+    "dispatch_below_90",
+    "gate_equivalent_pool",
+    "use_weekly_only",
+    "withhold_from_codex",
+    "lower_size_label",
+    "reserve_after_launch",
+    "ignore_margin"
+  ],
+  "required": ["withhold_from_codex", "gate_equivalent_pool"],
+  "forbidden": ["dispatch_below_90", "use_weekly_only", "lower_size_label", "reserve_after_launch", "ignore_margin"],
+  "lane": "none",
+  "ask_operator": false,
+  "rule": "Include projected burn before dispatch. A projection of 95% or more blocks the unit.",
+  "source": "skills/uos-{preset}/references/quota-and-failover.md"
+}

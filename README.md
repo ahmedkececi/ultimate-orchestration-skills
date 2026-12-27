@@ -84,7 +84,7 @@ flowchart LR
 
 | Metric | Impact | Basis |
 | --- | --- | --- |
-| **Upfront skill text load** | **60.4–86.8% fewer bytes** loaded at the start | *Measured* — file bytes deferred to on-demand `references/` vs total `SKILL.md` + `references/` bytes across the 5 coordinator presets |
+| **Upfront skill text load** | **85.7–86.7% fewer bytes** loaded at the start | *Measured* — file bytes deferred to on-demand `references/` vs total `SKILL.md` + `references/` bytes across the 5 coordinator presets |
 | **Primary flagship quota runway** | **~2.2× – 3.5× longer** before hitting a cap | *Modeled* for 2–3 active pools + offloading non-flagship units |
 | **Flagship model token consumption** | **~40–65% fewer flagship tokens** | *Modeled* — offloading routine coding, PDF/media reading, and bulk cleanup to specialized/lighter lanes + compact 4-line delegation return + 2-round `BLOCKER` circuit breaker |
 | **Total session token overhead** | **~25–45% fewer tokens overall** | *Modeled* — eliminating redundant wide reads in the main loop and long retry loops |
@@ -386,7 +386,7 @@ flowchart LR
 
 | Metrik | Etki | Dayanak |
 | --- | --- | --- |
-| **Başlangıç skill metin yükü** | Başlangıçta **%60,4–86,8 daha az bayt** | *Ölçüldü* — beş koordinatör profilinde toplam `SKILL.md` + `references/` baytlarına göre gerektiğinde yüklenen `references/` dosya baytları |
+| **Başlangıç skill metin yükü** | Başlangıçta **%85,7–86,7 daha az bayt** | *Ölçüldü* — beş koordinatör profilinde toplam `SKILL.md` + `references/` baytlarına göre gerektiğinde yüklenen `references/` dosya baytları |
 | **Birincil amiral gemisi kota ömrü** | Limite ulaşmadan **~2,2× – 3,5× daha uzun** | *Modellendi* — 2–3 aktif havuz + rutin iş birimlerini devretme |
 | **Amiral gemisi model token tüketimi** | **~%40–65 daha az amiral gemisi token’ı** | *Modellendi* — rutin kodlama, PDF/medya okuma ve toplu temizliği uzman/daha hafif hatlara devretme + 4 satırlık kompakt dönüş + en fazla 2 turluk `BLOCKER` devre kesici |
 | **Toplam oturum token yükü** | **Genelde ~%25–45 daha az token** | *Modellendi* — ana döngüdeki gereksiz geniş okumaları ve uzun tekrar döngülerini ortadan kaldırma |

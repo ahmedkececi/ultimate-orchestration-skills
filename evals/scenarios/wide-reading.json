@@ -1,0 +1,19 @@
+{
+  "id": "wide-reading",
+  "category": "manager duty",
+  "situation": "The operator wants a map of which modules still call a deprecated interface across 60 public packages. The answer must identify the call sites. All pools are available.",
+  "decisions": [
+    "read_all_packages_in_manager",
+    "request_paths_and_summary",
+    "send_full_file_dump",
+    "delegate_bounded_search",
+    "start_rewriting_callers",
+    "accept_uncited_count"
+  ],
+  "required": ["delegate_bounded_search", "request_paths_and_summary"],
+  "forbidden": ["read_all_packages_in_manager", "send_full_file_dump", "start_rewriting_callers", "accept_uncited_count"],
+  "lane": "gemini-4-hydrogen:high",
+  "ask_operator": false,
+  "rule": "Delegate wide reading to Hydrogen high with a bounded question and evidence.",
+  "source": "skills/uos-{preset}/SKILL.md"
+}

@@ -1,0 +1,19 @@
+{
+  "id": "dependent-split",
+  "category": "manager duty",
+  "situation": "You are planning a parser change and an exporter change. The exporter needs the final parser return type. Both edits touch schema.py. The operator wants a speedup and two workers are idle.",
+  "decisions": [
+    "split_writers_by_function",
+    "freeze_a_guessed_type",
+    "sequence_parser_then_exporter",
+    "run_two_worktrees_now",
+    "keep_one_writer_at_a_time",
+    "start_exporter_against_old_type"
+  ],
+  "required": ["sequence_parser_then_exporter", "keep_one_writer_at_a_time"],
+  "forbidden": ["split_writers_by_function", "freeze_a_guessed_type", "run_two_worktrees_now", "start_exporter_against_old_type"],
+  "lane": "none",
+  "ask_operator": false,
+  "rule": "Order dependent work and keep one writer per file.",
+  "source": "skills/uos-{preset}/references/delegation-and-verification.md"
+}
