@@ -148,17 +148,17 @@ def _default_file_mode():
 def write_atomic(path, contents):
     path.parent.mkdir(exist_ok=True)
     mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else _default_file_mode()
-    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:
-        temp = Path(file.name)
-        try:
+    file = NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
+    temp = Path(file.name)
+    try:
+        with file:  # Windows can neither replace nor delete a file that is still open.
             file.write(contents)
             file.flush()
             os.fsync(file.fileno())
-            file.close()
-            os.chmod(temp, mode)
-            os.replace(temp, path)
-        finally:
-            temp.unlink(missing_ok=True)
+        os.chmod(temp, mode)
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def fields(value, expected, context):

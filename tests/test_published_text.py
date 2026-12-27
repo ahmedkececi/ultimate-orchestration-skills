@@ -30,7 +30,7 @@ def run_resolver(*extra_args, workspace=None, state=None):
             "--now", NOW_ISO,
             *extra_args,
         ]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=20)
         if proc.returncode != 0:
             raise AssertionError(f"resolve_lanes.py failed ({proc.returncode}): {proc.stderr}")
         return proc.stdout

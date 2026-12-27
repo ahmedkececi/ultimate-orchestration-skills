@@ -183,12 +183,13 @@ def run_unit(cwd, label, targets):
     matches = RAN_RE.findall(proc.stderr)
     ran = int(matches[-1]) if matches else None
 
+    # Python 3.12 and later exit with 5 when no test ran.
+    if ran == 0 and proc.returncode in (0, 5):
+        return label, False, 0, "ran 0 tests", proc.stdout, proc.stderr
     if proc.returncode != 0:
         return label, False, ran or 0, f"exit {proc.returncode}", proc.stdout, proc.stderr
     if ran is None:
         return label, False, 0, "no test summary", proc.stdout, proc.stderr
-    if ran == 0:
-        return label, False, 0, "ran 0 tests", proc.stdout, proc.stderr
     return label, True, ran, "", proc.stdout, proc.stderr
 
 
