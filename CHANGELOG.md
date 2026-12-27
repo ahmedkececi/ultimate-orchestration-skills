@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [4.3.0] - 2026-12-27
+
+### Added
+
+- `panel.py` opens a live screen with tabs: General, one tab per provider, Units and Spend. General shows all accounts of a provider together. The provider tab shows each account in its own color, the one in use and the next one. See `examples/live-panel.md`.
+- Open a unit in the panel to see its changed files, checks, tokens and cost.
+- `spend.py` adds up the tokens in the local Claude, Codex and Gemini logs and prices them as API calls: today, 7 days and 30 days. The Spend tab shows the same with a daily chart and averages per unit for each model. No model is asked and nothing leaves the computer.
+- Notifications when a unit is done or waits for you, on macOS, Windows and Linux. They are off until you press `n` in the panel.
+- The panel says how long the five-hour quota lasts at the present pace, which weekly quota is lost within a day, and what was finished while it was closed.
+- Press `r` in the panel to read the quota of all listed accounts.
+
+### Changed
+
+- `codex_pool.py select` uses an account whose weekly quota restarts within 24 hours before a less used one. The account tier still comes first.
+- `read_quota.py` and `unit.py` read the default Gemini login with `agy usage`, so its weekly quota now counts too. Without the `agy` client they read the local app as before.
+- `panel.py --once` and piped output keep the plain text frame. The live screen no longer uses it.
+
+### Known limits
+
+- Notifications were tried on macOS. On Windows and Linux only the command that is built was tested.
+- Only the choice between Codex accounts looks at the restart time. Claude and Gemini accounts still change when the one in use has no room.
+- Google does not document the log format of `agy`, and its prices here come from models.dev. The Gemini amounts are an estimate.
+- Codex compresses old logs. Before Python 3.14 the `zstd` tool is needed to count them.
+
 ## [4.2.0] - 2026-12-27
 
 ### Added

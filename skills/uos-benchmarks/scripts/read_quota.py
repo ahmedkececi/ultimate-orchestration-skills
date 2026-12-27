@@ -1794,6 +1794,16 @@ def read_antigravity_usage(home, now):
     }
 
 
+def read_gemini_login(now, daemon_dir=None):
+    """Read the login in use. The client knows both quotas, the app only the five-hour one."""
+    if daemon_dir is None and not os.environ.get("GEMINI_DAEMON_DIR") and shutil.which("agy"):
+        try:
+            return read_antigravity_usage(Path.home(), now)
+        except QuotaError:
+            pass
+    return read_antigravity(_resolve_antigravity_daemon_dir(daemon_dir), now)
+
+
 def _renew_claude_login(home):
     """An access token lasts hours. Claude Code renews it when it shows /usage, which asks no model."""
     command = [shutil.which("claude") or "claude", "-p", "/usage", "--no-session-persistence"]
@@ -1829,7 +1839,7 @@ def read_account(workspace, key, now):
     elif home:
         reading = read_antigravity_usage(home, now)
     else:
-        reading = read_antigravity(_resolve_antigravity_daemon_dir(), now)
+        reading = read_gemini_login(now)
     return {**reading, "provider": key}
 
 
@@ -2378,7 +2388,7 @@ def read_all(
     run_one(
         "antigravity",
         lambda: (read_antigravity_usage(antigravity_home, now) if antigravity_home
-                 else read_antigravity(antigravity_daemon_dir, now)),
+                 else read_gemini_login(now, antigravity_daemon_dir)),
     )
 
     return {
@@ -2559,7 +2569,6 @@ def main(argv=None):
             parser.error("--codex-pool must be a codex-<seat> pool ID.")
         if not explicit_codex_home and args.codex_account is None:
             parser.error("--codex-pool requires --codex-home, CODEX_HOME, or --codex-account.")
-    agy_daemon_dir = _resolve_antigravity_daemon_dir(args.antigravity_daemon_dir)
 
     try:
         entries = accounts.load(args.workspace) if args.source != "codex" else {}
@@ -2586,7 +2595,7 @@ def main(argv=None):
                 claude_observation=args.claude_observation,
                 claude_json=args.claude_json,
                 codexbar_cache=args.codexbar_cache,
-                antigravity_daemon_dir=agy_daemon_dir,
+                antigravity_daemon_dir=args.antigravity_daemon_dir,
                 antigravity_home=agy_home,
             )
             any_ok = any(item["ok"] for item in summary["sources"].values())
@@ -2656,7 +2665,8 @@ def main(argv=None):
                 codexbar_cache_path=args.codexbar_cache,
             )
         elif args.source == "antigravity":
-            reading = read_antigravity_usage(agy_home, now) if agy_home else read_antigravity(agy_daemon_dir, now)
+            reading = (read_antigravity_usage(agy_home, now) if agy_home
+                       else read_gemini_login(now, args.antigravity_daemon_dir))
         else:
             reading = read_codex(
                 codex_home,

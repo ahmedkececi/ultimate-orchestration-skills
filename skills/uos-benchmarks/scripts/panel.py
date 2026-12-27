@@ -10,10 +10,8 @@ import os
 from pathlib import Path
 import re
 import shutil
-import signal
 import stat
 import sys
-import time
 import unicodedata
 
 # Keep isolated and ordinary launches read-only, including sibling imports.
@@ -237,6 +235,57 @@ def checkpoint_waits(text):
                 yield "operator", cells[0]
 
 
+def read_units(ws, pending, finished, now):
+    """The units of a project, each in one place. Waiting and done rows are (name, words)."""
+    folder = ws / ".orchestration"
+    running, waiting, done = [], [], []
+    for target, entry in sorted(read_object(folder / "target-rejects.json").items()):
+        if reject_tracker.is_locked_entry(entry) or reject_tracker.approval_missing(entry):
+            waiting.append((target, [entry["status"] if reject_tracker.is_locked_entry(entry) else "operator"]))
+
+    path = ws / unit.LOG
+    has_log = path.is_file() and not path.is_symlink()
+    units = unit.load_units(path) if has_log else {}
+    for uid, item in sorted(units.items()):
+        result = item.get("result")
+        if result:
+            recorded_at = lanes.parse_iso_utc(item["time"])
+            if result == "cancelled" or recorded_at.astimezone(now.tzinfo).date() != now.date():
+                continue
+            done.append((uid, [result, receipt_state(ws, item)] if result == "accepted" else [result]))
+        elif item.get("finished_at"):
+            waiting.append((uid, [word for word in ("no result", receipt_state(ws, item)) if word]))
+        else:
+            running.append((uid, {**pending.get(uid, {}), **item["lane"], "started_at": item["time"]}, item["target"]))
+
+    recorded, counts, rows = set(units), Counter(), load_outcomes(ws)
+    for row in rows:
+        uid = row["unit"]
+        if uid in recorded or row["result"] == "environment" or row.get("environment"):
+            continue
+        recorded.add(uid)
+        if row["date"] == now.date().isoformat():
+            if has_log:
+                done.append((uid, ["accepted" if row["result"] == "pass" else "rejected"]))
+                continue
+            model, effort = model_effort(row["model"], row["effort"])
+            counts[f"{row['role']} {model}:{effort}", row["result"]] += 1
+    for lane in sorted({key[0] for key in counts}):
+        done.append((lane, [("accepted", counts[lane, "pass"]), ("rejected", counts[lane, "fail"])]))
+
+    for uid in sorted((pending.keys() | finished.keys()) - recorded):
+        snap = pending.get(uid, {})
+        if finished.get(uid) in ("cancelled", "expired"):
+            continue
+        if snap.get("finished_at") or uid in finished:
+            waiting.append((uid, ["no result"]))
+        elif lanes._expired_pending(snap, now):
+            waiting.append((uid, ["expired"]))
+        elif snap.get("pool") or snap.get("started_at"):
+            running.append((uid, snap, ""))
+    return {"running": running, "waiting": waiting, "done": done, "units": units, "outcomes": rows}
+
+
 def percent(value):
     return f"{round(value, 2):g}%" if value is not None else "?"
 
@@ -250,6 +299,9 @@ class Panel:
 
     def word(self, text):
         return self.words.get(text, text)
+
+    def phrase(self, word):
+        return f"{self.word(word[0])} {word[1]}" if isinstance(word, tuple) else self.word(word)
 
     def clean(self, text):
         text = "".join(c for c in text if c.isprintable())
@@ -365,65 +417,11 @@ class Panel:
             pool_rows.append(self.pool_row(name, entry, mode, identity(ws, pools, name), totals, now, width,
                                            others.get(name)))
 
-        waiting = []
-        for target, entry in sorted(read_object(folder / "target-rejects.json").items()):
-            if reject_tracker.is_locked_entry(entry) or reject_tracker.approval_missing(entry):
-                status = entry["status"] if reject_tracker.is_locked_entry(entry) else "operator"
-                waiting.append(self.labeled(target, self.word(status), width))
-
-        path = ws / unit.LOG
-        has_log = path.is_file() and not path.is_symlink()
-        units = unit.load_units(path) if has_log else {}
-        running, done = [], []
-        times = timings(folder) if pending or units else {}
-        for uid, item in sorted(units.items()):
-            result = item.get("result")
-            if result:
-                recorded_at = lanes.parse_iso_utc(item["time"])
-                if result == "cancelled" or recorded_at.astimezone(now.tzinfo).date() != now.date():
-                    continue
-                detail = self.word(result)
-                if result == "accepted":
-                    detail += "  " + self.word(receipt_state(ws, item))
-                done.append(self.labeled(uid, detail, width))
-            elif item.get("finished_at"):
-                detail = self.word("no result")
-                proof = receipt_state(ws, item)
-                if proof:
-                    detail += "  " + self.word(proof)
-                waiting.append(self.labeled(uid, detail, width))
-            else:
-                snap = {**pending.get(uid, {}), **item["lane"], "started_at": item["time"]}
-                running.append(self.running(uid, snap, times, now, width, item["target"]))
-
-        recorded, counts = set(units), Counter()
-        for row in load_outcomes(ws):
-            uid = row["unit"]
-            if uid in recorded or row["result"] == "environment" or row.get("environment"):
-                continue
-            recorded.add(uid)
-            if row["date"] == now.date().isoformat():
-                if has_log:
-                    result = "accepted" if row["result"] == "pass" else "rejected"
-                    done.append(self.labeled(uid, self.word(result), width))
-                    continue
-                model, effort = model_effort(row["model"], row["effort"])
-                lane = f"{row['role']} {model}:{effort}"
-                counts[lane, row["result"]] += 1
-        for lane in sorted({key[0] for key in counts}):
-            detail = f"{self.word('accepted')} {counts[lane, 'pass']}  {self.word('rejected')} {counts[lane, 'fail']}"
-            done.append(self.labeled(lane, detail, width))
-
-        for uid in sorted((pending.keys() | finished.keys()) - recorded):
-            snap = pending.get(uid, {})
-            if finished.get(uid) in ("cancelled", "expired"):
-                continue
-            if snap.get("finished_at") or uid in finished:
-                waiting.append(self.labeled(uid, self.word("no result"), width))
-            elif lanes._expired_pending(snap, now):
-                waiting.append(self.labeled(uid, self.word("expired"), width))
-            elif snap.get("pool") or snap.get("started_at"):
-                running.append(self.running(uid, snap, times, now, width))
+        found = read_units(ws, pending, finished, now)
+        times = timings(folder) if pending or found["units"] else {}
+        running = [self.running(uid, snap, times, now, width, target) for uid, snap, target in found["running"]]
+        waiting, done = ([self.labeled(name, "  ".join(map(self.phrase, words)), width)
+                          for name, words in found[key]] for key in ("waiting", "done"))
 
         checkpoint = strip_fenced_code_blocks(read_text(folder / "orchestration-checkpoint.md"))
         for label, item in checkpoint_waits(checkpoint):
@@ -464,70 +462,6 @@ class Panel:
         return self.last
 
 
-def read_key(timeout):
-    if not sys.stdin.isatty():
-        time.sleep(timeout)
-    elif os.name == "nt":
-        import msvcrt
-        if msvcrt.kbhit():
-            return msvcrt.getwch()
-        time.sleep(timeout)
-    else:
-        import select
-        if select.select([sys.stdin], [], [], timeout)[0]:
-            return (os.read(sys.stdin.fileno(), 1) or b"q").decode("ascii", "ignore")
-
-
-def terminate(signum, frame):
-    raise KeyboardInterrupt
-
-
-def live(panel, args):
-    color = not args.no_color and not os.environ.get("NO_COLOR")
-    titles = {panel.clean(panel.word(name)) for name in SECTIONS}
-    previous = signal.signal(signal.SIGTERM, terminate)
-    settings = None
-    try:
-        if os.name != "nt" and sys.stdin.isatty():
-            import termios
-            import tty
-            fd = sys.stdin.fileno()
-            settings = termios.tcgetattr(fd)
-            tty.setcbreak(fd, termios.TCSANOW)
-        print("\033[?1049h\033[?25l", end="", flush=True)
-        size, deadline, offset = None, 0, 0
-        while True:
-            current = shutil.get_terminal_size()
-            if size != current or time.monotonic() >= deadline:
-                size = current
-                width = min(size.columns, args.width or 200)
-                rows = panel.frame(datetime.now().astimezone(), width).splitlines()
-                height = max(1, size.lines - 1)
-                offset = min(offset, max(0, len(rows) - height))
-                visible = rows[offset:offset + height]
-                if color:
-                    visible = [f"\033[1;36m{line}\033[0m" if line in titles else line for line in visible]
-                if len(rows) > height:
-                    visible.append(f"{offset + 1}-{offset + height}/{len(rows)}   j/k   q")
-                print("\033[H\033[2J" + "\r\n".join(visible), end="", flush=True)
-                deadline = time.monotonic() + args.interval
-            key = read_key(max(0, min(0.2, deadline - time.monotonic())))
-            if key in ("q", "Q", "\x03"):
-                break
-            if key in ("j", "k"):
-                offset = max(0, offset + (1 if key == "j" else -1))
-                deadline = 0
-    except KeyboardInterrupt:
-        pass
-    finally:
-        try:
-            if settings is not None:
-                termios.tcsetattr(fd, termios.TCSANOW, settings)
-        finally:
-            signal.signal(signal.SIGTERM, previous)
-            print("\033[?25h\033[?1049l", end="", flush=True)
-
-
 def main(argv=None):
     _configure_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
@@ -543,12 +477,15 @@ def main(argv=None):
         parser.error("--interval must be positive")
     if args.width is not None and not 60 <= args.width <= 200:
         parser.error("--width must be between 60 and 200")
-    panel = Panel([path.resolve() for path in args.workspace], ascii=args.ascii, lang=args.lang)
-    if args.once or not sys.stdout.isatty():
+    workspaces = [path.resolve() for path in args.workspace]
+    if not args.once and sys.stdout.isatty():
+        import dashboard
+
+        dashboard.live(workspaces, args)
+    else:
+        panel = Panel(workspaces, ascii=args.ascii, lang=args.lang)
         width = args.width or min(shutil.get_terminal_size().columns, 200)
         print(panel.frame(datetime.now().astimezone(), width))
-    else:
-        live(panel, args)
 
 
 if __name__ == "__main__":

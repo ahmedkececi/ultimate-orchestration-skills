@@ -3,6 +3,7 @@
 from contextlib import redirect_stdout
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -26,6 +27,9 @@ class ReaderStateTests(unittest.TestCase):
         self.ws = Path(tmp.name) / "workspace"
         (self.ws / ".orchestration").mkdir(parents=True)
         self.state = self.ws / ".orchestration" / "provider-state.json"
+        env = patch.dict(os.environ, GEMINI_DAEMON_DIR=str(self.home))  # Never ask the real client.
+        env.start()
+        self.addCleanup(env.stop)
 
     def candidate(self, model, pool, now=NOW, **options):
         profile = self.ws / resolve_lanes.WORKSPACE_PROFILE
@@ -505,7 +509,7 @@ class AntigravityPoolTests(unittest.TestCase):
         )
         with patch.object(read_quota, "find_antigravity_hub", return_value={"synthetic": True}), \
              patch.object(read_quota, "fetch_antigravity_status", return_value=status):
-            args = ["--source", "antigravity", "--now", NOW]
+            args = ["--source", "antigravity", "--antigravity-daemon-dir", "unused", "--now", NOW]
             with redirect_stdout(StringIO()) as json_output:
                 self.assertEqual(read_quota.main([*args, "--format", "json"]), 0)
             with redirect_stdout(StringIO()) as text_output:

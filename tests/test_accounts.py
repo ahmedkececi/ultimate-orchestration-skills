@@ -70,6 +70,20 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(code, expected, err.getvalue())
         return json.loads(out.getvalue()) if code == 0 else None
 
+    def test_the_client_reads_the_default_gemini_login_first(self):
+        client, app = {"origin": "agy_usage"}, {"origin": "local_rpc"}
+        with patch.object(read_quota.shutil, "which", return_value="agy"), patch.dict(os.environ), \
+                patch.object(read_quota, "read_antigravity", return_value=app), \
+                patch.object(read_quota, "read_antigravity_usage", return_value=client) as usage:
+            os.environ.pop("GEMINI_DAEMON_DIR", None)
+            self.assertIs(read_quota.read_gemini_login(NOW), client)
+            self.assertIs(read_quota.read_gemini_login(NOW, self.ws), app)
+            usage.side_effect = read_quota.QuotaError("no login", kind="unavailable")
+            self.assertIs(read_quota.read_gemini_login(NOW), app)
+            usage.side_effect = AssertionError
+            os.environ["GEMINI_DAEMON_DIR"] = str(self.ws)
+            self.assertIs(read_quota.read_gemini_login(NOW), app)
+
     def test_commands(self):
         self.assertEqual(self.cli("env", "--pool", "claude"), "")
         self.assertFalse(self.config.exists())

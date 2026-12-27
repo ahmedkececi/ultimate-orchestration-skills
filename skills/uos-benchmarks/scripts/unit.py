@@ -360,7 +360,7 @@ def refresh_quota(ws, pool):
     if pool == "claude":
         reading = read_quota.read_claude(now)
     elif pool == "gemini":
-        reading = read_quota.read_antigravity(read_quota._resolve_antigravity_daemon_dir(), now)
+        reading = read_quota.read_gemini_login(now)
     elif pool == "codex":
         home = os.environ.get("CODEX_HOME")
         reading = read_quota.read_codex(home or Path.home() / ".codex", now, explicit_codex_home=bool(home))

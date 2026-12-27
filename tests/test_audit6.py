@@ -1082,6 +1082,13 @@ class RoundFourTests(RoundHelpers):
         seats = [{"tier": "business", "name": name, "five_hour_pct": pct, "weekly_pct": 5, "five_hour_reserved_pct": held}
                  for name, pct, held in (("a", 75, 13.3), ("b", 80, 0.0))]
         self.assertEqual([seat["name"] for seat in codex_pool.sort_candidates(seats)], ["b", "a"])
+        # Quota that is lost within a day goes first, but never before a preferred tier.
+        noon = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
+        for hours, first in ((23, "a"), (25, "b"), (-1, "b")):
+            seats[0]["weekly_resets_at"] = (noon + timedelta(hours=hours)).isoformat()
+            self.assertEqual(codex_pool.sort_candidates(seats, noon)[0]["name"], first, hours)
+        seats[0].update(tier="personal", weekly_resets_at="2026-12-20T13:00:00Z")
+        self.assertEqual(codex_pool.sort_candidates(seats, noon)[0]["name"], "b")
         case = pool_tests.CodexPoolTests()
         case.setUp()
         self.addCleanup(case.doCleanups)

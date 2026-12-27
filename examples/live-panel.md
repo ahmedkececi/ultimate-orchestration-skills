@@ -1,12 +1,57 @@
 # Live panel
 
-Open a second tab in the repository. The panel only reads local files.
+Open a second terminal in the repository.
 ```sh
 python3 -B skills/uos-benchmarks/scripts/panel.py --workspace . --interval 5
 ```
-Add `--workspace ../other` to watch another project. Scroll with j/k. Quit with q or Ctrl-C.
-Use `--ascii` for plain bars and `--no-color` or `NO_COLOR` to turn off colour.
-A pipe or `--once` prints one frame. This example uses `--once --width 80`.
+Add `--workspace ../other` to watch another project. The panel asks no model and uses no tokens.
+
+![The General, Codex and Spend tabs with invented sample data](../docs/panel.png)
+
+| Key | Action |
+| --- | --- |
+| `1`–`6`, `←` `→` | Change the tab |
+| `↑` `↓` or `j` `k`, `enter`, `esc` | Pick a row, open it, go back |
+| `r` | Read the quota of all listed accounts now |
+| `n` | Turn notifications on or off |
+| `d` `w` `m` | Day, week or month in the Spend tab |
+| `q` | Quit |
+
+- **General** shows the average of all accounts per provider. A full account counts as 100%.
+- **Claude, Codex, Gemini** show each account in its own color, the one in use and the next one.
+- **Units** shows running, waiting and finished units. Press `enter` for changed files, checks, tokens and cost.
+- **Spend** is described below.
+
+The panel shows the last saved reading. It turns gray after 15 minutes. `r` writes a new one to
+`.orchestration/provider-state.json`. Codex reports its quota only when it runs, so that value can stay old.
+
+The first lines tell how you stand. "At this pace" needs readings at least ten minutes apart while the panel is open.
+A weekly quota that restarts within 24 hours with 20% or more left is named, because the rest is lost.
+`codex_pool.py select` uses such a Codex account first.
+
+Notifications are off until you press `n`. You then hear when a unit is done or needs you, while the panel is open.
+macOS uses `osascript`, Windows a toast message, and Linux `notify-send`. macOS may ask you to allow them for Script Editor.
+
+## Spend
+
+The tab adds up the tokens in the local logs of the last 30 days and prices them as API calls.
+You do not pay this amount. It shows what your subscriptions are worth. For a plain list, run:
+```sh
+python3 -B skills/uos-benchmarks/scripts/spend.py --workspace . --days 30
+```
+- It reads all projects on this computer, and nothing from other computers or from the web clients.
+- Prices are in `references/api-prices.json`. Anthropic and OpenAI prices come from their own pages.
+  Gemini prices come from models.dev. A model without a price is left out and named.
+- Google does not document the log format of `agy`, so the Gemini part is an estimate.
+- Codex compresses old logs. Before Python 3.14 this needs the `zstd` tool.
+- The first scan can take half a minute. Counts are then kept beside the shared quota file, without any text from your chats.
+- For each model you also see averages per unit: accepted on the first try, cost, time and number of units.
+  They come from units that ran through `unit.py`. Units of one model that ran at the same time share their cost.
+
+## One frame as text
+
+A pipe or `--once` prints one plain frame. This example uses `--once --width 80`.
+Use `--ascii` for plain bars and `--no-color` or `NO_COLOR` to turn off colour. Both also work live.
 `▒` and + show reservations. Times show time to reset / age. ? means unknown.
 
 ```text
@@ -36,13 +81,56 @@ When sharing is enabled with `shared_quota.py`, the panel shows other projects' 
 
 # Canlı panel
 
-Depoda ikinci bir sekme açın. Panel yalnızca yerel dosyaları okur.
+Depoda ikinci bir terminal aç.
 ```sh
 python3 -B skills/uos-benchmarks/scripts/panel.py --workspace . --interval 5 --lang tr
 ```
-Başka bir proje için `--workspace ../other` ekleyin. j/k ile kaydırın. q veya Ctrl-C ile çıkın.
-Sade çubuklar için `--ascii`, renkleri kapatmak için `--no-color` veya `NO_COLOR` kullanın.
-Çıktıyı yönlendirdiğinizde veya `--once` ile tek ekran basılır. Bu örnekte `--once --width 80` kullanıldı.
+Başka bir proje için `--workspace ../other` ekle. Panel model kullanmaz ve token harcamaz.
+
+| Tuş | İş |
+| --- | --- |
+| `1`–`6`, `←` `→` | Sekme değiştir |
+| `↑` `↓` ya da `j` `k`, `enter`, `esc` | Satır seç, aç, geri dön |
+| `r` | Tüm hesapların kotasını şimdi oku |
+| `n` | Bildirimleri aç veya kapat |
+| `g` `h` `a` | Harcama sekmesinde gün, hafta, ay |
+| `q` | Çık |
+
+- **Genel**, her sağlayıcının tüm hesaplarının ortalamasını gösterir. Dolu bir hesap %100 sayılır.
+- **Claude, Codex, Gemini** her hesabı kendi rengiyle, kullanılanı ve sıradakini gösterir.
+- **İşler** çalışan, bekleyen ve biten işleri gösterir. `enter` ile değişen dosyalar, testler, token ve maliyet açılır.
+- **Harcama** aşağıda anlatılıyor.
+
+Panel son kaydedilen ölçümü gösterir. Ölçüm 15 dakikadan eskiyse rengi solar. `r` yeni ölçümü
+`.orchestration/provider-state.json` dosyasına yazar. Codex kotasını yalnızca çalışırken bildirir, bu yüzden o değer eski kalabilir.
+
+İlk satırlar durumunu anlatır. "Bu hızla" tahmini için panel açıkken en az on dakika arayla iki ölçüm gerekir.
+Haftalık kota 24 saat içinde yenilenecekse ve en az %20'si duruyorsa panel bunu söyler, çünkü kalanı yanar.
+`codex_pool.py select` böyle bir Codex hesabını önce kullanır.
+
+Bildirimler sen `n` tuşuna basana kadar kapalıdır. Sonra panel açıkken bir iş bittiğinde veya seni beklediğinde haber gelir.
+macOS `osascript`, Windows kendi bildirimini, Linux `notify-send` kullanır. macOS, Script Editor için izin isteyebilir.
+
+## Harcama
+
+Bu sekme son 30 günün yerel kayıtlarındaki tokenları toplar ve API fiyatıyla hesaplar.
+Bu parayı ödemezsin; aboneliklerinin karşılığını gösterir. Düz liste için:
+```sh
+python3 -B skills/uos-benchmarks/scripts/spend.py --workspace . --days 30
+```
+- Bu bilgisayardaki tüm projeleri okur. Başka bilgisayarları ve web istemcilerini görmez.
+- Fiyatlar `references/api-prices.json` dosyasındadır. Anthropic ve OpenAI fiyatları kendi sayfalarından,
+  Gemini fiyatları models.dev sitesinden alındı. Fiyatı olmayan model sayılmaz ve adı yazılır.
+- Google, `agy` kayıtlarının biçimini belgelemiyor. Bu yüzden Gemini kısmı tahmindir.
+- Codex eski kayıtları sıkıştırır. Python 3.14 öncesinde bunun için `zstd` aracı gerekir.
+- İlk tarama yarım dakika sürebilir. Sayılar sonra ortak kota dosyasının yanında saklanır; konuşma metni saklanmaz.
+- Her model için iş başına ortalamalar da görünür: ilk seferde kabul oranı, maliyet, süre ve iş sayısı.
+  Bunlar `unit.py` ile yürüyen işlerden gelir. Aynı anda çalışan aynı model işler maliyeti paylaşır.
+
+## Metin olarak tek ekran
+
+Çıktıyı yönlendirdiğinde veya `--once` ile tek sade ekran basılır. Bu örnekte `--once --width 80` kullanıldı.
+Sade çubuklar için `--ascii`, renkleri kapatmak için `--no-color` veya `NO_COLOR` kullan. İkisi canlı ekranda da çalışır.
 `▒` ve + ayrılan kotayı gösterir. Süreler sıfırlamaya kalan süre / ölçüm yaşıdır. ? bilinmeyen değerdir.
 
 ```text

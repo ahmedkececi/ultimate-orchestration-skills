@@ -36,6 +36,7 @@ from resolve_lanes import (  # noqa: E402
     _is_unconfigured_placeholder,
     _reconcile_reservations,
     _validate_unit_id,
+    _quota_time,
     _validate_unit_size,
     _write_json_atomic,
     canonical_model_id,
@@ -60,6 +61,7 @@ BUSY_FILENAME = ".orchestration-busy.json"
 MUTEX_FILENAME = ".orchestration-busy.lock"
 STATE_MUTEX_FILENAME = ".provider-state.lock"
 EXIT_NO_SEAT = 5
+ENDS_SOON = timedelta(hours=24)
 PROBE_ARGS = ("exec", "--sandbox", "read-only", "--skip-git-repo-check", "--", "Reply with exactly OK.")
 QUOTA_LIMITS = (
     ("five_hour", "5h", FIVE_HOUR_MOVE_PCT),
@@ -861,15 +863,24 @@ def inspect_home(home, codex_bin, today, thresholds, workspace, *, read_quota_ov
     }
 
 
-def sort_candidates(seats):
-    """Prioritize business over personal, then lowest max(5h, weekly) including reservations, then name."""
+def ends_soon(resets_at, now):
+    """True if a weekly quota starts again within a day. What is left of it is lost then."""
+    reset = _quota_time(resets_at)
+    return reset is not None and now < reset <= now + ENDS_SOON
+
+
+def sort_candidates(seats, now=None):
+    """Prioritize business over personal, then a weekly quota that ends within a day, then the lowest
+    max(5h, weekly) including reservations, then name."""
+    now = now or datetime.now(timezone.utc)
+
     def key(seat):
         tier_rank = 0 if seat["tier"] == "business" else 1
         five, weekly = seat["five_hour_pct"], seat["weekly_pct"]
         usage = math.inf
         if five is not None and weekly is not None:
             usage = max(five + seat.get("five_hour_reserved_pct", 0.0), weekly + seat.get("weekly_reserved_pct", 0.0))
-        return (tier_rank, usage, seat["name"].lower(), seat["name"])
+        return (tier_rank, not ends_soon(seat.get("weekly_resets_at"), now), usage, seat["name"].lower(), seat["name"])
 
     return sorted(seats, key=key)
 

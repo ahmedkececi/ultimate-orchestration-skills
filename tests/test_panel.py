@@ -6,7 +6,6 @@ import io
 import json
 import os
 from pathlib import Path
-import signal
 import subprocess
 import sys
 import tempfile
@@ -406,45 +405,6 @@ class PanelTests(unittest.TestCase):
             self.assertIn("Yönetici", result.stdout)
             self.assertNotIn("\x1b", result.stdout)
         self.assertEqual(tree(self.root), before)
-
-    def test_terminal_eof_quits(self):
-        with patch("sys.stdin"), patch("os.name", "posix"), patch("select.select", return_value=([1], [], [])), \
-                patch("os.read", return_value=b""):
-            self.assertEqual(panel.read_key(0), "q")
-
-    def test_empty_no_color_allows_colour(self):
-        output = io.StringIO()
-        with patch("sys.stdout", output), patch.object(output, "isatty", return_value=True), \
-                patch("sys.stdin", io.StringIO()), patch.dict(os.environ, {"NO_COLOR": ""}), \
-                patch.object(panel, "read_key", return_value="q"):
-            panel.main(["--workspace", str(self.ws)])
-        self.assertIn("\x1b[1;36mRunning", output.getvalue())
-
-    def test_terminal_cleanup(self):
-        old = signal.getsignal(signal.SIGTERM)
-        for event in ("q", KeyboardInterrupt(), RuntimeError("error"), "terminate"):
-            output = io.StringIO()
-
-            def key(timeout):
-                if event == "terminate":
-                    signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
-                if isinstance(event, BaseException):
-                    raise event
-                return event
-
-            with patch("sys.stdout", output), patch.object(output, "isatty", return_value=True), \
-                    patch("sys.stdin", io.StringIO()), patch.dict(os.environ, {"NO_COLOR": "1"}), \
-                    patch.object(panel, "read_key", key):
-                args = ["--workspace", str(self.ws)]
-                if isinstance(event, RuntimeError):
-                    with self.assertRaises(RuntimeError):
-                        panel.main(args)
-                else:
-                    panel.main(args)
-            self.assertEqual(signal.getsignal(signal.SIGTERM), old)
-            self.assertIn("\x1b[?1049h\x1b[?25l", output.getvalue())
-            self.assertTrue(output.getvalue().endswith("\x1b[?25h\x1b[?1049l"))
-            self.assertNotRegex(output.getvalue(), r"\x1b\[[0-9;]*m")
 
 
 if __name__ == "__main__":

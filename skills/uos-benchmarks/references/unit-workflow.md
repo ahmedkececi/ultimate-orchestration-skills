@@ -46,3 +46,4 @@ Keep `.orchestration/units.jsonl` and receipts local. The log omits briefs and c
 
 Several units: [plan them](planning.md) against the quota that is left before the first start.
 To watch the work in a second terminal, run `panel.py --workspace .` (`--lang tr` for Turkish).
+To see what the tokens would cost as API calls, run `spend.py --workspace .`.
