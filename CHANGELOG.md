@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-27
+
+### Added
+
+- `plan.py` plans one to twelve approved units against the quota that is left. It says which units fit now, which must wait for a reset and which cannot run, picks a lane and a reviewer for each, and gives an order. It starts and reserves nothing. See `references/planning.md`.
+- `outcomes.py` reports your own results by lane, role and unit size: how often work was accepted with a 95% interval, and the usual time and quota. Below eight units it says that there is not enough data.
+- The overnight check answers three separate questions: is the environment ready, can the first unit start, and can the whole plan finish. It also tells the manager when to begin closing. Work that only waits for a reset is listed apart from work that is blocked.
+
+### Changed
+
+- Easy work learns from your own accepted and rejected units once there is enough data. Set `"easy_learning": false` in the routing block of the project profile to turn it off. Normal and high-stakes work does not use this ranking.
+- Units recorded with a size now count toward the verdict that ranks a repeatedly failing lane last.
+- The README is rewritten: shorter, with the daily flow first, and available in Turkish.
+
+### Upgrade notes
+
+- `session_audit.py --strict --autonomous` now fails when the first listed unit cannot start.
+- Plans with more than six units get a bounded search, so the plan may not be the best one. The output says so.
+
 ## [3.5.0] - 2026-12-27
 
 ### Added
