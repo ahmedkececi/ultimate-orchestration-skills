@@ -109,6 +109,10 @@ class UnitClaimTests(pool_tests.CodexPoolTests):
         with subprocess.Popen(command + [*WORKER_ARGS, "--echo-stdin"], env=self._env(), stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, text=True) as launcher:
             self.assertTrue(launcher.stdout.readline())
+            # The worker can print before the launcher has recorded its PID.
+            busy, deadline = self.root / "homes/work" / codex_pool.BUSY_FILENAME, time.monotonic() + 10
+            while "worker_pid" not in busy.read_text(encoding="utf-8") and time.monotonic() < deadline:
+                time.sleep(0.01)
             launcher.kill()
             launcher.wait(10)
             proc = self._run("run", "--home", "work", "--unit", "trial", "--", *WORKER_ARGS)
