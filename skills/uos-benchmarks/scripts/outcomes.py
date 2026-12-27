@@ -2,7 +2,7 @@
 """Record how delegated units turned out here, so real results count beside public benchmarks.
 
   outcomes.py --workspace . record --unit u12 --role coding --model claude-opus-5-6 --effort medium --result pass
-  outcomes.py --workspace . report
+  outcomes.py --workspace . report [--format json]
 
 `pass` means the manager accepted the first delivery. `fail` means a rejection for the work itself.
 Do not record environment failures such as a quota limit or a wrong path.
@@ -14,6 +14,7 @@ import json
 import math
 import os
 from pathlib import Path
+from statistics import median
 import sys
 
 # Isolated mode (python3 -I) leaves the script directory off sys.path; add it for sibling imports.
@@ -24,7 +25,9 @@ from state_lock import state_lock
 
 OUTCOMES_FILE = Path(".orchestration/lane-outcomes.json")
 ROLES = ("coding", "reasoning", "accuracy", "knowledge", "review")
-FIELDS = {"unit", "role", "model", "effort", "result", "date"}
+SIZES = ("xs", "s", "m", "l", "xl")
+FIELDS = {"unit", "model", "effort", "result", "date"}
+OPTIONAL = {"recorded_at", "role", "size", "seconds", "quota_pct", "environment"}
 MIN_UNITS = 8  # Fewer units say too little about a lane.
 WEAK_RATE = 0.7
 RECENT = 40  # Older units may describe an earlier model version or earlier briefs.
@@ -39,6 +42,14 @@ def _recorded_at(row):
     return stamp
 
 
+def _check_measurements(row):
+    for field in ("seconds", "quota_pct"):
+        value = row.get(field)
+        if value is not None and (type(value) not in (int, float) or not 0 <= value < math.inf
+                                  or (field == "quota_pct" and value > 100)):
+            raise ValueError(f"Invalid {field}.")
+
+
 def load_outcomes(workspace):
     path = Path(workspace) / OUTCOMES_FILE
     if not path.is_file():
@@ -48,10 +59,16 @@ def load_outcomes(workspace):
         if not isinstance(rows, list):
             raise ValueError("expected an array")
         for row in rows:
-            if (not isinstance(row, dict) or not FIELDS <= row.keys() <= FIELDS | {"recorded_at"}
-                    or not all(isinstance(v, str) for v in row.values())
-                    or row["role"] not in ROLES or row["result"] not in ("pass", "fail") or not valid_date(row["date"])):
+            if (not isinstance(row, dict) or not FIELDS <= row.keys() <= FIELDS | OPTIONAL
+                    or not all(isinstance(row[k], str) for k in FIELDS)
+                    or row.get("role", "unknown") not in (*ROLES, "unknown")
+                    or row.get("size", "unknown") not in (*SIZES, "unknown")
+                    or not isinstance(row.get("environment", False), bool)
+                    or row["result"] not in ("pass", "fail", "environment") or not valid_date(row["date"])
+                    or not isinstance(row.get("recorded_at", ""), str)):
                 raise ValueError("a row is incomplete")
+            row.setdefault("role", "unknown")
+            _check_measurements(row)
             if "recorded_at" in row:
                 _recorded_at(row)
     except (ValueError, RecursionError) as error:
@@ -59,23 +76,25 @@ def load_outcomes(workspace):
     return rows
 
 
-def _bounds(passed, total, z=1.645):
-    """Wilson 90% interval: honest about small samples."""
+def _bounds(passed, total, z=1.96):
+    """Wilson interval for the first-delivery acceptance rate."""
     rate, spread = passed / total, z * z / total
     centre = (rate + spread / 2) / (1 + spread)
     half = z * math.sqrt(rate * (1 - rate) / total + spread / (4 * total)) / (1 + spread)
-    return centre - half, centre + half
+    return max(0.0, centre - half), min(1.0, centre + half)
 
 
-def summarize(rows, canonical=str, warnings=None):
-    """Return {(role, model, effort): {passed, total, verdict}} from the most recent units."""
+def by_class(rows, canonical=str, warnings=None):
     units = {}
     conflicts = set()
-    for row in sorted(rows, key=lambda row: (_recorded_at(row), row["unit"])):
+    for row in sorted(rows, key=lambda r: (_recorded_at(r), r["unit"], json.dumps(r, sort_keys=True))):
+        if row.get("environment") or row["result"] == "environment":
+            continue
         unit = row["unit"]
-        lane = (row["role"], canonical(row["model"]).lower(), row["effort"].lower())
-        delivery = (lane, row["result"])
-        if units.setdefault(unit, delivery) != delivery:
+        key = (row.get("role", "unknown"), canonical(row["model"]).lower(),
+               row["effort"].lower(), row.get("size", "unknown"))
+        first_key, first = units.setdefault(unit, (key, row))
+        if first_key != key or first["result"] != row["result"]:
             conflicts.add(unit)
     for unit in sorted(conflicts):
         message = f"Ignored conflicting outcomes for unit '{unit}'."
@@ -83,31 +102,120 @@ def summarize(rows, canonical=str, warnings=None):
             print(f"Warning: {message}", file=sys.stderr)
         else:
             warnings.append(message)
-    lanes = {}
-    for unit, (lane, result) in units.items():
+    classes = {}
+    for unit, (key, row) in units.items():
         if unit not in conflicts:
-            lanes.setdefault(lane, []).append(result)
+            classes.setdefault(key, []).append(row)
+    return classes
+
+
+def summarize(rows, canonical=str, warnings=None):
+    return verdicts(by_class(rows, canonical, warnings))
+
+
+def verdicts(classes):
+    """Use the latest units across all sizes for each lane and role."""
+    lanes = {}
+    for (role, model, effort, _), rows in classes.items():
+        lanes.setdefault((role, model, effort), []).extend(rows)
     summary = {}
-    for key, results in lanes.items():
-        recent = results[-RECENT:]
-        passed, total = recent.count("pass"), len(recent)
-        low, high = _bounds(passed, total)
+    for key, rows in lanes.items():
+        recent = sorted(rows, key=lambda row: (_recorded_at(row), row["unit"]))[-RECENT:]
+        passed, total = sum(row["result"] == "pass" for row in recent), len(recent)
+        low, high = _bounds(passed, total, z=1.645)
         verdict = "too few" if total < MIN_UNITS else "weak" if high < WEAK_RATE else "proven" if low >= WEAK_RATE else "mixed"
         summary[key] = {"passed": passed, "total": total, "verdict": verdict}
     return summary
 
 
+def class_stats(rows):
+    recent = rows[-RECENT:]
+    accepted = [row for row in recent if row["result"] == "pass"]
+    passed, total = len(accepted), len(recent)
+    low, high = _bounds(passed, total)
+
+    def measured(field):
+        values = [row[field] for row in accepted if row.get(field) is not None]
+        return median(values) if values else None
+
+    return {
+        "units": total, "passed": passed, "acceptance": passed / total,
+        "wilson_low": low, "wilson_high": high,
+        "median_seconds": measured("seconds"), "median_quota_pct": measured("quota_pct"),
+        "first_date": recent[0]["date"], "last_date": recent[-1]["date"],
+        "status": "not enough data" if total < MIN_UNITS else "enough data",
+    }
+
+
+def report(workspace, rows):
+    from resolve_lanes import canonical_model_id, resolve_from_paths
+
+    classes = by_class(rows, canonical_model_id)
+    lanes, ranking = [], []
+    comparisons = {}
+    for (role, model, effort, size), results in sorted(classes.items()):
+        stats = class_stats(results)
+        lanes.append({"role": role, "size": size, "model": model, "effort": effort, **stats})
+        if role not in ("unknown", "review") and size != "unknown" and stats["units"] >= MIN_UNITS:
+            comparisons.setdefault((role, size), {})[model, effort] = stats["wilson_low"]
+    for (role, size), bounds in comparisons.items():
+        if len(bounds) < 2:
+            continue
+        try:
+            result = resolve_from_paths(workspace=workspace, role=role, unit_size=size, difficulty="easy")
+        except (OSError, ValueError) as error:
+            ranking.append(f"{role} {size} · Cannot preview easy ranking. {error}")
+            continue
+        if not result["easy_learning"] or result["easy_floor"] is None:
+            setting = "easy_learning" if not result["easy_learning"] else "The easy floor"
+            return {"lanes": lanes, "ranking": [f"No change to the easy ranking. {setting} is off."]}
+        for item in result["ranked"]:
+            if "rank_before_learning" in item:
+                model, effort = canonical_model_id(item["model"]).lower(), item["effort"].lower()
+                ranking.append(f"{role} {size} · {model}:{effort} ({item['pool']}) would move from "
+                               f"{item['rank_before_learning']} to {item['rank']} · "
+                               f"95% Wilson lower bound {bounds[model, effort]:.1%}")
+    if not ranking:
+        ranking.append("No change to the easy ranking.")
+    ranking.append(f"Learning needs at least {MIN_UNITS} units per lane with the same known role and size. "
+                   "Among lanes that meet the floor and share a headroom band, a higher 95% Wilson lower bound "
+                   "comes before speed.")
+    return {"lanes": lanes, "ranking": ranking}
+
+
+def _print_report(result):
+    if not result["lanes"]:
+        print("No outcomes recorded yet.")
+    for lane in result["lanes"]:
+        print(f"{lane['role']} {lane['size']} · {lane['model']}:{lane['effort']} · "
+              f"{lane['first_date']} to {lane['last_date']} · first delivery accepted "
+              f"{lane['passed']}/{lane['units']} units ({lane['acceptance']:.1%}, "
+              f"95% Wilson {lane['wilson_low']:.1%} to {lane['wilson_high']:.1%}) · {lane['status']}")
+        values = []
+        if lane["median_seconds"] is not None:
+            values.append(f"{lane['median_seconds']:g} s")
+        if lane["median_quota_pct"] is not None:
+            values.append(f"{lane['median_quota_pct']:g}% quota")
+        if values:
+            print("  Median per accepted unit · " + " · ".join(values))
+    for line in result["ranking"]:
+        print(line)
+
+
 def main(argv=None):
     _configure_stdio()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--workspace", type=Path, required=True)
+    parser.add_argument("--workspace", type=Path, default=Path("."))
     actions = parser.add_subparsers(dest="action", required=True)
     record = actions.add_parser("record")
     for name in ("unit", "model", "effort"):
         record.add_argument(f"--{name}", required=True)
     record.add_argument("--role", required=True, choices=ROLES)
     record.add_argument("--result", required=True, choices=("pass", "fail"))
-    actions.add_parser("report")
+    record.add_argument("--size", "--unit-size", choices=SIZES)
+    record.add_argument("--seconds", type=float)
+    record.add_argument("--quota-pct", type=float)
+    actions.add_parser("report").add_argument("--format", choices=("text", "json"), default="text")
     args = parser.parse_args(argv)
     try:
         workspace = workspace_path(args.workspace)
@@ -115,6 +223,10 @@ def main(argv=None):
             row = {name: getattr(args, name) for name in ("unit", "role", "model", "effort", "result")}
             if not all(IDENTIFIER.fullmatch(value) for value in row.values()):
                 raise ValueError("Use a plain ID for the unit, model and effort.")
+            for name in ("size", "seconds", "quota_pct"):
+                if getattr(args, name) is not None:
+                    row[name] = getattr(args, name)
+            _check_measurements(row)
             path = safe_output(workspace, OUTCOMES_FILE)
             with state_lock(path):
                 rows = load_outcomes(workspace)
@@ -123,7 +235,15 @@ def main(argv=None):
                 now = datetime.now(timezone.utc)
                 rows.append({**row, "date": now.date().isoformat(), "recorded_at": now.isoformat()})
                 write_atomic(path, json.dumps(rows, indent=1) + "\n")
-        summary = summarize(load_outcomes(workspace))
+        rows = load_outcomes(workspace)
+        if args.action == "report":
+            result = report(workspace, rows)
+            if args.format == "json":
+                print(json.dumps(result, indent=2))
+            else:
+                _print_report(result)
+            return 0
+        summary = summarize(rows)
     except (OSError, ValueError) as error:
         parser.exit(1, f"Outcomes failed: {error}\n")
     for (role, model, effort), item in sorted(summary.items()):

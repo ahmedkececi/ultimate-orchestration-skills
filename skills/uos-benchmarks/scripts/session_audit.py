@@ -12,6 +12,7 @@ Zero-dependency Python 3.9+ helper (`python3 -I -B`) combining:
 
 import argparse
 from datetime import date, datetime, timedelta, timezone
+from graphlib import TopologicalSorter
 import hashlib
 import json
 import math
@@ -29,7 +30,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import check_updates  # noqa: E402
 import manager_lock  # noqa: E402
-from markdown_blocks import FENCED, classify_lines, strip_fenced_code_blocks  # noqa: E402
+from markdown_blocks import FENCED, classify_lines, strip_fenced_code_blocks, without_examples  # noqa: E402
+import plan as planner  # noqa: E402
 import reject_tracker  # noqa: E402
 from state_lock import state_lock  # noqa: E402
 from resolve_lanes import (  # noqa: E402
@@ -37,6 +39,7 @@ from resolve_lanes import (  # noqa: E402
     FINISHED_UNITS_KEY,
     PENDING_KEY,
     PENDING_TTL,
+    PROFILE_LANES_RE,
     PROFILE_MARKER,
     WORKSPACE_STATE,
     _optional_pct,
@@ -60,6 +63,8 @@ CHECKPOINT_REL = Path(".orchestration") / "orchestration-checkpoint.md"
 LEDGER_REL = Path(".orchestration") / "orchestration-ledger.md"
 DEFAULT_BACKLOG_REL = Path(".orchestration") / "backlog.md"
 SESSION_STAMP_REL = Path(".orchestration") / "session-stamp.json"
+CLOSING_REL = Path(".orchestration") / "closing-times.json"
+UNITS_MARKER = "<!-- orchestration-units:v1 -->"
 PENDING_BACKUPS_REL = Path(".orchestration") / "pending-backups"
 DEFAULT_PENDING_MAX_AGE_HOURS = PENDING_TTL.total_seconds() / 3600
 SKILL_LOCAL_REL = Path(".orchestration") / "skill-local"
@@ -101,6 +106,7 @@ TRACKED_LOCAL_EXACT = frozenset(
         manager_lock.WORKSPACE_LOCK.as_posix(),
         ".orchestration/update-check.json",
         SESSION_STAMP_REL.as_posix(),
+        CLOSING_REL.as_posix(),
     }
 )
 TRACKED_LOCAL_PREFIXES = (
@@ -1127,6 +1133,21 @@ def write_session_stamp(workspace, now):
     }
 
 
+def _plan_units(text):
+    text = without_examples(text, UNITS_MARKER)
+    markers = list(re.finditer(r"^[ \t]*" + UNITS_MARKER + r"[ \t]*$", text, re.MULTILINE))
+    if not markers:
+        return None
+    if len(markers) != 1:
+        raise ValueError(f"Only one {UNITS_MARKER} marker is allowed.")
+    match = PROFILE_LANES_RE.match(text[markers[0].end():].lstrip())
+    if not match:
+        raise ValueError(f"Place a fenced JSON object immediately after {UNITS_MARKER}.")
+    data = json.loads(match.group(1), object_pairs_hook=planner.unique_keys)
+    planner.validate(data)
+    return data
+
+
 def validate_autonomous_plan(workspace, plan_file):
     """Validate a single-target overnight autonomous plan against `.orchestration/target-rejects.json`."""
     ws = Path(workspace).resolve()
@@ -1155,9 +1176,13 @@ def validate_autonomous_plan(workspace, plan_file):
             "error": "Autonomous plan requires exactly one non-empty `Target:` line outside fenced code blocks.",
         }
 
+    try:
+        units = _plan_units(text)
+    except (ValueError, RecursionError, OverflowError) as exc:
+        return {"valid": False, "error": f"Invalid plan units: {exc}"}
     target = reject_tracker.plain_target(targets[0])
     if target.lower() in ("none", "yok"):
-        return {"valid": True, "target": target, "read_only": True}
+        return {"valid": True, "target": target, "read_only": True, "units": units}
 
     try:
         reg = reject_tracker.load_registry(ws)
@@ -1182,7 +1207,95 @@ def validate_autonomous_plan(workspace, plan_file):
             ),
         }
 
-    return {"valid": True, "target": target, "read_only": False}
+    return {"valid": True, "target": target, "read_only": False, "units": units}
+
+
+def _night_readiness(workspace, now, data, error, readiness, warnings, closing):
+    reason = error or "the plan lists no units"
+    first = {"id": None, "can_start": None, "lane": None, "reason": reason}
+    complete = {"status": "unknown", "blocked": [], "waiting": [], "reason": reason}
+    if data is None:
+        return first, complete
+    first["id"] = data["units"][0]["id"].strip()
+    try:
+        if not readiness["ready"]:
+            raise ValueError(readiness["reason"])
+        raw = json.loads((workspace / WORKSPACE_STATE).read_text(encoding="utf-8-sig"))
+        result = planner.plan(data, raw, now, **planner.load_inputs(workspace, now))
+    except (OSError, ValueError, RecursionError, OverflowError) as exc:
+        first.update(can_start=False, reason=str(exc))
+        complete["reason"] = str(exc)
+        return first, complete
+
+    # The planner lists available authors even when the required review cannot fit.
+    row = result["units"][0]
+    after = data["units"][0].get("after")
+    if after:
+        first.update(can_start=False, reason="Waiting for " + ", ".join(after) + ".")
+    elif row["lanes"]:
+        lane = row["lane"] if row["id"] in result["order"] else row["lanes"][0]["lane"]
+        first.update(can_start=True, lane=lane, reason=None)
+    else:
+        first.update(can_start=False, reason=row["reason"])
+
+    # The order covers current windows only. Reset estimates need fresh readings.
+    pending = {r["id"]: r for r in result["units"] if r["id"] not in result["order"]}
+    units = {u["id"].strip(): u for u in data["units"]}
+    dependencies = {uid: pending.keys() & set(units[uid].get("after", ())) for uid in pending}
+    waiting = set()
+    complete.update(status="yes" if result["feasible"] else "unknown", reason=None)
+    for uid in TopologicalSorter(dependencies).static_order():
+        row = pending[uid]
+        reason = row["reason"]
+        if row["status"] == "after reset":
+            if closing is None or parse_iso_utc(row["reset_at"]) < closing:
+                waiting.add(uid)
+            else:
+                reason = f"Quota resets at {row['reset_at']}, at or after closing."
+        elif dependencies[uid] and dependencies[uid] <= waiting:
+            waiting.add(uid)
+        if uid in waiting:
+            complete["waiting"].append({"id": uid, "reason": reason, "reset_at": row["reset_at"]})
+        else:
+            if units[uid].get("required", planner.DEFAULTS["required"]):
+                complete["status"] = "no"
+            complete["blocked"].append({"id": uid, "reason": reason})
+            warnings.append(f"Morning Queue: {uid}: {reason}")
+    if complete["status"] == "unknown":
+        complete["reason"] = "refresh quota after reset"
+    return first, complete
+
+
+def _check_minutes(value):
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+        raise ValueError("Closing minutes must be a finite number >= 0.")
+    return value
+
+
+def _closing_times(path):
+    if path.is_symlink() or path.parent.is_symlink():
+        raise ValueError("Refusing symlinked closing times.")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return []
+    if (not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1
+            or not isinstance(data.get("minutes"), list)):
+        raise ValueError("Expected version 1 and a list of minutes.")
+    return [_check_minutes(value) for value in data["minutes"][-20:]]
+
+
+def _closing_report(workspace, end, warnings):
+    try:
+        times = sorted(_closing_times(workspace / CLOSING_REL))
+        assumed = len(times) < 5
+        reserve = 20 if assumed else max(20, times[math.ceil(0.9 * len(times)) - 1] + 10)
+        latest = end - timedelta(minutes=reserve)
+    except (OSError, ValueError, RecursionError, OverflowError) as exc:
+        warnings.append(f"{CLOSING_REL}: {exc}")
+        assumed, reserve = True, 20
+        latest = end - timedelta(minutes=reserve)
+    return {"reserve_minutes": reserve, "assumed": assumed, "latest_start": format_iso_utc(latest)}
 
 
 def run_audit(
@@ -1194,11 +1307,15 @@ def run_audit(
     health_days=7,
     check_update=True,
     autonomous=False,
+    autonomous_plan=None,
+    end_time=None,
     write_stamp=True,
     now=None,
 ):
     ws = Path(workspace).resolve()
     update_now, now = now, now or datetime.now(timezone.utc)  # The update check reads the clock under its own lock.
+    if end_time is not None:
+        end_time = planner.timestamp(end_time, "--end-time")
     backlog_rel, verify_rel = discover_configured_docs(ws)
 
     lock_report = None
@@ -1285,8 +1402,26 @@ def run_audit(
     else:
         stamp_report = {"status": "skipped"}
 
+    reason = (readiness["reason"] or lock_report.get("error") or lanes["error"] or rejects_error
+              or next(iter(budget["over"]), None))
+    environment = {"ready": reason is None, "reason": reason}
+    night = {}
+    closing = None
+    if end_time is not None:
+        night["closing"] = _closing_report(ws, end_time, budget["warnings"])
+        closing = parse_iso_utc(night["closing"]["latest_start"])
+    if autonomous_plan is not None:
+        night["plan"] = validate_autonomous_plan(ws, autonomous_plan)
+    if autonomous or autonomous_plan is not None:
+        plan = night.get("plan", {})
+        night["first_unit"], night["plan_complete"] = _night_readiness(
+            ws, now, plan.pop("units", None), plan.get("error"), readiness, budget["warnings"], closing
+        )
+
     return {
         "workspace": str(ws),
+        "environment": environment,
+        **night,
         "configured_docs": {
             "backlog": backlog_rel.as_posix(),
             "verification_queue": verify_rel.as_posix() if verify_rel else None,
@@ -1307,6 +1442,25 @@ def run_audit(
         "health": health,
         "update": update_report,
     }
+
+
+def _night_lines(report):
+    lines = [f"Environment: {report['environment']['reason'] or 'ready'}"]
+    if "first_unit" in report:
+        first = report["first_unit"]
+        unit = first["id"] or "unknown"
+        detail = f"can start on {first['lane']}" if first["can_start"] else first["reason"]
+        lines.append(f"First unit: {unit}: {detail}")
+        complete = report["plan_complete"]
+        reason = ": " + complete["reason"] if complete["reason"] else ""
+        lines.append(f"Plan complete: {complete['status']}{reason}")
+        for item in complete["waiting"]:
+            lines.append(f"  Waiting: {item['id']}: {item['reason']}")
+    if "closing" in report:
+        closing = report["closing"]
+        source = "assumption" if closing["assumed"] else "measured"
+        lines.append(f"Start closing by {closing['latest_start']} ({closing['reserve_minutes']:g} minutes, {source}).")
+    return lines
 
 
 def format_text(report):
@@ -1385,6 +1539,7 @@ def format_text(report):
             lines.append(f"Autonomous plan valid (target={plan['target']}).")
         else:
             lines.append(f"Autonomous plan error: {plan['error']}")
+    lines.extend(_night_lines(report))
     overrides = report.get("skill_overrides") or []
     if overrides:
         lines.append("Skill overrides: " + ", ".join(overrides))
@@ -1413,7 +1568,8 @@ def build_parser():
         description="One-command orchestration startup, context-budget, and 7-day health audit."
     )
     parser.add_argument("--workspace", default=".", help="Repository workspace root (default: .)")
-    parser.add_argument("--strict", action="store_true", help="Exit 1 when any context budget or structural check is OVER.")
+    parser.add_argument("--strict", action="store_true",
+                        help="Fail on budget or structural errors and, with --autonomous, a blocked first unit.")
     parser.add_argument(
         "--require-ready",
         action="store_true",
@@ -1429,6 +1585,9 @@ def build_parser():
         ),
     )
     parser.add_argument("--no-stamp", action="store_true", help="Do not write .orchestration/session-stamp.json.")
+    parser.add_argument("--end-time", metavar="ISO", help="Show when to start closing before this ISO end time.")
+    parser.add_argument("--record-closing", metavar="MINUTES", type=float,
+                        help="Record a measured closing duration and exit.")
     parser.add_argument(
         "--autonomous-plan",
         default=None,
@@ -1455,19 +1614,27 @@ def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    require_ready = args.require_ready or args.autonomous
-    plan = None
-    if args.autonomous_plan is not None:
-        res = validate_autonomous_plan(args.workspace, args.autonomous_plan)
-        if not require_ready:
-            if args.format == "json":
-                print(json.dumps(res, indent=2, ensure_ascii=False))
-            elif res["valid"]:
-                print(f"Autonomous plan valid (target={res['target']}).")
+    if args.record_closing is not None:
+        path = Path(args.workspace) / CLOSING_REL
+        try:
+            minutes = _check_minutes(args.record_closing)
+            if args.dry_run:
+                _closing_times(path)
             else:
-                print(f"ERROR: {res['error']}", file=sys.stderr)
-            return 0 if res["valid"] else 1
-        plan = res
+                with state_lock(path):
+                    values = _closing_times(path) + [minutes]
+                    _write_json_atomic(path, {"version": 1, "minutes": values[-20:]})
+        except (OSError, ValueError, RecursionError, OverflowError) as exc:
+            print(f"ERROR: {CLOSING_REL}: {exc}", file=sys.stderr)
+            return 1
+        if args.format == "json":
+            print(json.dumps({"recorded": not args.dry_run, "minutes": minutes}))
+        else:
+            print(f"{'Would record' if args.dry_run else 'Recorded'} {minutes:g} closing minutes.")
+        return 0
+
+    require_ready = args.require_ready or args.autonomous
+    plan_only = args.autonomous_plan is not None and not require_ready
 
     try:
         _validate_max_age_hours(args.max_age_hours)
@@ -1482,19 +1649,33 @@ def main(argv=None):
         report = run_audit(
             args.workspace,
             max_age_hours=args.max_age_hours,
-            prune_pending=args.prune_pending,
-            dry_run=args.dry_run,
+            prune_pending=args.prune_pending and not plan_only,
+            dry_run=args.dry_run or plan_only,
             health_days=args.health_days,
             check_update=not args.no_update_check,
             autonomous=args.autonomous,
+            autonomous_plan=args.autonomous_plan,
+            end_time=args.end_time,
             write_stamp=not args.no_stamp and not args.dry_run,
         )
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, OverflowError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    if plan is not None:
-        report["plan"] = plan
+    plan = report.get("plan")
+    if plan_only:
+        if args.format == "json":
+            summary = {k: report[k] for k in ("environment", "first_unit", "plan_complete", "closing") if k in report}
+            summary["warnings"] = report["context_budget"]["warnings"]
+            print(json.dumps({**plan, **summary}, indent=2, ensure_ascii=False))
+        elif plan["valid"]:
+            print(f"Autonomous plan valid (target={plan['target']}).")
+            print("\n".join(_night_lines(report)))
+            for item in report["context_budget"]["warnings"]:
+                print(f"  [WARN] {item}")
+        else:
+            print(f"ERROR: {plan['error']}", file=sys.stderr)
+        return 0 if plan["valid"] else 1
 
     if args.format == "json":
         print(json.dumps(report, indent=2, ensure_ascii=False))
@@ -1502,6 +1683,8 @@ def main(argv=None):
         print(format_text(report))
 
     if args.strict and report["context_budget"]["over"]:
+        return 1
+    if args.strict and args.autonomous and report["first_unit"]["can_start"] is False:
         return 1
     if require_ready and not report["readiness"]["ready"]:
         return 1

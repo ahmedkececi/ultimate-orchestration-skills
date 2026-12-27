@@ -53,9 +53,12 @@ MAX_DESCRIPTION_CHARS = 1024
 
 TOP_LEVEL_DOCS = (
     REPO_ROOT / "README.md",
+    REPO_ROOT / "README.tr.md",
     REPO_ROOT / "SECURITY.md",
     REPO_ROOT / "examples" / "first-run.md",
     REPO_ROOT / "examples" / "autonomous-and-hooks.md",
+    REPO_ROOT / "examples" / "live-panel.md",
+    REPO_ROOT / "examples" / "workspace-and-faq.md",
     REPO_ROOT / "CONTRIBUTING.md",
     REPO_ROOT / "CHANGELOG.md",
 )
@@ -521,7 +524,7 @@ class SkillIntegrityTests(unittest.TestCase):
                 profile = (folder / "project-profile.example.md").read_text(encoding="utf-8")
                 self.assertEqual(
                     resolve_lanes.parse_routing(profile),
-                    {"easy_floor": 75, "manager_pool": pools[preset]},
+                    {"easy_floor": 75, "manager_pool": pools[preset], "easy_learning": True},
                 )
                 self.assertIn('"easy_floor": 75', profile)
                 self.assertIn("`null`", profile)
@@ -539,12 +542,36 @@ class SkillIntegrityTests(unittest.TestCase):
                 self.assertNotIn("dispatch_ok", skill)
 
     def test_routing_guidance_in_both_languages(self):
-        for path in ("README.md", "examples/first-run.md"):
-            english, turkish = (REPO_ROOT / path).read_text(encoding="utf-8").split("## Türkçe", 1)
-            for language, section in (("en", english), ("tr", turkish)):
-                for term in ("--difficulty easy", "--high-stakes", "decision.can_start", "refresh.py --preview"):
-                    with self.subTest(path=path, language=language, term=term):
-                        self.assertIn(term, section)
+        readme_en = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        readme_tr = (REPO_ROOT / "README.tr.md").read_text(encoding="utf-8")
+        first_en, first_tr = (REPO_ROOT / "examples/first-run.md").read_text(encoding="utf-8").split("## Türkçe", 1)
+        sections = (
+            ("README.md", "en", readme_en),
+            ("README.tr.md", "tr", readme_tr),
+            ("examples/first-run.md", "en", first_en),
+            ("examples/first-run.md", "tr", first_tr),
+        )
+        for path, language, section in sections:
+            for term in ("--difficulty easy", "--high-stakes", "decision.can_start", "refresh.py --preview"):
+                with self.subTest(path=path, language=language, term=term):
+                    self.assertIn(term, section)
+
+    def test_readme_split_line_budget_and_present_tools(self):
+        en = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        tr = (REPO_ROOT / "README.tr.md").read_text(encoding="utf-8")
+        en_lines = en.splitlines()
+        tr_lines = tr.splitlines()
+        self.assertLessEqual(len(en_lines), 220, f"README.md has {len(en_lines)} lines (limit 220)")
+        self.assertLessEqual(len(tr_lines), 220, f"README.tr.md has {len(tr_lines)} lines (limit 220)")
+        self.assertNotIn("## Türkçe", en)
+        self.assertIn("(README.tr.md)", "\n".join(en_lines[:15]))
+        self.assertIn("(README.md)", "\n".join(tr_lines[:15]))
+        for name, text in (("README.md", en), ("README.tr.md", tr)):
+            for tool in ("unit.py", "plan.py", "panel.py", "shared_quota.py", "session_audit.py", "orchestration_hook.py"):
+                with self.subTest(file=name, tool=tool):
+                    self.assertIn(tool, text)
+        docs_html = (REPO_ROOT / "docs" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("README.tr.md", docs_html)
 
     def test_example_project_profiles_authorize_valid_lanes(self):
         state_path = REPO_ROOT / "examples" / "provider-state.json"

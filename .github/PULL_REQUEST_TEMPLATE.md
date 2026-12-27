@@ -12,6 +12,6 @@
 ## Checklist
 
 - [ ] Changes are free of credentials, account identifiers, and private logs/source material.
-- [ ] User-facing documentation changes are updated in both the English and Turkish sections of `README.md`.
+- [ ] User-facing documentation changes are updated in both `README.md` and `README.tr.md`.
 - [ ] Any updated benchmark numbers include exact model ID, effort, test edition, date, and primary source link (missing scores remain `-`).
 - [ ] Any changes to shared templates or policy conventions are consistent across all affected presets.

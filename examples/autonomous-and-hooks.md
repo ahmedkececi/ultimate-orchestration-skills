@@ -122,7 +122,7 @@ For an existing calibration key, the pointer example can also use literal segmen
 When using a named Codex home, refresh and resolve the account returned by `select --json` and pin the approved home at launch. [Account workflow](../skills/uos-benchmarks/references/quota-routing.md#route-a-named-codex-account).
 
 What the autonomous overlay adds on top of your active coordinator:
-- **Automatic system timezone:** Detects your computer's local timezone automatically (defaults to `07:00` local time, reserves the last 20 minutes for closing checks).
+- **Overnight audit:** Put [plan.py JSON](../skills/uos-benchmarks/references/planning.md) in a `json` fence after `<!-- orchestration-units:v1 -->`. Add `--strict` to check `environment` and `first_unit`. Send `plan_complete.blocked` to the Morning Queue and recheck `plan_complete.waiting` after the quota reset. Use `--end-time ISO` with the local offset (default end 07:00 local) to see when to start closing. Record the duration with `session_audit.py --record-closing MINUTES`.
 - **Non-destructive recovery & dirty-file protection:** Creates `refs/backups/autonomous-<YYYYMMDD-HHMM>`, never touches pre-existing dirty files, and never invents speculative work.
 - **Segmented waits + lock heartbeats:** Breaks quota waits into ≤20-minute slices so `manager_lock.py heartbeat` renews before the 30-minute TTL expires.
 - **Morning Queue & safe push policy:** Defers irreversible actions (live DB writes, paid API spend, force-pushes, external publishes) to the Morning Queue; defaults to `no-push` (compatible with `orchestration_hook.py`), with optional `branch-only` (`autonomous/<YYYYMMDD-HHMM>`) or explicitly approved `main`.
@@ -277,7 +277,7 @@ Kalibrasyon anahtarı varsa JSON işaretçisi yerine `--key _calibration --key l
 Adlandırılmış Codex hesabı kullanıyorsanız `select --json` çıktısındaki hesabın kotasını yenileyip değerlendirin ve onaylanan hesabı çalıştırma sırasında sabitleyin. [Hesap seçimi ve çalıştırma komutları](first-run.md#adlandırılmış-codex-hesabıyla-çalıştırma).
 
 Otonom katman aktif koordinatörün üzerine neleri ekler?
-- **Otomatik yerel saat dilimi:** Bilgisayarının sistem saat dilimini otomatik çeker (varsayılan bitiş `07:00`, son 20 dakika kapanış doğrulamasına ayrılır).
+- **Gece denetimi:** `<!-- orchestration-units:v1 -->` işaretinden sonra bir `json` kod bloğuna [plan.py verisini](../skills/uos-benchmarks/references/planning.md) ekle. `environment` ve `first_unit` denetimleri için `--strict` kullan. `plan_complete.blocked` listesindeki işleri Sabah Kuyruğu’na al ve kota yenilenince `plan_complete.waiting` listesindeki işleri tekrar denetle. Kapanışa ne zaman başlayacağını görmek için `--end-time ISO` ile yerel saat farkını belirt (varsayılan bitiş yerel saatle 07:00). Süreyi dakika olarak `session_audit.py --record-closing MINUTES` ile kaydet.
 - **Geri dönüş noktası ve kirli dosya koruması:** `refs/backups/autonomous-<YYYYMMDD-HHMM>` yedeğini alır, senden önce değişmiş dosyalara asla dokunmaz ve gereksiz iş uydurmaz.
 - **Parçalı bekleme + kilit yenileme (`heartbeat`):** Kota beklemelerini en fazla 20 dakikalık dilimlere böler; 30 dk TTL dolmadan `manager_lock.py heartbeat` ile kilidi canlı tutar.
 - **Sabah Kuyruğu ve güvenli push politikası:** Geri dönülmez adımları (canlı DB yazma, ücretli API, `push --force`, harici yayın) hazırlayıp **Sabah Kuyruğu**’na bırakır; varsayılan `no-push` (`orchestration_hook.py` ile tam uyumlu), isteğe bağlı `branch-only` (`autonomous/<YYYYMMDD-HHMM>`) veya açık onaylı `main`.

@@ -43,3 +43,6 @@ python3 -I -B "$scripts/unit.py" show api-1
 These commands only read state. Each unit shows one next command to run from the project root.
 Inspect stale files before relying on a receipt. Do not repeat accepted work to settle pending burn.
 Keep `.orchestration/units.jsonl` and receipts local. The log omits briefs and check output.
+
+Several units: [plan them](planning.md) against the quota that is left before the first start.
+To watch the work in a second terminal, run `panel.py --workspace .` (`--lang tr` for Turkish).

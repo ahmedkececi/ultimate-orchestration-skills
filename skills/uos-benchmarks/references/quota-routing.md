@@ -16,7 +16,7 @@ Antigravity's local reader declares `supported_windows: ["five_hour"]`. It prefe
 
 The resolver ignores workspace scores dated after the evaluation day and warns once. With bundled scores, the shared defaults prefer Gemini for knowledge work among equivalent healthy lanes. If Gemini is closed, Claude Opus at high effort can take accuracy and knowledge work.
 
-Unit IDs are case-sensitive. `outcomes.py` counts the latest 40 units per lane by UTC recording time. Date-only rows count from midnight UTC. Unit IDs break ties. Repeated deliveries count once at their earliest time. If rows disagree on the lane or result, the report warns and leaves out that unit.
+Add `--size s`, `--seconds 30` or `--quota-pct 1.5` to `outcomes.py --workspace . record` when known. Skip environment failures. `report` or `report --format json` shows first-delivery acceptance, medians for accepted units and a read-only ranking preview. The report uses the latest 40 units per lane, role and size. The lane verdict uses the latest 40 for that role across all sizes, including unknown sizes. Missing roles or sizes stay `unknown`. Case-sensitive unit IDs break UTC time ties. Date-only rows start at midnight UTC. Repeats count once at their earliest time. The report warns and skips units with conflicting lanes, classes or results. With `--difficulty easy` and `--unit-size`, lanes that meet the floor and share a headroom band compare the lower bound of the 95% Wilson interval before speed. Each needs eight units for that role and size. Set `"easy_learning": false` in the routing block to turn this off.
 
 ## Read the decision
 

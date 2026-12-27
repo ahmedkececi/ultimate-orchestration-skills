@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "units": [
+    {
+      "id": "A", "role": "coding", "size": "m", "restricted": false,
+      "min_score": 75, "after": [], "required": true, "priority": 1, "review": "none"
+    },
+    {
+      "id": "B", "role": "coding", "size": "m", "restricted": true,
+      "min_score": null, "lane": "claude-opus-5-6:medium",
+      "after": [], "required": true, "priority": 1, "review": "none"
+    }
+  ]
+}

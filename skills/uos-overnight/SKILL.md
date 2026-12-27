@@ -25,7 +25,7 @@ Arguments: `$ARGUMENTS`
    ```sh
    python3 -I -c "import datetime; print(datetime.datetime.now().astimezone().strftime('%Y-%m-%d %H:%M %Z (%z)'))"
    ```
-   Parse `HH:MM` from `$ARGUMENTS` if given; otherwise default to **`07:00` in the machine's local timezone**. If that time has already passed today, target tomorrow. Reserve the **final 20 minutes** exclusively for closing verification and handover.
+   Parse `HH:MM` from `$ARGUMENTS` if given; otherwise default to **`07:00` in the machine's local timezone**. If that time has already passed today, target tomorrow.
 2. **Ensure an active coordinator & single-manager lock:**
    - If a coordinator preset is already active in this session, keep using it (the manager rule — direct, delegate, review, no direct deliverable edits apart from a small fix during review — remains strictly enforced in autonomous mode).
    - Otherwise, read `.orchestration/project-profile.md` (`Manager` row) and load the configured coordinator skill first.
@@ -47,8 +47,8 @@ Arguments: `$ARGUMENTS`
    - Otherwise, record start commit (`start_sha=$(git rev-parse HEAD)`), save a recovery ref without rewriting history (`git update-ref refs/backups/autonomous-<YYYYMMDD-HHMM> HEAD`), and capture `git status --short` before making any changes. Any pre-existing dirty files belong to the operator: **never modify, stage, or commit them**.
 6. **Run one-command startup audit, live quota & lane readiness:**
    - First refresh authorized pools (`python3 -I -B <skills>/uos-benchmarks/scripts/read_quota.py --source all --write` when all three readers — Codex, Claude, Antigravity — are authorized; otherwise `--source codex|claude|antigravity --write` per authorized pool, or `--source manual ... --write` for manual updates), then run read-only auth checks for authorized CLIs (`codex login status`, `CI=true claude auth status --text`, `agy --help`).
-   - Then run `python3 -I -B <skills>/uos-benchmarks/scripts/session_audit.py --workspace . --autonomous --strict`. `--autonomous` implies `--require-ready` for quota state and fails if the manager lock or `target-rejects.json` is unreadable or the resolver would not dispatch even an `xs` unit on any authorized lane. `--strict` enforces budget and structure. Add `--autonomous-plan <plan.md>` for a report with `lock`, `quota`, `health`, `plan`, and `readiness`. Add `--format json` for automation. Use `--dry-run` for a read-only preview with cached update status and no network fetch. A `HEALTH` level of `UNKNOWN` means there is no usable Git sample.
-   - Start unattended work only after a successful audit. For quota readiness `setup_required`, complete first-run setup and record quota readings. For `invalid`, recover a valid local provider-state file and rerun the audit. Keep `.orchestration/autonomous-*.md` and `.orchestration/session-stamp.json` git-ignored. If a newer release is detected, add it to the **Morning Queue** for operator decision.
+   - Then run `python3 -I -B <skills>/uos-benchmarks/scripts/session_audit.py --workspace . --autonomous --strict --end-time <ISO-with-offset>`. `--autonomous` implies `--require-ready` for quota state and fails if the manager lock or `target-rejects.json` is unreadable or the resolver would not dispatch even an `xs` unit on any authorized lane. `--strict` enforces budget and structure. Pass the approved plan with `--autonomous-plan <plan.md>` and list known units as [planner JSON](../uos-benchmarks/references/planning.md) in a fenced block after `<!-- orchestration-units:v1 -->`. Add `--format json` for automation. Use `--dry-run` for a read-only preview with cached update status and no network fetch. A `HEALTH` level of `UNKNOWN` means there is no usable Git sample.
+   - Start only if the audit passes, `environment` is ready and `first_unit` can start when listed. Send `plan_complete.blocked` to the **Morning Queue**, recheck `plan_complete.waiting` after the quota reset and start closing by the time the audit prints. For quota readiness `setup_required`, complete first-run setup and record quota readings. For `invalid`, recover a valid local provider-state file and rerun the audit. Keep `.orchestration/autonomous-*.md`, `.orchestration/session-stamp.json` and `.orchestration/closing-times.json` git-ignored. If a newer release is detected, add it to the **Morning Queue** for operator decision.
    - Treat any signed-out or unreachable lane as unavailable for the session and mention it in the opening message.
 7. **Write persistent compaction marker & autonomous log:**
    - Prepend to `.orchestration/orchestration-checkpoint.md` (and commit it):
@@ -88,18 +88,18 @@ Read the push policy from `.orchestration/project-profile.md` or the startup con
 
 ## 5. Execution Loop, Quotas, Locks & Recovery
 
-- **Time budget:** Never launch a large unit that cannot finish before `end_time - 20 min`; split it or defer it to the Morning Queue.
+- **Time budget:** Split any large unit that cannot finish before the audit's closing time or defer it to the Morning Queue.
 - **Quota & lane gating:** Follow the active coordinator's unified **90% move / 95% stop** thresholds and `dispatch_ok: true|false` gate. Refresh quota and reserve supported windows with `resolve_lanes.py --unit-size ... --unit <id>` using a unique ID per attempt. Capture the UTC finish time for the optional `--finished-at` flag. Refresh again after completion and run `--record-burn --unit <id> --format json`. If `pending_cleared` is `false`, refresh `pending_windows` and each shared counter in `pending_scopes`, then retry with that ID. Protect the main loop's own pool by keeping its turns lean and delegating execution to separate pools.
 - Require a fresh measurement of every supported window before autonomous dispatch. For named Codex homes, refresh and resolve the selected `--account`, then pin it with `run --home`. Carry that account into any retry evaluation. Use `--candidate-pool` for ambiguous model and effort matches. Verify reviewer independence by model family. Follow the [quota and account workflow](../uos-benchmarks/references/quota-routing.md).
 - **Segmented waiting + lock heartbeats (never exceed lock TTL):**
-  - If all eligible pools hit `90%`/`95%` and a window resets before `end_time - 20 min`, wait for reset + 2–3 minutes.
+  - If all eligible pools hit `90%`/`95%` and a window resets before the audit's closing time, wait for reset + 2–3 minutes.
   - **Never** run a single uninterrupted `sleep` longer than **20 minutes (`1200s`)**: break longer waits into 20-minute slices so every wake cycle renews `manager_lock.py heartbeat --claim-file <path>` before the 30-minute TTL expires and re-checks time/quota.
   - Use client-native schedulers when available (Antigravity `schedule` one-shot timer; Claude Code `scheduled-tasks` wake-up or `/loop`; Codex `/goal` + background `sleep 1200`). Never end a turn with zero active workers or timers while approved work and time remain, or the session will sit idle.
 - **Avoid permission-prompt deadlocks:** Never issue commands known to trigger interactive approval prompts during unattended hours; stick to approved, non-interactive command shapes.
 - **Portable timeouts:** Wrap external runner/worker commands with a portable timeout (GNU `timeout` or `python3 -I -c "import subprocess, sys; subprocess.run(sys.argv[2:], timeout=int(sys.argv[1]), check=True)" 1200 <cmd...>`). On a hang or empty return, terminate cleanly, retry once, then switch lanes.
 - **Per-unit commits & compaction safety:** Commit each accepted unit separately (preserving pre-existing operator files). Before heavy context compaction (~300K tokens or before long waits), update and commit `.orchestration/orchestration-checkpoint.md`.
 
-## 6. Closing (at `end_time - 20 min` or when approved work is complete)
+## 6. Closing (at the audit's closing time or when approved work is complete)
 
 1. **Finish or cleanly halt running workers:** Let near-complete workers finish; terminate any worker you launched that will not finish in time and save partial work as a patch/note in the Morning Queue.
 2. **Full verification pass:** If code changed during the autonomous run, have a worker run the project's full test/lint/build suite from `.orchestration/project-profile.md`.

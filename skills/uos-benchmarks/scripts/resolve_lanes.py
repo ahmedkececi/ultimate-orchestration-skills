@@ -19,7 +19,7 @@ from tempfile import NamedTemporaryFile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from markdown_blocks import without_examples
-from outcomes import load_outcomes, summarize
+from outcomes import MIN_UNITS, by_class, class_stats, load_outcomes, summarize, verdicts
 from pool_limits import read_limits
 from refresh import normalize
 from state_lock import serialized_write, state_lock
@@ -335,8 +335,8 @@ def parse_authorized_lanes(profile):
 
 
 def parse_routing(profile):
-    """Read the optional routing block of a project profile: the easy floor and the manager's own pool."""
-    routing = {"easy_floor": EASY_FLOOR, "manager_pool": None}
+    """Read the optional routing block of a project profile."""
+    routing = {"easy_floor": EASY_FLOOR, "manager_pool": None, "easy_learning": True}
     profile = without_examples(profile, ROUTING_MARKER)
     if ROUTING_MARKER not in profile:
         return routing
@@ -350,7 +350,11 @@ def parse_routing(profile):
     except (json.JSONDecodeError, RecursionError) as err:
         raise ValueError(f"Invalid routing JSON in project profile: {err}") from err
     if not isinstance(spec, dict) or spec.keys() - routing.keys():
-        raise ValueError("The routing block must be a JSON object with only easy_floor and manager_pool.")
+        raise ValueError("The routing block must be a JSON object with only easy_floor, manager_pool and easy_learning.")
+    if "easy_learning" in spec:
+        if not isinstance(spec["easy_learning"], bool):
+            raise ValueError("easy_learning must be true or false.")
+        routing["easy_learning"] = spec["easy_learning"]
     if "easy_floor" in spec:
         floor = spec["easy_floor"]
         routing["easy_floor"] = None if floor is None else _validate_pct_value(floor, "easy_floor")
@@ -1171,14 +1175,33 @@ def _shared_latencies(eligible):
             item["_comparable_latency"] = item["latency_s"] if comparable else float("inf")
 
 
+def _easy_group(item, manager_pool):
+    headroom = _effective_headroom(item)
+    band = 0 if headroom is not None and headroom >= 50 else 1 if headroom is not None and headroom >= 25 else 2
+    return not dispatch_ok(item), item["pool"] == manager_pool, band
+
+
+def _learn_easy_order(eligible, floor, manager_pool, bounds):
+    """Only lanes with enough evidence can exchange places. Equal bounds keep the time order."""
+    groups = defaultdict(list)
+    for index, item in enumerate(eligible):
+        key = canonical_model_id(item["model"]).lower(), item["effort"].lower()
+        if key in bounds and item["score"] is not None and item["score"] >= floor:
+            group = item["protection_applies"], item["local_demotion"], _easy_group(item, manager_pool)
+            groups[group].append((index, bounds[key], item))
+    for entries in groups.values():
+        ordered = sorted(entries, key=lambda entry: -entry[1])
+        for (index, _, _), (old, _, item) in zip(entries, ordered):
+            if old != index:
+                item["rank_before_learning"] = old + 1
+                eligible[index] = item
+
+
 def _put_good_enough_first(eligible, floor, manager_pool):
     """Order the lanes that reach the easy floor by room and speed. The others keep their order behind them."""
-    def band(item):
-        headroom = _effective_headroom(item)
-        return 0 if headroom is not None and headroom >= 50 else 1 if headroom is not None and headroom >= 25 else 2
 
     def group(item):
-        return not dispatch_ok(item), item["pool"] == manager_pool, band(item)
+        return _easy_group(item, manager_pool)
 
     def measured(item):
         return item["latency_s"] is not None and item["latency_kind"] == "measured"
@@ -3448,6 +3471,7 @@ def resolve_lanes(
     reservations=None,
     pool_limits=None,
     outcomes=None,
+    easy_bounds=None,
     difficulty="normal",
     high_stakes=False,
     easy_floor=EASY_FLOOR,
@@ -3905,6 +3929,8 @@ def resolve_lanes(
         if easy_floor is not None and not _put_good_enough_first(eligible, easy_floor, manager_pool) and measured:
             warnings.append(f"No eligible lane reaches the easy floor of {_fmt_num(easy_floor)}; ranked as normal.")
     eligible.sort(key=lambda item: (item["protection_applies"], item["local_demotion"]))
+    if difficulty == "easy" and role != "review" and easy_floor is not None and easy_bounds:
+        _learn_easy_order(eligible, easy_floor, manager_pool, easy_bounds)
     for rank, item in enumerate(eligible, start=1):
         item["rank"] = rank
         del item["_comparable_latency"]
@@ -5403,7 +5429,13 @@ def resolve_from_paths(
 
         workspace_obs = parse_workspace_observations(meas_text, as_of=eval_now.date().isoformat(), warnings=state_warnings)
         candidates = merge_candidates(historical, workspace_obs)
-        local = summarize(load_outcomes(ws), canonical_model_id, warnings=state_warnings)
+        easy_learning = routing.pop("easy_learning")
+        classes = by_class(load_outcomes(ws), canonical_model_id, warnings=state_warnings)
+        bounds = {
+            (model, effort): class_stats(rows)["wilson_low"]
+            for (task, model, effort, size), rows in classes.items()
+            if task == role and size == norm_unit_size and len(rows) >= MIN_UNITS
+        } if easy_learning and difficulty == "easy" else {}
         result = resolve_lanes(
             candidates,
             provider_states,
@@ -5424,7 +5456,8 @@ def resolve_from_paths(
             account=account,
             reservations=reservations,
             pool_limits=limits,
-            outcomes=local,
+            outcomes=verdicts(classes),
+            easy_bounds=bounds,
             difficulty=difficulty,
             high_stakes=high_stakes,
             **routing,
@@ -5460,6 +5493,7 @@ def resolve_from_paths(
         "difficulty": difficulty,
         "high_stakes": bool(high_stakes),
         **routing,
+        **({"easy_learning": easy_learning} if difficulty == "easy" else {}),
         "role": role,
         "scoring_method": scoring_description(role),
         "equivalence_threshold_points": EQUIVALENCE_POINTS,

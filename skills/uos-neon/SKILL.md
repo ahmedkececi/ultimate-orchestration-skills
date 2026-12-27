@@ -37,7 +37,7 @@ Allow background workers about 5–10 min for small or medium jobs, 15 for heavy
 
 ## Choosing a lane
 
-Refresh quota, then open the unit with `unit.py start --unit <id> --role <role> --unit-size <xs|s|m|l|xl> --brief FILE --owns PATHS`, a unique ID per attempt. Choose by work and headroom. Name a lane with `--candidate MODEL:EFFORT`. Add `--difficulty easy` only for a clear spec, a cheap check and nothing sensitive (never auth, security, live data, migrations or restricted decisions), `--high-stakes` for what is expensive to get wrong. Launch only when it says `Can start: yes`. Otherwise switch, split or wait.
+Plan many units with `plan.py`. Refresh quota, then open the unit with `unit.py start --unit <id> --role <role> --unit-size <xs|s|m|l|xl> --brief FILE --owns PATHS`, a unique ID per attempt. Choose by work and headroom. Name a lane with `--candidate MODEL:EFFORT`. Add `--difficulty easy` only for a clear spec, a cheap check and nothing sensitive (never auth, security, live data, migrations or restricted decisions), `--high-stakes` for costly mistakes. Launch only when it says `Can start: yes`. Else switch, split or wait.
 
 | Work | Lane |
 | --- | --- |
@@ -82,7 +82,7 @@ Only you write `.orchestration/*`. Keep the checkpoint current from 90%.
 
 - **One manager:** at startup run `manager_lock.py status` then `claim --who <label>` (30 min). If refused (exit 2), stop and ask the operator. Use `--force` only with explicit approval. Checkpoint the printed relative path. Never open or copy the file or use another session's claim file. Pass `--claim-file <path>` to `heartbeat` on updates, `claim` to renew and `release` at handoff or end.
 - **Quota around every unit:** refresh before dispatch and after finish. Use `read_quota.py --source all --write` if all three readers are authorized, else `--source codex|claude|antigravity --write` per authorized pool or `--source manual` for unread pools. Require fresh readings for all supported windows (zero counts, 5 min idle limit). For either five-hour or weekly usage, actual or projected, move at 90% and stop at 95% (`projected-overflow`).
-- **Closing a unit:** `unit.py finish --unit <id> --result accepted|rejected|cancelled --check "command"` proves the work and records burn and result. Repeat it if burn stays pending. In a new session or after compaction run `unit.py resume`, and do not redo accepted work. Without Git use the [single scripts](references/cli-lanes-and-ledger.md). From 8 units, repeated failures rank last. Report weak evidence.
+- **Closing a unit:** `unit.py finish --unit <id> --result accepted|rejected|cancelled --check "command"` proves the work and records burn and result. Repeat it if burn stays pending. After a restart or compaction run `unit.py resume`, and do not redo accepted work. Without Git use the [single scripts](references/cli-lanes-and-ledger.md). From 8 units, repeated failures rank last. Report weak evidence.
 - **Saving a pool:** `/uos-protect <pool>` leaves only work no other lane can take and `/uos-close <pool>` stops delegation there. Neither affects your session and only the operator uses them. Relay suggestions (80% protect, 90% close) in one line and continue.
 
 Run scripts in `<skills>/uos-benchmarks/scripts/` with `python3 -I -B`.

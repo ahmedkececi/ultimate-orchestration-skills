@@ -157,15 +157,20 @@ class BrowserSimulatorTests(unittest.TestCase):
             pcts.append(round(100 * refs / (skill + refs), 1))
         low, high = min(pcts), max(pcts)
 
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        en_section = readme[readme.index("### Concrete impact"):readme.index("### What makes it different")]
-        tr_section = readme[readme.index("### Somut etki"):readme.index("### Neyi farklı yapıyor?")]
+        en_readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        tr_readme = (ROOT / "README.tr.md").read_text(encoding="utf-8")
+        en_section = en_readme[en_readme.index("## What is measured and what is not"):en_readme.index("## Safety")]
+        tr_section = tr_readme[tr_readme.index("## Neler ölçülüyor, neler ölçülmüyor"):tr_readme.index("## Güvenlik")]
 
         en_upfront_row = next(line for line in en_section.splitlines() if "Upfront skill" in line)
         self.assertIn(f"{low:.1f}–{high:.1f}%", en_upfront_row)
         self.assertIn("byte", en_upfront_row.lower())
         self.assertNotIn("token", en_upfront_row.lower())
-        self.assertEqual(en_section.count("*Modeled*"), 3)
+        self.assertRegex(en_upfront_row, r"\b20\d\d-\d\d-\d\d\b")
+        self.assertIn("utf-8", en_upfront_row.lower())
+        for term in ("file size", "token use", "subscription quota", "estimate"):
+            self.assertIn(term, en_section.lower())
+        self.assertNotRegex(en_section, r"(?:40–65%|25–45%|2[.,]2×)")
 
         tr_low = f"{low:.1f}".replace(".", ",")
         tr_high = f"{high:.1f}".replace(".", ",")
@@ -173,7 +178,11 @@ class BrowserSimulatorTests(unittest.TestCase):
         self.assertIn(f"%{tr_low}–{tr_high}", tr_upfront_row)
         self.assertIn("bayt", tr_upfront_row.lower())
         self.assertNotIn("token", tr_upfront_row.lower())
-        self.assertEqual(tr_section.count("*Modellendi*"), 3)
+        self.assertRegex(tr_upfront_row, r"\b20\d\d-\d\d-\d\d\b")
+        self.assertIn("utf-8", tr_upfront_row.lower())
+        for term in ("dosya boyutu", "token kullanımı", "abonelik kotası", "tahmin"):
+            self.assertIn(term, tr_section.lower())
+        self.assertNotRegex(tr_section, r"(?:40–65|25–45|2[.,]2×)")
 
     @unittest.skipUnless(NODE, "Node.js is needed to execute the published simulator JavaScript")
     def test_cold_start_burn_estimates_match_python(self):

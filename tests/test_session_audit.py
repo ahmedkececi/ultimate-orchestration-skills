@@ -512,6 +512,7 @@ class SessionAuditTests(unittest.TestCase):
             r_none = run_cli(ws, "--autonomous-plan", str(plan_none), "--format", "json")
             self.assertEqual(r_none.returncode, 0, r_none.stderr)
             self.assertTrue(json.loads(r_none.stdout)["read_only"])
+            self.assertEqual(json.loads(r_none.stdout)["plan_complete"]["status"], "unknown")
 
             plan_open = orch / "plan-open.md"
             plan_open.write_text("# Overnight Plan\nTarget: search-indexer\n", encoding="utf-8")
@@ -641,6 +642,7 @@ class AuditInputTests(unittest.TestCase):
         self._write_profile([self.LANE])
         good = run_cli(self.ws, "--strict", "--autonomous")
         self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+        self.assertIn("Plan complete: unknown: the plan lists no units", good.stdout)
         for lanes, reason in (
             ([{}], "requires model, effort, pool, runner and roles"),
             ([self.LANE, self.LANE], "Duplicate authorized lane"),

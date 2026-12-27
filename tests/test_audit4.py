@@ -106,15 +106,15 @@ class AuditStartupTests(unittest.TestCase):
 
     def test_readme_ignore_examples_cover_local_state_without_hiding_checkpoint(self):
         self.git("init", "-q")
-        readme = Path(__file__).resolve().parents[1] / "README.md"
-        examples = readme.read_text(encoding="utf-8").split("```gitignore\n")[1:]
-        self.assertEqual(len(examples), 2)
-        for example in examples:
-            patterns = example.split("```", 1)[0]
+        root = Path(__file__).resolve().parents[1]
+        for filename in ("README.md", "README.tr.md"):
+            examples = (root / filename).read_text(encoding="utf-8").split("```gitignore\n")[1:]
+            self.assertEqual(len(examples), 1, f"Expected one gitignore example in {filename}")
+            patterns = examples[0].split("```", 1)[0]
             (self.workspace / ".gitignore").write_text(patterns, encoding="utf-8")
             for path in (".orchestration/provider-state.json",
                          ".orchestration/pending-backups/nested/provider-state-example.json"):
-                with self.subTest(path=path):
+                with self.subTest(file=filename, path=path):
                     self.git("check-ignore", "--no-index", path)
             not_ignored = subprocess.run(
                 ["git", "check-ignore", "--no-index", ".orchestration/orchestration-checkpoint.md"],
