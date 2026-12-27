@@ -1,4 +1,4 @@
-"""Validate benchmark checklists and render the archived suite as a live matrix."""
+"""Validate benchmark checklists and render coverage by test edition."""
 
 from collections import defaultdict
 import os
@@ -12,9 +12,21 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from catalogs import fields, https_urls, identifier, read_json, rows, valid_date
 
 
-SUITE = read_json(Path(__file__).resolve().parents[1] / "references" / "benchmark-suite.json")
+REFERENCES = Path(__file__).resolve().parents[1] / "references"
+RUBRIC = read_json(REFERENCES / "profile-rubric.json")
+SUITES = {edition: read_json(REFERENCES / filename) for edition, filename in RUBRIC["editions"].items()}
+SUITE = SUITES[max(SUITES)]
 UNITS = {test["metric"]: test["unit"] for test in SUITE}
-SUITE_BY_LOWER = {metric.lower(): metric for metric in UNITS}
+CHECKLISTS = []
+METRIC_UNITS = {}
+for suite in SUITES.values():
+    CHECKLISTS.append([test["metric"] for test in suite])
+    CHECKLISTS.append([test.get("legacy", test["metric"]) for test in suite])
+    for test in suite:
+        METRIC_UNITS[test["metric"]] = test["unit"]
+        if "legacy" in test:
+            METRIC_UNITS[test["legacy"]] = test["unit"]
+SUITE_BY_LOWER = {metric.lower(): metric for metric in METRIC_UNITS}
 PROFILE_METRIC_UNITS = {
     "coding": "points",
     "reasoning": "points",
@@ -40,7 +52,7 @@ UNIT_SUFFIXES = {
 
 def validate_metric_unit(metric, unit, *, strict_profiles=True):
     low = metric.lower()
-    expected = UNITS.get(metric) or UNITS.get(low)
+    expected = METRIC_UNITS.get(SUITE_BY_LOWER.get(low))
     if expected and unit != expected:
         raise ValueError(f"{metric} must use the {expected} unit.")
     if strict_profiles:
@@ -49,22 +61,21 @@ def validate_metric_unit(metric, unit, *, strict_profiles=True):
             raise ValueError(f"{metric} must use the {expected_profile} unit.")
 
 
-def normalize_check(row):
+def normalize_check(row, *, stored=False):
     fields(row, "model effort date checked sources", "Benchmark check")
     identifier(row["model"], "benchmark model ID")
     identifier(row["effort"], "benchmark effort")
     if not valid_date(row["date"]):
         raise ValueError("Each benchmark check needs an ISO date.")
     checked = rows(row["checked"], "Checked metric IDs")
-    if (
-        not all(isinstance(item, str) for item in checked)
-        or len(checked) != len(UNITS)
-        or set(checked) != UNITS.keys()
-    ):
-        raise ValueError("Each benchmark check must account for every metric in benchmark-suite.json.")
     if rows(row["sources"], "Benchmark sources"):
         https_urls(row["sources"], "Benchmark sources")
-    return {**row, "checked": list(UNITS)}
+    if not all(isinstance(item, str) for item in checked):
+        raise ValueError("Use metric IDs from benchmark-suite.json.")
+    for metrics in CHECKLISTS if stored else [list(UNITS)]:
+        if len(checked) == len(metrics) and set(checked) == set(metrics):
+            return {**row, "checked": list(metrics)}
+    raise ValueError("Each benchmark check must account for every metric in benchmark-suite.json.")
 
 
 def require_coverage(data, eligible):
@@ -113,7 +124,7 @@ def matrix(data, grouped):
             disp_effort = _pick_label({obs["effort"] for obs in observations}, effort_k)
             variant_labels[key] = (disp_model, disp_effort)
         canonical_metric = SUITE_BY_LOWER.get(metric_k)
-        if canonical_metric is None or UNITS[canonical_metric] != unit:
+        if canonical_metric is None or METRIC_UNITS[canonical_metric] != unit:
             continue
         average = statistics.fmean(row["value"] for row in observations)
         suffix = UNIT_SUFFIXES.get(unit, f" {unit}")
@@ -130,7 +141,15 @@ def matrix(data, grouped):
     if not variants:
         return []
 
-    header = ["Model", "Effort", "Checked on", *(test["column"] for test in SUITE)]
+    older = {metric for scores in cells.values() for metric in scores if metric not in UNITS}
+    columns = {}
+    for test in SUITE:
+        if test.get("legacy") in older:
+            columns[test["legacy"]] = test["legacy"]
+        columns[test["metric"]] = test["column"]
+    for metric in sorted(older - columns.keys()):
+        columns[metric] = metric
+    header = ["Model", "Effort", "Checked on", *columns.values()]
     lines = [
         "",
         "### Benchmark coverage by model and effort",
@@ -146,7 +165,9 @@ def matrix(data, grouped):
         disp_model, disp_effort = variant_labels[key]
         check = checks.get(key)
         date = check["date"] if check else "-"
-        values = ["<br>".join(cells[key][metric]) or "-" for metric in UNITS]
+        if check and check["checked"] != list(UNITS):
+            date += " (older checklist)"
+        values = ["<br>".join(cells[key][metric]) or "-" for metric in columns]
         lines.append("| " + " | ".join([f"`{disp_model}`", disp_effort, date, *values]) + " |")
     if checks:
         lines.extend(["", "Benchmark sources checked in the latest lookup for each variant:"])

@@ -58,17 +58,6 @@
   "briefcase": 900
  },
  "editions": {
-  "2026-12": {
-   "frontiercode": "frontiercode-aa-2.0",
-   "terminal-bench": "terminal-bench-4.1",
-   "automationbench": "automationbench-aa-v1.5",
-   "critpt": "critpt-v2-hard",
-   "hle-diamond": "hle-diamond",
-   "terminal-bench-science": "terminal-bench-science-0.1",
-   "omniscience-accuracy": "aa-omniscience-v1.1-accuracy",
-   "omniscience-non-hallucination": "aa-omniscience-v1.1-non-hallucination",
-   "briefcase": "aa-briefcase-v1.1",
-   "gdp-pdf": "gdp-pdf-v1.1"
-  }
+  "2026-12": "benchmark-suite.json"
  }
 }

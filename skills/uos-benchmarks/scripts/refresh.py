@@ -3,6 +3,7 @@
 import argparse
 from collections import defaultdict
 from contextlib import nullcontext
+from datetime import date, timedelta
 import json
 import math
 import os
@@ -46,16 +47,18 @@ def _row_key(group, row):
     return tuple(row[field].lower() for field in KEYS[group])
 
 
-def normalize(payload, *, strict_units=False):
+def normalize(payload, *, strict_units=False, stored=True):
+    """Read workspace observations by default. New imports need the current checklist."""
     if not isinstance(payload, dict) or payload.keys() - KEYS.keys():
         raise ValueError("Expected a JSON object with models, measurements and/or benchmark_checks arrays.")
     data = {}
+    latest = (date.today() + timedelta(days=1)).isoformat()
     for group, key_fields in KEYS.items():
         rows = payload.get(group, [])
         if not isinstance(rows, list):
             raise ValueError(f"{group} must be an array.")
         if group == "benchmark_checks":
-            data[group] = [normalize_check(row) for row in rows]
+            data[group] = [normalize_check(row, stored=stored) for row in rows]
             keys = {_row_key(group, row) for row in data[group]}
             if len(keys) != len(rows):
                 raise ValueError("Duplicate benchmark check for the same model and effort.")
@@ -87,9 +90,11 @@ def normalize(payload, *, strict_units=False):
                     if not isinstance(family, str) or not SLUG.fullmatch(family) or family.lower() == "unknown":
                         raise ValueError("Model family must be a family ID such as claude or openai.")
             else:
+                validate_metric_unit(row["metric"], row["unit"], strict_profiles=strict_units)
                 if not valid_date(row["date"]) or row["unit"] not in UNITS:
                     raise ValueError("Each measurement needs an ISO date and a supported unit.")
-                validate_metric_unit(row["metric"], row["unit"], strict_profiles=strict_units)
+                if row["date"] > latest:
+                    raise ValueError(f"Measurement date {row['date']} is more than one day in the future.")
                 value = row["value"]
                 if type(value) not in (int, float):
                     raise ValueError("Measurements must be finite, nonnegative numbers.")
@@ -443,7 +448,7 @@ def main():
         if args.catalog_report and args.input is None:
             incoming = normalize({})
         else:
-            incoming = normalize(read_json(args.input or "-"), strict_units=True)
+            incoming = normalize(read_json(args.input or "-"), strict_units=True, stored=False)
         audit = scoped_input(args, workspace, incoming)
         if audit is None and not any(incoming.values()):
             raise ValueError("No verified release or measurement rows to import.")
@@ -456,7 +461,7 @@ def main():
             dropped = sum(len(merged[group]) - len(data[group]) for group in KEYS)
             if dropped:
                 print(f"Left out {dropped} low-effort rows.", file=sys.stderr)
-            data = with_profiles(data)
+            data = with_profiles(data, incoming=incoming["measurements"])
             if older:
                 print(f"Kept the newer catalog check of {prior_audit['checked_on']}.", file=sys.stderr)
                 audit = prior_audit

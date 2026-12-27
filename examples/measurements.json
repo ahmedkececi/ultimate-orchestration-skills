@@ -28,7 +28,7 @@
     {
       "model": "demo-primary",
       "effort": "medium",
-      "metric": "terminal-bench-4.0",
+      "metric": "terminal-bench-4.1",
       "cohort": "demo-fixture",
       "unit": "percent",
       "source": "demo-fixture",
@@ -50,7 +50,7 @@
     {
       "model": "demo-backup",
       "effort": "medium",
-      "metric": "terminal-bench-4.0",
+      "metric": "terminal-bench-4.1",
       "cohort": "demo-fixture",
       "unit": "percent",
       "source": "demo-fixture",

@@ -35,7 +35,7 @@ Submit one `benchmark_checks` row per model and effort, even if every result is 
 
 ## Profiles, sources and evidence
 
-Import raw test results only. The helper computes `coding`, `reasoning`, `accuracy` and `knowledge` from them with the rubric in [profile-rubric.json](references/profile-rubric.json) and replaces its earlier values on every import. It needs at least three models with every test of a profile in the same edition, so refresh all lanes of the project together. Use the exact metric IDs of the newest edition in that file. When a test changes edition, add an edition to the file instead of mixing results.
+Import raw test results only. The helper computes `coding`, `reasoning`, `accuracy` and `knowledge` with [profile-rubric.json](references/profile-rubric.json) on every import. Each profile needs at least three distinct models with all required tests from the same source, cohort and edition. Keep each model's efforts separate. Use the checklist's `metric` and `unit` fields. If the import yields no profile, report the reason printed on stderr.
 
 Look for a second independent evaluator for each profile and import its raw results under its own `source`. Two evaluators that agree raise the evidence grade. Follow each source's terms: use an official API or export where one exists, credit the source, and keep its data in the workspace unless its license allows publishing.
 

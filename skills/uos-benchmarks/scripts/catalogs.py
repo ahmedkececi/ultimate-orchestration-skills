@@ -152,6 +152,8 @@ def write_atomic(path, contents):
         temp = Path(file.name)
         try:
             file.write(contents)
+            file.flush()
+            os.fsync(file.fileno())
             file.close()
             os.chmod(temp, mode)
             os.replace(temp, path)

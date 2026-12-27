@@ -1,12 +1,12 @@
 [
-  {"metric": "frontiercode-aa-2.0", "column": "FC2", "name": "FrontierCode-AA 2.0", "unit": "percent"},
-  {"metric": "terminal-bench-4.0", "column": "TB4", "name": "Terminal-Bench 4.0", "unit": "percent"},
-  {"metric": "terminal-bench-science-0.1", "column": "TBS", "name": "Terminal-Bench-Science 0.1.0", "unit": "percent"},
-  {"metric": "critpt-v2-hard", "column": "CritPt", "name": "CritPt v2 Hard Subset", "unit": "percent"},
-  {"metric": "hle-diamond", "column": "HLE-D", "name": "HLE-Diamond", "unit": "percent"},
-  {"metric": "aa-omniscience-v1.1-accuracy", "column": "Omni acc", "name": "AA-Omniscience v1.1 Accuracy", "unit": "percent"},
-  {"metric": "aa-omniscience-v1.1-non-hallucination", "column": "Non-hallucination", "name": "AA-Omniscience v1.1 Non-Hallucination", "unit": "percent"},
-  {"metric": "aa-briefcase-v1.1", "column": "Briefcase", "name": "AA-Briefcase v1.1", "unit": "elo"},
-  {"metric": "automationbench-aa", "column": "AutoB", "name": "AutomationBench-AA", "unit": "percent"},
-  {"metric": "gdp-pdf", "column": "GDP.pdf", "name": "GDP.pdf", "unit": "percent"}
+  {"metric": "frontiercode-aa-2.0", "column": "FC2", "name": "FrontierCode-AA 2.0", "unit": "percent", "test": "frontiercode"},
+  {"metric": "terminal-bench-4.1", "column": "TB4.1", "name": "Terminal-Bench 4.1", "unit": "percent", "test": "terminal-bench", "legacy": "terminal-bench-4.0"},
+  {"metric": "terminal-bench-science-0.1", "column": "TBS", "name": "Terminal-Bench-Science 0.1.0", "unit": "percent", "test": "terminal-bench-science"},
+  {"metric": "critpt-v2-hard", "column": "CritPt", "name": "CritPt v2 Hard Subset", "unit": "percent", "test": "critpt"},
+  {"metric": "hle-diamond", "column": "HLE-D", "name": "HLE-Diamond", "unit": "percent", "test": "hle-diamond"},
+  {"metric": "aa-omniscience-v1.1-accuracy", "column": "Omni acc", "name": "AA-Omniscience v1.1 Accuracy", "unit": "percent", "test": "omniscience-accuracy"},
+  {"metric": "aa-omniscience-v1.1-non-hallucination", "column": "Non-hallucination", "name": "AA-Omniscience v1.1 Non-Hallucination", "unit": "percent", "test": "omniscience-non-hallucination"},
+  {"metric": "aa-briefcase-v1.1", "column": "Briefcase", "name": "AA-Briefcase v1.1", "unit": "elo", "test": "briefcase"},
+  {"metric": "automationbench-aa-v1.5", "column": "AutoB 1.5", "name": "AutomationBench-AA v1.5", "unit": "percent", "test": "automationbench", "legacy": "automationbench-aa"},
+  {"metric": "gdp-pdf-v1.1", "column": "GDP.pdf 1.1", "name": "GDP.pdf v1.1", "unit": "percent", "test": "gdp-pdf", "legacy": "gdp-pdf"}
 ]
