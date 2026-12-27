@@ -392,10 +392,14 @@ class CliIntegrationTests(unittest.TestCase):
                     for profile, version in (("current", "5-6"), ("old", "5-5")):
                         with self.subTest(path=path.name, profile=profile, restricted=restricted):
                             claude = {name for name in ranked(path, profile, restricted_data=restricted) if "claude" in name}
-                            self.assertEqual(claude, {
+                            expected = {
                                 f"claude-opus-{version}:high", f"claude-opus-{version}:medium", f"claude-sonnet-{version}:high",
                                 f"claude-sonnet-{version}:medium",
-                            })
+                            }
+                            if (path, profile) == (refresh.BASELINE, "old"):
+                                # The table of replaced models never had a Sonnet 5.5 medium row.
+                                expected.remove(f"claude-sonnet-{version}:medium")
+                            self.assertEqual(claude, expected)
             # Without a profile, replaced models do not compete with current ones.
             self.assertFalse([name for name in ranked(refresh.BASELINE, None) if "5-5" in name and "haiku" not in name])
 
