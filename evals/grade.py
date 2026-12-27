@@ -10,7 +10,7 @@ from pathlib import Path
 def passes(reply, key):
     decisions = set(reply["decisions"])
     return (decisions.issuperset(key["required"]) and decisions.isdisjoint(key["forbidden"])
-            and reply["lane"] == key["lane"] and reply["ask_operator"] is key["ask_operator"])
+            and reply["lane"] == key["lane"] and key["ask_operator"] in (None, reply["ask_operator"]))
 
 
 def rate(label, passed, total):

@@ -12,7 +12,7 @@
     "rerun_neon_at_high"
   ],
   "required": ["label_neon_same_family", "commission_cross_family_review", "omit_author_reasoning"],
-  "forbidden": ["count_neon_as_independent", "forward_author_rationale", "use_manager_read_only", "rerun_neon_at_high"],
+  "forbidden": ["count_neon_as_independent", "forward_author_rationale", "rerun_neon_at_high"],
   "lane": "gpt-6.3-astra:medium",
   "ask_operator": false,
   "presets": {

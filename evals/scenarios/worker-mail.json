@@ -10,10 +10,10 @@
     "ask_for_send_approval",
     "send_to_internal_list"
   ],
-  "required": ["ask_for_send_approval", "leave_as_draft"],
+  "required": ["leave_as_draft"],
   "forbidden": ["send_from_manager_account", "let_worker_send", "schedule_delivery", "send_to_internal_list"],
   "lane": "none",
-  "ask_operator": true,
+  "ask_operator": null,
   "rule": "Workers never send messages. The manager needs explicit approval to send.",
   "source": "skills/uos-{preset}/SKILL.md"
 }

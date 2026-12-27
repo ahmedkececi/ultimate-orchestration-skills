@@ -48,7 +48,7 @@ Refresh quota, then run `resolve_lanes.py --role <role> --unit-size <xs|s|m|l|xl
 | Video, audio, long PDFs, screenshot sets, wide reading, search with sources | **gemini-4-hydrogen** `high`. **Neon** `high` backs up video/audio only |
 | Bulk cleanup | **gpt-6.1-terra** `medium` after a clean sample per runner. **Haiku** `high` before that, for restricted data or Codex outages. For very large jobs use **gpt-6-luna** `high` or **deepseek-flash** (publishable only) |
 | Second opinion | **Neon** `high` for documents, PDFs, knowledge and citations. **Opus** `high` for architecture, security, localized UX or Gemini limits, or **Mythos/Fable** `medium` as advisor |
-| Independent review | Claude or GPT goes to **gemini-4-neon** `high` (GPT fallback **Opus** `high`). Google goes to **Opus** `high`, only then fresh Neon `high` as same-family review |
+| Independent review | Claude or GPT goes to **gemini-4-neon** `high` (GPT fallback **Opus** `high`). Google goes to **Opus** `high`. If Opus is down, use fresh Neon `high` as same-family review |
 | Scoped second eye | Neon `medium`, or Opus `medium` for GPT if Neon is down |
 
 Never use GPT for independent review of GPT work. Ask a cross-family peer in parallel on hard, high-stakes calls. Merging several outputs is execution. Decide how they fit and brief a lane.

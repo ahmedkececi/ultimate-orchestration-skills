@@ -70,7 +70,7 @@ Refresh quota, then run `resolve_lanes.py --role <role> --unit-size <xs|s|m|l|xl
 | Bulk cleanup | **gpt-6.1-terra** `medium` after a clean sample per runner. **Haiku** `high` before that, for restricted data or Codex outages. For very large jobs use **gpt-6-luna** `high` or **deepseek-flash** (publishable only) |
 <!-- block: codex-review sol astra -->
 | Second opinion | **Neon** `high` for documents, PDFs, knowledge and citations. **Opus** `high` for architecture, security, localized UX or Gemini limits, or **Mythos/Fable** `medium` as advisor |
-| Independent review | Claude or GPT goes to **gemini-4-neon** `high` (GPT fallback **Opus** `high`). Google goes to **Opus** `high`, only then fresh Neon `high` as same-family review |
+| Independent review | Claude or GPT goes to **gemini-4-neon** `high` (GPT fallback **Opus** `high`). Google goes to **Opus** `high`. If Opus is down, use fresh Neon `high` as same-family review |
 | Scoped second eye | Neon `medium`, or Opus `medium` for GPT if Neon is down |
 <!-- block: other-review opus fable neon -->
 | Second opinion on a hard call | {{advisor}} |

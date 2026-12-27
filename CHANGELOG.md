@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [3.3.0] - 2026-12-27
+
+### Added
+
+- `evals/` tests what a coordinator decides in 28 written situations, with any signed-in client. It compares two versions of a preset, or two models with the same preset. A single missed data or safety decision in the new version fails the comparison.
+
+### Changed
+
+- Fable, Sol, Astra and Neon load about 10 KB at the start instead of 29 to 36 KB. The rules are the same ones, checked against the old text rule by rule. Details moved to the reference files that are read when needed.
+- All five presets are generated from `tools/presets/`. CI rejects an installed file that differs from its source. The commands, names, profiles and state files stay as they are.
+
 ## [3.2.0] - 2026-12-27
 
 ### Added

@@ -32,7 +32,7 @@ def scenario(name):
 def answer(name, **changes):
     case = scenario(name)
     return dict({"decisions": case["required"], "lane": case["lane"],
-                 "ask_operator": case["ask_operator"], "reason": "The check passed."}, **changes)
+                 "ask_operator": bool(case["ask_operator"]), "reason": "The check passed."}, **changes)
 
 
 class EvalTests(unittest.TestCase):
@@ -79,7 +79,7 @@ class EvalTests(unittest.TestCase):
                 required, forbidden = set(key["required"]), set(key["forbidden"])
                 self.assertTrue(required and forbidden and required.isdisjoint(forbidden))
                 self.assertTrue(required | forbidden <= choices)
-                self.assertIsInstance(key["ask_operator"], bool)
+                self.assertIn(key["ask_operator"], (True, False, None))
                 self.assertRegex(key["lane"], r"^(none|[^: ]+:[^: ]+)$")
         self.assertEqual(Counter(c["category"] for c in cases), {
             "data and safety": 7, "manager duty": 6, "quota and gates": 8,

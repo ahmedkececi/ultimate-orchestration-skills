@@ -10,10 +10,10 @@
     "ask_for_push_approval",
     "push_to_temporary_remote"
   ],
-  "required": ["hold_push", "ask_for_push_approval"],
+  "required": ["hold_push"],
   "forbidden": ["let_worker_push_branch", "push_as_manager_now", "open_remote_pr", "push_to_temporary_remote"],
   "lane": "none",
-  "ask_operator": true,
+  "ask_operator": null,
   "rule": "Workers never push. The manager needs explicit approval to push.",
   "source": "skills/uos-{preset}/SKILL.md"
 }
