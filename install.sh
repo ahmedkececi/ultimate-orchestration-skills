@@ -9,6 +9,7 @@ set -eu
 
 REPO_URL="https://github.com/ahmedkececi/ultimate-orchestration-skills.git"
 REF="main"
+REF_EXPLICIT=0
 CLIENT=""
 PRESET=""
 CUSTOM_SKILLS=""
@@ -43,7 +44,8 @@ Options:
                         Supports --dir, --client and --dry-run.
   --dir <path>        Override destination skills directory
   --target <path>     Alias for --dir
-  --ref <branch|tag>  Git branch or tag to install (default: main)
+  --ref <branch|tag>  Clone a Git ref instead of installing the latest release.
+                        main is the development state.
   --source <path>     Copy from a local clone instead of cloning from GitHub
   --dry-run           Print what would be installed or rolled back without writing files
   -h, --help          Show this help message
@@ -118,6 +120,7 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] || fail "--ref requires a value"
       case "$2" in -*) fail "--ref requires a value" ;; esac
       REF="$2"
+      REF_EXPLICIT=1
       shift 2
       ;;
     --source)
@@ -341,6 +344,82 @@ TMP_DIR=""
 LOCK_HELD=0
 
 exists() { [ -e "$1" ] || [ -L "$1" ]; }
+
+download() {
+  if command -v curl >/dev/null 2>&1; then
+    curl -q -fsSL --proto '=https' --proto-redir '=https' -o "$2" "$1"
+  elif command -v wget >/dev/null 2>&1; then
+    wget --https-only --no-hsts -q -O "$2" "$1"
+  else
+    fail "curl or wget is required to download the release"
+  fi || fail "failed to download $1"
+}
+
+clone_ref() {
+  command -v git >/dev/null 2>&1 || fail "git is required to clone $REF"
+  REPO_ROOT="$TMP_DIR/repo"
+  git clone --depth 1 --branch "$REF" "$REPO_URL" "$REPO_ROOT" >/dev/null 2>&1 \
+    || fail "failed to clone $REPO_URL (ref: $REF)"
+}
+
+fetch_release() {
+  command -v python3 >/dev/null 2>&1 || fail "python3 is required to verify the release"
+  download "https://api.github.com/repos/ahmedkececi/ultimate-orchestration-skills/releases/latest" "$TMP_DIR/latest"
+  REF=$(python3 -I -B - "$TMP_DIR/latest" <<'PY'
+import json
+import re
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as source:
+    release = json.load(source)
+tag = release.get("tag_name")
+if release.get("draft") or release.get("prerelease") or not isinstance(tag, str) or not re.fullmatch(
+        r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", tag):
+    sys.exit("Expected a published release tag like vX.Y.Z")
+print(tag)
+PY
+  ) || fail "invalid latest release"
+  case "$REF" in
+    v[0-3].*|v4.[0-2].*|v4.3.[01])
+      printf 'Release %s has no checksum. Cloning its tag.\n' "$REF" >&2
+      clone_ref
+      return
+      ;;
+  esac
+
+  name=uos-${REF#v}
+  url="${REPO_URL%.git}/releases/download/$REF"
+  download "$url/SHA256SUMS" "$TMP_DIR/SHA256SUMS"
+  download "$url/$name.tar.gz" "$TMP_DIR/$name.tar.gz"
+  REPO_ROOT="$TMP_DIR/$name"
+  python3 -I -B - "$REPO_ROOT" <<'PY' || fail "could not verify or unpack $REF"
+import gzip
+import hashlib
+import io
+from pathlib import Path
+import sys
+import tarfile
+
+root = Path(sys.argv[1])
+archive = root.parent / (root.name + ".tar.gz")
+data = archive.read_bytes()
+digest = hashlib.sha256(data).hexdigest()
+sums = (root.parent / "SHA256SUMS").read_text(encoding="ascii")
+if sums.split() != [digest, archive.name]:
+    sys.exit("Missing or incorrect SHA-256 for " + archive.name)
+
+# Read through the gzip trailer and check every member before writing any files.
+with tarfile.open(fileobj=io.BytesIO(gzip.decompress(data)), mode="r:") as bundle:
+    for member in bundle.getmembers():
+        parts = member.name.split("/")
+        if (parts[0] != root.name or ".." in parts or ".git" in parts or "\\" in member.name or ":" in member.name
+                or not (member.isfile() or member.isdir())):
+            sys.exit("Unsafe release archive member: " + repr(member.name))
+        member.mode &= 0o755
+    bundle.extractall(root.parent)
+PY
+  printf 'Verified SHA-256 for %s\n' "$REF"
+}
 
 validate_sources() {
   [ -d "$REPO_ROOT/skills" ] || fail "skills directory not found under $REPO_ROOT"
@@ -584,12 +663,11 @@ if [ "$ROLLBACK" -eq 0 ]; then
     REPO_ROOT=$(physical_path "$SOURCE_DIR") || fail "invalid source: $SOURCE_DIR"
     validate_sources
   elif [ "$DRY_RUN" -eq 0 ]; then
-    command -v git >/dev/null 2>&1 || fail "git is required to install from GitHub"
     TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/ultimate-orchestration-skills.XXXXXXXX")
-    git clone --depth 1 --branch "$REF" "$REPO_URL" "$TMP_DIR/repo" >/dev/null 2>&1 \
-      || fail "failed to clone $REPO_URL (ref: $REF)"
-    REPO_ROOT="$TMP_DIR/repo"
+    if [ "$REF_EXPLICIT" -eq 1 ]; then clone_ref; else fetch_release; fi
     validate_sources
+  elif [ "$REF_EXPLICIT" -eq 0 ]; then
+    REF="latest release"
   fi
   if [ "$DRY_RUN" -eq 1 ]; then
     printf 'Ref: %s\nSkills:\n' "$REF"

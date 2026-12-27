@@ -1,10 +1,13 @@
 """Local-only coverage for installer transactions and usage guidance."""
 
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -68,6 +71,181 @@ class InstallerTransactionTests(unittest.TestCase):
             encoding="utf-8",
         )
         stub.chmod(0o755)
+
+    def fake_github(self, tag="v4.3.2"):
+        (self.root / "latest").write_text(json.dumps({"tag_name": tag}), encoding="utf-8")
+        for command in ("curl", "wget", "git"):
+            stub = self.bin / command
+            stub.write_text("""#!/bin/sh
+set -eu
+echo "${0##*/} $*" >> calls
+if [ "${0##*/}" = git ]; then
+  [ "$1" = clone ] || exit 1
+  for dest do :; done
+  exec cp -R "source repo" "$dest"
+fi
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o|-O) shift; out=$1 ;;
+    https://*) url=$1 ;;
+  esac
+  shift
+done
+case "$url" in
+  https://api.github.com/repos/ahmedkececi/ultimate-orchestration-skills/releases/latest) ;;
+  https://github.com/ahmedkececi/ultimate-orchestration-skills/releases/download/v*/uos-*.tar.gz) ;;
+  https://github.com/ahmedkececi/ultimate-orchestration-skills/releases/download/v*/SHA256SUMS) ;;
+  *) exit 1 ;;
+esac
+cp "${url##*/}" "$out"
+""", encoding="utf-8")
+            stub.chmod(0o755)
+
+    def release(self, extra=None):
+        self.fake_github()
+        archive = self.root / "uos-4.3.2.tar.gz"
+        with tarfile.open(archive, "w:gz") as bundle:
+            bundle.add(self.source, arcname="uos-4.3.2")
+            if extra:
+                bundle.addfile(extra)
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        sums = self.root / "SHA256SUMS"
+        sums.write_text(f"{digest}  {archive.name}\n", encoding="ascii")
+        return archive, sums
+
+    def test_release_upgrades_old_layout_and_preserves_local_files(self):
+        old = "update-orchestration-skills"
+        self.write_skill(self.source / "skills", "uos-opus", "old coordinator")
+        self.fake_github("v4.3.1")
+        first = self.run_installer(self.alpha, "--skills", "uos-opus", injected=True)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.write_skill(self.alpha, old, f"---\nname: {old}\n---\n")
+        (self.alpha / old / "local.md").write_text("legacy", encoding="utf-8")
+        (self.alpha / "uos-opus/local.md").write_text("current", encoding="utf-8")
+        state = self.root / ".orchestration/skill-local/uos-benchmarks.md"
+        state.parent.mkdir(parents=True)
+        state.write_text("project", encoding="utf-8")
+        for name in ("uos-opus", "uos-benchmarks", "uos-protect", "uos-close"):
+            shutil.copytree(ROOT / "skills" / name, self.source / "skills" / name, dirs_exist_ok=True)
+        self.release()
+        done = self.run_installer(self.alpha, "--skills", f"uos-opus {old}", injected=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        calls = (self.root / "calls").read_text()
+        self.assertIn("/releases/download/v4.3.2/uos-4.3.2.tar.gz", calls)
+        self.assertIn("/releases/download/v4.3.2/SHA256SUMS", calls)
+        self.assertEqual(calls.count("git clone"), 1)
+        self.assertFalse((self.alpha / old / "SKILL.md").exists())
+        self.assertTrue((self.alpha / old / "scripts/resolve_lanes.py").is_file())
+        self.assertEqual(self.marker(self.alpha, "uos-opus"), self.marker(ROOT / "skills", "uos-opus"))
+        self.assertEqual(self.marker(self.alpha, "uos-benchmarks"), self.marker(ROOT / "skills", "uos-benchmarks"))
+        self.assertEqual(state.read_text(), "project")
+        self.assertEqual(self.marker(self.alpha, "second"), "alpha second")
+        backups = self.alpha.parent / "skill-backups"
+        self.assertEqual(next(backups.glob(f"renamed/*/{old}/local.md")).read_text(), "legacy")
+        self.assertEqual(next(backups.glob("by-target/alpha/*/uos-opus/local.md")).read_text(), "current")
+
+    def test_reproducible_tagged_assets_install_with_wget(self):
+        from unittest.mock import patch
+
+        # Give a shallow checkout a private test tag without changing its refs.
+        git_dir = self.root / ".git"
+        (git_dir / "refs/tags").mkdir(parents=True)
+        (git_dir / "objects/info").mkdir(parents=True)
+        objects = subprocess.check_output(["git", "rev-parse", "--git-path", "objects"], cwd=ROOT, text=True)
+        (git_dir / "objects/info/alternates").write_text(str((ROOT / objects.strip()).resolve()) + "\n")
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT)
+        (git_dir / "HEAD").write_bytes(head)
+        (git_dir / "refs/tags/v4.3.2").write_bytes(head)
+        (self.root / "README.md").write_text("dirty")
+        cmd = [sys.executable, "-B", str(ROOT / "tools/release_assets.py"), "--tag", "v4.3.2", "--out"]
+        for folder in (self.root, self.root / "another"):
+            result = subprocess.run([*cmd, str(folder)], cwd=self.root, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        archive = self.root / "uos-4.3.2.tar.gz"
+        self.assertEqual(archive.read_bytes(), (self.root / "another" / archive.name).read_bytes())
+        self.assertEqual(archive.read_bytes()[4:8], bytes(4))  # No build time in the gzip header.
+        self.assertEqual((self.root / "SHA256SUMS").read_text(),
+                         f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n")
+        tracked = subprocess.check_output(["git", "ls-tree", "-r", "--name-only", "HEAD"], cwd=ROOT, text=True)
+        with tarfile.open(archive) as bundle:
+            self.assertEqual(bundle.pax_headers["comment"], head.decode().strip())
+            self.assertEqual({m.name for m in bundle if m.isfile()},
+                             {"uos-4.3.2/" + path for path in tracked.splitlines()})
+            self.assertEqual(bundle.extractfile("uos-4.3.2/README.md").read(),
+                             subprocess.check_output(["git", "show", "HEAD:README.md"], cwd=ROOT))
+
+        self.fake_github()
+        (self.bin / "curl").unlink()
+        for name in "sh python3 dirname basename date mktemp mkdir cp mv rm rmdir stat find grep sed tr cat".split():
+            (self.bin / name).symlink_to(shutil.which(name))
+        with patch.dict(os.environ, PATH=str(self.bin)):
+            done = self.run_installer(self.alpha, "--skills", "uos-opus", injected=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((self.root / "calls").read_text().count("wget "), 3)
+        self.assertTrue((self.alpha / "uos-opus/SKILL.md").is_file())
+
+    def test_legacy_releases_clone_only_the_published_tag(self):
+        for tag in ("v3.10.9", "v4.2.10", "v4.3.1"):
+            with self.subTest(tag=tag):
+                self.fake_github(tag)
+                done = self.run_installer(self.alpha, "--skills", "first", injected=True)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn(f"--branch {tag} ", (self.root / "calls").read_text())
+                self.assertIn("no checksum", done.stdout + done.stderr)
+                self.assertEqual(self.marker(self.alpha, "first"), "source first")
+
+    def test_explicit_refs_and_preview_do_not_fetch_releases(self):
+        self.fake_github()
+        for ref in ("main", "v4.3.2"):
+            done = self.run_installer(self.alpha, "--skills", "first", "--ref", ref, injected=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn(f"--branch {ref} ", (self.root / "calls").read_text())
+        preview = self.run_installer(self.alpha, "--dry-run", injected=True)
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertNotIn("/releases/", (self.root / "calls").read_text())
+        self.assertIn("latest release", preview.stdout)
+        self.assertIn("main is the development state", self.run_installer(None, "--help").stdout)
+
+    def assert_release_refused(self):
+        result = self.run_installer(self.alpha, "--skills", "first", injected=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assert_original(self.alpha, "alpha")
+        self.assertFalse((self.alpha.parent / "skill-backups").exists())
+        self.assertNotIn("git clone", (self.root / "calls").read_text())
+
+    def test_bad_tags_and_missing_new_assets_fail_closed(self):
+        for tag in ("main", "4.3.1", "v4.3.1-rc1", "v4.3.1\n", "v4.3.2", "v4.10.0", "v5.0.0"):
+            with self.subTest(tag=tag):
+                self.fake_github(tag)
+                self.assert_release_refused()
+
+    def test_missing_wrong_and_truncated_release_files(self):
+        for case in ("absent", "wrong", "other file", "cut", "cut with matching hash"):
+            with self.subTest(case=case):
+                archive, sums = self.release()
+                if case == "absent":
+                    sums.unlink()
+                elif case == "wrong":
+                    sums.write_text("0" * 64 + f"  {archive.name}\n")
+                elif case == "other file":
+                    sums.write_text(sums.read_text().replace(archive.name, "other.tar.gz"))
+                else:
+                    archive.write_bytes(archive.read_bytes()[:-8])
+                    if case == "cut with matching hash":
+                        sums.write_text(f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n")
+                self.assert_release_refused()
+
+    def test_unsafe_members_after_valid_skills_are_rejected(self):
+        for path, kind in (("uos-4.3.2/../escaped", tarfile.REGTYPE), ("other", tarfile.REGTYPE),
+                           (str(self.root / "absolute"), tarfile.REGTYPE),
+                           ("uos-4.3.2/link", tarfile.SYMTYPE), ("uos-4.3.2/hard", tarfile.LNKTYPE)):
+            with self.subTest(path=path):
+                member = tarfile.TarInfo(path)
+                member.type = kind
+                member.linkname = "../../outside"
+                self.release(member)
+                self.assert_release_refused()
+                self.assertFalse((self.root / "absolute").exists())
 
     def test_an_install_from_before_the_prefix_moves_to_the_new_names(self):
         with tempfile.TemporaryDirectory() as folder:

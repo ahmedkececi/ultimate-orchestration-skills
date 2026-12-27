@@ -86,6 +86,34 @@ def sample_measurement(
     }
 
 
+class ReleaseTests(unittest.TestCase):
+    def test_update_skill_uses_published_releases_for_both_lookups(self):
+        skill = (REPO_ROOT / "skills/uos-update/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("gh release view", skill)
+        self.assertIn("https://api.github.com/repos/ahmedkececi/ultimate-orchestration-skills/releases/latest", skill)
+        self.assertNotIn("git ls-remote", skill)
+        self.assertIn("SHA256SUMS", skill)
+        self.assertIn("git get-tar-commit-id", skill)
+
+    def test_a_higher_version_on_main_is_not_offered(self):
+        import io
+        from unittest.mock import patch
+
+        import check_updates
+
+        def server(request, timeout):
+            if request.full_url.endswith("/releases/latest"):
+                return io.BytesIO(b'{"tag_name":"v4.3.1"}')
+            return io.BytesIO(b"5.0.0")
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(check_updates, "build_opener") as opener:
+            opener.return_value.open.side_effect = server
+            result = check_updates.check_for_updates(folder, installed_version="4.3.1", force=True)
+            self.assertEqual(result["latest_version"], "4.3.1")
+            self.assertFalse(result["update_available"])
+            self.assertIsNone(result["notice"])
+
+
 class ValidationTests(unittest.TestCase):
     def test_valid_date_returns_bool_without_raising(self):
         self.assertTrue(catalogs.valid_date("2026-11-19"))
