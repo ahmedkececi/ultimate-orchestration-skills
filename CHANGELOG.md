@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [3.5.0] - 2026-12-27
+
+### Added
+
+- `panel.py` shows the state of a project in a second terminal: each quota pool with its reset time and reservations, the units that are running, waiting and finished today, and whether a result is proven or has gone stale. It needs no web server and no extra package, only reads local files, and works in English and Turkish. `--once` prints a single frame. See `examples/live-panel.md`.
+- When projects share their quota reservations, the panel shows what other projects have reserved separately.
+
+### Fixed
+
+- On Windows, `unit.py`, `receipt.py`, `shared_quota.py`, `outcomes.py` and `pool_limits.py` could stop when they printed letters outside the system code page into a pipe.
+
 ## [3.4.0] - 2026-12-27
 
 ### Added
