@@ -1126,6 +1126,25 @@ class CodexPoolTests(unittest.TestCase):
         self.assertFalse(lock_file.exists())
 
 
+    @unittest.skipIf(os.name == "nt", "POSIX signal forwarding test")
+    def test_a_stop_while_the_worker_starts_is_not_lost(self):
+        self._setup_pool([{"name": "work1", "quota": (0, 0)}])
+        start = subprocess.Popen
+
+        def stopped_at_once(command, **options):
+            if command[1:] != ["exec"]:
+                return start(command, **options)
+            child = start([sys.executable, "-c", "import time; time.sleep(20)"], **options)
+            os.kill(os.getpid(), signal.SIGTERM)  # Popen has not returned yet.
+            return child
+
+        with patch.dict(os.environ, self._env()), patch.object(codex_pool.subprocess, "Popen", stopped_at_once), \
+                redirect_stderr(io.StringIO()):
+            code = codex_pool.main(["--workspace", str(self.ws), "--bin", self.fake_bin, "--today", TODAY,
+                                    "run", "--", "exec"])
+        self.assertEqual(code, 128 + signal.SIGTERM)
+
+
 class LauncherResolverParityTests(unittest.TestCase):
     """The launcher must refuse exactly what the resolver refuses for the same recorded reading."""
 

@@ -1025,9 +1025,12 @@ def run_with_candidates(
             env = {**os.environ, "CODEX_HOME": seat["path"]}
             child = None
             prev_handlers = {}
+            early_signals = []  # Received while the worker starts. It gets them right after.
 
             def _forward_signal(signum, _frame):
-                if child is not None and child.poll() is None:
+                if child is None:
+                    early_signals.append(signum)
+                elif child.poll() is None:
                     try:
                         if os.name == "nt":
                             child.terminate()
@@ -1064,6 +1067,8 @@ def run_with_candidates(
                                 print(f"codex_pool: warning: unit '{own_unit_id}' stays marked as started "
                                       f"({state_err}).", file=sys.stderr)
                         return 127 if isinstance(err, FileNotFoundError) else 126
+                    for signum in early_signals:
+                        _forward_signal(signum, None)
                     worker_err = _record_worker(seat["path"], record, child.pid)
                     if worker_err:
                         print(f"codex_pool: warning: could not record the worker PID ({worker_err}).", file=sys.stderr)

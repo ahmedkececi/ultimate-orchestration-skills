@@ -146,11 +146,11 @@ class SpendTests(unittest.TestCase):
         self.assertEqual(sorted(path.parent.iterdir()), before)
 
     def test_cache_serves_unchanged_files_and_drops_deleted_ones(self):
-        path = self.claude("a", "m1", 500)
+        path = self.claude("a", "msg-of-this-test", 500)
         first = self.scan()
         with patch.object(spend, "_read", side_effect=AssertionError):
             self.assertEqual(self.scan(), first)
-        self.assertNotIn("m1", spend.cache_path().read_text(encoding="utf-8"))
+        self.assertNotIn("msg-of-this-test", spend.cache_path().read_text(encoding="utf-8"))
         path.unlink()
         self.assertEqual(self.scan()["entries"], [])
         spend.cache_path().write_text("[", encoding="utf-8")
