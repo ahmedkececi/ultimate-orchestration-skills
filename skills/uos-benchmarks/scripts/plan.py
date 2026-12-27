@@ -120,6 +120,7 @@ def load_inputs(workspace, now):
     candidates = r.merge_candidates(history, r.parse_workspace_observations(text))
     return dict(candidates=[c for c in candidates if key(c) in (lanes or {})],
                 authorized_lanes=lanes or {}, pool_limits=r.read_limits(workspace, now),
+                selected_accounts=r.accounts.selections(r.accounts.load(workspace)),
                 outcomes=r.summarize(r.load_outcomes(workspace), r.canonical_model_id))
 
 
@@ -146,7 +147,8 @@ class Snapshot:
     def __init__(self, raw, now, inputs):
         self.now = now
         self.inputs = inputs
-        self.states, _ = r.parse_provider_state(raw, now, r.DEFAULT_STALE_MINUTES)
+        self.states, _ = r.parse_provider_state(raw, now, r.DEFAULT_STALE_MINUTES,
+                                                selected_accounts=inputs.get("selected_accounts"))
         pending = r.parse_pending(raw)
         self.taken = pending.keys() | r._finished_units(raw).keys()
         _, reserved = r._reconcile_reservations(pending, self.states, now)

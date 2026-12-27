@@ -88,6 +88,7 @@ All runtime files live under `.orchestration/`:
 | `.orchestration/pending-backups/` | **Ignore** | Pre-prune `0o600` backups of `provider-state.json` created by `session_audit.py --prune-pending` |
 | `.orchestration/memory-audit/` | **Ignore** | Review notes and transcript cursors of `/uos-memory`, which contain session excerpts |
 | `.orchestration/codex-pool.json` | **Ignore (local-optional)** | Multi-seat `CODEX_HOME` pool config for `codex_pool.py` (ignore when paths/expiry dates are machine-local) |
+| `.orchestration/accounts.json` | **Ignore (local-optional)** | Which Claude or Gemini login this project uses (`accounts.py`); holds names and folders, no credentials |
 
 ### Operational notes
 
@@ -192,6 +193,7 @@ Tüm çalışma zamanı dosyaları `.orchestration/` altında tutulur:
 | `.orchestration/pending-backups/` | **Yoksay** | `session_audit.py --prune-pending` öncesi alınan `0o600` `provider-state.json` yedekleri |
 | `.orchestration/memory-audit/` | **Yoksay** | `/uos-memory` inceleme notları ve oturum alıntıları içeren transkript imleçleri |
 | `.orchestration/codex-pool.json` | **Yoksay (yerel-isteğe bağlı)** | `codex_pool.py` için çoklu `CODEX_HOME` havuz yapılandırması (yollar makineye özelse yoksay) |
+| `.orchestration/accounts.json` | **Yoksay (yerel-isteğe bağlı)** | Projenin hangi Claude veya Gemini hesabını kullandığı (`accounts.py`); ad ve klasör içerir, kimlik bilgisi içermez |
 
 ### İşletim notları
 

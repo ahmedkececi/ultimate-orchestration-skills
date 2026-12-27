@@ -95,6 +95,7 @@ All scripts live in `skills/uos-benchmarks/scripts/` (or your installed `uos-ben
 - **Live panel (`panel.py`):** Displays pool usage, other projects' shared reservations, running/waiting/done units and stale receipts in a second terminal (`--once`, `--ascii`, `--no-color`, `--lang tr`) ([live panel](examples/live-panel.md)).
 - **Easy and high-stakes work:** Start only when `decision.can_start` is true. Use `--difficulty easy` only for clear specs, cheap checks and nothing sensitive (never auth, security, live data, migrations or restricted decisions); use `--high-stakes` to require independent cross-family review ([routing decisions](skills/uos-benchmarks/references/quota-routing.md#read-the-decision)).
 - **Shared quota between projects:** `shared_quota.py enable` tracks reservations in one private file on your machine so two projects cannot both spend the remaining capacity of a subscription ([quota routing](skills/uos-benchmarks/references/quota-routing.md#reserve-capacity-and-record-burn)).
+- **Accounts per project:** `accounts.py` records which Claude or Gemini login a project uses and keeps its quota apart. It never switches accounts on its own; read the provider's terms first ([project accounts](skills/uos-benchmarks/references/accounts.md)).
 - **Optional hook and approval gate:** `orchestration_hook.py` blocks `git push`, secret/key paths and hook edits, and asks before publish, merge, deploy, live database, message, spend and recursive delete outside regenerated folders (including MCP tools), deferring them to the Morning Queue during `AUTONOMOUS ACTIVE` ([hooks guide](examples/autonomous-and-hooks.md#english), [Security](SECURITY.md)).
 - **Night readiness:** Run `session_audit.py --workspace . --autonomous --strict --autonomous-plan <plan.md> --end-time <ISO>` before `/uos-overnight` to check quota readiness, lock, plan, and closing time ([hooks & overnight](examples/autonomous-and-hooks.md#english), [`uos-overnight`](skills/uos-overnight/SKILL.md)).
 
@@ -137,8 +138,9 @@ File size, token use and subscription quota are three different things (file byt
 .orchestration/autonomous-*.md
 .orchestration/pending-backups/
 .orchestration/memory-audit/
-# Optional: ignore if codex-pool.json holds machine-local CODEX_HOME paths
+# Optional: ignore if these hold machine-local account folders
 .orchestration/codex-pool.json
+.orchestration/accounts.json
 ```
 
 ## Links

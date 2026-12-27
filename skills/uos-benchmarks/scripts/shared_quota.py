@@ -24,13 +24,14 @@ from threading import local
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import accounts
 from catalogs import _configure_stdio
 import resolve_lanes
 from state_lock import state_lock
 
 
 FINISHED_TTL = timedelta(hours=6)
-ALIAS = re.compile(r"[a-z0-9-]{1,32}")
+ALIAS = accounts.ALIAS
 PROJECT = re.compile(r"[0-9a-f]{16}")
 NOTICE = "Other computers and the provider's web page are not visible."
 _local = local()
@@ -46,13 +47,19 @@ def _path():
 
 def _pool(pool):
     pool = pool.lower()
+    if accounts.named(pool):
+        return pool
     if pool.startswith(("codex:", "codex-")) and resolve_lanes.CODEX_SEAT_ID.fullmatch(pool[6:]):
         return "codex:" + pool[6:]
     return resolve_lanes._parse_pool_id(pool, "pool")
 
 
-def _account(data, project, pool):
+def _account(data, project, pool, workspace):
     pool = _pool(pool)
+    if pool in accounts.POOLS:
+        selected = accounts.selections(accounts.load(workspace))
+        if pool in selected:
+            return selected[pool]
     alias = data["aliases"].get(project, {}).get(pool)
     return f"{pool}:{alias}" if alias else pool
 
@@ -200,7 +207,7 @@ def others(workspace, pool, now, *, source_time=None):
     with _store(workspace) as (path, data, project):
         if data is None:
             return totals
-        account = _account(data, project, pool)
+        account = _account(data, project, pool, workspace)
         records = data["reservations"]
         count = len(records)
         now = resolve_lanes._evaluation_time(now)
@@ -232,7 +239,7 @@ def reserve(workspace, pool, unit_id, five_hour_pct, weekly_pct, now=None):
         now = resolve_lanes._evaluation_time(now)
         rid = _reservation_id(project, unit_id)
         amounts = {
-            "account": _account(data, project, pool),
+            "account": _account(data, project, pool, workspace),
             "five_hour_pct": resolve_lanes._validate_pct_value(five_hour_pct, "five_hour_pct"),
             "weekly_pct": resolve_lanes._validate_pct_value(weekly_pct, "weekly_pct"),
         }
@@ -355,6 +362,8 @@ def main(argv=None):
                 if not ALIAS.fullmatch(args.account):
                     raise ValueError("Use 1 to 32 lowercase letters, digits or hyphens for the account.")
                 pool = _pool(args.pool)
+                if accounts.named(pool):
+                    raise ValueError("A named account already has its own key.")
                 if ":" in pool:
                     raise ValueError("A named Codex account already has its own key.")
                 data["aliases"].setdefault(project, {})[pool] = args.account

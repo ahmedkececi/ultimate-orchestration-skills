@@ -17,6 +17,7 @@ import urllib.request
 # Isolated mode (python3 -I) leaves the script directory off sys.path; add it for sibling imports.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import accounts
 from state_lock import state_lock  # noqa: E402
 from resolve_lanes import (  # noqa: E402
     CALIBRATION_KEY,
@@ -30,6 +31,7 @@ from resolve_lanes import (  # noqa: E402
     _write_json_atomic,
     _expired_pending,
     _quota_observation,
+    account_scope,
     format_iso_precise,
     normalize_pool,
     normalize_state_key,
@@ -1362,6 +1364,7 @@ def _read_codexbar_claude(codexbar_cache_path, now, *, shared=False):
 def read_claude(
     now,
     *,
+    named_account=False,
     credentials_path=None,
     observation=None,
     claude_json_path=None,
@@ -1443,10 +1446,13 @@ def read_claude(
             fallback_notes.append(obs_err)
 
     # Fallback 2: ~/.claude.json cachedUsageUtilization
+    if named_account:
+        claude_json_path = cred_path.parent / ".claude.json"
     cache_parsed, cache_err = _read_claude_json_cache(claude_json_path, now)
     if cache_parsed is not None:
+        cache_label = "account cache" if named_account else "~/.claude.json cachedUsageUtilization"
         warnings = [
-            f"{live_reason or 'live OAuth unavailable'}; using ~/.claude.json cachedUsageUtilization fallback.",
+            f"{live_reason or 'live OAuth unavailable'}; using {cache_label} fallback.",
             *([n for n in fallback_notes[1:]] if len(fallback_notes) > 1 else []),
             *cache_parsed["warnings"],
         ]
@@ -1470,6 +1476,10 @@ def read_claude(
         }
     if cache_err:
         fallback_notes.append(cache_err)
+
+    # CodexBar cannot tie a Claude cache to a project alias.
+    if named_account:
+        raise QuotaError("Could not read Claude quota: " + "; ".join(fallback_notes), kind=live_error_kind)
 
     # Fallback 3: CodexBar local cache
     cb_parsed, cb_err = _read_codexbar_claude(codexbar_cache_path, now, shared=codexbar_shared)
@@ -1859,7 +1869,7 @@ def render_text(reading):
         for extra_name, extra in (reading.get("extra_windows") or {}).items():
             pieces.append(part(extra_name, extra.get("pct"), extra.get("resets_at")))
         pieces.append(f"observed {reading['observed_at']}")
-        return f"claude ({origin}{plan_part}): " + " · ".join(pieces)
+        return f"{reading.get('provider', 'claude')} ({origin}{plan_part}): " + " · ".join(pieces)
 
     if source == "antigravity":
         pool_parts = []
@@ -1869,7 +1879,9 @@ def render_text(reading):
             pool_parts.append(
                 f"{p['pool']} {p['used_pct']:g}% used ({rem_pct:.1f}% left{reset_str}, {len(p['models'])} models)"
             )
-        return f"antigravity: " + " · ".join(pool_parts) + f" · observed {reading['observed_at']}"
+        provider = reading.get("provider", "gemini")
+        label = "antigravity" if provider == "gemini" else provider
+        return f"{label}: " + " · ".join(pool_parts) + f" · observed {reading['observed_at']}"
 
     origin = reading.get("origin")
     if origin == "codexbar_cache":
@@ -2153,7 +2165,7 @@ def apply_reading(state, reading):
     supported_windows = entry.get("supported_windows")
     if source == "antigravity":
         entry["supported_windows"] = list(updated_windows)
-    elif source == "manual" and target_pool == "gemini":
+    elif source == "manual" and target_pool.partition(":")[0] == "gemini":
         if not isinstance(supported_windows, list):
             note = entry.get("note")
             if isinstance(note, str) and ANTIGRAVITY_NOTE_PREFIX in note:
@@ -2222,6 +2234,7 @@ def read_all(
     now,
     *,
     codex_home,
+    selected=None,
     explicit_codex_home=False,
     codex_account=None,
     codex_pool=None,
@@ -2238,6 +2251,8 @@ def read_all(
     def run_one(name, fn):
         try:
             reading = fn()
+            if selected and reading["provider"] in selected:
+                reading["provider"] = selected[reading["provider"]]
             sources[name] = {"ok": True, "reading": reading}
             for w in reading.get("warnings") or []:
                 warnings.append(f"[{name}] {w}")
@@ -2264,6 +2279,7 @@ def read_all(
         "claude",
         lambda: read_claude(
             now,
+            named_account=bool(selected and "claude" in selected),
             credentials_path=claude_credentials,
             observation=claude_observation,
             claude_json_path=claude_json,
@@ -2457,6 +2473,12 @@ def main(argv=None):
     agy_daemon_dir = _resolve_antigravity_daemon_dir(args.antigravity_daemon_dir)
 
     try:
+        entries = accounts.load(args.workspace) if args.source != "codex" else {}
+        selected = accounts.selections(entries)
+        if "claude" in selected and args.source in ("all", "claude"):
+            home = accounts.claude_home(args.workspace, entries)
+            if home:
+                args.claude_credentials = home / ".credentials.json"
         path = None
         if args.write:
             path = state_path_for(args.workspace)
@@ -2465,6 +2487,7 @@ def main(argv=None):
         if args.source == "all":
             summary = read_all(
                 now,
+                selected=selected,
                 codex_home=codex_home,
                 explicit_codex_home=explicit_codex_home,
                 codex_account=args.codex_account,
@@ -2497,7 +2520,7 @@ def main(argv=None):
                             item["write_ok"] = True
                             summary["warnings"].extend(f"[{name}] {w}" for w in reading["warnings"][count:])
                             if not reading.get("write_skipped"):
-                                written.append("gemini" if name == "antigravity" else reading.get("provider", name))
+                                written.append(reading.get("provider", name))
                     if written:
                         _write_json_atomic(path, state)
                         summary["written_pools"] = written
@@ -2535,6 +2558,7 @@ def main(argv=None):
         elif args.source == "claude":
             reading = read_claude(
                 now,
+                named_account="claude" in selected,
                 credentials_path=args.claude_credentials,
                 observation=args.claude_observation,
                 claude_json_path=args.claude_json,
@@ -2552,6 +2576,8 @@ def main(argv=None):
                 pool=args.codex_pool,
             )
 
+        if selected:
+            reading["provider"] = account_scope(reading["provider"], selected)
         if args.write:
             with state_lock(path):
                 state = apply_reading(load_state(path), reading)

@@ -21,6 +21,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import accounts
 from catalogs import _configure_stdio
 import manager_lock
 from markdown_blocks import strip_fenced_code_blocks
@@ -100,22 +101,22 @@ def other_reservations(ws, data, pools, now):
         return {}
     project = shared_quota._digest(str(ws.resolve()) + data["salt"])[:16]
     records = {key: item for key, item in data["reservations"].items() if item["project"] != project}
-    accounts = shared_quota._status({"reservations": records}, now)["accounts"]
-    for account in accounts:
+    reserved = shared_quota._status({"reservations": records}, now)["accounts"]
+    for account in reserved:
         pool = account.partition(":")[0]
-        if shared_quota._account(data, project, pool) == account:
+        if shared_quota._account(data, project, pool, ws) == account:
             pools.setdefault(pool, {})
     amounts = {}
     for pool, entry in pools.items():
-        if not lanes.POOL_ID.fullmatch(pool) or pool == "unknown":
+        if not (accounts.named(pool) or lanes.POOL_ID.fullmatch(pool)) or pool == "unknown":
             continue
-        account = shared_quota._account(data, project, pool)
-        if account not in accounts:
+        account = shared_quota._account(data, project, pool, ws)
+        if account not in reserved:
             continue
         values = []
         for window in lanes.QUOTA_WINDOWS:
             source = lanes._quota_time(lanes._quota_observation(entry, window)["source_time"])
-            amount = accounts[account][window + "_pct"]
+            amount = reserved[account][window + "_pct"]
             if source and source <= now:
                 for item in records.values():
                     if item["account"] == account and item["status"] == "finished":
@@ -164,6 +165,8 @@ def read_work(ws):
 
 
 def identity(ws, pools, scope):
+    if accounts.named(scope):
+        return ("alias", scope)
     account = pools[scope].get("account")
     if account:
         return ("account", account)
@@ -349,10 +352,16 @@ class Panel:
                   if rule["until"] is None or lanes.parse_iso_utc(rule["until"]) > now}
         for name in limits:
             pools.setdefault(name, {})
+        selected = accounts.selections(accounts.load(ws))
+        for key in selected.values():
+            pools.setdefault(key, {})
         others = other_reservations(ws, shared, pools, now)
         pool_rows = []
         for name, entry in sorted(pools.items()):
-            mode = limits.get(name) or (limits.get("codex") if lanes._is_codex_account(name) else None)
+            if not lanes.active_scope(name, selected):
+                continue
+            pool = name.partition(":")[0] if accounts.named(name) else name
+            mode = limits.get(pool) or (limits.get("codex") if lanes._is_codex_account(name) else None)
             pool_rows.append(self.pool_row(name, entry, mode, identity(ws, pools, name), totals, now, width,
                                            others.get(name)))
 

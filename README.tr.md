@@ -95,6 +95,7 @@ Tüm betikler `skills/uos-benchmarks/scripts/` (veya kurulu `uos-benchmarks/scri
 - **Canlı panel (`panel.py`):** İkinci terminalde sunucu kurmadan havuz kullanımını, diğer projelerin ortak rezervasyonlarını, çalışan/bekleyen/biten işleri ve güncelliğini yitiren makbuzları gösterir (`--once`, `--ascii`, `--no-color`, `--lang tr`) ([canlı panel](examples/live-panel.md#canlı-panel)).
 - **Kolay ve yüksek riskli işler:** İşi yalnızca `decision.can_start` değeri `true` ise başlat. `--difficulty easy` yalnızca tanımı net, kontrolü ucuz ve hassas olmayan işler içindir (kimlik doğrulama, güvenlik, canlı veri, veri geçişleri ve kısıtlı kararlar için asla kullanma); hatanın bedeli yüksekse farklı model ailesinden bağımsız inceleme için `--high-stakes` ekle ([yönlendirme kararları](skills/uos-benchmarks/references/quota-routing.md#read-the-decision)).
 - **Projeler arası ortak kota:** `shared_quota.py enable`, aynı bilgisayardaki projelerin açık rezervasyonlarını ortak bir dosyada toplar; böylece iki proje aynı aboneliğin son payını birlikte tüketemez ([kota yönlendirme](skills/uos-benchmarks/references/quota-routing.md#reserve-capacity-and-record-burn)).
+- **Projeye göre hesap:** `accounts.py`, projenin hangi Claude veya Gemini hesabını kullandığını kaydeder ve kotasını ayrı tutar. Kendiliğinden hesap değiştirmez; önce sağlayıcının koşullarını oku ([proje hesapları](skills/uos-benchmarks/references/accounts.md)).
 - **İsteğe bağlı kanca ve onay kapısı:** `orchestration_hook.py` `git push`, gizli/anahtar dosya yolları ve kanca değişikliklerini engeller; yayınlama, birleştirme, dağıtım, canlı veritabanı, mesaj, harcama ve üretilen klasörler dışındaki özyinelemeli silme işlemleri (MCP araçları dahil) için onay ister, `AUTONOMOUS ACTIVE` sırasında bunları reddedip Sabah Kuyruğu’na aktarır ([kanca rehberi](examples/autonomous-and-hooks.md#türkçe), [Güvenlik](SECURITY.md)).
 - **Gece hazırlığı:** `/uos-overnight` öncesi `session_audit.py --workspace . --autonomous --strict --autonomous-plan <plan.md> --end-time <ISO>` çalıştırarak kota hazırlığını, kilidi, planı ve kapanış saatini doğrula ([kancalar ve gece modu](examples/autonomous-and-hooks.md#türkçe), [`uos-overnight`](skills/uos-overnight/SKILL.md)).
 
@@ -137,8 +138,9 @@ Dosya boyutu, token kullanımı ve abonelik kotası üç ayrı şeydir (dosya ba
 .orchestration/autonomous-*.md
 .orchestration/pending-backups/
 .orchestration/memory-audit/
-# İsteğe bağlı: codex-pool.json makineye özel CODEX_HOME yolları içeriyorsa yoksay
+# İsteğe bağlı: bu dosyalar makineye özel hesap klasörleri içeriyorsa yoksay
 .orchestration/codex-pool.json
+.orchestration/accounts.json
 ```
 
 ## Bağlantılar

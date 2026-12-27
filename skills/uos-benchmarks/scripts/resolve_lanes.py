@@ -18,6 +18,7 @@ from tempfile import NamedTemporaryFile
 # Isolated mode (python3 -I) leaves the script directory off sys.path; add it for sibling imports.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import accounts
 from markdown_blocks import without_examples
 from outcomes import MIN_UNITS, by_class, class_stats, load_outcomes, summarize, verdicts
 from pool_limits import read_limits
@@ -1666,7 +1667,7 @@ def estimate_burn(
     pool = normalize_pool(provider)
     mult = UNIT_SIZE_MULTIPLIERS[norm_size]
     weight = model_burn_weight(model, effort)
-    defaults = DEFAULT_BURN_PER_M.get(pool, FALLBACK_BURN_PER_M)
+    defaults = DEFAULT_BURN_PER_M.get(pool.partition(":")[0], FALLBACK_BURN_PER_M)
     cold = {
         "five_hour_pct": defaults["five_hour_pct"] * weight * mult,
         "weekly_pct": defaults["weekly_pct"] * weight * mult,
@@ -2050,7 +2051,7 @@ def parse_pending(raw_state):
         if not isinstance(raw_pool, str) or not raw_pool.strip():
             raise ValueError(f"Pending snapshot for unit '{uid}' is missing 'pool'.")
         pool = normalize_pool(raw_pool)
-        if pool == "unknown" or not (POOL_ID.fullmatch(pool) or _is_codex_account(pool)):
+        if pool == "unknown" or not (POOL_ID.fullmatch(pool) or _is_codex_account(pool) or accounts.named(pool)):
             raise ValueError(f"Pending snapshot for unit '{uid}' has invalid pool {raw_pool!r}.")
         raw_model = entry.get("model")
         if not isinstance(raw_model, str) or not raw_model.strip() or any(
@@ -2415,6 +2416,7 @@ def _release_shared(path, unit_id):
 def record_burn(
     state_path,
     *,
+    workspace=None,
     unit=None,
     provider=None,
     model=None,
@@ -2476,7 +2478,15 @@ def record_burn(
     if not isinstance(eff_provider, str) or not eff_provider.strip():
         raise ValueError("provider must be a non-empty string.")
     pool = normalize_pool(eff_provider)
-    if pool == "unknown" or not (POOL_ID.fullmatch(pool) or _is_codex_account(pool)):
+    if pool in accounts.POOLS:
+        if snap and snap.get("route_pool") == pool:
+            pool = snap["pool"]
+        elif snap is None:
+            if workspace is None and s_path.parts[-2:] == WORKSPACE_STATE.parts:
+                workspace = s_path.parent.parent
+            if workspace is not None:
+                pool = accounts.selections(accounts.load(workspace)).get(pool, pool)
+    if pool == "unknown" or not (POOL_ID.fullmatch(pool) or _is_codex_account(pool) or accounts.named(pool)):
         raise ValueError(f"Invalid provider ID: {eff_provider!r}.")
 
     if not isinstance(eff_model, str) or not eff_model.strip() or any(
@@ -2560,7 +2570,7 @@ def record_burn(
     # Capture prior estimates before updating calibration so max_ratio compares actual vs prior.
     prev_lane_est = estimate_burn(pool, clean_model, norm_effort, norm_size, calibration=cal, now=eval_now)
     prev_pool_entry = cal["pools"].get(pool)
-    defaults = DEFAULT_BURN_PER_M.get(pool, FALLBACK_BURN_PER_M)
+    defaults = DEFAULT_BURN_PER_M.get(pool.partition(":")[0], FALLBACK_BURN_PER_M)
     prev_pool_est = {}
     for pct_field, per_m_field in (
         ("five_hour_pct", "five_hour_per_m"),
@@ -3049,7 +3059,24 @@ def _evaluate_window(entry, observation, pool, window, now, stale_delta, active_
     return age, None
 
 
-def parse_provider_state(raw_state, now, stale_minutes):
+def account_scope(key, selected):
+    if key in selected:
+        return selected[key]
+    if selected and not _is_codex_account(key) and not accounts.named(key):
+        pool = normalize_pool(infer_provider_from_model(key))
+        if pool in selected:
+            return selected[pool] + "/" + key
+    return key
+
+
+def active_scope(key, selected):
+    scope = key.split("/", 1)[0]
+    if accounts.named(scope):
+        return selected.get(scope.partition(":")[0]) == scope
+    return account_scope(key, selected) == key
+
+
+def parse_provider_state(raw_state, now, stale_minutes, *, selected_accounts=None):
     """Normalize and evaluate provider-state.json entries against now and stale TTL."""
     _validate_stale_minutes(stale_minutes)
     if not isinstance(raw_state, dict):
@@ -3070,6 +3097,8 @@ def parse_provider_state(raw_state, now, stale_minutes):
         if not isinstance(raw_key, str) or not raw_key.strip() or not isinstance(entry, dict):
             raise ValueError(f"Invalid provider-state entry for key {raw_key!r}.")
         pool_key = normalize_state_key(raw_key)
+        if selected_accounts is not None and not active_scope(pool_key, selected_accounts):
+            continue
         if pool_key in normalized_entries:
             raise ValueError(
                 f"Conflicting provider-state entries for '{pool_key}': "
@@ -3468,6 +3497,7 @@ def resolve_lanes(
     candidate=None,
     candidate_pool=None,
     account=None,
+    selected_accounts=None,
     reservations=None,
     pool_limits=None,
     outcomes=None,
@@ -3532,7 +3562,7 @@ def resolve_lanes(
         review_check = role == "review" and norm_author is not None
         same_family = review_check and family == norm_author
         cross_family = review_check and family not in (norm_author, "unknown")
-        lane_account = account if pool == "codex" else None
+        lane_account = account if pool == "codex" else (selected_accounts or {}).get(pool)
 
         model_name = lane["model"] if lane else cand["model"]
         est = (
@@ -3558,7 +3588,7 @@ def resolve_lanes(
                 safety_margin=norm_safety_margin,
                 now=now,
             )
-            if lane_account is not None and est is not None and pool in provider_states
+            if pool == "codex" and lane_account is not None and est is not None and pool in provider_states
             else est
         )
 
@@ -3572,9 +3602,11 @@ def resolve_lanes(
         if limits.get(pool) == "close":
             exclusion_reasons.append(POOL_CLOSED)
 
-        pstate = provider_states.get(pool)
+        pstate = provider_states.get(pool) if pool == "codex" or not lane_account else None
         primary_state = pstate if lane_account is None else provider_states.get(lane_account)
         model_state_key = normalize_state_key(cand["model"])
+        if lane_account and pool != "codex":
+            model_state_key = lane_account + "/" + model_state_key
         mstate = provider_states.get(model_state_key) if model_state_key not in (pool, lane_account) else None
         if primary_state and not primary_state["stale"] and mstate and _is_unconfigured_placeholder(mstate):
             mstate = None
@@ -4006,6 +4038,7 @@ def resolve_lanes(
             candidates, provider_states, role="review", author_family=author["family"], cohort=cohort,
             allowed_providers=allowed_providers, authorized_lanes=authorized_lanes, restricted_data=restricted_data,
             state_loaded=state_loaded, account=account, reservations=reservations, pool_limits=pool_limits,
+            selected_accounts=selected_accounts,
             outcomes=outcomes, unit_size=norm_unit_size, safety_margin=norm_safety_margin, calibration=calibration,
         )["ranked"]
         if author["family"] == "unknown" or not any(
@@ -4104,6 +4137,8 @@ def render_markdown(report):
         f"- **Role:** `{report['role']}` ({report['scoring_method']})",
         f"- **Equivalence band:** within ±{report['equivalence_threshold_points']:g} pts of {anchor_label} `{_fmt_num(report['top_score'])}`",
     ]
+    if report.get("accounts"):
+        lines.append("- **Accounts:** " + ", ".join(sorted(report["accounts"].values())))
     if unit_size:
         margin_note = (
             f"safety margin override `{_fmt_num(report['safety_margin'])}x`"
@@ -4357,7 +4392,7 @@ def render_markdown(report):
 COMPACT_ROUTING_MAX_LINES = 12
 COMPACT_RECORD_BURN_MAX_LINES = 10
 _COMPACT_DISPATCH_RE = re.compile(r"^(?:Candidate )?dispatch_ok:\s*(?:true|false)$")
-_COMPACT_DECISION_RE = re.compile(r"^(?:Decision|Recommended lane|Candidate lane|Pending burn snapshot|Dispatch|Suggestion|Evidence for the recommendation):")
+_COMPACT_DECISION_RE = re.compile(r"^(?:Decision|Accounts|Recommended lane|Candidate lane|Pending burn snapshot|Dispatch|Suggestion|Evidence for the recommendation):")
 _COMPACT_BURN_RE = re.compile(
     r"^(?:# Burn calibration recorded\b|"
     r"(?:Lane|Unit|Recorded at|Observed delta|Calibration updated|"
@@ -4813,7 +4848,8 @@ def build_decision(result, pending_unit, *, role, difficulty, high_stakes, easy_
     chosen = candidate or result["recommended"]
     if replay:  # The reservation names the lane, even if another one ranks first by now.
         snapshot = pending_unit["snapshot"]
-        account = snapshot["pool"] if _is_codex_account(snapshot["pool"]) else None
+        pool = snapshot["pool"]
+        account = pool if _is_codex_account(pool) or accounts.named(pool) else None
         chosen = {**snapshot, "pool": snapshot.get("route_pool") or ("codex" if account else snapshot["pool"]), "account": account}
 
     def lane(row):
@@ -5087,7 +5123,8 @@ def _start_overlap(pending, snapshot, now):
         _set_window_overlap(snapshot, window, group)
 
 
-def _store_pending(result, unit_id, request, path, raw_state, pending, provider_states, now, shared_workspace):
+def _store_pending(result, unit_id, request, path, raw_state, pending, provider_states, now, shared_workspace,
+                   selected):
     """Persist the selected baseline while the caller holds the state mutex."""
     if path is None:
         reason = "no provider-state.json found"
@@ -5117,7 +5154,8 @@ def _store_pending(result, unit_id, request, path, raw_state, pending, provider_
             ) == (
                 prior["pool"], canonical_model_id(prior["model"]).lower(), prior["effort"], prior["unit_size"],
             )
-        if not same:
+        route = prior["pool"].partition(":")[0]
+        if not same or (route in accounts.POOLS and selected.get(route, route) != prior["pool"]):
             raise ValueError(f"Unit '{unit_id}' identity conflict. Use a new unit ID for a different attempt.")
         if _expired_pending(prior, now):
             raise ValueError(f"Unit '{unit_id}' has expired. Use a new unit ID for a different attempt.")
@@ -5228,7 +5266,7 @@ def learn_deferred_samples(raw_state, pending, deferred_samples, eval_now):
             counted_groups.add(group["id"])
         sampled_windows[group["id"]].add(window)
         pool_cal["updated_at"] = format_iso_utc(eval_now)
-        cold_per_m = DEFAULT_BURN_PER_M.get(pool, FALLBACK_BURN_PER_M)[f"{window}_pct"]
+        cold_per_m = DEFAULT_BURN_PER_M.get(pool.partition(":")[0], FALLBACK_BURN_PER_M)[f"{window}_pct"]
         trust = _calibration_trust(pool_cal["windows"][window]["updated_at"], eval_now)
         expected = (_aged(prior_per_m, cold_per_m, trust) if prior_per_m is not None else cold_per_m) * pool_weight
         _learn_window(pool_cal, window, delta, pool_weight, expected, cold_per_m, cal["alpha"], eval_now)
@@ -5390,6 +5428,7 @@ def resolve_from_paths(
     with project_lock, shared_quota.transaction(ws) as sharing:
         eval_now = now if now is not None else datetime.now(timezone.utc)
         limits = read_limits(ws, eval_now)
+        selected = accounts.selections(accounts.load(ws))
 
         state_loaded = False
         raw_state = None
@@ -5404,14 +5443,16 @@ def resolve_from_paths(
                 raw_state = json.loads(resolved_state_path.read_text(encoding="utf-8-sig"))
             except (json.JSONDecodeError, RecursionError) as err:
                 raise ValueError(f"Invalid JSON in {resolved_state_path}: {err}") from err
-            provider_states, state_warnings = parse_provider_state(raw_state, eval_now, stale_minutes)
+            provider_states, state_warnings = parse_provider_state(
+                raw_state, eval_now, stale_minutes, selected_accounts=selected,
+            )
             calibration = parse_calibration(raw_state)
             pending, reservations = _reconcile_reservations(parse_pending(raw_state), provider_states, eval_now)
             if sharing:
                 if writing:
                     shared_quota.reconcile(ws, pending)
                 for pool, state in provider_states.items():
-                    if not (POOL_ID.fullmatch(pool) or _is_codex_account(pool)) or pool == "unknown":
+                    if not (POOL_ID.fullmatch(pool) or _is_codex_account(pool) or accounts.named(pool)) or pool == "unknown":
                         continue
                     for window, observation in state["observations"].items():
                         amount = shared_quota.others(ws, pool, eval_now, source_time=observation["source_time"])[window]
@@ -5454,6 +5495,7 @@ def resolve_from_paths(
             candidate=candidate,
             candidate_pool=candidate_pool,
             account=account,
+            selected_accounts=selected,
             reservations=reservations,
             pool_limits=limits,
             outcomes=verdicts(classes),
@@ -5482,7 +5524,7 @@ def resolve_from_paths(
             }
             pending_unit = _store_pending(
                 result, unit_id, request, resolved_state_path, raw_state, pending, provider_states, eval_now,
-                ws if sharing else None,
+                ws if sharing else None, selected,
             )
 
     return {
@@ -5524,6 +5566,7 @@ def resolve_from_paths(
         "evidence": grade_evidence(
             result["recommended"], result["score_cohort"], eval_now, result["score_rows"], result["sources_disagree"]
         ),
+        **({"accounts": selected} if selected else {}),
         "providers": provider_states,
         "recommended": result["recommended"],
         "dispatch_ok": dispatch_ok(result["recommended"]),
@@ -5632,6 +5675,7 @@ def main(argv=None):
         try:
             summary = record_burn(
                 target_state,
+                workspace=args.workspace,
                 unit=args.unit,
                 provider=args.burn_provider,
                 model=args.burn_model,
