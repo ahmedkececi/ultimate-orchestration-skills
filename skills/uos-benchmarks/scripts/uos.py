@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Open the UOS panel: `uos` in the browser, `uos t` in this terminal."""
+
+import argparse
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from catalogs import _configure_stdio
+
+
+HERE = Path(os.path.abspath(__file__)).parent
+WINDOWS = os.name == "nt"
+MARK = "Written by UOS"  # Only a file with this text is ours to replace.
+WORDS = {
+    "en": ("Close the browser tab when you are done. The panel then stops by itself.",
+           "Could not open a terminal window. Type this in a terminal of the project: uos t"),
+    "tr": ("İşin bitince tarayıcı sekmesini kapat. Panel sonra kendisi durur.",
+           "Terminal penceresi açılamadı. Projenin terminalinde şunu yaz: uos t"),
+}
+
+
+def language():
+    for name in ("LC_ALL", "LC_MESSAGES", "LANG"):
+        if os.environ.get(name, "").lower().startswith("tr"):
+            return "tr"
+    if sys.platform == "darwin":  # Terminal.app often sets an English LANG on a Turkish Mac.
+        try:
+            first = subprocess.run(["/usr/bin/defaults", "read", "-g", "AppleLanguages"], stdin=subprocess.DEVNULL,
+                                   capture_output=True, text=True, timeout=5).stdout.strip("( \n\"")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return "en"
+        return "tr" if first.startswith("tr") else "en"
+    return "en"
+
+
+def project(start, script=HERE):
+    """The project around a folder. A new terminal starts in the home folder, so fall back to the installed project."""
+    home, start = Path.home(), Path(os.path.abspath(start))
+    around = [path for path in (start, *start.parents) if path != home and path not in home.parents]
+    for name in (".orchestration", ".git"):
+        for path in around:
+            if (path / name).exists():
+                return path
+    base = script.parents[2]  # <project>/.claude/skills/uos-benchmarks/scripts
+    if start == home and base.name in (".claude", ".agents") and base.parent != home:
+        return base.parent
+    return start
+
+
+# --- The short command ---
+
+def folders():
+    """Places for a user's own commands. The first one that the shell already searches wins."""
+    home = Path.home()
+    if WINDOWS:
+        local = os.environ.get("LOCALAPPDATA")
+        return [Path(local) / "Microsoft" / "WindowsApps"] if local else []
+    return [home / ".local" / "bin", home / "bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin")]
+
+
+def temporary(path):
+    return any(root in path.resolve().parents for root in (Path(tempfile.gettempdir()).resolve(), Path("/tmp").resolve()))
+
+
+def launcher(scripts):
+    """Try the newest install first. The others take over when a project was deleted."""
+    if WINDOWS:
+        lines = [f'if exist "{path}" ( "{sys.executable}" -I -B "{path}" %* & exit /b )'.replace("%*", "\0")
+                 .replace("%", "%%").replace("\0", "%*") for path in scripts]
+        return "\r\n".join(["@echo off", f"rem {MARK}. Opens the UOS panel. You can delete this file.",
+                            "chcp 65001 >nul", *lines, "echo UOS was not found. Write /uos-panel in a project with UOS.",
+                            "exit /b 1", ""])
+    lines = [f'[ -f {shlex.quote(path)} ] && exec python3 -I -B {shlex.quote(path)} "$@"' for path in scripts]
+    return "\n".join(["#!/bin/sh", f"# {MARK}. Opens the UOS panel. You can delete this file.", *lines,
+                      'echo "UOS was not found. Write /uos-panel in a project with UOS." >&2', "exit 1", ""])
+
+
+def known(text):
+    """The installs that an older launcher names, if they still exist."""
+    if WINDOWS:
+        found = [line.split('"')[1].replace("%%", "%") for line in text.splitlines() if line.startswith("if exist ")]
+    else:
+        found = [shlex.split(line)[2] for line in text.splitlines() if line.startswith("[ -f ")]
+    return [path for path in found if Path(path).is_file()]
+
+
+def setup(places=None, script=HERE / "uos.py"):
+    """Write the `uos` command. Return (path, usable now), or None when another program has this name."""
+    name = "uos.cmd" if WINDOWS else "uos"
+    search = [Path(os.path.abspath(part)) for part in os.environ.get("PATH", "").split(os.pathsep) if part]
+    places = folders() if places is None else places
+    ready = [place for place in places if place in search and place.is_dir() and os.access(place, os.W_OK)]
+    place = next((p for p in places if (p / name).is_file()), None) or (ready or places or [None])[0]
+    if place is None:
+        return None
+    path, text = place / name, ""
+    taken = shutil.which("uos")
+    if path.is_symlink() or path.exists():
+        text = "" if path.is_symlink() else path.read_text(encoding="utf-8", errors="replace")
+        if MARK not in text:
+            return None
+    elif taken:
+        return None
+    script = str(script)
+    data = launcher([script, *(old for old in known(text) if old != script)][:20])
+    if data != text:
+        place.mkdir(parents=True, exist_ok=True)
+        handle, draft = tempfile.mkstemp(dir=place, prefix=".uos-")
+        with os.fdopen(handle, "w", encoding="utf-8", newline="") as stream:
+            stream.write(data)
+        os.chmod(draft, 0o755)
+        os.replace(draft, path)
+    return path, place in search
+
+
+def command():
+    """Write the short command if this install stays and the user did not turn it off."""
+    if temporary(HERE) or os.environ.get("ORCHESTRATION_NO_COMMAND"):
+        return None
+    try:
+        return setup()
+    except (OSError, ValueError, IndexError):
+        return None  # The panel opens without it too.
+
+
+# --- Opening ---
+
+def window(command, workspace):
+    """Run a command in a new terminal window. Return False where there is none."""
+    if WINDOWS:
+        subprocess.Popen(command, cwd=workspace, creationflags=subprocess.CREATE_NEW_CONSOLE)
+        return True
+    if os.environ.get("SSH_CONNECTION"):
+        return False
+    if sys.platform == "darwin":
+        handle, path = tempfile.mkstemp(prefix="uos-", suffix=".command")
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(f'#!/bin/sh\nrm -f "$0"\ncd {shlex.quote(str(workspace))} && exec {shlex.join(command)}\n')
+        os.chmod(path, 0o700)
+        return subprocess.run(["/usr/bin/open", path], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return False
+    for name, flag in (("x-terminal-emulator", "-e"), ("gnome-terminal", "--"), ("konsole", "-e"), ("xterm", "-e")):
+        if shutil.which(name):
+            subprocess.Popen([name, flag, *command], cwd=workspace, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+            return True
+    return False
+
+
+def main(argv=None):
+    _configure_stdio()
+    parser = argparse.ArgumentParser(prog="uos", description="uos: open the panel in the browser. uos t: open it in this terminal.")
+    parser.add_argument("place", nargs="?", choices=("web", "t", "terminal"), default="web", metavar="t")
+    parser.add_argument("--workspace", type=Path, help="Project folder. Default: the project around this folder.")
+    parser.add_argument("--lang", choices=("en", "tr"))
+    parser.add_argument("--window", action="store_true", help="Open the terminal panel in a new window.")
+    parser.add_argument("--setup", action="store_true", help="Only write the short command `uos`.")
+    args = parser.parse_args(argv)
+    made = command()
+    if args.setup:
+        if made:
+            print(f"Command: uos ({made[0]})" + ("" if made[1] else f"\nNot in PATH yet: {made[0].parent}"))
+        return 0
+    workspace = args.workspace.resolve() if args.workspace else project(Path.cwd())
+    if not workspace.is_dir():
+        parser.error("--workspace must be a directory")
+    lang = args.lang or language()
+    if args.place == "web":
+        import web_panel
+
+        code = web_panel.main(["--workspace", str(workspace), "--background"])
+        if not code:
+            print(WORDS[lang][0])
+        return code
+    if args.window:
+        start = [sys.executable, "-I", "-B", str(HERE / "uos.py"), "t", "--workspace", str(workspace), "--lang", lang]
+        if not window(start, workspace):
+            print(WORDS[lang][1])
+            return 1
+        return 0
+    import panel
+
+    return panel.main(["--workspace", str(workspace), "--lang", lang])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

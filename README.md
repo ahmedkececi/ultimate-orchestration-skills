@@ -59,7 +59,7 @@ curl -fsSL https://raw.githubusercontent.com/ahmedkececi/ultimate-orchestration-
 ```sh
 npx skills add ahmedkececi/ultimate-orchestration-skills --agent codex --copy \
   --skill uos-sol --skill uos-astra --skill uos-overnight \
-  --skill uos-memory --skill uos-benchmarks --skill uos-update --skill uos-protect --skill uos-close
+  --skill uos-memory --skill uos-benchmarks --skill uos-update --skill uos-protect --skill uos-close --skill uos-panel
 ```
 
 UOS updates itself between sessions and tells you if a step is left for you. Version 4.3.1 and older need `/uos-update` (`$uos-update` in Codex) one last time. Roll back with `install.sh --rollback`. For update options, pre-v3 upgrades and local overrides, see [Workspace files & FAQ](examples/workspace-and-faq.md#updating-installed-skills).
@@ -83,6 +83,7 @@ All scripts live in `skills/uos-benchmarks/scripts/` (or your installed `uos-ben
 | `unit.py start / finish / resume` | Open a unit (brief, ownership, lane, reservation), close it with checks/receipt/burn, or resume | [Unit workflow](skills/uos-benchmarks/references/unit-workflow.md) |
 | `cloud_unit.py submit / command / status / fetch` | Run an open unit in the provider's cloud and check the changes locally | [Cloud units](skills/uos-benchmarks/references/cloud-units.md) |
 | `plan.py --workspace . --units FILE` | Order approved units against a read-only quota snapshot before starting anything | [Planning](skills/uos-benchmarks/references/planning.md) |
+| `/uos-panel` · `uos` · `uos t` | Open the panel from the chat, or from your terminal in the browser (`uos`) or in place (`uos t`) | [Open the panel](examples/live-panel.md#open-it) |
 | `panel.py --workspace . [--interval 5] [--once]` | Live tabs for quota, each account, units and spend in a second terminal, with optional notifications | [Live panel](examples/live-panel.md) |
 | `web_panel.py --workspace . [--demo]` | Open the read-only panel in a local browser. Use `--demo` for invented data | [Browser panel](examples/live-panel.md#browser-panel) |
 | `logins.py --workspace . [--add]` | Find every Claude, Codex and Gemini login on this computer with its quota, and list them in the project | [Quota routing](skills/uos-benchmarks/references/quota-routing.md#route-a-named-codex-account) |

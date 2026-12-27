@@ -39,7 +39,7 @@ SIGNER, NAMESPACE = "uos-release", "uos-release"
 DOWNLOADS = f"https://github.com/{check_updates.DEFAULT_REPO}/releases/download"
 # Skills that existed when this version was made. A name outside this list is new in the release.
 KNOWN = ("uos-add-provider", "uos-astra", "uos-benchmarks", "uos-close", "uos-fable", "uos-memory", "uos-neon",
-         "uos-opus", "uos-overnight", "uos-protect", "uos-sol", "uos-update")
+         "uos-opus", "uos-overnight", "uos-panel", "uos-protect", "uos-sol", "uos-update")
 MANAGERS = ("astra", "fable", "neon", "opus", "sol")
 MAX_DOWNLOAD = 30 * 1024 * 1024
 MAX_UNPACKED = 120 * 1024 * 1024

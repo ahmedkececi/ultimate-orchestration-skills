@@ -20,7 +20,7 @@ sys.path.insert(0, str(SCRIPTS))
 import auto_update  # noqa: E402
 
 NAMES = ("uos-sol", "uos-astra", "uos-benchmarks", "uos-update", "uos-overnight", "uos-memory", "uos-protect",
-         "uos-close")
+         "uos-close", "uos-panel")
 OLD, NEW = "4.4.0", "4.5.0"
 
 
@@ -205,7 +205,7 @@ class AutoUpdateTests(unittest.TestCase):
         def extra(root):
             shutil.copytree(root / "skills/uos-close", root / "skills/uos-extra")
             script = root / "install.sh"
-            script.write_bytes(script.read_bytes().replace(b"uos-protect uos-close\"", b"uos-protect uos-close uos-extra\""))
+            script.write_bytes(script.read_bytes().replace(b"uos-close uos-panel\"", b"uos-close uos-panel uos-extra\""))
 
         self.stage(files=self.release(self.project.parent / "extra", NEW, extra))
         self.assertEqual(self.apply(), NEW)

@@ -33,7 +33,7 @@ These apply to the update by hand below.
 
 ### 1. Detect current installation
 Inspect how `ultimate-orchestration-skills` is installed in this repository:
-- Check `.claude/skills/` and `.agents/skills/` for existing folders matching known upstream skill names (`uos-astra`, `uos-sol`, `uos-neon`, `uos-fable`, `uos-opus`, `uos-overnight`, `uos-memory`, `uos-benchmarks`, `uos-add-provider`, `uos-update`, `uos-protect`, `uos-close` — 12 total skills).
+- Check `.claude/skills/` and `.agents/skills/` for existing folders matching known upstream skill names (`uos-astra`, `uos-sol`, `uos-neon`, `uos-fable`, `uos-opus`, `uos-overnight`, `uos-memory`, `uos-benchmarks`, `uos-add-provider`, `uos-update`, `uos-protect`, `uos-close`, `uos-panel` — 13 total skills).
 - If the operator installed via the **Claude Code native plugin** (`/plugin install ultimate-orchestration-skills --marketplace ahmedkececi/ultimate-orchestration-skills`) rather than copying into `.claude/skills/`, stop before touching local folders and show the native plugin update commands:
   ```text
   /plugin marketplace update ahmedkececi/ultimate-orchestration-skills

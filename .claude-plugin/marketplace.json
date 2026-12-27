@@ -40,7 +40,8 @@
         "./skills/uos-add-provider",
         "./skills/uos-memory",
         "./skills/uos-protect",
-        "./skills/uos-close"
+        "./skills/uos-close",
+        "./skills/uos-panel"
       ]
     }
   ]

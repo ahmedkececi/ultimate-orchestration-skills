@@ -189,7 +189,7 @@ if [ -n "$CUSTOM_SKILLS" ]; then
         ;;
     esac
     renamed=$(new_name "$skill")
-    # An updater from before the uos- prefix lists only what it knows, so bring the new pool commands too.
+    # An updater from before the uos- prefix lists only what it knows, so bring the newer commands too.
     if [ "$renamed" != "$skill" ] && [ "$ROLLBACK" -eq 0 ]; then ADD_POOL_COMMANDS=1; fi
     skill=$renamed
     case " $SKILLS " in
@@ -199,7 +199,7 @@ if [ -n "$CUSTOM_SKILLS" ]; then
   done
   set +f
   if [ "${ADD_POOL_COMMANDS:-0}" -eq 1 ]; then
-    for skill in uos-protect uos-close; do
+    for skill in uos-protect uos-close uos-panel; do
       case " $SKILLS " in *" $skill "*) ;; *) SKILLS="$SKILLS $skill" ;; esac
     done
   fi
@@ -207,19 +207,19 @@ if [ -n "$CUSTOM_SKILLS" ]; then
 elif [ -n "$PRESET" ]; then
   case "$PRESET" in
     sol|uos-sol|sol-orchestration)
-      SKILLS="uos-sol uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close"
+      SKILLS="uos-sol uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel"
       ;;
     astra|uos-astra|astra-orchestration)
-      SKILLS="uos-astra uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close"
+      SKILLS="uos-astra uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel"
       ;;
     neon|uos-neon|neon-orchestration)
-      SKILLS="uos-neon uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close"
+      SKILLS="uos-neon uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel"
       ;;
     opus|uos-opus|opus-orchestration)
-      SKILLS="uos-opus uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close"
+      SKILLS="uos-opus uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel"
       ;;
     fable|uos-fable|fable-orchestration)
-      SKILLS="uos-fable uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close"
+      SKILLS="uos-fable uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel"
       ;;
     *)
       fail "unsupported --preset: $PRESET (expected: sol, astra, opus, fable, or neon)"
@@ -229,13 +229,13 @@ else
   EFFECTIVE_CLIENT="${CLIENT:-codex}"
   case "$EFFECTIVE_CLIENT" in
     codex)
-      SKILLS="uos-sol uos-astra uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close"
+      SKILLS="uos-sol uos-astra uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel"
       ;;
     claude|claude-code)
-      SKILLS="uos-opus uos-fable uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close"
+      SKILLS="uos-opus uos-fable uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel"
       ;;
     antigravity|agy)
-      SKILLS="uos-neon uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close"
+      SKILLS="uos-neon uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel"
       ;;
     *)
       fail "unsupported --client: $EFFECTIVE_CLIENT (expected: codex, claude, or antigravity)"
@@ -780,6 +780,11 @@ if [ "$ROLLBACK" -eq 0 ]; then
       fi
     fi
   done
+fi
+# The short command `uos` opens the panel. The install is complete without it.
+opener="$TARGET_PATH/uos-benchmarks/scripts/uos.py"
+if [ "$ROLLBACK" -eq 0 ] && [ -f "$opener" ] && command -v python3 >/dev/null 2>&1; then
+  python3 -I -B "$opener" --setup 2>/dev/null || :
 fi
 if [ "$ROLLBACK" -eq 0 ] && [ -n "$STARTER_CMD" ]; then
   printf '\nDone! Open your client in this project root and paste:\n'

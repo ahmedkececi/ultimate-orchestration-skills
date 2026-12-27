@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import secrets
 import shlex
+import subprocess
 import sys
 import threading
 import time
@@ -23,6 +24,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from catalogs import _configure_stdio
 import dashboard
 import spend
+
+
+IDLE = 600  # Seconds without an open page. Browsers slow down hidden tabs, so this is not short.
 
 
 def demo_data(screen, now):
@@ -203,6 +207,7 @@ class Handler(BaseHTTPRequestHandler):
         hosts = self.headers.get_all("Host")
         if hosts != [f"127.0.0.1:{server.server_port}"] and hosts != [f"localhost:{server.server_port}"]:
             return self.reply(403)
+        server.used = time.monotonic()
         path = self.requestline.split()[1]  # BaseHTTPRequestHandler collapses leading slashes.
         if path == server.path:
             nonce = secrets.token_urlsafe(24)
@@ -219,10 +224,30 @@ class Server(ThreadingHTTPServer):
         self.page = Path(__file__).with_suffix(".html").read_bytes()
         self.path = "/" + secrets.token_urlsafe(32) + "/"
         self.body = b""
+        self.used = time.monotonic()
         super().__init__(("127.0.0.1", port), Handler)
 
     def publish(self, data):
         self.body = json.dumps(data, allow_nan=False, separators=(",", ":")).encode() if data else b""
+
+
+def background(args):
+    """Start the server on its own, so that the terminal can be closed."""
+    from auto_update import DETACHED
+
+    command = [sys.executable, "-I", "-B", os.path.abspath(__file__), "--workspace", str(args.workspace.resolve()),
+               "--port", str(args.port), "--no-open", "--until-closed", *(["--demo"] if args.demo else [])]
+    child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             **DETACHED)
+    with child.stdout:
+        url = child.stdout.readline().decode("utf-8", "replace").strip()  # Empty if it could not start.
+    if not url:
+        print("The panel could not start. Try web_panel.py without --background.", file=sys.stderr)
+        return 1
+    print(url, flush=True)
+    if not args.no_open:
+        webbrowser.open(url)
+    return 0
 
 
 def main(argv=None):
@@ -232,18 +257,22 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--no-open", action="store_true")
     parser.add_argument("--demo", action="store_true")
+    parser.add_argument("--background", action="store_true", help="Keep running without this terminal until the page is closed.")
+    parser.add_argument("--until-closed", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if not 0 <= args.port <= 65535:
         parser.error("--port must be between 0 and 65535")
     if not args.demo and not args.workspace.is_dir():
         parser.error("--workspace must be a directory")
+    if args.background:
+        return background(args)
     reader = Reader(None if args.demo else args.workspace.resolve(), args.demo)
     with Server(args.port) as server:
         url = f"http://127.0.0.1:{server.server_port}{server.path}"
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             first = True
-            while True:
+            while not args.until_closed or time.monotonic() - server.used < IDLE:
                 now = datetime.now().astimezone()
                 try:
                     if not args.demo:

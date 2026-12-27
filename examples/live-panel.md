@@ -1,6 +1,21 @@
 # Live panel
 
-Open a second terminal in the repository.
+## Open it
+
+| Where | Browser panel | Terminal panel |
+| --- | --- | --- |
+| In the chat | `/uos-panel` | `/uos-panel t` |
+| In your terminal | `uos` | `uos t` |
+
+In Codex the chat command is `$uos-panel`. `uos` finds the project around your folder. In your home folder it opens the project where UOS was installed last.
+The browser panel keeps running when you close the terminal. It stops ten minutes after you close its page.
+
+The installer and `/uos-panel` write the `uos` command to `~/.local/bin`, or to another folder of yours that the shell already searches. On Windows this is `%LOCALAPPDATA%\Microsoft\WindowsApps\uos.cmd`.
+If the shell does not find it, ask your manager in the chat: it can add the folder to `PATH`. Another program with the name `uos` is never replaced. Set `ORCHESTRATION_NO_COMMAND=1` if you do not want the command.
+
+## Terminal panel
+
+`uos t` starts this script. Use it directly for more options.
 ```sh
 python3 -B skills/uos-benchmarks/scripts/panel.py --workspace . --interval 5
 ```
@@ -40,6 +55,7 @@ python3 -B skills/uos-benchmarks/scripts/web_panel.py --workspace .
 ```
 
 The panel opens in your browser. It listens only on `127.0.0.1` and picks a free port.
+With `--background` it does not need the terminal, like `uos`.
 Use `--port 8765` to choose a port or `--no-open` to open the printed link yourself.
 Keep the link private. It contains the access token. Stop the server with `Ctrl-C`.
 
@@ -97,7 +113,22 @@ When sharing is enabled with `shared_quota.py`, the panel shows other projects' 
 
 # Canlı panel
 
-Depoda ikinci bir terminal aç.
+## Paneli açma
+
+| Nerede | Tarayıcı paneli | Terminal paneli |
+| --- | --- | --- |
+| Sohbette | `/uos-panel` | `/uos-panel t` |
+| Terminalde | `uos` | `uos t` |
+
+Codex'te sohbet komutu `$uos-panel`. `uos`, bulunduğun klasörün projesini açar. Ev klasöründeysen UOS'un son kurulduğu projeyi açar.
+Terminali kapatsan da tarayıcı paneli çalışır. Sayfasını kapattıktan on dakika sonra kendisi durur.
+
+Kurucu ve `/uos-panel`, `uos` komutunu `~/.local/bin` klasörüne veya kabuğun zaten baktığı başka bir klasörüne yazar. Windows'ta yeri `%LOCALAPPDATA%\Microsoft\WindowsApps\uos.cmd`.
+Kabuk komutu bulamazsa sohbette yöneticine sor, klasörü `PATH`'e ekleyebilir. `uos` adlı başka bir programın üzerine yazılmaz. Komutu istemiyorsan `ORCHESTRATION_NO_COMMAND=1` ayarla.
+
+## Terminal paneli
+
+`uos t` bu betiği başlatır. Diğer seçenekler için doğrudan kullan.
 ```sh
 python3 -B skills/uos-benchmarks/scripts/panel.py --workspace . --interval 5 --lang tr
 ```
@@ -135,6 +166,7 @@ python3 -B skills/uos-benchmarks/scripts/web_panel.py --workspace .
 ```
 
 Panel tarayıcında açılır. Yalnızca `127.0.0.1` adresinde dinler ve boş bir bağlantı noktası seçer.
+`--background` eklersen `uos` gibi terminale bağlı kalmaz.
 Bağlantı noktasını seçmek için `--port 8765`, yazdırılan bağlantıyı kendin açmak için `--no-open` kullan.
 Bağlantı erişim anahtarını içerir. Kimseyle paylaşma. Sunucuyu `Ctrl-C` ile durdur.
 
