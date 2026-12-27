@@ -20,7 +20,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from catalogs import safe_output
+from catalogs import _configure_stdio, safe_output
 from resolve_lanes import _write_json_atomic
 from state_lock import state_lock
 
@@ -419,6 +419,7 @@ def summary(data):
 
 
 def main(argv=None):
+    _configure_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", default=".")
     parser.add_argument("--format", choices=("text", "json"), default="text")

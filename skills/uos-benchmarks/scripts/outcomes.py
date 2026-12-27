@@ -19,7 +19,7 @@ import sys
 # Isolated mode (python3 -I) leaves the script directory off sys.path; add it for sibling imports.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from catalogs import IDENTIFIER, safe_output, valid_date, workspace_path, write_atomic
+from catalogs import _configure_stdio, IDENTIFIER, safe_output, valid_date, workspace_path, write_atomic
 from state_lock import state_lock
 
 OUTCOMES_FILE = Path(".orchestration/lane-outcomes.json")
@@ -98,6 +98,7 @@ def summarize(rows, canonical=str, warnings=None):
 
 
 def main(argv=None):
+    _configure_stdio()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--workspace", type=Path, required=True)
     actions = parser.add_subparsers(dest="action", required=True)

@@ -24,6 +24,7 @@ from threading import local
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from catalogs import _configure_stdio
 import resolve_lanes
 from state_lock import state_lock
 
@@ -323,6 +324,7 @@ def _print_status(report, output_format):
 
 
 def main(argv=None):
+    _configure_stdio()
     parser = argparse.ArgumentParser(description="Share quota reservations on this computer.")
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("enable", help="Create the private quota file.")

@@ -17,7 +17,7 @@ import sys
 # Isolated mode (python3 -I) leaves the script directory off sys.path; add it for sibling imports.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from catalogs import safe_output, workspace_path, write_atomic
+from catalogs import _configure_stdio, safe_output, workspace_path, write_atomic
 from state_lock import state_lock
 
 LIMITS_FILE = Path(".orchestration/pool-limits.json")
@@ -55,6 +55,7 @@ def read_limits(workspace, now):
 
 
 def main(argv=None):
+    _configure_stdio()
     from resolve_lanes import _parse_pool_id  # It imports this module.
 
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

@@ -21,7 +21,7 @@ import receipt
 import reject_tracker
 import resolve_lanes as lanes
 import shared_quota
-from catalogs import safe_output, write_atomic
+from catalogs import _configure_stdio, safe_output, write_atomic
 from state_lock import state_lock
 
 
@@ -496,6 +496,7 @@ def show(ws, path, args):
 
 
 def main(argv=None):
+    _configure_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", type=Path, default=Path("."))
     commands = parser.add_subparsers(dest="command", required=True)
