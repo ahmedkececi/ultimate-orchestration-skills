@@ -4,6 +4,7 @@ import argparse
 from collections import defaultdict
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
+from itertools import combinations
 import json
 import math
 import os
@@ -34,6 +35,8 @@ WORKSPACE_PROFILE = Path(".orchestration/project-profile.md")
 ROLES = ("coding", "reasoning", "accuracy", "knowledge", "review")
 AUTHOR_FAMILIES = ("claude", "openai", "google", "deepseek")
 EQUIVALENCE_POINTS = 3.0
+DIFFICULTIES = ("easy", "normal", "hard")
+EASY_FLOOR = 75.0  # From this score on, a lane is good enough for easy work.
 WEEKLY_MOVE_PCT = 90.0
 WEEKLY_STOP_PCT = 95.0
 FIVE_HOUR_MOVE_PCT = 90.0
@@ -170,6 +173,7 @@ RANGE_SUFFIX_RE = re.compile(r"^\s*[-\u2013\u2014]\s*[+-]?\d")
 BAD_NUMBER_TAIL_RE = re.compile(r"^[.,eE\d]")
 TABLE_SEP_RE = re.compile(r"^\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?$")
 PROFILE_MARKER = "<!-- orchestration-lanes:v1 -->"
+ROUTING_MARKER = "<!-- orchestration-routing:v1 -->"
 PROFILE_LANES_RE = re.compile(r"^[ \t]*```json[ \t]*\r?\n(.*?)\r?\n[ \t]*```[ \t]*(?:\r?\n|$)", re.DOTALL)
 LANE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,127}")
 POOL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
@@ -324,6 +328,31 @@ def parse_authorized_lanes(profile):
         if preferred:
             lanes[key]["preferred_roles"] = preferred
     return lanes
+
+
+def parse_routing(profile):
+    """Read the optional routing block of a project profile: the easy floor and the manager's own pool."""
+    routing = {"easy_floor": EASY_FLOOR, "manager_pool": None}
+    profile = without_examples(profile, ROUTING_MARKER)
+    if ROUTING_MARKER not in profile:
+        return routing
+    if profile.count(ROUTING_MARKER) != 1:
+        raise ValueError("Project profile allows only one orchestration-routing:v1 marker.")
+    match = PROFILE_LANES_RE.match(profile.split(ROUTING_MARKER, 1)[1].lstrip())
+    if not match:
+        raise ValueError("Place a fenced JSON object immediately after the orchestration-routing:v1 marker.")
+    try:
+        spec = json.loads(match.group(1))
+    except (json.JSONDecodeError, RecursionError) as err:
+        raise ValueError(f"Invalid routing JSON in project profile: {err}") from err
+    if not isinstance(spec, dict) or spec.keys() - routing.keys():
+        raise ValueError("The routing block must be a JSON object with only easy_floor and manager_pool.")
+    if "easy_floor" in spec:
+        floor = spec["easy_floor"]
+        routing["easy_floor"] = None if floor is None else _validate_pct_value(floor, "easy_floor")
+    if "manager_pool" in spec:
+        routing["manager_pool"] = _parse_pool_id(spec["manager_pool"], "manager_pool")
+    return routing
 
 
 def infer_provider_from_model(model_name):
@@ -927,8 +956,34 @@ def _workspace_projection(candidate, cohort):
     }
 
 
+def _sources_disagree(eligible, evidence, comparable, metrics, matched, role):
+    """True when two sources that measure all the score needs put different lanes first.
+
+    In a mixed score, two sources that order any two lanes differently on one metric disagree as well.
+    """
+    rivals = [idx for idx in comparable if eligible[idx]["cross_family"]] or comparable
+    if len(metrics) > 1:
+        for metric in (*metrics, "knowledge"):
+            for one, other in combinations(sorted(matched[metric]), 2):
+                pairs = [(evidence[idx][metric][one]["value"], evidence[idx][metric][other]["value"]) for idx in rivals]
+                if any(a[0] < b[0] and a[1] > b[1] or a[0] > b[0] and a[1] < b[1] for a, b in combinations(pairs, 2)):
+                    return True
+    leaders = []
+    for source in set.intersection(*(matched[metric] for metric in metrics)):
+        scores = {}
+        for idx in rivals:
+            values = {
+                metric: evidence[idx][metric][source]["value"]
+                for metric in (*metrics, "knowledge") if source in matched[metric]
+            }
+            scores[idx] = role_score({"profiles": values, "review_override": values.get("review")}, role)
+        best = max(scores.values())
+        leaders.append({idx for idx, score in scores.items() if score == best})
+    return any(one.isdisjoint(other) for one, other in combinations(leaders, 2))
+
+
 def _score_candidates(eligible, role, requested_cohort, warnings, norm_author=None):
-    """Project eligible lanes into one comparable benchmark domain."""
+    """Project eligible lanes into one comparable benchmark domain, and return the rows behind each score."""
     candidates = [item.pop("_candidate") for item in eligible]
     cohorts = sorted(set().union(*(_role_cohorts(candidate, role) for candidate in candidates)))
     requested_key = requested_cohort.lower() if requested_cohort is not None else None
@@ -985,6 +1040,8 @@ def _score_candidates(eligible, role, requested_cohort, warnings, norm_author=No
             f"(scoring on shared source(s): {shared_sources})."
         )
 
+    scored = metrics + (("knowledge",) if metrics == ("accuracy", "reasoning") else ())
+    used_rows = {}
     for idx, (item, candidate, row) in enumerate(zip(eligible, candidates, evidence)):
         projection = _workspace_projection(candidate, cohort)
         if idx in comparable_set:
@@ -998,12 +1055,18 @@ def _score_candidates(eligible, role, requested_cohort, warnings, norm_author=No
                 common = {source: row["knowledge"][source] for source in matched["knowledge"]}
                 projection["profiles"]["knowledge"] = _mean(common)
             score = role_score(projection, role)
+            used_rows[lane_key(item["model"], item["effort"], item["pool"])] = [
+                row[metric][source] for metric in scored for source in sorted(matched[metric])
+            ]
         else:
             score = None
         item.update(projection, score=score)
     basis = "workspace" if any(item["score"] is not None for item in eligible) else "unavailable"
     reported_cohort = cohort if basis == "workspace" else display_cohort
-    return basis, reported_cohort, {"metrics": metrics, "matched": matched, "drop_knowledge": False}
+    return basis, reported_cohort, {
+        "metrics": metrics, "matched": matched, "drop_knowledge": False, "rows": used_rows,
+        "sources_disagree": _sources_disagree(eligible, evidence, comparable, metrics, matched, role),
+    }
 
 
 def _score_candidates_from_history(eligible, candidates, role):
@@ -1026,7 +1089,9 @@ def _score_candidates_from_history(eligible, candidates, role):
             latency_cohort=None,
         )
     basis = "historical" if any(item["score"] is not None for item in eligible) else "unavailable"
-    return basis, None, {"metrics": None, "matched": None, "drop_knowledge": drop_knowledge}
+    return basis, None, {
+        "metrics": None, "matched": None, "drop_knowledge": drop_knowledge, "rows": {}, "sources_disagree": False,
+    }
 
 
 def _score_excluded(excluded, role, score_basis, score_cohort, score_meta):
@@ -1100,6 +1165,43 @@ def _shared_latencies(eligible):
         )
         for item in items:
             item["_comparable_latency"] = item["latency_s"] if comparable else float("inf")
+
+
+def _put_good_enough_first(eligible, floor, manager_pool):
+    """Order the lanes that reach the easy floor by room and speed. The others keep their order behind them."""
+    def band(item):
+        headroom = _effective_headroom(item)
+        return 0 if headroom is not None and headroom >= 50 else 1 if headroom is not None and headroom >= 25 else 2
+
+    def group(item):
+        return not dispatch_ok(item), item["pool"] == manager_pool, band(item)
+
+    def measured(item):
+        return item["latency_s"] is not None and item["latency_kind"] == "measured"
+
+    def burn(item):
+        estimate = item["estimated_burn"]
+        return max(estimate["five_hour_pct"], estimate["weekly_pct"]) if estimate else 0.0
+
+    good = [item for item in eligible if item["score"] is not None and item["score"] >= floor]
+    timings = defaultdict(set)  # Seconds from different benchmarks do not compare.
+    for item in filter(measured, good):
+        timings[group(item)].add((item["latency_cohort"], item.get("latency_sources", ())))
+    good.sort(key=lambda item: (
+        group(item),
+        item["latency_s"] if measured(item) and len(timings[group(item)]) == 1 else float("inf"),
+        burn(item),
+        item["model"].lower(),
+        item["effort"].lower(),
+        item["pool"],
+    ))
+    for item in good:
+        if item["tier"] != "equivalent":
+            item["flags"].remove(item["tier"])
+            item["tier"] = "good enough"
+    chosen = {id(item) for item in good}
+    eligible[:] = good + [item for item in eligible if id(item) not in chosen]
+    return bool(good)
 
 
 def _optional_pct(entry, field):
@@ -3002,6 +3104,22 @@ NOT_RESTRICTED = "lane is not authorized for restricted data"
 NOT_ALLOWLISTED = "not in --providers allowlist"
 PERMISSION_REASONS = frozenset({NOT_AUTHORIZED, NOT_RESTRICTED, NOT_ALLOWLISTED})
 POOL_CLOSED = "the operator closed this pool for delegated work"
+NOT_INDEPENDENT = "a high-stakes review needs a reviewer from another known model family; the operator decides"
+EXCLUSION_CODES = {
+    NOT_AUTHORIZED: "not_authorized",
+    NOT_RESTRICTED: "restricted_data",
+    NOT_ALLOWLISTED: "pool_not_allowed",
+    POOL_CLOSED: "pool_closed",
+}
+
+
+def _check_request(role, author_family, difficulty, high_stakes):
+    if difficulty not in DIFFICULTIES:
+        raise ValueError(f"difficulty must be one of {', '.join(DIFFICULTIES)} (got {difficulty!r}).")
+    if high_stakes and difficulty == "easy":
+        raise ValueError("--high-stakes cannot be combined with --difficulty easy.")
+    if high_stakes and role == "review" and not author_family:
+        raise ValueError("--high-stakes with --role review requires --author-family.")
 
 
 def _evaluate_candidate(candidate_spec, candidate_pool, eligible, excluded, *, authorized_lanes):
@@ -3174,8 +3292,13 @@ def resolve_lanes(
     reservations=None,
     pool_limits=None,
     outcomes=None,
+    difficulty="normal",
+    high_stakes=False,
+    easy_floor=EASY_FLOOR,
+    manager_pool=None,
 ):
     """Filter, score, classify (±3-pt equivalence), and deterministically rank lanes."""
+    _check_request(role, author_family, difficulty, high_stakes)
     warnings = list(state_warnings or [])
     eligible = []
     excluded = []
@@ -3204,6 +3327,14 @@ def resolve_lanes(
         warnings.append(
             f"--author-family '{norm_author}' is ignored for role '{role}' (applies only to --role review)."
         )
+    if high_stakes and role == "review":
+        # Every lane would look independent of a mistyped family.
+        families = {*AUTHOR_FAMILIES, *(cand["family"] for cand in candidates)}
+        families.update(_validate_family(lane["family"]) for lane in (authorized_lanes or {}).values() if "family" in lane)
+        if norm_author not in families - {"unknown"}:
+            raise ValueError(
+                f"--high-stakes needs a known --author-family ({', '.join(sorted(families - {'unknown'}))}); got {author_family!r}."
+            )
 
     if authorized_lanes is None:
         warnings.append("No explicit authorized lanes found in the project profile; ranking is advisory.")
@@ -3601,6 +3732,13 @@ def resolve_lanes(
         )
         if item["local"] and item["local"]["verdict"] in ("weak", "proven"):
             item["flags"].append(f"local-{item['local']['verdict']} {item['local']['passed']}/{item['local']['total']}")
+    if difficulty == "easy" and role == "review":
+        warnings.append("--difficulty easy does not apply to role 'review'; ranked as normal.")
+    elif difficulty == "easy":
+        if manager_pool is None:
+            warnings.append("No manager pool is set (--manager-pool or the project profile), so no pool is treated as the manager's own.")
+        if easy_floor is not None and not _put_good_enough_first(eligible, easy_floor, manager_pool) and measured:
+            warnings.append(f"No eligible lane reaches the easy floor of {_fmt_num(easy_floor)}; ranked as normal.")
     eligible.sort(key=lambda item: (item["protection_applies"], item["local_demotion"]))
     for rank, item in enumerate(eligible, start=1):
         item["rank"] = rank
@@ -3637,6 +3775,10 @@ def resolve_lanes(
         )
     elif role == "review" and norm_author and top_lane["family"] == "unknown":
         warnings.append("Top lane's model family is unknown. Its independence cannot be verified.")
+    strict_review = high_stakes and role == "review"
+    if strict_review and (top_lane is None or not top_lane["cross_family"]):
+        top_lane = None
+        warnings.append(f"No lane is recommended: {NOT_INDEPENDENT}.")
     if top_lane is not None and top_lane["stale"]:
         warnings.append("Top lane has stale or untracked quota state. Confirm live usage before routing.")
     elif top_lane is not None and top_lane["quota_unknown"] and (state_loaded or account is not None):
@@ -3661,6 +3803,24 @@ def resolve_lanes(
         if candidate is not None
         else None
     )
+    if strict_review and candidate_report and candidate_report["found"] and not candidate_report["cross_family"]:
+        candidate_report["dispatch_ok"] = False
+        candidate_report["reasons"].append(NOT_INDEPENDENT)
+
+    recommended = top_lane if authorized_lanes is not None else None
+    author = recommended if candidate is None else candidate_report
+    if high_stakes and role != "review" and author and author["family"]:
+        # The same request as a review: every option that decides which lanes can start goes along.
+        reviewers = resolve_lanes(
+            candidates, provider_states, role="review", author_family=author["family"], cohort=cohort,
+            allowed_providers=allowed_providers, authorized_lanes=authorized_lanes, restricted_data=restricted_data,
+            state_loaded=state_loaded, account=account, reservations=reservations, pool_limits=pool_limits,
+            outcomes=outcomes, unit_size=norm_unit_size, safety_margin=norm_safety_margin, calibration=calibration,
+        )["ranked"]
+        if author["family"] == "unknown" or not any(
+            row["cross_family"] and dispatch_ok(row, authorized=authorized_lanes is not None) for row in reviewers
+        ):
+            warnings.append(f"No independent reviewer lane could start now for work by model family '{author['family']}'.")
 
     return {
         "top_score": top_score,
@@ -3669,7 +3829,11 @@ def resolve_lanes(
         "cross_family_anchored": cross_family_anchored,
         "unit_size": norm_unit_size,
         "safety_margin": norm_safety_margin,
-        "recommended": top_lane if authorized_lanes is not None else None,
+        "recommended": recommended,
+        "score_rows": score_meta["rows"].get(
+            lane_key(recommended["model"], recommended["effort"], recommended["pool"]), []
+        ) if recommended else [],
+        "sources_disagree": score_meta["sources_disagree"],
         "candidate": candidate_report,
         "ranked": eligible,
         "excluded": excluded,
@@ -3719,6 +3883,25 @@ def _fmt_burn_cell(row):
     )
 
 
+def _fmt_decision(decision):
+    def name(lane):
+        if not lane:
+            return "none"
+        text = f"`{_md_cell(lane['model'])}` (`{_md_cell(lane['effort'])}`)"
+        for field in ("pool", "account"):  # The same model and effort can exist in two pools.
+            if lane[field]:
+                text += f" · {field} `{_md_cell(lane[field])}`"
+        return text
+
+    return (
+        f"- **Decision:** {'requested lane' if decision['requested'] else 'lane'} {name(decision['selected'])} · "
+        f"can_start: {'true' if decision['can_start'] else 'false'} · "
+        f"reserved: {'true' if decision['reserved'] else 'false'} · reasons: {', '.join(decision['reason_codes'])} · "
+        f"best scored {name(decision['best_scored'])} · next startable {name(decision['next_startable'])} · "
+        f"verification: {decision['required_verification']}"
+    )
+
+
 def render_markdown(report):
     """Render lane resolution report as concise GitHub-flavored Markdown."""
     anchor_label = "top eligible cross-family score" if report.get("cross_family_anchored") else "top eligible score"
@@ -3726,6 +3909,7 @@ def render_markdown(report):
     lines = [
         f"# Lane resolution · {report['role']}",
         "",
+        *([_fmt_decision(report["decision"])] if report.get("decision") else []),
         f"- **Role:** `{report['role']}` ({report['scoring_method']})",
         f"- **Equivalence band:** within ±{report['equivalence_threshold_points']:g} pts of {anchor_label} `{_fmt_num(report['top_score'])}`",
     ]
@@ -3982,7 +4166,7 @@ def render_markdown(report):
 COMPACT_ROUTING_MAX_LINES = 12
 COMPACT_RECORD_BURN_MAX_LINES = 10
 _COMPACT_DISPATCH_RE = re.compile(r"^(?:Candidate )?dispatch_ok:\s*(?:true|false)$")
-_COMPACT_DECISION_RE = re.compile(r"^(?:Recommended lane|Candidate lane|Pending burn snapshot|Dispatch|Suggestion|Evidence for the recommendation):")
+_COMPACT_DECISION_RE = re.compile(r"^(?:Decision|Recommended lane|Candidate lane|Pending burn snapshot|Dispatch|Suggestion|Evidence for the recommendation):")
 _COMPACT_BURN_RE = re.compile(
     r"^(?:# Burn calibration recorded\b|"
     r"(?:Lane|Unit|Recorded at|Observed delta|Calibration updated|"
@@ -4113,6 +4297,13 @@ def _parse_candidate_arg(raw):
     return raw.strip()
 
 
+def _parse_manager_pool_arg(raw):
+    try:
+        return _parse_pool_id(raw, "manager pool")
+    except ValueError as err:
+        raise argparse.ArgumentTypeError(str(err)) from err
+
+
 def _parse_unit_id_arg(raw):
     try:
         return _validate_unit_id(raw)
@@ -4176,6 +4367,29 @@ def build_parser():
         default=None,
         metavar="FAMILY",
         help="Author model family for --role review (e.g. claude, openai, google, deepseek); prioritizes known cross-family lanes and flags same-family lanes.",
+    )
+    parser.add_argument(
+        "--difficulty",
+        choices=DIFFICULTIES,
+        help=(
+            "easy: take a lane whose score reaches the easy floor, by quota room and speed instead of score. "
+            "normal and hard rank by score (default: normal)."
+        ),
+    )
+    parser.add_argument(
+        "--manager-pool",
+        type=_parse_manager_pool_arg,
+        default=None,
+        metavar="POOL",
+        help="Pool of the coordinator's own session. Easy work uses it after the others. Overrides the project profile.",
+    )
+    parser.add_argument(
+        "--high-stakes",
+        action="store_true",
+        help=(
+            "Require independent review. With --role review, refuse a reviewer of the author's or an unknown family "
+            "(needs --author-family). With other roles, warn when no independent reviewer could start now."
+        ),
     )
     parser.add_argument(
         "--providers",
@@ -4373,6 +4587,89 @@ def dispatch_ok(recommended, *, authorized=True):
         or recommended.get("protection_applies")
         or recommended.get("pool_state") == "blocked"
     )
+
+
+def _reason_codes(row, *, advisory, strict_review):
+    """Name everything that keeps this lane from starting."""
+    if "reasons" in row:  # An excluded lane.
+        codes = [EXCLUSION_CODES[reason] for reason in row["reasons"] if reason in EXCLUSION_CODES]
+        if row["projected_overflow"]:
+            codes.append("projected_overflow")
+        elif len(codes) < len(row["reasons"]):
+            codes.append(f"pool_{row['pool_state'].replace('-', '_')}")
+    else:
+        codes = [field for field in ("stale", "quota_unknown") if row[field]]
+        if row["projected_deprioritized"]:
+            codes.append("projected_deprioritized")
+        elif row["deprioritized"]:
+            codes.append("deprioritized")
+        if row["protection_applies"]:
+            codes.append("protected")
+        if row["score"] is None:
+            codes.append("no_score")
+        if advisory:
+            codes.append("advisory_only")
+    if strict_review and not row["cross_family"]:
+        codes.append("independence_required")
+    return codes
+
+
+def build_decision(result, pending_unit, *, role, difficulty, high_stakes, easy_floor, advisory):
+    """Say which one lane this request is about and whether its worker may start. Callers read can_start."""
+    strict_review = high_stakes and role == "review"
+    candidate = result["candidate"]
+    replay = bool(pending_unit and pending_unit.get("reused"))
+    chosen = candidate or result["recommended"]
+    if replay:  # The reservation names the lane, even if another one ranks first by now.
+        snapshot = pending_unit["snapshot"]
+        account = snapshot["pool"] if _is_codex_account(snapshot["pool"]) else None
+        chosen = {**snapshot, "pool": snapshot.get("route_pool") or ("codex" if account else snapshot["pool"]), "account": account}
+
+    def lane(row):
+        return {field: row.get(field) for field in ("model", "effort", "pool", "account", "score")} if row else None
+
+    def key(row):
+        return lane_key(row["model"], row["effort"], row["pool"])
+
+    row = next((row for row in result["ranked"] + result["excluded"] if chosen and key(row) == key(chosen)), None)
+    selected = lane(chosen)
+    if replay and row:
+        selected["score"] = row["score"]
+
+    codes = ["replay"] if replay else []
+    if row:
+        codes += _reason_codes(row, advisory=advisory, strict_review=strict_review)
+    elif chosen and not replay:
+        codes.append("ambiguous" if "ambiguous" in candidate["flags"] else "not_found")
+    elif not chosen:
+        codes.append("advisory_only" if advisory else "independence_required" if strict_review else "no_lane")
+    codes = codes or ["ready"]
+    if difficulty == "easy" and role != "review":
+        if easy_floor is None:
+            codes.append("easy_floor_off")
+        elif row and row["score"] is not None:
+            codes.append("good_enough" if row["score"] >= easy_floor else "below_easy_floor")
+
+    usable = [item for item in result["ranked"] if item["cross_family"] or not strict_review]
+    return {
+        "selected": selected,
+        "requested": candidate is not None,
+        "can_start": not replay and (candidate["dispatch_ok"] if candidate else dispatch_ok(result["recommended"])),
+        "reserved": bool(pending_unit and pending_unit["stored"]),
+        "reason_codes": codes,
+        "best_scored": lane(max(
+            (item for item in usable if item["score"] is not None), key=lambda item: item["score"], default=None
+        )),
+        # A replayed unit already has its lane; another one would do the same work twice.
+        "next_startable": None if replay else lane(next(
+            (item for item in usable if item is not row and dispatch_ok(item, authorized=not advisory)), None
+        )),
+        "required_verification": (
+            "independent review" if high_stakes
+            else "one step higher" if row and (row.get("tier") or "").startswith("below")
+            else "normal"
+        ),
+    }
 
 
 def _attempt_weight(snapshot):
@@ -4612,10 +4909,11 @@ def _store_pending(result, unit_id, request, path, raw_state, pending, provider_
         allowed = chosen["dispatch_ok"]
     prior = parse_pending(raw_state).get(unit_id)
     if prior is not None:
+        usual = {"difficulty": "normal", "high_stakes": False}  # What a record from before these options means.
         if "request" in prior:
-            same = prior["request"] == request
+            same = {**usual, **prior["request"]} == request
         else:
-            same = chosen is not None and (
+            same = usual.items() <= request.items() and chosen is not None and (
                 chosen.get("account") or chosen.get("pool"),
                 canonical_model_id(chosen["model"]).lower(),
                 chosen["effort"],
@@ -4756,8 +5054,8 @@ def cancel_unit(state_path, *, unit, now=None, unstarted=False):
     return {"mode": "cancel_unit", "unit": unit_id, "cancelled": True}
 
 
-def grade_evidence(lane, candidates, role, cohort, now):
-    """Say how far the recommended lane's score can be trusted: strong, fair or weak."""
+def grade_evidence(lane, cohort, now, rows, sources_disagree):
+    """Say how far the recommended lane's score can be trusted, from the rows behind it: strong, fair or weak."""
     if not lane or lane["score"] is None:
         return None
     reasons, points = [], 0
@@ -4770,17 +5068,16 @@ def grade_evidence(lane, candidates, role, cohort, now):
     if lane["source"] == "historical" or cohort is None:
         reasons.append("bundled scores, run the benchmark update")
     else:
-        name = canonical_model_id(lane["model"]).lower()
-        rows = [row for item in candidates
-                if (canonical_model_id(item["model"]).lower(), item["effort"], item["pool"]) == (name, lane["effort"], lane["pool"])
-                for metric in (("accuracy", "reasoning") if role == "review" else (role,))
-                for row in _groups(item, metric, "points").get(cohort.lower(), {}).values()]
         sources = {row["source"].lower() for row in rows}
         old = any(now.date() - datetime.fromisoformat(row["date"]).date() > OLD_EVIDENCE for row in rows)
-        reasons.append("scores older than 60 days" if old else "current scores")
+        if rows:
+            reasons.append("scores older than 60 days" if old else "current scores")
         reasons.append(f"{len(sources)} benchmark source{'' if len(sources) == 1 else 's'}")
-        points += (0 if old else 1) + (1 if len(sources) > 1 else 0)
-    return {"grade": "strong" if points >= 3 else "fair" if points else "weak", "reasons": reasons}
+        points += (1 if rows and not old else 0) + (1 if len(sources) > 1 else 0)
+        if sources_disagree:
+            reasons.append("sources disagree")
+            points -= 1
+    return {"grade": "strong" if points >= 3 else "fair" if points > 0 else "weak", "reasons": reasons}
 
 
 def resolve_from_paths(
@@ -4803,6 +5100,9 @@ def resolve_from_paths(
     account=None,
     unit=None,
     advisory=False,
+    difficulty="normal",
+    high_stakes=False,
+    manager_pool=None,
 ):
     """Load files from disk and return the structured lane resolution report dict."""
     _validate_stale_minutes(stale_minutes)
@@ -4820,9 +5120,11 @@ def resolve_from_paths(
         raise ValueError("advisory ranking ignores the project profile and cannot reserve a unit.")
     if profile_path is not None and not p_path.is_file():
         raise ValueError(f"Project profile does not exist: {p_path}")
-    authorized_lanes = (
-        parse_authorized_lanes(p_path.read_text(encoding="utf-8-sig")) if p_path.is_file() and not advisory else None
-    )
+    profile = p_path.read_text(encoding="utf-8-sig") if p_path.is_file() and not advisory else ""
+    authorized_lanes = parse_authorized_lanes(profile)
+    routing = parse_routing(profile)
+    if manager_pool is not None:
+        routing["manager_pool"] = _parse_pool_id(manager_pool, "manager pool")
 
     if measurements_path is not None:
         m_path = Path(measurements_path)
@@ -4919,6 +5221,9 @@ def resolve_from_paths(
             reservations=reservations,
             pool_limits=limits,
             outcomes=local,
+            difficulty=difficulty,
+            high_stakes=high_stakes,
+            **routing,
         )
 
         pending_unit = None
@@ -4935,12 +5240,21 @@ def resolve_from_paths(
                 "allowed_providers": sorted(norm_allowed) if norm_allowed is not None else None,
                 "restricted_data": bool(restricted_data),
                 "safety_margin": norm_safety_margin,
+                "difficulty": difficulty,
+                "high_stakes": bool(high_stakes),
             }
             pending_unit = _store_pending(
                 result, unit_id, request, resolved_state_path, raw_state, pending, provider_states, eval_now
             )
 
     return {
+        "decision": build_decision(
+            result, pending_unit, role=role, difficulty=difficulty, high_stakes=high_stakes,
+            easy_floor=routing["easy_floor"], advisory=authorized_lanes is None,
+        ),
+        "difficulty": difficulty,
+        "high_stakes": bool(high_stakes),
+        **routing,
         "role": role,
         "scoring_method": scoring_description(role),
         "equivalence_threshold_points": EQUIVALENCE_POINTS,
@@ -4968,7 +5282,9 @@ def resolve_from_paths(
         "suggestions": result["suggestions"],
         "protected_pools": sorted(pool for pool, mode in limits.items() if mode == "protect"),
         "closed_pools": sorted(pool for pool, mode in limits.items() if mode == "close"),
-        "evidence": grade_evidence(result["recommended"], candidates, role, result["score_cohort"], eval_now),
+        "evidence": grade_evidence(
+            result["recommended"], result["score_cohort"], eval_now, result["score_rows"], result["sources_disagree"]
+        ),
         "providers": provider_states,
         "recommended": result["recommended"],
         "dispatch_ok": dispatch_ok(result["recommended"]),
@@ -4983,6 +5299,14 @@ def main(argv=None):
     _configure_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.difficulty is not None or args.high_stakes or args.manager_pool is not None:
+        if args.list_lanes or args.record_burn or args.cancel_unit is not None or args.finish_unit is not None:
+            parser.error(
+                "--difficulty, --high-stakes and --manager-pool belong to a lane request and cannot be used with "
+                "--list-lanes, --record-burn, --cancel-unit or --finish-unit."
+            )
+    args.difficulty = args.difficulty or "normal"
 
     if args.list_lanes:
         profile = args.profile or args.workspace / WORKSPACE_PROFILE
@@ -5109,6 +5433,10 @@ def main(argv=None):
 
     if args.unit is not None and args.unit_size is None:
         parser.error("--unit requires --unit-size (for pre-dispatch snapshot) or --record-burn.")
+    try:
+        _check_request(args.role, args.author_family, args.difficulty, args.high_stakes)
+    except ValueError as err:
+        parser.error(str(err))
 
     try:
         report = resolve_from_paths(
@@ -5130,6 +5458,9 @@ def main(argv=None):
             account=args.account,
             unit=args.unit,
             advisory=args.advisory,
+            difficulty=args.difficulty,
+            high_stakes=args.high_stakes,
+            manager_pool=args.manager_pool,
         )
     except (ValueError, OSError, OverflowError, RecursionError) as err:
         parser.exit(1, f"Lane resolution failed: {err}\n")

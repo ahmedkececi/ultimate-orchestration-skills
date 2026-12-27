@@ -18,6 +18,36 @@ The resolver ignores workspace scores dated after the evaluation day and warns o
 
 Unit IDs are case-sensitive. `outcomes.py` counts the latest 40 units per lane by UTC recording time. Date-only rows count from midnight UTC. Unit IDs break ties. Repeated deliveries count once at their earliest time. If rows disagree on the lane or result, the report warns and leaves out that unit.
 
+## Read the decision
+
+The JSON report has one `decision` object, and Markdown and `--compact` print it as one `Decision` line. Start a worker only when `decision.can_start` is true. With `--unit`, `reserved` is then true as well. `dispatch_ok` describes the recommended lane and `candidate.dispatch_ok` the requested one, so they can differ.
+
+| Field | Meaning |
+| --- | --- |
+| `selected`, `requested` | The lane that this request is about. With `--candidate` it is always that lane and `requested` is true. |
+| `can_start`, `reserved` | The worker may start now. The unit holds a reservation. A replay is reserved but cannot start again. |
+| `reason_codes` | `ready`, or everything that blocks the lane, such as `stale`, `deprioritized`, `protected`, `pool_closed`, `replay` or `independence_required`. Easy requests add `good_enough`, `below_easy_floor` or `easy_floor_off`. |
+| `best_scored`, `next_startable` | The ranked lane with the highest score, and the next lane that could start instead. A replay names no next lane, because it would do the same work twice. |
+| `required_verification` | `normal`, `one step higher` for a lane below the top scores, or `independent review` for high stakes. An easy lane that reaches the floor needs only `normal`, however far below the top score it is. |
+
+`--difficulty normal` (the default) and `hard` rank by score. With `--difficulty easy`, every lane with a score of 75 or more is good enough. These lanes come first, in this order: can start now, outside the manager's own pool, more projected headroom (50 and more, 25 to 50, below 25), shorter measured task time, smaller estimated burn, name. Times count only when they come from the same benchmark. Permissions, protected and closed pools and weak local results apply as usual. If no lane reaches the floor, the ranking is the normal one and a warning says so. Role `review` ignores `easy` with a warning.
+
+In `project-profile.md`, a project can change the floor, turn it off with `null`, and name the pool of the coordinator's own session. Both fields are optional. `--manager-pool` overrides the profile.
+
+````md
+<!-- orchestration-routing:v1 -->
+
+```json
+{"easy_floor": 75, "manager_pool": "claude"}
+```
+````
+
+`--high-stakes` cannot be combined with `easy`. For role `review` it needs an `--author-family` that is built in or belongs to a known lane, and neither recommends nor reserves a lane of the same or an unknown family: the operator decides. For other roles it warns when no independent reviewer could start now, judged like a review request with the same options: `--cohort` scores, current readings, open reservations and, with `--unit-size`, the projected burn of a review of the same size.
+
+`difficulty` and `high_stakes` belong to the saved request. A replay with another value conflicts, and older records count as normal. `--list-lanes`, `--record-burn`, `--cancel-unit` and `--finish-unit` refuse `--difficulty`, `--high-stakes` and `--manager-pool`.
+
+The evidence grade uses only the benchmark rows behind the recommended score. `sources disagree` means that two sources put different lanes first. For a review score mixed from several metrics, it is enough that two sources order two lanes differently on one of them. It lowers the grade by one point.
+
 ## Reserve capacity and record burn
 
 Gate each attempt with `resolve_lanes.py --unit-size <size> --unit <id>`. A successful gate saves the request, resolved lane and pre-dispatch observations under `_pending`. The projection adds outstanding reservations to current usage and the new attempt's estimated burn with its safety margin. Reservations apply per supported window and quota constraint, including a named account and its shared Codex pool when configured.
@@ -64,7 +94,7 @@ python3 -I -B "$scripts/read_quota.py" --workspace . --source codex \
 gate=$(python3 -I -B "$scripts/resolve_lanes.py" --workspace . --role coding \
   --candidate gpt-6.2-sol:high --candidate-pool codex --account "$account" \
   --unit-size xs --unit "$unit" --format json) || exit $?
-printf '%s\n' "$gate" | python3 -c 'import json, sys; r = json.load(sys.stdin); sys.exit(0 if r["candidate"]["dispatch_ok"] and r["pending_unit"]["stored"] else 5)' || exit $?
+printf '%s\n' "$gate" | python3 -c 'import json, sys; r = json.load(sys.stdin); sys.exit(0 if r["decision"]["can_start"] and r["decision"]["reserved"] else 5)' || exit $?
 
 python3 -I -B "$scripts/codex_pool.py" --workspace . run --home "$name" --unit "$unit" -- \
   exec -m gpt-6.2-sol -c model_reasoning_effort=high -s read-only -- \
