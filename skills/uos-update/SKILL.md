@@ -96,6 +96,11 @@ python3 -I -B "<detected_skills_dir>/uos-benchmarks/scripts/brief_lint.py" --hel
 python3 -I -B "<detected_skills_dir>/uos-benchmarks/scripts/json_query.py" --help >/dev/null
 python3 -I -B "<detected_skills_dir>/uos-benchmarks/scripts/codex_pool.py" --help >/dev/null
 python3 -I -B "<detected_skills_dir>/uos-benchmarks/scripts/records_commit_guard.py" --help >/dev/null
+python3 -I -B "<detected_skills_dir>/uos-benchmarks/scripts/outcomes.py" --help >/dev/null
+python3 -I -B "<detected_skills_dir>/uos-benchmarks/scripts/pool_limits.py" --help >/dev/null
+python3 -I -B "<detected_skills_dir>/uos-benchmarks/scripts/manager_lock.py" --help >/dev/null
+python3 -I -B "<detected_skills_dir>/uos-benchmarks/scripts/refresh.py" --help >/dev/null
+python3 -I -B "<detected_skills_dir>/uos-benchmarks/scripts/catalogs.py" --help >/dev/null
 python3 -I -B "<detected_skills_dir>/uos-memory/scripts/extract_transcripts.py" --help >/dev/null
 ```
 

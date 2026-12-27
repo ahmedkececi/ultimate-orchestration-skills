@@ -270,6 +270,48 @@ def extract_markdown_link_targets(text):
     return targets
 
 
+def split_gfm_table_row(line):
+    """Split a GFM/Markdown-it table row on unescaped pipes and unescape \\|."""
+    text = line.strip()
+    if text.startswith("|"):
+        text = text[1:]
+    if text.endswith("|"):
+        backslashes = 0
+        idx = len(text) - 2
+        while idx >= 0 and text[idx] == "\\":
+            backslashes += 1
+            idx -= 1
+        if backslashes % 2 == 0:
+            text = text[:-1]
+    cells = []
+    buf = []
+    for ch in text:
+        if ch == "|":
+            backslashes = 0
+            idx = len(buf) - 1
+            while idx >= 0 and buf[idx] == "\\":
+                backslashes += 1
+                idx -= 1
+            if backslashes % 2 == 1:
+                buf.pop()
+                buf.append("|")
+            else:
+                cells.append("".join(buf).strip())
+                buf = []
+        else:
+            buf.append(ch)
+    cells.append("".join(buf).strip())
+    return cells
+
+
+def is_gfm_table_separator(line):
+    """Return True if line is a GFM table delimiter row (e.g. | --- | --- |)."""
+    if "|" not in line:
+        return False
+    cells = split_gfm_table_row(line)
+    return bool(cells) and all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells)
+
+
 class SkillIntegrityTests(unittest.TestCase):
     def test_all_skills_have_valid_frontmatter(self):
         discovered = sorted(p.parent.name for p in SKILLS_DIR.glob("*/SKILL.md"))
@@ -926,6 +968,241 @@ class SkillIntegrityTests(unittest.TestCase):
             1024 * 1024,
             f"assets/demo.gif is too large ({len(gif_bytes)} bytes, limit 1 MB)",
         )
+
+    def test_coordinator_safety_rules_and_manager_duties_aligned(self):
+        for preset in COORDINATOR_PRESETS:
+            text = (SKILLS_DIR / preset / "SKILL.md").read_text(encoding="utf-8")
+            with self.subTest(preset=preset, check="hard-rules-7-and-13"):
+                hard_rules = text.split("## The hard rules", 1)[1]
+                rule_7 = re.search(r"(?ms)^7\.\s+.*?(?=^8\.\s)", hard_rules)
+                rule_13 = re.search(r"(?ms)^13\.\s+.*?(?=^##\s|\Z)", hard_rules)
+                self.assertIsNotNone(rule_7, f"{preset} missing hard rule 7")
+                self.assertIsNotNone(rule_13, f"{preset} missing hard rule 13")
+                rule_7_norm = " ".join(rule_7.group(0).split())
+                rule_13_norm = " ".join(rule_13.group(0).split())
+                self.assertIn(
+                    "client data, including unpublished client documents",
+                    rule_7_norm,
+                )
+                self.assertIn("send messages", rule_13_norm)
+                self.assertIn("spend money", rule_13_norm)
+
+            with self.subTest(preset=preset, check="manager-unclear-request-rule"):
+                manager_section = text.split("## The manager rule", 1)[1].split("\n## ", 1)[0]
+                norm = " ".join(manager_section.split()).lower()
+                self.assertIn("unclear in a way that changes the result", norm)
+                self.assertIn("all questions in one message before starting", norm)
+                self.assertIn("say what was chosen", norm)
+                self.assertIn("autonomous mode", norm)
+                self.assertIn("safe option", norm)
+
+            with self.subTest(preset=preset, check="read-quota-source-all"):
+                self.assertIn("read_quota.py --source all --write", text)
+                self.assertIn("--source manual", text)
+                self.assertNotIn("read_quota.py --write", text)
+
+        opus_size = len((SKILLS_DIR / "uos-opus" / "SKILL.md").read_bytes())
+        self.assertLess(opus_size, 9000, f"uos-opus/SKILL.md is {opus_size} bytes (limit < 9000)")
+
+    def test_failover_ladders_and_scores_no_stale_comparisons(self):
+        resolver_sentence = (
+            "The resolver compares current scores; when it marks a lane below, "
+            "raise verification one step."
+        )
+        stale_fragments = (
+            "**below**",
+            "equal or better on all profiles",
+            "equal or better, slower",
+            "borderline on knowledge",
+            "accuracy is unmeasured",
+            "accuracy comparison is unmeasured",
+        )
+        for preset in COORDINATOR_PRESETS:
+            qaf_text = (SKILLS_DIR / preset / "references" / "quota-and-failover.md").read_text(
+                encoding="utf-8"
+            )
+            norm = " ".join(qaf_text.split())
+            with self.subTest(preset=preset, check="resolver-sentence-once"):
+                self.assertEqual(norm.count(resolver_sentence), 1)
+            for fragment in stale_fragments:
+                with self.subTest(preset=preset, stale=fragment):
+                    self.assertNotIn(fragment, norm)
+
+        neon_text = (SKILLS_DIR / "uos-neon" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIsNone(
+            re.search(r"(?:Coding|Reasoning|Accuracy|Knowledge work)\s*\(\d+\)", neon_text),
+            "uos-neon/SKILL.md must not contain fixed benchmark score numbers",
+        )
+
+    def test_sonnet_medium_and_profile_rows_and_bootstrap(self):
+        opus_deleg = (
+            SKILLS_DIR / "uos-opus" / "references" / "delegation-and-verification.md"
+        ).read_text(encoding="utf-8")
+        opus_deleg_norm = " ".join(opus_deleg.split()).lower()
+        self.assertNotIn("no profile score", opus_deleg_norm)
+        self.assertIn("claude-sonnet-5-6:medium", opus_deleg_norm)
+
+        expected_verify = {
+            "uos-opus": ".claude/skills/verify/SKILL.md",
+            "uos-fable": ".claude/skills/verify/SKILL.md",
+            "uos-sol": ".agents/skills/verify/SKILL.md",
+            "uos-astra": ".agents/skills/verify/SKILL.md",
+            "uos-neon": ".agents/skills/verify/SKILL.md",
+        }
+        sonnet_key = resolve_lanes.lane_key("claude-sonnet-5-6", "medium", "claude")
+
+        for preset in COORDINATOR_PRESETS:
+            profile_text = (SKILLS_DIR / preset / "project-profile.example.md").read_text(
+                encoding="utf-8"
+            )
+            with self.subTest(preset=preset, check="sonnet-medium-lane"):
+                lanes = resolve_lanes.parse_authorized_lanes(profile_text)
+                self.assertIn(sonnet_key, lanes)
+                self.assertIn("coding", lanes[sonnet_key]["roles"])
+                self.assertTrue(lanes[sonnet_key]["restricted_data"])
+
+            with self.subTest(preset=preset, check="profile-rows"):
+                self.assertIn("| End-to-end verification |", profile_text)
+                self.assertIn("| Principles |", profile_text)
+                e2e_line = next(
+                    line for line in profile_text.splitlines()
+                    if line.startswith("| End-to-end verification |")
+                )
+                self.assertIn(expected_verify[preset], e2e_line)
+                self.assertNotIn("read_quota.py --write", profile_text)
+                self.assertIn("read_quota.py --source all --write", profile_text)
+
+            with self.subTest(preset=preset, check="bootstrap-asks-e2e"):
+                bootstrap_path = (
+                    SKILLS_DIR / preset / "references" / "cli-lanes-and-ledger.md"
+                    if preset == "uos-opus"
+                    else SKILLS_DIR / preset / "SKILL.md"
+                )
+                bootstrap_text = bootstrap_path.read_text(encoding="utf-8")
+                step2 = re.search(r"(?m)^2\.\s+\*\*Ask which pools to enable:\*\*.*$", bootstrap_text)
+                self.assertIsNotNone(step2, f"{preset} missing first-run bootstrap step 2")
+                self.assertIn("end-to-end", step2.group(0).lower())
+
+    def test_overnight_manager_rule_and_update_smoke_checks(self):
+        overnight_text = (SKILLS_DIR / "uos-overnight" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertNotIn("never edit deliverables directly", overnight_text)
+        self.assertIn("small fix during review", overnight_text)
+
+        update_text = (SKILLS_DIR / "uos-update" / "SKILL.md").read_text(encoding="utf-8")
+        for script in (
+            "outcomes.py",
+            "pool_limits.py",
+            "manager_lock.py",
+            "refresh.py",
+            "catalogs.py",
+        ):
+            with self.subTest(script=script):
+                self.assertIn(f'uos-benchmarks/scripts/{script}" --help', update_text)
+
+    def test_sonnet_medium_table_agreement_and_scoped_quota_refresh(self):
+        state_bytes = (REPO_ROOT / "examples" / "provider-state.json").read_bytes()
+        now = resolve_lanes.parse_iso_utc("2026-11-21T16:00:00Z")
+
+        for preset in COORDINATOR_PRESETS:
+            preset_dir = SKILLS_DIR / preset
+            profile_path = preset_dir / "project-profile.example.md"
+            profile_text = profile_path.read_text(encoding="utf-8")
+            skill_text = (preset_dir / "SKILL.md").read_text(encoding="utf-8")
+            cli_ref_text = (preset_dir / "references" / "cli-lanes-and-ledger.md").read_text(
+                encoding="utf-8"
+            )
+
+            with self.subTest(preset=preset, check="authorized-workers-table-lists-sonnet-medium"):
+                auth_line = next(
+                    line for line in profile_text.splitlines()
+                    if line.startswith("| Authorized workers |")
+                )
+                sonnet_match = re.search(r"`Claude Sonnet 5\.6`\s*\(([^)]+)\)", auth_line)
+                self.assertIsNotNone(sonnet_match, f"{preset} missing Claude Sonnet 5.6 in Authorized workers")
+                efforts = sonnet_match.group(1)
+                self.assertIn("`medium`", efforts, f"{preset} Authorized workers table omits Sonnet medium")
+                self.assertIn("`high`", efforts, f"{preset} Authorized workers table omits Sonnet high")
+
+                with tempfile.TemporaryDirectory() as tmp:
+                    ws = Path(tmp)
+                    orch = ws / ".orchestration"
+                    orch.mkdir()
+                    tmp_state = orch / "provider-state.json"
+                    tmp_state.write_bytes(state_bytes)
+                    report = resolve_lanes.resolve_from_paths(
+                        workspace=ws,
+                        profile_path=profile_path,
+                        state_path=tmp_state,
+                        role="coding",
+                        restricted_data=True,
+                        candidate="claude-sonnet-5-6:medium",
+                        unit_size="xs",
+                        unit="demo",
+                        now=now,
+                    )
+                    self.assertTrue(report["candidate"]["dispatch_ok"])
+
+            with self.subTest(preset=preset, check="skill-scoped-quota-refresh"):
+                self.assertNotIn("authorized pools via `read_quota.py --source all --write`", skill_text)
+                self.assertIn("--source codex|claude|antigravity", skill_text)
+
+            with self.subTest(preset=preset, check="profile-scoped-quota-refresh"):
+                usage_line = next(
+                    line for line in profile_text.splitlines()
+                    if line.startswith("| Usage and spending |")
+                )
+                self.assertIn(r"--source codex\|claude\|antigravity", usage_line)
+                usage_cells = split_gfm_table_row(usage_line)
+                self.assertEqual(len(usage_cells), 2, f"{preset} Usage and spending row split by unescaped pipe")
+                self.assertIn("--source codex|claude|antigravity", usage_cells[1])
+                self.assertIn("--source manual", usage_cells[1])
+                self.assertIn("90%", usage_cells[1])
+                self.assertIn("95%", usage_cells[1])
+                self.assertIn("$0", usage_cells[1])
+
+            with self.subTest(preset=preset, check="cli-ref-scoped-quota-refresh"):
+                compact_line = next(
+                    line for line in cli_ref_text.splitlines()
+                    if "Compact gate & live multi-pool quota reader" in line
+                )
+                self.assertIn("authorized", compact_line.lower())
+                self.assertIn("--source codex|claude|antigravity", compact_line)
+
+        overnight_text = (SKILLS_DIR / "uos-overnight" / "SKILL.md").read_text(encoding="utf-8")
+        with self.subTest(skill="uos-overnight", check="scoped-quota-refresh"):
+            self.assertNotIn(
+                "First refresh authorized pools (`python3 -I -B <skills>/uos-benchmarks/scripts/read_quota.py --source all --write`, or",
+                overnight_text,
+            )
+            self.assertIn("--source codex|claude|antigravity", overnight_text)
+
+    def test_skill_markdown_tables_escape_pipes(self):
+        for md_path in sorted(SKILLS_DIR.rglob("*.md")):
+            lines = md_path.read_text(encoding="utf-8").splitlines()
+            in_fence = False
+            i = 0
+            while i < len(lines):
+                stripped = lines[i].strip()
+                if FENCE_OPEN_RE.match(stripped):
+                    in_fence = not in_fence
+                    i += 1
+                    continue
+                if not in_fence and i > 0 and is_gfm_table_separator(stripped):
+                    expected_cols = len(split_gfm_table_row(stripped))
+                    with self.subTest(file=str(md_path.relative_to(REPO_ROOT)), line=i):
+                        self.assertEqual(len(split_gfm_table_row(lines[i - 1])), expected_cols)
+                    j = i + 1
+                    while j < len(lines) and "|" in lines[j] and not FENCE_OPEN_RE.match(lines[j].strip()):
+                        with self.subTest(file=str(md_path.relative_to(REPO_ROOT)), line=j + 1):
+                            self.assertEqual(
+                                len(split_gfm_table_row(lines[j])),
+                                expected_cols,
+                                f"Unescaped pipe splits Markdown table row at {md_path}:{j + 1}",
+                            )
+                        j += 1
+                    i = j
+                    continue
+                i += 1
 
 
 if __name__ == "__main__":

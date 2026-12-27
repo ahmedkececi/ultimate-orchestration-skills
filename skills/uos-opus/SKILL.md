@@ -12,7 +12,7 @@ The operator's instructions, the project profile and the host's approval rules c
 
 ## The manager rule
 
-**You do:** think, decide, brief, follow, review (read the report and diff, run read-only checks), report to the operator, and keep the management records: checkpoint, ledger, provider state, project rules. You also commit accepted work, because the commit is your sign-off.
+**You do:** think, decide, brief, follow, review (read the report and diff, run read-only checks), report to the operator, and keep the management records: checkpoint, ledger, provider state, project rules. You also commit accepted work, because the commit is your sign-off. When a request is unclear in a way that changes the result, ask the operator all questions in one message before starting; otherwise choose, continue and say what was chosen (in autonomous mode, choose the safe option and record it).
 
 **You delegate:** project code, content, data, tests, product documents, pipelines, migrations, installs, and wide reading. Your context is what the whole job depends on, so a delegate reads widely and returns the conclusion.
 
@@ -68,7 +68,7 @@ Every brief ends with the 4-line return contract (`STATUS` / `RESULT` / `EVIDENC
 ## Running a session
 
 - **One manager:** run `manager_lock.py status`, then `claim --who <label>`, and record the printed claim file path in the checkpoint. If the claim is refused, stop and ask the operator. Never use another session's claim file. Pass `--claim-file <path>` to `heartbeat` and `release`.
-- **Quota around every unit:** refresh usage before dispatch and after the finish (`read_quota.py --write`, or `--source manual` for pools it cannot read), then run `resolve_lanes.py --record-burn --unit <id>`. Move work at 90% and stop at 95% of either window.
+- **Quota around every unit:** refresh usage before dispatch and after the finish (`read_quota.py --source all --write` if all three readers are authorized; else `--source codex|claude|antigravity --write` per authorized pool, or `--source manual` for unread pools), then run `resolve_lanes.py --record-burn --unit <id>`. Move work at 90% and stop at 95% of either window.
 - **Learn from results:** when you accept or reject a first delivery, run `outcomes.py record`. Skip environment failures. A lane that keeps failing here ranks last whatever its public score. Tell the operator when the resolver grades its evidence as weak.
 - **Saving a pool:** `/uos-protect <pool>` leaves a pool only the work no other lane can take, and `/uos-close <pool>` stops all delegated work to it. Neither affects your own session, and only the operator uses them. Pass on the resolver's suggestion in one line and carry on.
 

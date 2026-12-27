@@ -145,15 +145,9 @@ as fast as possible within that. Act **before** a pool runs dry, not after.
    both five-hour/daily and weekly windows as every other pool. When Gemini
    nears 90 % on either window, prioritize main-loop turns, media and
    mandatory reviews.
-6. **Raise verification for weaker fallbacks.** For Hydrogen's
-   accuracy-heavy reading, Astra `medium` is **below** on accuracy. For
-   Neon `high` review, Astra `medium` is **below** on accuracy, knowledge
-   and reasoning; Opus `high` (for GPT-authored work) is marked **below** on
-   all profiles. For Neon `medium` second-eye work, accuracy is unmeasured
-   (n = 0): the operator marks Astra `medium` **below** on accuracy there, and
-   Opus `medium` is **below** on code, reasoning and knowledge. Raise
-   verification one step, label the output and prefer waiting when reset is
-   within about 30 minutes.
+6. **Raise verification for weaker fallbacks.** The resolver compares current
+   scores; when it marks a lane below, raise verification one step. Label the
+   output and prefer waiting when reset is within about 30 minutes.
 7. **agy's Claude models are not a fallback lane.** Reserve them for configured
    short single jobs only.
 
@@ -219,28 +213,28 @@ Hydrogen video/audio may use Neon under the media exception below.
 
 Check the current workspace measurements described in Model notes. Resolve Mythos/Fable to the configured exact model and effort. Compare
 that model on the needed task profiles, then use comparable
-task times and live headroom as described above. The listed order and
-**below** labels reflect the historical baseline. A refreshed, comparable
-result may change the ranking among eligible lanes. Add a newly measured
-model only if the project profile authorizes its runner, data scope, and
-budget. Never treat an unmeasured comparison as equivalent.
+task times and live headroom as described above. The listed order reflects
+the default fallback sequence; a refreshed, comparable result may change the
+ranking among eligible lanes. Add a newly measured model only if the project
+profile authorizes its runner, data scope, and budget. Never treat an
+unmeasured comparison as equivalent.
 
 | Lane that failed (profile it needs) | 1st fallback | 2nd fallback | 3rd fallback | If all fail |
 |---|---|---|---|---|
-| **Main loop** Orchestrator (Neon) / `gemini-4-neon` `high` | **Mythos/Fable** `medium` (**below** on all profiles: code, reasoning, accuracy, knowledge) or **Opus** `high` (**below** on all profiles) in the Claude app under `uos-fable` / `uos-opus` | **`gpt-6.3-astra`** `medium` (under `uos-astra`) or lower-burn **`gpt-6.2-sol`** `xhigh` (under `uos-sol`) in Codex (**below** on reasoning, accuracy and knowledge) | | Wait for reset |
-| **Mythos/Fable advisor** `medium` | `gpt-6.3-astra` `medium` with the same question (cross-family from Neon, **below** on accuracy) | `Opus` `high` (**below** on code/reasoning/accuracy) | | Decide without the second opinion and say so |
+| **Main loop** Orchestrator (Neon) / `gemini-4-neon` `high` | **Mythos/Fable** `medium` or **Opus** `high` in the Claude app under `uos-fable` / `uos-opus` | **`gpt-6.3-astra`** `medium` (under `uos-astra`) or lower-burn **`gpt-6.2-sol`** `xhigh` (under `uos-sol`) in Codex | | Wait for reset |
+| **Mythos/Fable advisor** `medium` | `gpt-6.3-astra` `medium` with the same question (cross-family from Neon) | `Opus` `high` | | Decide without the second opinion and say so |
 | **Opus delegate** `medium` | `gpt-6.2-sol` `high`, with a step-by-step brief | `gemini-4-neon` `medium` | `gemini-4-hydrogen` `high` | Wait for reset |
 | **Opus** `high`, escalation | `gpt-6.3-astra` `medium` | `gemini-4-neon` `high` | | Wait for reset |
 | **Sonnet** `high` | `gpt-6.2-sol` `high` | `gemini-4-hydrogen` `high` | | Wait for reset |
 | **Haiku** `high` | `gpt-6.1-terra` `medium` (sample the first job on a new runner; if it fails, `gpt-6.2-sol` `high`) | `gemini-4-hydrogen` `medium` | | Queue |
-| **gpt-6.2-sol** `xhigh` | `gemini-4-neon` `high` (equal or better, slower) | `gemini-4-neon` `medium` (**below** on code and reasoning) | `Opus` `high` (**below** on code and reasoning) | Wait for reset |
-| **gpt-6.2-sol** `high`, default | `gemini-4-neon` `medium` | `Opus` `high` (**below** on reasoning) | `gemini-4-hydrogen` `high` (**below** on code and reasoning) | Wait for reset |
-| **gpt-6.3-astra** `medium` | Mythos/Fable advisor `medium` (cross-family) | `Opus` `high` (**below** on code/reasoning/accuracy; cross-family) | Only when both Codex and Claude are unavailable: fresh isolated `gemini-4-neon` `high` (equal or better, slower; **same-family** when Neon is main loop — label explicitly) | Skip the second opinion and say so |
+| **gpt-6.2-sol** `xhigh` | `gemini-4-neon` `high` | `gemini-4-neon` `medium` | `Opus` `high` | Wait for reset |
+| **gpt-6.2-sol** `high`, default | `gemini-4-neon` `medium` | `Opus` `high` | `gemini-4-hydrogen` `high` | Wait for reset |
+| **gpt-6.3-astra** `medium` | Mythos/Fable advisor `medium` (cross-family) | `Opus` `high` (cross-family) | Only when both Codex and Claude are unavailable: fresh isolated `gemini-4-neon` `high` (**same-family** when Neon is main loop — label explicitly) | Skip the second opinion and say so |
 | **gpt-6-luna** `high` (knowledge work) | `gemini-4-hydrogen` `low` | `deepseek-flash` (slower, first choice for very large publishable batches when budget permits) | `Haiku` `medium` (faster for small or restricted batches) | Queue |
-| **gemini-4-hydrogen** `high`, PDFs, images, reading, search | `gpt-6.3-astra` `medium`, **below** on accuracy. Require sources and raise verification one step. | `Sonnet` `high` (Claude), **below** on accuracy (and borderline on knowledge), for bulk reading only | | Queue |
+| **gemini-4-hydrogen** `high`, PDFs, images, reading, search | `gpt-6.3-astra` `medium`. Require sources. | `Sonnet` `high` (Claude), for bulk reading only | | Queue |
 | **gemini-4-hydrogen**, video or audio | `gemini-4-neon` `high` (media only). Keep Hydrogen first for media when it has headroom. | | | Queue if a shared Gemini limit takes down both |
-| **gemini-4-neon** `high`, reviewer | For Claude- or Google-authored work: `gpt-6.3-astra` `medium` (**below** on accuracy, knowledge and reasoning; raise verification one step; never for GPT-authored work). For GPT-authored work: `Opus` `high` (**below** on all profiles; raise verification one step). | | | Queue independent cross-family review |
-| **gemini-4-neon** `medium`, second eye | For Claude- or Google-authored work: `gpt-6.3-astra` `medium` (accuracy comparison is unmeasured for Neon `medium`). Raise verification one step. | For GPT- or Google-authored work: `Opus` `medium` (**below** on code/reasoning/knowledge) | | Skip the second eye and say so |
+| **gemini-4-neon** `high`, reviewer | For Claude- or Google-authored work: `gpt-6.3-astra` `medium` (never for GPT-authored work). For GPT-authored work: `Opus` `high`. | | | Queue independent cross-family review |
+| **gemini-4-neon** `medium`, second eye | For Claude- or Google-authored work: `gpt-6.3-astra` `medium`. | For GPT- or Google-authored work: `Opus` `medium` | | Skip the second eye and say so |
 | **deepseek-flash** | `gpt-6.2-sol` `high` (light on Codex) | `gemini-4-hydrogen` `medium` | `Sonnet` `high` (Claude) | Queue |
 
 **Limits attach to pools, not model names.** A shared Antigravity/Gemini

@@ -52,9 +52,9 @@ How tightly to write depends on who reads it.
 - **Sonnet (restricted data, network or Codex unavailable).** Use it
   for restricted data under hard rule 7, required network access
   or package installs, or when Codex is full or down: `medium` for short work
-  with a clear spec, `high` for harder work or after `medium` falls short. `medium` has no
-  profile score yet, so `resolve_lanes.py` cannot rank it: gate it with
-  `--candidate claude-sonnet-5-6:high`, the more expensive of the two. Name the files,
+  with a clear spec, `high` for harder work or after `medium` falls short.
+  Gate the effort that will run (`--candidate claude-sonnet-5-6:medium` or
+  `--candidate claude-sonnet-5-6:high`). Name the files,
   steps, output format, boundaries and stop condition. Give each agent one task.
   Add these lines to its brief:
   - Make the smallest change that fully does the task. Suggest anything else instead of doing it.
