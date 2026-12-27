@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
@@ -173,6 +174,141 @@ class RunParallelTests(unittest.TestCase):
             self.assertIn("tests.test_empty (ran 0 tests)", out)
             self.assertIn("tests.test_crash", out)
             self.assertIn("FAILED: 0 tests, 2 failed", out)
+
+
+class ChangedTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.tests = self.root / "tests"
+        self.tests.mkdir()
+        self.files = []
+        self.write("tests/test_other.py", PASS_TEST)
+        self.tracked = []
+        self.untracked = []
+
+    def write(self, name, source):
+        self.files.append(name)
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source, encoding="utf-8")
+
+    def git(self, cmd, **kwargs):
+        if cmd[1] == "merge-base":
+            self.assertEqual(set(cmd[2:]), {"HEAD", "origin/main"})
+            return b"abc\n"
+        if cmd[1] == "rev-parse":
+            if "bad^{commit}" in cmd:
+                raise subprocess.CalledProcessError(128, cmd)
+            self.assertIn("HEAD~2^{commit}", cmd)
+            return b"def\n"
+        if cmd[1] == "diff":
+            self.assertIn("--no-renames", cmd)
+            files = self.tracked
+        elif "--cached" in cmd:
+            files = self.files
+        else:
+            self.assertIn("--others", cmd)
+            self.assertIn("--exclude-standard", cmd)
+            files = self.untracked
+        self.assertIn("-z", cmd)
+        return "".join(name + "\0" for name in files).encode()
+
+    def invoke(self, *args):
+        buf = io.StringIO()
+        with mock.patch.object(run_parallel, "TESTS_DIR", self.tests), \
+                mock.patch.object(subprocess, "check_output", side_effect=self.git) as git, \
+                mock.patch.object(run_parallel, "run_suite", return_value=0) as suite, \
+                contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            rc = run_parallel.main(["--changed", *args])
+        self.calls = [call.args[0] for call in git.call_args_list]
+        self.suite = suite
+        return rc, buf.getvalue()
+
+    def test_default_includes_untracked_and_follows_imports_and_paths(self):
+        self.write("scripts/leaf.py", "import middle")
+        self.write("scripts/middle.py", "from . import leaf")
+        self.write("scripts/entry.py", "from scripts.middle import work")
+        self.write("tests/test_cli.py", 'tool = "scripts/entry.py"')
+        self.write("tests/test_api.py", "import scripts.middle as api")
+        self.write("tests/test_client.py", "from test_api import api")
+        self.write("tests/test_all_scripts.py", 'files = scripts.glob("*.py")')
+        self.write("tests/sub/__init__.py", "")
+        self.write("tests/sub/test_docs.py", 'guide = root / "my guide.md"')
+        self.tracked = ["scripts/leaf.py"]
+        self.untracked = ["docs/my guide.md"]
+        rc, out = self.invoke("-j", "2")
+        self.assertEqual(rc, 0)
+        self.assertIn("abc", next(cmd for cmd in self.calls if cmd[1] == "diff"))
+        expected = {"test_cli", "test_api", "test_client", "test_all_scripts", "sub.test_docs"}
+        self.assertEqual(set(self.suite.call_args.kwargs["requested"]), expected)
+        self.assertEqual(self.suite.call_args.kwargs["jobs"], 2)
+        for name in expected | {"leaf.py", "my guide.md"}:
+            self.assertIn(name, out)
+
+    def test_explicit_base_includes_changed_test_and_json_reader(self):
+        self.write("tests/test_data.py", 'data = "data/config.json"')
+        self.tracked = ["tests/test_other.py", "data/config.json"]
+        rc, out = self.invoke("HEAD~2")
+        self.assertEqual(rc, 0)
+        self.assertIn("def", next(cmd for cmd in self.calls if cmd[1] == "diff"))
+        self.assertEqual(set(self.suite.call_args.kwargs["requested"]), {"test_other", "test_data"})
+        self.assertIn("config.json", out)
+
+    def test_script_data_change_reaches_importers_even_with_a_direct_match(self):
+        self.write("scripts/reader.py", 'files = ["guide.md", "config.json", "VERSION"]')
+        self.write("scripts/entry.py", "import reader")
+        self.write("tests/test_direct.py", 'files = ["guide.md", "config.json", "VERSION"]')
+        self.write("tests/test_reader.py", "import reader")
+        self.write("tests/test_entry.py", 'tool = "scripts/entry.py"')
+        for name in ("guide.md", "config.json", "VERSION"):
+            with self.subTest(name=name):
+                self.tracked = ["data/" + name]
+                rc, out = self.invoke()
+                self.assertEqual(rc, 0)
+                expected = ["test_direct", "test_entry", "test_reader"]
+                self.assertEqual(self.suite.call_args.kwargs["requested"], expected, out)
+
+    def test_script_error_message_does_not_count_as_an_import(self):
+        self.write("scripts/worker.py", "pass")
+        self.write("scripts/display.py", 'raise ValueError("See worker.py for details")')
+        self.write("tests/test_display.py", "import display")
+        self.write("tests/test_worker.py", "import worker")
+        self.tracked = ["scripts/worker.py"]
+        rc, out = self.invoke()
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.suite.call_args.kwargs["requested"], ["test_worker"], out)
+
+    def test_uncertain_change_runs_everything_even_with_a_known_change(self):
+        for path in ("unknown.txt", "tests/helpers.py", "tests/run_parallel.py", "tests/test_gone.py"):
+            with self.subTest(path=path):
+                self.tracked = ["tests/test_other.py", path]
+                rc, out = self.invoke()
+                self.assertEqual(rc, 0)
+                self.assertIsNone(self.suite.call_args.kwargs["requested"])
+                self.assertIn("all", out)
+                self.assertIn(path, out)
+
+    def test_unparseable_source_runs_everything(self):
+        self.write("scripts/broken.py", "import (")
+        self.tracked = ["tests/test_other.py"]
+        rc, out = self.invoke()
+        self.assertEqual(rc, 0)
+        self.assertIsNone(self.suite.call_args.kwargs["requested"])
+        self.assertIn("broken.py", out)
+
+    def test_no_changes(self):
+        rc, out = self.invoke()
+        self.assertEqual(rc, 0)
+        self.assertIn("no changes", out.lower())
+        self.suite.assert_not_called()
+
+    def test_bad_base_is_an_error(self):
+        rc, out = self.invoke("bad")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("bad", out)
+        self.suite.assert_not_called()
 
 
 if __name__ == "__main__":

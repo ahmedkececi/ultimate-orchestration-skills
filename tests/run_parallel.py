@@ -2,6 +2,7 @@
 """Run the unittest suite in parallel across isolated Python processes."""
 
 import argparse
+import ast
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
@@ -78,6 +79,87 @@ def _discover_test_files(tests_dir):
 
     walk(tests_dir)
     return paths
+
+
+def _select_modules(changed, sources, tests):
+    """Follow imports and file references back to the tests that use them."""
+    for path in sorted(changed):
+        if path.name == "__init__.py" or (path.parts[0] == "tests" and path.suffix == ".py" and path not in tests):
+            print(f"Running all tests: shared or missing test code {path}")
+            return None
+
+    users = defaultdict(set)
+    globs = defaultdict(set)
+    names = {path.name for path in sources} | {path.name for path in changed}
+    data_names = {path.name for path in changed if path.suffix != ".py"}
+    for path, source in sources.items():
+        for node in ast.walk(ast.parse(source, filename=str(path))):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                imports = [alias.name for alias in node.names]
+                if isinstance(node, ast.ImportFrom) and node.module:
+                    imports.append(node.module)
+                for name in imports:
+                    users[name.split(".")[-1] + ".py"].add(path)
+            elif (path in tests and isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                  and node.func.attr in ("glob", "rglob") and node.args
+                  and isinstance(node.args[0], ast.Constant)):
+                pattern = node.args[0].value
+                if isinstance(pattern, str) and pattern.startswith("*."):
+                    globs[pattern].add(path)
+        for name in names if path.parts[0] == "tests" else data_names:
+            if name in source and re.search(r"(?<![\w.-])" + re.escape(name) + r"(?![\w-])", source):
+                users[name].add(path)
+
+    reasons = defaultdict(set)
+    for path in sorted(changed):
+        seen = set()
+        pending = [path]
+        while pending:
+            current = pending.pop()
+            if current not in seen:
+                seen.add(current)
+                pending.extend(users[current.name] - seen)
+        matches = seen.intersection(tests)
+        if not matches:
+            print(f"Running all tests: no known test for {path}")
+            return None
+        if path not in tests:
+            for pattern, readers in globs.items():
+                if path.match(pattern):
+                    matches.update(readers)
+        for match in matches:
+            reasons[tests[match]].add(path.name)
+    for module in sorted(reasons):
+        print(f"{module}: {', '.join(sorted(reasons[module]))}")
+    return sorted(reasons)
+
+
+def _changed_modules(tests_dir, base):
+    root = tests_dir.parent
+
+    def git(*args):
+        return os.fsdecode(subprocess.check_output(["git", *args], cwd=root, stderr=subprocess.PIPE))
+
+    if base is True:
+        commit = git("merge-base", "origin/main", "HEAD").strip()
+    else:
+        commit = git("rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}").strip()
+    diff = git("diff", "--name-only", "--no-renames", "-z", commit, "--")
+    others = git("ls-files", "--others", "--exclude-standard", "-z")
+    changed = {Path(name) for name in (diff + others).split("\0") if name}
+    if not changed:
+        print("No changes. No tests to run.")
+        return []
+
+    files = git("ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "*.py")
+    tests = {path.relative_to(root): mod for mod, path in _discover_test_files(tests_dir).items()}
+    try:
+        sources = {Path(name): (root / name).read_text(encoding="utf-8-sig")
+                   for name in files.split("\0") if name}
+        return _select_modules(changed, sources, tests)
+    except (OSError, SyntaxError, ValueError) as exc:
+        print(f"Running all tests: cannot read dependencies ({exc})")
+        return None
 
 
 def _normalize_requested(name, tests_dir):
@@ -238,6 +320,13 @@ def parse_args(argv=None):
         help="Worker process count (default: min(cpu_count, 8)).",
     )
     parser.add_argument(
+        "--changed",
+        nargs="?",
+        const=True,
+        metavar="BASE",
+        help="Run tests affected since BASE (default: merge base with origin/main).",
+    )
+    parser.add_argument(
         "modules",
         nargs="*",
         help="Optional test module names or paths to run (default: all test*.py in tests/ and subpackages).",
@@ -245,12 +334,24 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     if args.jobs < 1:
         parser.error("-j/--jobs must be at least 1")
+    if args.changed is not None and args.modules:
+        parser.error("--changed cannot be combined with module names")
     return args
 
 
 def main(argv=None):
     args = parse_args(argv)
-    return run_suite(TESTS_DIR, jobs=args.jobs, requested=args.modules or None)
+    requested = args.modules or None
+    if args.changed is not None:
+        try:
+            requested = _changed_modules(TESTS_DIR, args.changed)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            base = "origin/main" if args.changed is True else args.changed
+            print(f"Cannot find changes since {base}: {exc}", file=sys.stderr)
+            return 2
+        if requested == []:
+            return 0
+    return run_suite(TESTS_DIR, jobs=args.jobs, requested=requested)
 
 
 if __name__ == "__main__":
