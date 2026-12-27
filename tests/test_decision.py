@@ -1,11 +1,17 @@
 """Tests for the one start decision, high-stakes requests and the evidence behind a recommendation."""
 
 import json
+from pathlib import Path
+import sys
 import unittest
 from unittest.mock import patch
 
-from test_difficulty import NOW, ROLES, TABLE, RoutingCase
-from test_resolve_lanes import authorized_lane, profile_text, resolve_lanes, run_script
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
+from test_difficulty import NOW, ROLES, TABLE, RoutingCase  # noqa: E402
+from test_resolve_lanes import authorized_lane, profile_text, resolve_lanes, run_script  # noqa: E402
 
 ASTRA = "gpt-6.3-astra:medium"
 OPUS = "claude-opus-5-6:medium"
@@ -87,7 +93,8 @@ class DecisionTests(RoutingCase):
             with self.subTest(candidate=candidate, usage=usage):
                 self.assertEqual(self.resolve(candidate=candidate)["decision"]["reason_codes"], codes)
         for pct, code in ((8.0, "projected_deprioritized"), (15.0, "projected_overflow")):
-            burn = {"five_hour_pct": pct, "weekly_pct": 0.0, "safety_margin": 1.0, "source": "fixed"}
+            burn = {"five_hour_pct": pct, "weekly_pct": 0.0, "safety_margin": 1.0, "safety_margin_5h": 1.0,
+                    "safety_margin_weekly": 1.0, "source": "fixed"}
             self.usage(codex=84)
             with patch.object(resolve_lanes, "estimate_burn", lambda *_, **__: burn):
                 self.assertEqual(self.resolve(candidate=ASTRA, unit_size="s")["decision"]["reason_codes"], [code])
@@ -268,9 +275,10 @@ class HighStakesTests(RoutingCase):
         self.assertFalse(any(resolve_lanes.dispatch_ok(row) for row in rows if row["cross_family"]))
 
         seen = []
-        def burn(pool, model, effort, size, *, calibration, safety_margin):
+        def burn(pool, model, effort, size, *, calibration, safety_margin, now):
             seen.append((size, safety_margin, calibration))
-            return {"five_hour_pct": 0.05, "weekly_pct": 0.0, "safety_margin": 1.0, "source": "fixed"}
+            return {"five_hour_pct": 0.05, "weekly_pct": 0.0, "safety_margin": 1.0, "safety_margin_5h": 1.0,
+                    "safety_margin_weekly": 1.0, "source": "fixed"}
         with patch.object(resolve_lanes, "estimate_burn", burn):
             self.assertFalse(warned(unit_size="s", safety_margin=1.5))
         self.assertEqual({entry[:2] for entry in seen}, {("s", 1.5)})

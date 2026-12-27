@@ -196,7 +196,9 @@ class BrowserSimulatorTests(unittest.TestCase):
         self.assertEqual(len(simulated), 105)
         for case, actual in zip(cases, simulated):
             with self.subTest(case=case):
-                self.assertEqual(actual, lanes.estimate_burn(*case))
+                # The page shows one margin. Without samples both windows use it.
+                margins = dict.fromkeys(("safety_margin_5h", "safety_margin_weekly"), actual["safety_margin"])
+                self.assertEqual({**actual, **margins}, lanes.estimate_burn(*case))
 
 
 if __name__ == "__main__":

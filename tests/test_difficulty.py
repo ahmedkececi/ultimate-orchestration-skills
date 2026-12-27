@@ -4,11 +4,16 @@ from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from test_resolve_lanes import authorized_lane, profile_text, resolve_lanes, run_script
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
+from test_resolve_lanes import authorized_lane, profile_text, resolve_lanes, run_script  # noqa: E402
 
 NOW = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
 ROLES = ("coding", "reasoning", "review")
@@ -24,6 +29,7 @@ TABLE = (
 )
 NEW_FIELDS = ("decision", "difficulty", "high_stakes", "easy_floor", "manager_pool")
 PATH_FIELDS = ("measurements_path", "state_path", "profile_path")
+WINDOW_FIELDS = ("safety_margin_5h", "safety_margin_weekly")
 # SHA-256 of the reports that the resolver printed before --difficulty existed.
 GRID_DIGESTS = {
     "coding": "8e12988836976f149ece54a9e5b05ac96546647d5e39502883cfa9cd5fcaf5f1",
@@ -37,7 +43,15 @@ GRID_DIGESTS = {
 def fixed_burn(pool, model, effort, unit_size, **_):
     """Keep the recorded grid independent of the burn estimates."""
     base = {"claude": 6.0, "codex": 4.0}.get(pool, 3.0)
-    return {"five_hour_pct": base, "weekly_pct": base / 2, "safety_margin": 1.25, "source": "fixed", "samples": 0}
+    return {"five_hour_pct": base, "weekly_pct": base / 2, "safety_margin": 1.25, "safety_margin_5h": 1.25,
+            "safety_margin_weekly": 1.25, "source": "fixed", "samples": 0}
+
+
+def without_window_margins(value):
+    """Drop the per-window margins, which v3.1.1 did not report."""
+    if isinstance(value, dict):
+        return {key: without_window_margins(item) for key, item in value.items() if key not in WINDOW_FIELDS}
+    return [without_window_margins(item) for item in value] if isinstance(value, list) else value
 
 
 def routing_block(text):
@@ -125,7 +139,7 @@ class UnchangedGridTests(RoutingCase):
                         report = self.resolve(unit_size=size, candidate="gpt-6.3-astra:medium", **request, **options)
                         for field in NEW_FIELDS + PATH_FIELDS:
                             report.pop(field, None)
-                        total.update(json.dumps(report, indent=2).encode())
+                        total.update(json.dumps(without_window_margins(report), indent=2).encode())
         return total.hexdigest()
 
     def test_normal_and_hard_report_what_they_did_before(self):
@@ -168,8 +182,8 @@ class EasyRankingTests(RoutingCase):
         burns = {("gemini-4-neon", "medium"): 9.0, ("gpt-6.3-astra", "medium"): 3.0}
 
         def burn(pool, model, effort, size, **_):
-            return {"five_hour_pct": burns.get((model, effort), 1.0), "weekly_pct": 0.1, "safety_margin": 1.0,
-                    "source": "fixed"}
+            return {"five_hour_pct": burns.get((model, effort), 1.0), "weekly_pct": 0.1, "safety_margin": 1.0, "safety_margin_5h": 1.0,
+                    "safety_margin_weekly": 1.0, "source": "fixed"}
 
         with patch.object(resolve_lanes, "estimate_burn", burn):
             self.assertEqual(self.order(unit_size="xs")[:4], [

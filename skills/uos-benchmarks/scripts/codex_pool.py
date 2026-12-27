@@ -28,6 +28,7 @@ from resolve_lanes import (  # noqa: E402
     DEFAULT_STALE_MINUTES,
     FIVE_HOUR_MOVE_PCT,
     WEEKLY_MOVE_PCT,
+    WINDOW_MARGINS,
     WORKSPACE_PROFILE,
     WORKSPACE_STATE,
     _expired_pending,
@@ -744,7 +745,7 @@ def projected_quota_reasons(workspace, thresholds, home_key, raw, states, codex_
             effort, size, safety_margin = cost_args
             costs = {
                 scope: estimate_burn("codex" if scope == "codex" else home_key, model, effort, size,
-                                     calibration=calibration, safety_margin=safety_margin)
+                                     calibration=calibration, safety_margin=safety_margin, now=now)
                 for scope, _ in constraints
             }
     except (ValueError, OverflowError) as err:
@@ -758,7 +759,7 @@ def projected_quota_reasons(workspace, thresholds, home_key, raw, states, codex_
             if percentage is None:
                 continue
             estimate = costs.get(scope)
-            cost = estimate[f"{window}_pct"] * estimate["safety_margin"] if estimate else 0.0
+            cost = estimate[f"{window}_pct"] * estimate[WINDOW_MARGINS[window]] if estimate else 0.0
             projected = round(percentage + outstanding.get(scope, {}).get(window, 0.0) + cost, 2)
             if projected >= threshold:
                 reasons.append(f"{prefix}projected {label} at/above threshold ({projected:g}% >= {threshold:g}%)")

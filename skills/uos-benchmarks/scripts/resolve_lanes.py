@@ -82,6 +82,10 @@ SAFETY_MARGIN_MIN_OVERRIDE = 1.0
 SAFETY_MARGIN_MAX_OVERRIDE = 3.0
 MAX_RATIO_MIN = 1.0
 MAX_RATIO_MAX = 2.0
+WINDOW_MARGINS = {"five_hour": "safety_margin_5h", "weekly": "safety_margin_weekly"}
+HALF_COUNTER_STEP = 0.5
+CALIBRATION_FRESH_DAYS = 30
+CALIBRATION_OLD_DAYS = 90
 
 POOL_ALIASES = {
     "anthropic": "claude",
@@ -1376,6 +1380,49 @@ def empty_calibration():
     }
 
 
+def _window_calibration(raw_windows, entry, label):
+    """Read the sample count, max ratio and last sample time that each window keeps.
+
+    Files up to v3.1.0 share them. A window with a learned value inherits them, one without starts at zero.
+    """
+    raw_windows = {} if raw_windows is None else raw_windows
+    if not isinstance(raw_windows, dict):
+        raise ValueError(f"'{label}.windows' must be a JSON object.")
+    windows = {}
+    for window in QUOTA_WINDOWS:
+        name = f"{label}.windows.{window}"
+        item = raw_windows.get(window)
+        if item is None:
+            learned = entry.get(f"{window}_per_m") is not None or any(
+                size.get(f"{window}_pct") is not None for size in (entry.get("by_size") or {}).values()
+            )
+            item = entry if learned else {}
+        if not isinstance(item, dict):
+            raise ValueError(f"'{name}' must be a JSON object.")
+        max_ratio, updated_at = item.get("max_ratio"), item.get("updated_at")
+        windows[window] = {
+            "samples": _validate_nonneg_int(item.get("samples", 0), f"{name}.samples"),
+            "max_ratio": 1.0 if max_ratio is None else _validate_nonneg_float(max_ratio, f"{name}.max_ratio"),
+            "updated_at": (
+                None if updated_at is None else format_iso_utc(parse_iso_utc(updated_at, f"{name}.updated_at"))
+            ),
+        }
+    return windows
+
+
+def _date_calibration_windows(lanes, pools):
+    """Give undated windows the latest sample time known for the same pool and window."""
+    entries = [(key.split("/", 1)[0], entry) for key, entry in lanes.items()] + list(pools.items())
+    dates = {}
+    for pool, entry in entries:
+        for window, record in entry["windows"].items():
+            dates[pool, window] = max(dates.get((pool, window), ""), record["updated_at"] or "")
+    for pool, entry in entries:
+        for window, record in entry["windows"].items():
+            if record["samples"] and record["updated_at"] is None:
+                record["updated_at"] = dates[pool, window] or None
+
+
 def parse_calibration(raw_state):
     """Extract and validate optional '_calibration' section from raw provider-state dict."""
     if raw_state is None:
@@ -1485,6 +1532,9 @@ def parse_calibration(raw_state):
             "by_size": by_size,
             "updated_at": updated_at,
         }
+        lanes[norm_key]["windows"] = _window_calibration(
+            entry.get("windows"), lanes[norm_key], f"{CALIBRATION_KEY}.lanes[{raw_key}]"
+        )
 
     raw_pools = raw_cal.get("pools", {})
     if not isinstance(raw_pools, dict):
@@ -1534,6 +1584,10 @@ def parse_calibration(raw_state):
             "max_ratio": max_ratio,
             "updated_at": updated_at,
         }
+        pools[norm_pool]["windows"] = _window_calibration(
+            entry.get("windows"), pools[norm_pool], f"{CALIBRATION_KEY}.pools[{raw_pool}]"
+        )
+    _date_calibration_windows(lanes, pools)
 
     return {
         "version": version,
@@ -1552,6 +1606,24 @@ def _auto_safety_margin(samples, max_ratio):
     return round(bounded, 2)
 
 
+def _calibration_trust(updated_at, now):
+    """Weight of a learned value: 1 up to 30 days after its last sample, then halved every 60 days.
+
+    A value without any date counts as 90 days old. Without a current time, age is not applied.
+    """
+    if now is None:
+        return 1.0
+    if updated_at is None:
+        return 0.5
+    days = (_evaluation_time(now) - parse_iso_utc(updated_at)).total_seconds() / 86400
+    half_life = CALIBRATION_OLD_DAYS - CALIBRATION_FRESH_DAYS
+    return 1.0 if days <= CALIBRATION_FRESH_DAYS else 0.5 ** ((days - CALIBRATION_FRESH_DAYS) / half_life)
+
+
+def _aged(value, cold, trust):
+    return trust * value + (1.0 - trust) * cold
+
+
 def estimate_burn(
     provider,
     model,
@@ -1560,8 +1632,12 @@ def estimate_burn(
     *,
     calibration=None,
     safety_margin=None,
+    now=None,
 ):
-    """Estimate five-hour and weekly quota burn for one unit using calibration or cold-start priors."""
+    """Estimate five-hour and weekly quota burn for one unit using calibration or cold-start priors.
+
+    Each window has its own margin. safety_margin is the larger one. Pass now to let old calibration fade.
+    """
     norm_size = _validate_unit_size(unit_size)
     margin_override = _validate_safety_margin(safety_margin) if safety_margin is not None else None
     pool = normalize_pool(provider)
@@ -1620,7 +1696,6 @@ def estimate_burn(
 
     if has_lane:
         samples = int(lane_entry["samples"])
-        max_ratio = lane_entry.get("max_ratio", 1.0)
         if has_by_size:
             source = "lane_exact"
             bs_samples = int(by_size_entry["samples"])
@@ -1665,7 +1740,6 @@ def estimate_burn(
     elif has_pool:
         source = "pool_scaled"
         samples = int(pool_entry["samples"])
-        max_ratio = pool_entry.get("max_ratio", 1.0)
         est_5h = (
             pool_entry["five_hour_per_m"] * weight * mult
             if pool_entry.get("five_hour_per_m") is not None
@@ -1679,18 +1753,40 @@ def estimate_burn(
     else:
         source = "cold_start"
         samples = 0
-        max_ratio = 1.0
         est_5h = cold["five_hour_pct"]
         est_weekly = cold["weekly_pct"]
 
-    margin = margin_override if margin_override is not None else _auto_safety_margin(samples, max_ratio)
-    out_5h = round(float(est_5h), 2)
-    out_weekly = round(float(est_weekly), 2)
+    # Age and margin follow the entry that supplied each window's estimate.
+    burn = {"five_hour": est_5h, "weekly": est_weekly}
+    margins = {}
+    for window in QUOTA_WINDOWS:
+        pct_field, per_m_field = f"{window}_pct", f"{window}_per_m"
+        if has_lane and (
+            lane_entry.get(per_m_field) is not None
+            or (has_by_size and by_size_entry.get(pct_field) is not None)
+        ):
+            entry = lane_entry
+        elif has_pool and pool_entry.get(per_m_field) is not None:
+            entry = pool_entry
+        else:
+            margins[window] = SAFETY_MARGIN_COLD
+            continue
+        record = _window_calibration(entry.get("windows"), entry, CALIBRATION_KEY)[window]
+        trust = _calibration_trust(record["updated_at"], now)
+        burn[window] = _aged(burn[window], cold[pct_field], trust)
+        margins[window] = _auto_safety_margin(record["samples"], record["max_ratio"])
+        if trust <= 0.5:
+            margins[window] = max(margins[window], SAFETY_MARGIN_LOW_SAMPLES)
+    if margin_override is not None:
+        margins = dict.fromkeys(QUOTA_WINDOWS, margin_override)
+    out_5h = round(float(burn["five_hour"]), 2)
+    out_weekly = round(float(burn["weekly"]), 2)
     return {
         "unit_size": norm_size,
         "five_hour_pct": 0.0 if out_5h == 0.0 else out_5h,
         "weekly_pct": 0.0 if out_weekly == 0.0 else out_weekly,
-        "safety_margin": margin,
+        "safety_margin": max(margins.values()),
+        **{field: margins[window] for window, field in WINDOW_MARGINS.items()},
         "source": source,
         "samples": samples,
     }
@@ -2223,16 +2319,45 @@ def _burn_reconcile_stale_minutes(raw_state, now):
     return minutes
 
 
-def _update_burn_estimate(entry, field, observation, alpha):
+def _update_burn_estimate(entry, field, observation, alpha, half_step):
     previous = entry.get(field)
     if previous is not None or observation > 0.0:
-        entry[field] = round(observation if previous is None else alpha * observation + (1.0 - alpha) * previous, 4)
+        value = observation if previous is None else alpha * observation + (1.0 - alpha) * previous
+        if observation == 0.0:
+            # Counters are whole percent and may lag, so zero means less than they show, not free.
+            value = max(value, min(previous, half_step))
+        entry[field] = round(value, 4)
 
 
 def _update_max_ratio(entry, actual, expected):
     if expected is not None and expected > 0.0:
         ratio = min(MAX_RATIO_MAX, actual / expected)
         entry["max_ratio"] = round(max(entry.get("max_ratio", 1.0), ratio, MAX_RATIO_MIN), 4)
+
+
+def _learn_window(entry, window, delta, weight, expected, cold_per_m, alpha, now, unit_size=None):
+    """Fold one measured delta into a lane's or pool's estimate and confidence for a window."""
+    per_m_field, pct_field = f"{window}_per_m", f"{window}_pct"
+    if delta > 0.0:
+        record = entry["windows"][window]
+        trust = _calibration_trust(record["updated_at"], now)
+        if trust < 1.0:
+            # The new date applies to every stored value, so write down what their age has cost them.
+            if entry.get(per_m_field) is not None:
+                entry[per_m_field] = _aged(entry[per_m_field], cold_per_m, trust)
+            for size, bucket in entry.get("by_size", {}).items():
+                if bucket[pct_field] is not None:
+                    bucket[pct_field] = round(
+                        _aged(bucket[pct_field], cold_per_m * UNIT_SIZE_MULTIPLIERS[size], trust), 4)
+        if trust <= 0.5:
+            record.update(samples=0, max_ratio=1.0)
+        record["samples"] += 1
+        record["updated_at"] = format_iso_utc(now)
+        _update_max_ratio(record, delta, expected)
+        _update_max_ratio(entry, delta, expected)
+    _update_burn_estimate(entry, per_m_field, delta / weight, alpha, HALF_COUNTER_STEP / weight)
+    if unit_size is not None:
+        _update_burn_estimate(entry["by_size"][unit_size], pct_field, delta, alpha, HALF_COUNTER_STEP)
 
 
 def _evaluation_time(now):
@@ -2403,7 +2528,7 @@ def record_burn(
         raise ValueError(f"Model {clean_model!r} and effort {norm_effort!r} cannot form a calibration key.")
 
     # Capture prior estimates before updating calibration so max_ratio compares actual vs prior.
-    prev_lane_est = estimate_burn(pool, clean_model, norm_effort, norm_size, calibration=cal)
+    prev_lane_est = estimate_burn(pool, clean_model, norm_effort, norm_size, calibration=cal, now=eval_now)
     prev_pool_entry = cal["pools"].get(pool)
     defaults = DEFAULT_BURN_PER_M.get(pool, FALLBACK_BURN_PER_M)
     prev_pool_est = {}
@@ -2412,7 +2537,9 @@ def record_burn(
         ("weekly_pct", "weekly_per_m"),
     ):
         if isinstance(prev_pool_entry, dict) and prev_pool_entry.get(per_m_field) is not None:
-            prev_pool_est[pct_field] = prev_pool_entry[per_m_field] * weight * mult
+            record = prev_pool_entry["windows"][pct_field.replace("_pct", "")]
+            trust = _calibration_trust(record["updated_at"], eval_now)
+            prev_pool_est[pct_field] = _aged(prev_pool_entry[per_m_field], defaults[pct_field], trust) * weight * mult
         else:
             prev_pool_est[pct_field] = defaults[pct_field] * weight * mult
 
@@ -2423,10 +2550,18 @@ def record_burn(
     confirmed_windows = set()
     manual_readings = {}
     window_status = _burn_window_status(snap) if snap is not None else {}
+    # Windows learned from a zero delta, which counted no sample. Older snapshots counted every learned window.
+    zero_windows = snap.get("zero_windows", []) if snap is not None else []
+    if not isinstance(zero_windows, list):
+        raise ValueError(f"{PENDING_KEY}[{unit_id}].zero_windows must be a JSON array.")
+    counted_windows = {
+        window for window, status in window_status.items() if status == "learned" and window not in zero_windows
+    }
     overlaps = dict(_window_overlaps(snap)) if snap else {}
     # A peer's cancellation can record the pool sample after this unit confirms a window.
-    prior_pool_learned = "learned" in window_status.values() or any(
-        group.get("window_recorded", {}).get(window) for window, group in overlaps.items()
+    prior_pool_learned = bool(counted_windows) or any(
+        group.get("sample_recorded") and group.get("window_recorded", {}).get(window)
+        for window, group in overlaps.items()
     )
     account_unverified = bool(snap and snap.get("account_unverified"))
     overlap_pending = set()
@@ -2454,9 +2589,7 @@ def record_burn(
                 overlaps[window] = group
             else:
                 del overlaps[window]
-    prior_lane_learned = any(
-        status == "learned" and window not in overlaps for window, status in window_status.items()
-    )
+    prior_lane_learned = any(window not in overlaps for window in counted_windows)
     prior_lane = cal["lanes"].get(lkey, {})
 
     readings = (
@@ -2584,6 +2717,8 @@ def record_burn(
             valid_deltas[pct_field] = delta
             if snap is not None:
                 window_status[window] = "learned"
+                if delta == 0.0:
+                    zero_windows = [*zero_windows, window]
 
     if overlap_pending & confirmed_windows:
         warnings.append("Consumption overlaps another unit with an unresolved window. Model calibration was skipped.")
@@ -2593,29 +2728,36 @@ def record_burn(
     if valid_deltas:
         pool_cal = cal["pools"].setdefault(pool, {
             "samples": 0, "five_hour_per_m": None, "weekly_per_m": None, "max_ratio": 1.0,
+            "windows": _window_calibration(None, {}, CALIBRATION_KEY),
         })
-        if not prior_pool_learned and any(not shared.get(field, {}).get("sample_recorded") for field in valid_deltas):
+        if not prior_pool_learned and any(
+            delta > 0.0 and not shared.get(field, {}).get("sample_recorded") for field, delta in valid_deltas.items()
+        ):
             pool_cal["samples"] += 1
         pool_cal["updated_at"] = now_iso
         for pct_field, delta in valid_deltas.items():
             pool_weight = shared[pct_field]["weight"] if pct_field in shared else mult * weight
-            per_m_field = pct_field.replace("_pct", "_per_m")
-            _update_burn_estimate(pool_cal, per_m_field, delta / pool_weight, eff_alpha)
-            _update_max_ratio(pool_cal, delta, prev_pool_est[pct_field] * pool_weight / (mult * weight))
+            _learn_window(
+                pool_cal, pct_field.replace("_pct", ""), delta, pool_weight,
+                prev_pool_est[pct_field] * pool_weight / (mult * weight), defaults[pct_field], eff_alpha, eval_now,
+            )
         if lane_deltas:
             lane = cal["lanes"].setdefault(lkey, {
                 "samples": 0, "five_hour_per_m": None, "weekly_per_m": None, "max_ratio": 1.0, "by_size": {},
+                "windows": _window_calibration(None, {}, CALIBRATION_KEY),
             })
-            if not prior_lane_learned:
+            sampled = any(delta > 0.0 for delta in lane_deltas.values())
+            if sampled and not prior_lane_learned:
                 lane["samples"] += 1
             lane["updated_at"] = now_iso
             size_bucket = lane["by_size"].setdefault(norm_size, {"samples": 0, "five_hour_pct": None, "weekly_pct": None})
-            if not prior_lane_learned:
+            if sampled and not prior_lane_learned:
                 size_bucket["samples"] += 1
             for pct_field, delta in lane_deltas.items():
-                _update_burn_estimate(lane, pct_field.replace("_pct", "_per_m"), delta / mult, eff_alpha)
-                _update_burn_estimate(size_bucket, pct_field, delta, eff_alpha)
-                _update_max_ratio(lane, delta, prev_lane_est[pct_field])
+                _learn_window(
+                    lane, pct_field.replace("_pct", ""), delta, mult, prev_lane_est[pct_field],
+                    defaults[pct_field] * weight, eff_alpha, eval_now, norm_size,
+                )
 
     updated_state = dict(raw_state)
     if target_provider_key is None:
@@ -2675,6 +2817,8 @@ def record_burn(
         # Keep a stable completion boundary even when no window can be confirmed yet.
         save_finish = saved_finish is None
         pending_map[unit_id] = {**snap, "window_status": window_status}
+        if zero_windows:
+            pending_map[unit_id]["zero_windows"] = zero_windows
         recorded_finish = pending_map[unit_id].get("finished_at") or (
             format_iso_precise(finish if finish is not None else eval_now)
         )
@@ -2719,12 +2863,15 @@ def record_burn(
         elif pending_scopes:
             warnings.append("Refresh shared quota before completing this unit: " + ", ".join(sorted(pending_scopes)))
         sampled_windows = defaultdict(set)
+        counted_groups = set()
         for window in QUOTA_WINDOWS:
             field = f"{window}_pct"
             if field in valid_deltas and field in shared:
                 sampled_windows[shared[field]["id"]].add(window)
+                if valid_deltas[field] > 0.0:
+                    counted_groups.add(shared[field]["id"])
         if sampled_windows:
-            _mark_overlap_samples(remaining_pending, sampled_windows)
+            _mark_overlap_samples(remaining_pending, sampled_windows, counted_groups)
         if remaining_pending:
             updated_state[PENDING_KEY] = remaining_pending
         else:
@@ -2733,7 +2880,7 @@ def record_burn(
     if observation_written or pending_changed or valid_deltas:
         _write_json_atomic(s_path, updated_state)
 
-    updated_est = estimate_burn(pool, clean_model, norm_effort, norm_size, calibration=cal)
+    updated_est = estimate_burn(pool, clean_model, norm_effort, norm_size, calibration=cal, now=eval_now)
     summary = {
         "mode": "record_burn",
         "state_path": str(s_path),
@@ -3264,7 +3411,7 @@ def _project_window(quota_estimates, window, reservations):
         if current is None:
             continue
         burn = estimate[f"{window}_pct"]
-        margin = estimate["safety_margin"]
+        margin = estimate[WINDOW_MARGINS[window]]
         outstanding = reservations.get(state["scope"], {}).get(window, 0)
         total = round(current + outstanding + burn * margin, 2)
         projected.append((total, current + outstanding, burn, margin))
@@ -3296,6 +3443,7 @@ def resolve_lanes(
     high_stakes=False,
     easy_floor=EASY_FLOOR,
     manager_pool=None,
+    now=None,
 ):
     """Filter, score, classify (±3-pt equivalence), and deterministically rank lanes."""
     _check_request(role, author_family, difficulty, high_stakes)
@@ -3362,6 +3510,7 @@ def resolve_lanes(
                 norm_unit_size,
                 calibration=cal,
                 safety_margin=norm_safety_margin,
+                now=now,
             )
             if norm_unit_size is not None
             else None
@@ -3374,6 +3523,7 @@ def resolve_lanes(
                 norm_unit_size,
                 calibration=cal,
                 safety_margin=norm_safety_margin,
+                now=now,
             )
             if lane_account is not None and est is not None and pool in provider_states
             else est
@@ -3467,11 +3617,14 @@ def resolve_lanes(
             any(reservations.get(st["scope"], {}).values()) for st, _ in constraints
         )
         if norm_unit_size is not None or has_reservations:
-            no_new_burn = {"five_hour_pct": 0.0, "weekly_pct": 0.0, "safety_margin": 1.0}
+            no_new_burn = {"five_hour_pct": 0.0, "weekly_pct": 0.0, **dict.fromkeys(WINDOW_MARGINS.values(), 1.0)}
             quota_estimates = [(st, (shared_est if st is pstate else est) or no_new_burn) for st, _ in constraints]
             for st, estimate in quota_estimates:
                 reservation_budgets[st["scope"]] = {
-                    window: {**observation, "remaining": round(estimate[f"{window}_pct"] * estimate["safety_margin"], 4)}
+                    window: {
+                        **observation,
+                        "remaining": round(estimate[f"{window}_pct"] * estimate[WINDOW_MARGINS[window]], 4),
+                    }
                     for window, observation in st["observations"].items()
                 }
             projected_five_hour_pct, current_5h, burn_5h, margin_5h = _project_window(
@@ -4707,14 +4860,19 @@ def _set_window_overlap(entry, window, group):
         entry.pop("window_overlaps", None)
 
 
-def _mark_overlap_samples(pending, sampled_windows):
-    """Count a group once across windows while recording which windows contributed."""
+def _mark_overlap_samples(pending, sampled_windows, counted_groups):
+    """Count a group once across windows while recording which windows contributed.
+
+    A group whose windows only showed zero deltas is not counted yet.
+    """
     for entry in pending.values():
         for window, group in _window_overlaps(entry).items():
             windows = sampled_windows.get(group["id"])
             if not windows:
                 continue
-            group = {**group, "sample_recorded": True}
+            group = dict(group)
+            if group["id"] in counted_groups:
+                group["sample_recorded"] = True
             if window in windows:
                 group["window_recorded"] = {**group.get("window_recorded", {}), window: True}
             _set_window_overlap(entry, window, group)
@@ -4995,6 +5153,7 @@ def learn_deferred_samples(raw_state, pending, deferred_samples, eval_now):
         return
     cal = parse_calibration(raw_state)
     sampled_windows = defaultdict(set)
+    counted_groups = set()
     for window, pool, group in deferred_samples:
         start = group["observations"].get(window)
         end = group["last_observation"]
@@ -5008,22 +5167,25 @@ def learn_deferred_samples(raw_state, pending, deferred_samples, eval_now):
         pool_weight = float(group["completed_weight"])
         pool_cal = cal["pools"].setdefault(pool, {
             "samples": 0, "five_hour_per_m": None, "weekly_per_m": None, "max_ratio": 1.0,
+            "windows": _window_calibration(None, {}, CALIBRATION_KEY),
         })
         per_m_field = f"{window}_per_m"
         prior_per_m = pool_cal.get(per_m_field)
         if delta == 0.0 and prior_per_m is None:
             continue
-        if group["id"] not in sampled_windows and not group.get("sample_recorded"):
+        if delta > 0.0 and group["id"] not in counted_groups and not group.get("sample_recorded"):
             pool_cal["samples"] += 1
+        if delta > 0.0:
+            counted_groups.add(group["id"])
         sampled_windows[group["id"]].add(window)
         pool_cal["updated_at"] = format_iso_utc(eval_now)
-        _update_burn_estimate(pool_cal, per_m_field, delta / pool_weight, cal["alpha"])
-        defaults = DEFAULT_BURN_PER_M.get(pool, FALLBACK_BURN_PER_M)
-        expected = (prior_per_m if prior_per_m is not None else defaults[f"{window}_pct"]) * pool_weight
-        _update_max_ratio(pool_cal, delta, expected)
+        cold_per_m = DEFAULT_BURN_PER_M.get(pool, FALLBACK_BURN_PER_M)[f"{window}_pct"]
+        trust = _calibration_trust(pool_cal["windows"][window]["updated_at"], eval_now)
+        expected = (_aged(prior_per_m, cold_per_m, trust) if prior_per_m is not None else cold_per_m) * pool_weight
+        _learn_window(pool_cal, window, delta, pool_weight, expected, cold_per_m, cal["alpha"], eval_now)
     if sampled_windows:
         raw_state[CALIBRATION_KEY] = cal
-        _mark_overlap_samples(pending, sampled_windows)
+        _mark_overlap_samples(pending, sampled_windows, counted_groups)
 
 
 @serialized_write(lambda state_path, **kwargs: state_path)
@@ -5215,6 +5377,7 @@ def resolve_from_paths(
             unit_size=norm_unit_size,
             safety_margin=norm_safety_margin,
             calibration=calibration,
+            now=eval_now,
             candidate=candidate,
             candidate_pool=candidate_pool,
             account=account,
