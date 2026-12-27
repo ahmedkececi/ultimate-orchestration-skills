@@ -22,10 +22,14 @@ WINDOWS = os.name == "nt"
 MARK = "Written by UOS"  # Only a file with this text is ours to replace.
 WORDS = {
     "en": ("Close the browser tab when you are done. The panel then stops by itself.",
-           "Could not open a terminal window. Type this in a terminal of the project: uos t"),
+           "Could not open a terminal window. Type this in a terminal of the project: uos t",
+           "In your own terminal: uos opens it in the browser, uos t in place."),
     "tr": ("İşin bitince tarayıcı sekmesini kapat. Panel sonra kendisi durur.",
-           "Terminal penceresi açılamadı. Projenin terminalinde şunu yaz: uos t"),
+           "Terminal penceresi açılamadı. Projenin terminalinde şunu yaz: uos t",
+           "Kendi terminalinde: uos tarayıcıda, uos t olduğun yerde açar."),
 }
+SANDBOX = ("Codex runs this command in its sandbox, which blocks the panel. Run the same command again outside the sandbox: "
+           "ask the user for that approval. Do not try another way.")
 
 
 def language():
@@ -171,6 +175,9 @@ def main(argv=None):
         if made:
             print(f"Command: uos ({made[0]})" + ("" if made[1] else f"\nNot in PATH yet: {made[0].parent}"))
         return 0
+    if os.environ.get("CODEX_SANDBOX") or os.environ.get("CODEX_SANDBOX_NETWORK_DISABLED"):
+        print(SANDBOX)
+        return 3
     workspace = args.workspace.resolve() if args.workspace else project(Path.cwd())
     if not workspace.is_dir():
         parser.error("--workspace must be a directory")
@@ -187,6 +194,8 @@ def main(argv=None):
         code = web_panel.main(["--workspace", str(workspace), "--background", *(["--lang", chosen] if chosen else [])])
         if not code:
             print(WORDS[lang][0])
+            if made and made[1]:
+                print(WORDS[lang][2])
         return code
     if args.window:
         start = [sys.executable, "-I", "-B", str(HERE / "uos.py"), "t", "--workspace", str(workspace), "--lang", lang]

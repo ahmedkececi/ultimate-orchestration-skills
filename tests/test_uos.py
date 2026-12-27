@@ -25,9 +25,12 @@ class CommandTests(unittest.TestCase):
         self.bin.mkdir(parents=True)
         self.name = "uos.cmd" if os.name == "nt" else "uos"
         path = os.pathsep.join([str(self.bin), os.environ["PATH"] if os.name == "nt" else "/usr/bin:/bin"])
-        env = patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home), "PATH": path})
+        env = patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home), "PATH": path,
+                                      "LOCALAPPDATA": str(self.root / "local")})
         env.start()
         self.addCleanup(env.stop)
+        for name in ("CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED"):
+            os.environ.pop(name, None)
 
     def install(self, name):
         script = self.root / name / ".claude" / "skills" / "uos-benchmarks" / "scripts" / "uos.py"
@@ -90,6 +93,11 @@ class CommandTests(unittest.TestCase):
             uos.main(["t", "--workspace", str(self.home)])
         self.assertEqual([call.args[0][-2:] for call in web.call_args_list], [["--lang", "tr"]] * 2)
         self.assertEqual(terminal.call_args.args[0][-1], "tr")
+
+    def test_codex_sandbox_gets_a_clear_next_step(self):
+        with patch.dict(os.environ, {"CODEX_SANDBOX": "seatbelt"}), patch("builtins.print") as output:
+            self.assertEqual(uos.main(["--workspace", str(self.home)]), 3)
+        self.assertIn("outside the sandbox", output.call_args.args[0])
 
     def test_words_and_window(self):
         with patch.dict(os.environ, {"LC_ALL": "tr_TR.UTF-8"}):
