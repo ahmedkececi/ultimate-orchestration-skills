@@ -96,6 +96,8 @@ def main():
         parser.error("--runs and --jobs must be positive")
     if args.yes and not all((args.runner, args.model, args.effort, args.out)):
         parser.error("--yes requires --runner, --model, --effort and --out")
+    if args.yes and os.name == "nt":
+        parser.error("Windows command lines are too short for these prompts. Use macOS, Linux or WSL")
 
     root = args.root / "skills" if (args.root / "skills").is_dir() else args.root
     cases = [json.loads(p.read_text(encoding="utf-8")) for p in sorted((HERE / "scenarios").glob("*.json"))]

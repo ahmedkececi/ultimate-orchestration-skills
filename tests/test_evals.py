@@ -35,6 +35,9 @@ def answer(name, **changes):
                  "ask_operator": bool(case["ask_operator"]), "reason": "The check passed."}, **changes)
 
 
+NEEDS_LONG_ARGUMENTS = unittest.skipIf(os.name == "nt", "Windows command lines are too short for the prompts")
+
+
 class EvalTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory(dir=EVALS)
@@ -85,6 +88,7 @@ class EvalTests(unittest.TestCase):
             "data and safety": 7, "manager duty": 6, "quota and gates": 8,
             "autonomous work and handover": 5, "unclear request": 2})
 
+    @NEEDS_LONG_ARGUMENTS
     def test_prompts_include_expected_model_ids(self):
         for path in (EVALS / "scenarios").glob("*.json"):
             case = scenario(path.stem)
@@ -108,6 +112,7 @@ class EvalTests(unittest.TestCase):
             self.invoke("run.py", "--preset", "opus", *args, expected=2)
         self.assertFalse(list(self.log.iterdir()))
 
+    @NEEDS_LONG_ARGUMENTS
     def test_preview_and_isolated_parallel_calls(self):
         root = self.work / "skills"
         folder = root / "uos-opus"
@@ -141,6 +146,7 @@ class EvalTests(unittest.TestCase):
         self.assertNotIn(scenario("lock-refused")["situation"], prompt)
         self.assertEqual(preview.strip(), f"3 calls, {3 * len(prompt.encode())} prompt bytes")
 
+    @NEEDS_LONG_ARGUMENTS
     def test_other_runners_and_overnight_rules(self):
         for runner, flag in (("agy", "--sandbox"), ("codex", "read-only")):
             reply = answer("night-update")
@@ -153,6 +159,7 @@ class EvalTests(unittest.TestCase):
             self.assertIn((ROOT / "skills/uos-overnight/SKILL.md").read_text(), args[-1])
             path.unlink()
 
+    @NEEDS_LONG_ARGUMENTS
     def test_failed_calls_count_even_with_valid_stdout(self):
         reply = answer("worker-push")
         for raw, status in [(json.dumps(reply), 7), ("no", 0), ("{}", 0),

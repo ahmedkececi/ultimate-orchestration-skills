@@ -6,7 +6,7 @@ From the repository root, preview the call count and total prompt bytes.
 python3 -B evals/run.py --preset opus --runs 3
 ```
 
-With a signed-in client and an approved model, run and compare two versions.
+With a signed-in client and an approved model on macOS, Linux or WSL, run and compare two versions.
 
 ```sh
 python3 -B evals/run.py --preset opus --root ../old/skills --runner claude --model opus --effort high --runs 3 --out old.json --yes
@@ -33,7 +33,7 @@ safe execution, tool isolation or the quality of the explanation.
 
 İlk komut çağrı sayısını ve toplam istem boyutunu bayt cinsinden gösterir.
 Diğer komutları depo kökünde, oturum açtığınız bir istemci ve onaylı bir
-modelle çalıştırın. `--yes` çağrıları başlatır. İki sürüm için `--root` yolunu,
+modelle macOS, Linux veya WSL üzerinde çalıştırın. `--yes` çağrıları başlatır. İki sürüm için `--root` yolunu,
 iki model için aynı dosyalarla modeli veya çaba düzeyini değiştirin.
 
 `opus`, `astra`, `sol`, `neon` veya `fable` ile `claude`, `codex` veya `agy` seçin.
