@@ -6,6 +6,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `web_panel.py` opens the live panel in a local browser, read only, in English or Turkish, on a computer or a phone-sized window. `--demo` shows invented data. See `examples/live-panel.md`.
+- `connect_ai.py` connects another model that speaks the Anthropic Messages or OpenAI Responses API. A model gets work only after a small trial. A paid connection needs a monthly budget, and the key stays in your environment. See `references/connect-ai.md`.
+- `shared_quota.py link` shares the open reservations and Codex readings of one subscription between your computers through a folder you already sync.
+- `team_work.py` shows who works on which files when several people work on one project. `unit.py start` refuses paths that a teammate has open, unless you pass `--despite-others`. See `references/shared-work.md`.
+- `cloud_unit.py` hands an open unit to a cloud worker and brings the change back as a patch, which is checked and tested on your computer. Codex tasks start from the script. Claude Code and Antigravity need one command in your terminal. See `references/cloud-units.md`.
+- `session_audit.py --scheduled` for a weekly check by your own scheduler. It uses no model and can send a notification.
+- `examples/start-remove-safety.md`: start with one message, read links safely, remove UOS completely.
+- `/uos-close` can save project decisions and useful links as short files that are read only when needed.
+- Reminders from the hook: `Stop` names finished units that are still open, once each. `ORCHESTRATION_CORRECTION_SIGNAL=1` adds a reminder when you corrected the manager and no rule was saved.
+- Antigravity now gets the context size warning too, through `PreInvocation`. Copy the new `examples/hooks/antigravity-hooks.json`.
+- `long_output.py`, an experiment for Claude Code that shortens long Bash output. It is off by default.
+- `evals/run.py --baseline` compares decisions with and without UOS, and `grade.py` shows time and tokens. The first results are in `evals/README.md`.
+- `tests/run_parallel.py --changed` runs only the tests that a change can affect.
+
+### Changed
+
+- `install.sh` installs the newest published release and checks its SHA-256 before unpacking. Releases up to v4.3.1 have no checksum file, so their tag is cloned with a warning. Use `--ref main` for the development version. The installer needs Python 3.
+- The approval gate also asks before removing files outside regenerated folders, `git clean`, `git checkout` and `git restore` of files, such commands inside `ssh`, `docker exec` and `kubectl exec`, and file removal in inline Python or Node code. It still catches common forms only. See `SECURITY.md`.
+- The session summary says how many checkpoint lines were left out.
+- CI actions are pinned to full commit IDs and can only read the repository.
+
+### Fixed
+
+- `/uos-memory` counts messages that you typed while the agent was working. Messages from other agents, interrupts and generated text are not counted as yours.
+
+### Known limits
+
+- After `shared_quota.py link`, UOS 4.3.1 and older reject the quota file. Run `unlink` before you go back.
+- No real provider account was tried with `connect_ai.py`, no second computer with `link` or `team_work.py`, and no real cloud task with `cloud_unit.py`. They were tested with local servers, separate folders and fake clients.
+- The hooks were seen working in Claude Code and Antigravity. In Codex only the tests cover them, see `examples/autonomous-and-hooks.md`.
+
 ## [4.3.1] - 2026-12-27
 
 ### Fixed

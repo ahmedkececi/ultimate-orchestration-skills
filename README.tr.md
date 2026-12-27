@@ -35,6 +35,7 @@ u1  kabul  kanıtlandı
 ```
 
 ## Hızlı kurulum
+[Tek mesajla başla, bağlantıları güvenle oku ve UOS’u kaldır](examples/start-remove-safety.md#türkçe)
 
 İstemcin için bir yöntemi seç. Her biri koordinatör profilini, yardımcı skill’leri ve betikleri kurar.
 
@@ -45,6 +46,8 @@ u1  kabul  kanıtlandı
 ```
 
 **Kabuk kurucusu (Node.js gerekmez — Codex, Claude Code, Antigravity):**
+
+Kurucu, GitHub’da yayımlanan son sürümün arşivini açmadan önce Python 3 ile SHA-256 değerini doğrular. v4.3.1 ve öncesinde sürüm etiketini klonlar ve sağlama toplamı olmadığını bildirir. Geliştirme sürümü için `--ref main` kullan.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ahmedkececi/ultimate-orchestration-skills/main/install.sh | sh -s -- --client codex
@@ -59,7 +62,7 @@ npx skills add ahmedkececi/ultimate-orchestration-skills --agent codex --copy \
   --skill uos-memory --skill uos-benchmarks --skill uos-update --skill uos-protect --skill uos-close
 ```
 
-Kurulu skill’leri sohbet içinde `/uos-update` (Codex’te `$uos-update`) ile güncelle veya `install.sh --rollback` ile geri al. Güncelleme seçenekleri, v3 öncesi geçiş ve yerel uyarlamalar için [Çalışma alanı ve SSS](examples/workspace-and-faq.md#güncelleme-ve-v3-geçişi) sayfasına bak.
+Sohbet içinde `/uos-update` (Codex’te `$uos-update`) ile yayımlanan son sürüme güncelle veya `install.sh --rollback` ile geri al. Güncelleme seçenekleri, v3 öncesi geçiş ve yerel uyarlamalar için [Çalışma alanı ve SSS](examples/workspace-and-faq.md#güncelleme-ve-v3-geçişi) sayfasına bak.
 
 ## Başlangıç
 
@@ -78,14 +81,18 @@ Tüm betikler `skills/uos-benchmarks/scripts/` (veya kurulu `uos-benchmarks/scri
 | Komut | Amaç | Rehber |
 | --- | --- | --- |
 | `unit.py start / finish / resume` | İş birimi aç (brif, dosya sahipliği, şerit, rezervasyon), kontrol/makbuz/tüketimle kapat veya kaldığın yerden sürdür | [Birim akışı](skills/uos-benchmarks/references/unit-workflow.md) |
+| `cloud_unit.py submit / command / status / fetch` | Açık birimi sağlayıcının bulutunda çalıştır, değişiklikleri yerelde denetle | [Bulut birimleri](skills/uos-benchmarks/references/cloud-units.md#türkçe) |
 | `plan.py --workspace . --units DOSYA` | Onaylı işleri salt okunur kota görüntüsüne göre sırala; hiçbir şey başlatmaz veya ayırmaz | [Planlama](skills/uos-benchmarks/references/planning.md) |
 | `panel.py --workspace . [--interval 5] [--once] [--lang tr]` | İkinci terminalde kota, her hesap, işler ve harcama için canlı sekmeler; istersen bildirim | [Canlı panel](examples/live-panel.md#canlı-panel) |
+| `web_panel.py --workspace . [--demo]` | Salt okunur paneli yerel tarayıcıda aç. Örnek veriler için `--demo` kullan | [Tarayıcı paneli](examples/live-panel.md#tarayıcı-paneli) |
 | `spend.py --workspace . [--days 30]` | Yerel Claude, Codex ve Gemini kayıtlarındaki tokenları topla, API fiyatıyla göster | [Harcama](examples/live-panel.md#harcama) |
 | `read_quota.py --source all --write` | Codex günlüğü, Claude OAuth/önbelleği ve Antigravity RPC’sini yenile veya `--source manual` ile tek havuz yaz | [Kota yönlendirme](skills/uos-benchmarks/references/quota-routing.md) |
 | `resolve_lanes.py --workspace . --role ROL --unit-size BOYUT` | Yetkili şeritleri `--difficulty easy`, `--high-stakes`, `--restricted-data`, `--compact` ile sırala | [Karar alanları](skills/uos-benchmarks/references/quota-routing.md#read-the-decision) |
 | `receipt.py check / show / run` | Kontrolleri çalıştır ve değişen dosyalar ile testlerin kayıtlı makbuza uyduğunu doğrula | [Birim akışı](skills/uos-benchmarks/references/unit-workflow.md) |
 | `outcomes.py --workspace . record / report` | Kabul ve ret edilen ilk teslimleri kaydet; yerel sonuçlar genel puanların yanında sayılır | [Puanlar ve sonuçlar](skills/uos-benchmarks/references/quota-routing.md#scores-and-outcomes) |
 | `shared_quota.py enable / status / map / disable` | Aynı bilgisayardaki projeler arasında açık kota rezervasyonlarını paylaş | [Ortak rezervasyon](skills/uos-benchmarks/references/quota-routing.md#reserve-capacity-and-record-burn) |
+| `shared_quota.py link` · `team_work.py join / status` | Zaten eşitlediğin bir klasörle tek aboneliği bilgisayarlar arasında paylaş veya kimin hangi dosyada çalıştığını gör | [Ortak çalışma](skills/uos-benchmarks/references/shared-work.md) |
+| `connect_ai.py add / trial / run` | Anthropic Messages veya OpenAI Responses API’sini kullanan bir modeli harcama sınırıyla bağla | [Model bağlama](skills/uos-benchmarks/references/connect-ai.md) |
 | `session_audit.py --workspace . --strict [--autonomous]` | Bağlam bütçesi, kilit, kota hazırlığı, gece planı (`--autonomous-plan`) ve kapanış saatini denetle | [Kancalar ve gece modu](examples/autonomous-and-hooks.md#türkçe) |
 | `manager_lock.py status / claim / heartbeat / release` | Aynı çalışma alanında iki yöneticinin çakışmasını önle | [Çalışma alanı ve SSS](examples/workspace-and-faq.md#çalışma-alanı-dosyaları) |
 | `/uos-benchmarks` · `refresh.py --preview` | Çalışma alanındaki model puanlarını yenile ve kaydetmeden önce değişecek kararları önizle | [Veri toplama](skills/uos-benchmarks/references/collection.md) |
@@ -115,6 +122,7 @@ Tüm betikler `skills/uos-benchmarks/scripts/` (veya kurulu `uos-benchmarks/scri
 Dosya boyutu, token kullanımı ve abonelik kotası üç ayrı şeydir (dosya baytı token demek değildir):
 
 - **Dosya boyutu (ölçüldü, 2026-12-27):** Başlangıç skill metin yükü beş koordinatör profilinde **%85,5–86,5 daha az bayt** olarak yüklenir. Yöntem: `skills/uos-{astra,fable,neon,opus,sol}/` altındaki `SKILL.md` ile `SKILL.md` + gerektiğinde yüklenen `references/*.md` dosyalarının UTF-8 bayt karşılaştırması; [`tests/test_matrix.py`](tests/test_matrix.py) ile doğrulanır ve [`docs/index.html`](docs/index.html) ile eşleşir.
+- **Kararlar (ölçüldü, 2026-12-27):** Yazılı 28 durumda Sol, UOS ile 84 yanıtın 80’inde, UOS olmadan 72’sinde beklenen seçimi yaptı. Astra’da bu sayılar 81 ve 71. Kazanç, UOS kurallarına bağlı durumlardan geliyor. Diğer 19 durumda kazanç yok ve UOS karar başına yaklaşık 19.000 girdi tokenı ekledi ([yöntem ve sınırlar](evals/README.md#27-aralık-2026-sonucu)).
 - **Token kullanımı (burada ölçülmedi):** Bu depo oturum token tasarrufu için ölçülmüş bir yüzde içermez. [Etkileşimli simülatörde](https://ahmedkececi.github.io/ultimate-orchestration-skills/) görünen token sayıları görev dağılımına ve efora bağlı modellenmiş tahminlerdir.
 - **Abonelik kotası (burada ölçülmedi):** Dönen beş saatlik ve haftalık sınırlar ham token sayısından değil abonelik planından ve model ağırlığından etkilenir. Bu depo kota tasarrufu için ölçülmüş bir yüzde içermez; `resolve_lanes.py` içindeki başlangıç tüketim oranları ve simülatördeki süre çarpanları kendi çalıştırmalarınla kalibre edilene kadar tahmindir.
 
@@ -128,6 +136,7 @@ Dosya boyutu, token kullanımı ve abonelik kotası üç ayrı şeydir (dosya ba
 # Yerel hesap kota okumaları, tek yönetici kilidi, önbellekler, birimler, otonom planlar ve budama yedekleri
 .orchestration/provider-state.json
 .orchestration/units.jsonl
+.orchestration/cloud-units.json
 .orchestration/receipts/
 .orchestration/manager-lock.json
 .orchestration/.*.lock
@@ -136,6 +145,12 @@ Dosya boyutu, token kullanımı ve abonelik kotası üç ayrı şeydir (dosya ba
 .orchestration/session-stamp.json
 .orchestration/pool-limits.json
 .orchestration/closing-times.json
+.orchestration/team-work.json
+.orchestration/ai-connections.json
+.orchestration/ai-spend.json
+.orchestration/scheduled-check.json
+.orchestration/correction-signal.json
+.orchestration/stop-reminders/
 .orchestration/autonomous-*.md
 .orchestration/pending-backups/
 .orchestration/memory-audit/

@@ -7,6 +7,7 @@ keys. They read source text and cannot check dates assembled at runtime.
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -63,6 +64,57 @@ def _extract_js_string(block, key):
 
 
 class PublishedTextTests(unittest.TestCase):
+    def test_ci_actions_have_full_commit_pins_and_read_only_contents(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        actions = re.findall(r"(?m)^\s*(?:-\s*)?uses:\s*(\S+)", ci)
+        self.assertTrue(actions)
+        for action in actions:
+            self.assertRegex(action, r"^[^@]+@[0-9a-f]{40}$")
+        self.assertRegex(ci, r"(?m)^permissions:\n  contents: read$")
+
+    def test_security_supports_the_latest_release(self):
+        policy = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
+        supported = policy.split("## Supported Versions", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("latest release", supported.lower())
+        self.assertNotIn("3.1.x", supported)
+        self.assertIn("SHA256SUMS", policy)
+
+    def test_install_guidance_explains_release_checks_in_both_languages(self):
+        en, tr = (ROOT / "examples/workspace-and-faq.md").read_text(encoding="utf-8").split("## Türkçe\n", 1)
+        for name, section in (("README.md", en), ("README.tr.md", tr)):
+            for text in ((ROOT / name).read_text(encoding="utf-8"), section):
+                self.assertIn("--ref main", text)
+                self.assertIn("SHA-256", text)
+
+    @unittest.skipUnless(shutil.which("sh"), "needs a POSIX shell")
+    def test_start_remove_safety_scripts_and_options(self):
+        guide = (ROOT / "examples/start-remove-safety.md").read_text(encoding="utf-8")
+        self.assertEqual(guide.count('scripts="$base/skills/uos-benchmarks/scripts"'), 2)
+        for name in set(re.findall(r"[\w$./-]+\.(?:py|sh)\b", guide)):
+            if name.endswith(".sh"):
+                path = ROOT / name.removeprefix("$UOS/")
+            else:
+                path = RESOLVER.parent / name.removeprefix("$scripts/")
+            self.assertTrue(path.is_file(), name)
+
+        commands = {'sh "$UOS/install.sh"': ["sh", ROOT / "install.sh"]}
+        for script, action in (("read_quota.py", ""), ("unit.py", "start"),
+                               ("unit.py", "finish"), ("receipt.py", "show")):
+            prefix = f'python3 -I -B "$scripts/{script}" {action}'.rstrip()
+            commands[prefix] = [sys.executable, "-I", "-B", RESOLVER.parent / script, *action.split()]
+        seen = set()
+        for line in set(guide.splitlines()):
+            options = set(re.findall(r"--[\w-]+", line))
+            if not options:
+                continue
+            with self.subTest(command=line):
+                prefix = line.split(" --", 1)[0]
+                self.assertIn(prefix, commands)
+                help_text = subprocess.check_output([*commands[prefix], "--help"], text=True, timeout=30)
+                self.assertLessEqual(options, set(re.findall(r"--[\w-]+", help_text)))
+                seen.add(prefix)
+        self.assertEqual(seen, set(commands))
+
     def recommendation(self, output):
         rec = re.search(
             r"\*\*Recommended lane:\*\*\s+`([^`]+)`\s+\(`([^`]+)`\)\s+·\s+pool\s+`([^`]+)`\s+·\s+score\s+`([^`]+)`",

@@ -6,6 +6,8 @@
 
 ### Updating installed skills
 
+`install.sh`, `/uos-update` and the update check follow the latest published GitHub release. The installer uses curl or wget and Python 3 to verify the archive's SHA-256 before unpacking. Through v4.3.1 it clones the tag and warns that there is no checksum. For later releases, missing files or a failed check stop the install. Use `--ref main` for development or `--ref TAG` for a specific tag. Both clone directly without checking release assets.
+
 - **In chat (recommended):** Run `/uos-update` in Claude Code or Antigravity, or `$uos-update` in Codex. It detects installed skill folders (or the Claude Code plugin), previews changes and backups under `skill-backups/` (`--dry-run`), asks for approval, updates without touching `.orchestration/`, and verifies the helper scripts. *(Separate from `uos-benchmarks`, which refreshes model benchmarks.)*
 - **Throttled update check:** `SessionStart` and `session_audit.py` run `check_updates.py` at most once every 24 hours, cached in `.orchestration/update-check.json` and fail-silent offline. Override the interval with `ORCHESTRATION_UPDATE_INTERVAL_HOURS` or disable it with `ORCHESTRATION_NO_UPDATE_CHECK=1`. The check starts once `.orchestration/` exists. In normal sessions it notifies you and asks whether to update; in autonomous mode it never auto-updates and defers the decision to the Morning Queue.
 - **Claude Code native plugin:** Run `/plugin marketplace update ahmedkececi/ultimate-orchestration-skills`, then `/plugin update ultimate-orchestration-skills`.
@@ -73,10 +75,13 @@ All runtime files live under `.orchestration/`:
 | `.orchestration/action-gate.json` | **Commit** | Optional project-specific `ask` / `deny` command and tool rules for `orchestration_hook.py` |
 | `.orchestration/skill-local/` | **Commit** | Update-safe repo-local overrides (`.orchestration/skill-local/<skill>.md`) that survive upstream updates |
 | `.orchestration/archive/` | **Commit** | Lossless archive for completed checkpoint, backlog, and verification entries referenced by links |
+| `.orchestration/decisions/` | **Commit** | [Project decisions](../skills/uos-close/references/records.md#decisions) and their reasons, read only when needed |
+| `.orchestration/sources/` | **Commit** | [Links and short summaries](../skills/uos-close/references/records.md#sources) saved on request, read only when needed |
 | `.orchestration/orchestration-checkpoint.md` | **Commit** (recommended so handoff history survives across clients; ignore only if you keep handoffs local) | Active session handoff state; the coordinator commits it before a handover |
 | `.orchestration/orchestration-ledger.md` | **Commit** (recommended; ignore only if you keep handoffs local) | Sanitized routing history |
 | `.orchestration/provider-state.json` | **Ignore** | Local account quota readings, reset windows, pending unit snapshots (`_pending`), and EWMA burn history (`_calibration`) |
 | `.orchestration/units.jsonl` | **Ignore** | Local unit lifecycle log written by `unit.py` (omits briefs and check output) |
+| `.orchestration/cloud-units.json` | **Ignore** | Local cloud task IDs, result branches and unit states |
 | `.orchestration/receipts/` | **Ignore** | Local check receipts written by `receipt.py` / `unit.py finish` |
 | `.orchestration/manager-lock.json` | **Ignore** | Local single-manager claim/lock (`manager_lock.py`) preventing concurrent coordinators |
 | `.orchestration/manager-claims/` | **Ignore** (ignores itself) | Private per-session claim files read by `manager_lock.py` |
@@ -84,6 +89,10 @@ All runtime files live under `.orchestration/`:
 | `.orchestration/session-stamp.json` | **Ignore** | Local session `HEAD` stamp written by `session_audit.py` for `records_commit_guard.py` |
 | `.orchestration/pool-limits.json` | **Ignore** | Pools protected with `/uos-protect` or closed with `/uos-close`, with optional end time |
 | `.orchestration/closing-times.json` | **Ignore** | Recorded autonomous closing durations (`session_audit.py --record-closing`) |
+| `.orchestration/team-work.json` | **Ignore** | Your name and the synced team folder on this computer (`team_work.py`) |
+| `.orchestration/ai-connections.json`, `.orchestration/ai-spend.json` | **Ignore** | Connected models with the name of the key variable (never the key), and their estimated spending (`connect_ai.py`) |
+| `.orchestration/scheduled-check.json` | **Ignore** | Counts from the last scheduled check (`session_audit.py --scheduled`) |
+| `.orchestration/correction-signal.json`, `.orchestration/stop-reminders/` | **Ignore** | Times and markers for the reminders of `orchestration_hook.py`, without message text |
 | `.orchestration/autonomous-*.md` | **Ignore** | Local overnight autonomous plans and scratch notes |
 | `.orchestration/pending-backups/` | **Ignore** | Pre-prune `0o600` backups of `provider-state.json` created by `session_audit.py --prune-pending` |
 | `.orchestration/memory-audit/` | **Ignore** | Review notes and transcript cursors of `/uos-memory`, which contain session excerpts |
@@ -110,6 +119,8 @@ All runtime files live under `.orchestration/`:
 ## Türkçe
 
 ### Güncelleme ve v3 geçişi
+
+`install.sh`, `/uos-update` ve güncelleme kontrolü GitHub’da yayımlanan son sürümü izler. Kurucu arşivi curl veya wget ile indirir ve açmadan önce Python 3 ile SHA-256 değerini doğrular. v4.3.1 ve öncesinde etiketi klonlar ve sağlama toplamı olmadığını bildirir. Sonraki sürümlerde dosya eksikse veya doğrulama başarısız olursa kurulum durur. Geliştirme sürümü için `--ref main`, belirli bir etiket için `--ref TAG` kullan. İkisi de sürüm dosyalarını doğrulamadan doğrudan klonlar.
 
 - **Sohbet içinden (önerilen):** Claude Code veya Antigravity’de `/uos-update`, Codex’te `$uos-update` çalıştır. Kurulu skill klasörlerini (veya Claude Code eklentisini) bulur, değişiklikleri ve `skill-backups/` yedeklerini önizler (`--dry-run`), onayını alıp `.orchestration/` dizinine dokunmadan günceller ve yardımcı betikleri doğrular. *(Model benchmark’larını yenileyen `uos-benchmarks` komutundan ayrıdır.)*
 - **Aralıklı sürüm kontrolü:** `SessionStart` kancası ve `session_audit.py`, en fazla 24 saatte bir `check_updates.py` çalıştırır (`.orchestration/update-check.json` içinde önbelleklenir, çevrimdışıyken sessizce geçer). Süreyi `ORCHESTRATION_UPDATE_INTERVAL_HOURS` ile değiştirebilir veya `ORCHESTRATION_NO_UPDATE_CHECK=1` ile kapatabilirsin. Kontrol `.orchestration/` klasörü oluştuktan sonra başlar. Normal oturumda onay sorar; otonom modda kendi kendine güncellemez ve kararı Sabah Kuyruğu’na bırakır.
@@ -178,10 +189,13 @@ Tüm çalışma zamanı dosyaları `.orchestration/` altında tutulur:
 | `.orchestration/action-gate.json` | **Commit et** | `orchestration_hook.py` için projeye özel isteğe bağlı `ask` / `deny` komut ve araç kuralları |
 | `.orchestration/skill-local/` | **Commit et** | Upstream güncellemelerinden etkilenmeyen yerel skill uyarlamaları (`.orchestration/skill-local/<skill>.md`) |
 | `.orchestration/archive/` | **Commit et** | Bağlantılarla atıf yapılan tamamlanmış devir, kuyruk ve doğrulama kayıtları arşivi |
+| `.orchestration/decisions/` | **Commit et** | [Proje kararları](../skills/uos-close/references/records.md#decisions) ve gerekçeleri yalnızca gerektiğinde okunur |
+| `.orchestration/sources/` | **Commit et** | İstek üzerine kaydedilen [bağlantılar ve kısa özetler](../skills/uos-close/references/records.md#sources) yalnızca gerektiğinde okunur |
 | `.orchestration/orchestration-checkpoint.md` | **Commit et** (önerilir: devir geçmişi istemciler arasında korunur; yalnızca yerelde tutuyorsan yoksay) | Aktif oturum devir kaydı; koordinatör devirden önce commit eder |
 | `.orchestration/orchestration-ledger.md` | **Commit et** (önerilir; yalnızca yerelde tutuyorsan yoksay) | Temizlenmiş yönlendirme geçmişi |
 | `.orchestration/provider-state.json` | **Yoksay** | Yerel hesap kota okumaları, sıfırlanma pencereleri, bekleyen iş rezervasyonları (`_pending`) ve EWMA tüketim geçmişi (`_calibration`) |
 | `.orchestration/units.jsonl` | **Yoksay** | `unit.py` tarafından yazılan yerel iş birimi günlüğü (brif ve kontrol çıktısı içermez) |
+| `.orchestration/cloud-units.json` | **Yoksay** | Yerel bulut görev kimlikleri, sonuç dalları ve birim durumları |
 | `.orchestration/receipts/` | **Yoksay** | `receipt.py` / `unit.py finish` tarafından yazılan yerel doğrulama makbuzları |
 | `.orchestration/manager-lock.json` | **Yoksay** | Aynı çalışma alanında eşzamanlı koordinatör çakışmasını önleyen yerel tek yönetici kilidi (`manager_lock.py`) |
 | `.orchestration/manager-claims/` | **Yoksay** (kendini yoksayar) | `manager_lock.py`’nin okuduğu oturuma özel kilit dosyaları |
@@ -189,6 +203,10 @@ Tüm çalışma zamanı dosyaları `.orchestration/` altında tutulur:
 | `.orchestration/session-stamp.json` | **Yoksay** | `session_audit.py` tarafından `records_commit_guard.py` için yazılan oturum `HEAD` damgası |
 | `.orchestration/pool-limits.json` | **Yoksay** | `/uos-protect` veya `/uos-close` ile sınırlandırılan havuzlar ve isteğe bağlı bitiş saati |
 | `.orchestration/closing-times.json` | **Yoksay** | Kaydedilen otonom kapanış süreleri (`session_audit.py --record-closing`) |
+| `.orchestration/team-work.json` | **Yoksay** | Bu bilgisayardaki adın ve eşitlenen ekip klasörü (`team_work.py`) |
+| `.orchestration/ai-connections.json`, `.orchestration/ai-spend.json` | **Yoksay** | Bağlanan modeller, anahtar değişkeninin adı (anahtarın kendisi asla yazılmaz) ve tahmini harcama (`connect_ai.py`) |
+| `.orchestration/scheduled-check.json` | **Yoksay** | Son zamanlanmış kontrolün sayıları (`session_audit.py --scheduled`) |
+| `.orchestration/correction-signal.json`, `.orchestration/stop-reminders/` | **Yoksay** | `orchestration_hook.py` hatırlatmaları için zamanlar ve işaretler, mesaj metni içermez |
 | `.orchestration/autonomous-*.md` | **Yoksay** | Yerel gece boyu otonom plan ve çalışma notları |
 | `.orchestration/pending-backups/` | **Yoksay** | `session_audit.py --prune-pending` öncesi alınan `0o600` `provider-state.json` yedekleri |
 | `.orchestration/memory-audit/` | **Yoksay** | `/uos-memory` inceleme notları ve oturum alıntıları içeren transkript imleçleri |

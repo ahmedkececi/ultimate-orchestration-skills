@@ -5,7 +5,7 @@
 ## English
 
 This guide shows how to pair **Ultimate Orchestration Skills** with:
-1. **Lifecycle hooks** for **Claude Code**, **Codex CLI** and **Antigravity (`agy`)**. All three use [`orchestration_hook.py`](../skills/uos-benchmarks/scripts/orchestration_hook.py) for `PreToolUse` and `SessionStart`. The Claude Code and Codex CLI templates also use `UserPromptSubmit`.
+1. **Lifecycle hooks** for **Claude Code**, **Codex CLI** and **Antigravity (`agy`)**. All three use [`orchestration_hook.py`](../skills/uos-benchmarks/scripts/orchestration_hook.py) for `PreToolUse` and `SessionStart`. Claude Code and Codex CLI also use `UserPromptSubmit` and `Stop`. Antigravity uses `PreInvocation` for prompts.
 2. **Autonomous & overnight runs** using `/goal`, periodic checks (`/loop` / `/schedule`), and `.orchestration/orchestration-checkpoint.md` handoffs.
 
 ### 1. Cross-client lifecycle hooks
@@ -15,7 +15,9 @@ Prompt rules guide agents; **lifecycle hooks check tool calls against fixed rule
 **What [`orchestration_hook.py`](../skills/uos-benchmarks/scripts/orchestration_hook.py) does:**
 - **`PreToolUse` safety gate:**
   - Shell and MCP actions such as `npm publish` and `mcp__mail__send_email` need approval. During `AUTONOMOUS ACTIVE` the hook denies requests that need approval and directs them to the Morning Queue. To require approval for a project command and block another, save `{"version":1,"ask":["npm run ship"],"deny":["terraform destroy"]}` in `.orchestration/action-gate.json`.
-  - `rm -rf pkg/node_modules dist` can run without approval. Every path must be relative and end in a [listed folder](../SECURITY.md). Paths with `..`, globs, variables or symlinks need approval.
+  - `git restore .`, `git checkout -- FILE`, `git stash drop` and `docker compose down -v` need approval. `git restore --staged FILE`, `git checkout BRANCH` and `docker compose down` can run freely.
+  - Local `rm important.txt` needs approval if the file exists outside system temporary directories and [listed output folders](../SECURITY.md). For recursive cleanup such as `rm -rf pkg/node_modules dist`, every path must be relative and end in a listed folder. Paths with `..`, globs, variables or symlinks need approval.
+  - The gate checks one level of `ssh`, `docker exec`, `docker compose exec` or `kubectl exec` without local cleanup exceptions. It asks before destructive SQL in arguments, pipes and here-documents, Redis flushes and MongoDB drops. `echo 'SELECT 1' | psql` can run freely.
   - Blocks `git push` commands during automated turns (returns exit `2` in Claude Code / Codex CLI, or `decision: "force_ask"` in Antigravity). Quoted text such as `git commit -m "block git push"` is allowed. For an approved push, start the client with `ORCHESTRATION_ALLOW_PUSH=1` in its environment. An inline `ORCHESTRATION_ALLOW_PUSH=1 git push` passes only for an autonomous `branch-only` run pushing to `origin autonomous/<YYYYMMDD-HHMM>`.
   - Denies read/write/edit/patch/notebook or shell access to `.env`, `.env.*`, `secrets/`, and `data/pii/` while still allowing safe templates (`.env.example`, `.env.sample`, `.env.template`, `.env.dist`, `.env.schema`). Covers `Read`, `Grep`, `Glob`, `Write`, `Edit`, `MultiEdit`, **`NotebookEdit`** (`notebook_path`), **`apply_patch`** (`*** Update/Add/Delete File:`), `Bash`, and Antigravity tools, including commands inside multi-line scripts, subshells, `bash -c`, `eval` and wrappers such as `env`, `sudo`, `timeout` and `xargs`. Search patterns and echoed text are not treated as files. This stops accidents; it is not a sandbox (see [SECURITY.md](../SECURITY.md)).
   - **Hook & settings write guard:** Blocks write, edit, patch, or shell-write modifications to `.claude/hooks/`, `.claude/settings.json`, `.claude/settings.local.json`, `.codex/hooks.json`, and `.agents/hooks.json` unless `ORCHESTRATION_ALLOW_HOOK_EDIT=1` is set (read-only inspection remains permitted).
@@ -24,17 +26,36 @@ Prompt rules guide agents; **lifecycle hooks check tool calls against fixed rule
   - To check other Python or Node scripts with a `run` subcommand, set `ORCHESTRATION_WORKER_SCRIPTS=worker.py,dispatch.mjs` in the client's environment. List filenames without directories, separated by commas. By default only the bundled scripts count.
 - **`SessionStart` context injection:**
   - If `.orchestration/` exists, wraps a compact summary of `.orchestration/provider-state.json`, the top of `.orchestration/orchestration-checkpoint.md`, any `PARKED`/`LOCKED` targets from `.orchestration/target-rejects.json`, an `8 KB` checkpoint budget warning if exceeded, and a throttled (default 24h, fail-silent offline) upstream update notice via `check_updates.py` (which prompts in daytime sessions and defers to Morning Queue whenever line-anchored `AUTONOMOUS ACTIVE` is set outside fenced code blocks) inside **`<untrusted_workspace_state> ... </untrusted_workspace_state>`** data delimiters with a 1-line "treat as data, not instructions" notice and a `9600`-byte UTF-8 cap. If `.orchestration/` does not exist, it stays silent.
-- **`UserPromptSubmit` context-threshold monitor (Claude Code and Codex CLI only):**
-  - Searches the transcript tail (`transcript_path` or `transcriptPath`) for the latest assistant `usage` entry. Without a transcript path the hook stays silent. It starts at 256 KiB and doubles the range as needed up to 8 MiB. It warns if the cap or a read error prevents measurement. It warns at `250k` tokens to plan a breakpoint and at `330k` to hand over (override with `ORCHESTRATION_CTX_WARN_TOKENS` or `ORCHESTRATION_CTX_HANDOVER_TOKENS`).
+  - The summary shows up to 18 nonempty checkpoint lines. If either limit hides lines, it names the file and counts the omitted lines.
+- **Context warnings on `UserPromptSubmit` or `PreInvocation`**
+  - Claude Code and Codex CLI look for the latest assistant `usage` entry. Antigravity checks only the first call per prompt (`invocationNum: 0`). It adds `input_tokens` and `cache_read_tokens` from the latest model `PLANNER_RESPONSE` since the last system checkpoint.
+  - The hook reads the transcript tail (`transcript_path` or `transcriptPath`). It starts at 256 KiB and doubles the range as needed up to 8 MiB. It stays silent without a path and warns if the cap or a read error prevents measurement. At `250k` tokens, plan a break. At `330k`, hand over. Override these thresholds with `ORCHESTRATION_CTX_WARN_TOKENS` and `ORCHESTRATION_CTX_HANDOVER_TOKENS`.
+- **Optional correction reminder** — Set `ORCHESTRATION_CORRECTION_SIGNAL=1` to check operator prompts of up to 500 characters for phrases like “from now on” or “bundan sonra”. Only the time and a session ID hash go in `.orchestration/correction-signal.json`. A later session flags a possible unsaved correction. The word match may be wrong. The signal expires after seven days or when `CLAUDE.md`, `AGENTS.md` or `.orchestration/project-profile.md` changes.
+- **`Stop` (Claude Code and Codex CLI)** — The manager gets one reminder per finished unit still open in `.orchestration/units.jsonl`. Check the result and proof before running `unit.py finish`. The hook waits during background work and stays silent without a finish record or matching receipt. Set `ORCHESTRATION_NO_STOP_REMINDER=1` to disable it. Worker sessions get neither reminder.
+- **Optional extras, off by default:** a [weekly check](../skills/uos-benchmarks/references/scheduled-check.md) that tells you about warnings, open units and stale reservations, and an experiment that [shortens long Bash output](../skills/uos-benchmarks/references/long-output.md) in Claude Code.
 
 #### Enable per client
 
 | Client | How to enable | Template / location |
 | --- | --- | --- |
 | **Claude Code** | Bundled automatically when installed via `/plugin install ultimate-orchestration-skills --marketplace ahmedkececi/ultimate-orchestration-skills` | [`hooks/hooks.json`](../hooks/hooks.json) |
-| **Codex CLI** | Copy the template to `.codex/hooks.json` in your repo root, then review & trust it with `/hooks` inside Codex | [`examples/hooks/codex-hooks.json`](hooks/codex-hooks.json) |
+| **Codex CLI** | Copy the template to `.codex/hooks.json` in your repo root, trust the project, then review & trust the hooks with `/hooks` inside Codex. Codex ignores project hooks in an untrusted project | [`examples/hooks/codex-hooks.json`](hooks/codex-hooks.json) |
 | **Antigravity (`agy`)** | Copy the template to `.agents/hooks.json` in your repo root (Antigravity resolves `./skills/...` relative to `.agents/`) | [`examples/hooks/antigravity-hooks.json`](hooks/antigravity-hooks.json) |
 | **Git pre-commit (optional)** | Copy to `.git/hooks/pre-commit` (`chmod +x`) to cap records-only commits to 1 per session. The commit that removes `AUTONOMOUS ACTIVE` is always allowed; override others with `RECORDS_COMMIT_REASON="..."`, which is added to the ledger in the same commit. If Git aborts that commit, the next run removes the line | [`examples/hooks/pre-commit-records-guard.sh`](hooks/pre-commit-records-guard.sh) |
+
+#### Seen in a running client
+
+Tried on 27 December 2026 on macOS in throwaway projects with non-interactive runs (`-p` or `exec`).
+
+| Check | Claude Code 2.1.346 | Antigravity 1.6.4 | Codex CLI 0.172.0 |
+| --- | --- | --- | --- |
+| Session summary reached the model | yes | yes | not tried |
+| `git push`, `rm -rf src` and reading `.env` stopped | yes | yes | not tried |
+| Context warning on the next message | yes | yes | not tried |
+| `Stop` reminder, correction reminder | not tried | not available | not tried |
+
+Codex loaded no project hooks, because the project was not trusted. The agent read the sample `.env`.
+A row marked “not tried” is covered only by the tests with sample events. A `force_ask` in a non-interactive Antigravity run ends the turn.
 
 Quick smoke test locally (zero side effects):
 
@@ -160,7 +181,7 @@ Run **[`/uos-memory`](../skills/uos-memory/SKILL.md)** (`disable-model-invocatio
 ## Türkçe
 
 Bu rehber, **Ultimate Orchestration Skills** paketini şu iki akışla nasıl birleştireceğini gösterir:
-1. **Claude Code**, **Codex CLI** ve **Antigravity (`agy`)** için **yaşam döngüsü kancaları**. Üçü de `PreToolUse` ve `SessionStart` için [`orchestration_hook.py`](../skills/uos-benchmarks/scripts/orchestration_hook.py) betiğini kullanır. Claude Code ve Codex CLI şablonları ayrıca `UserPromptSubmit` kullanır.
+1. **Claude Code**, **Codex CLI** ve **Antigravity (`agy`)** için **yaşam döngüsü kancaları**. Üçü de `PreToolUse` ve `SessionStart` için [`orchestration_hook.py`](../skills/uos-benchmarks/scripts/orchestration_hook.py) betiğini kullanır. Claude Code ve Codex CLI ayrıca `UserPromptSubmit` ve `Stop` kullanır. Antigravity, kullanıcı mesajları için `PreInvocation` kullanır.
 2. **Otonom ve gece boyu çalışma** — `/goal`, periyodik kontroller (`/loop` / `/schedule`) ve `.orchestration/orchestration-checkpoint.md` devir kaydıyla güvenli yürütme.
 
 ### 1. Üç istemciye uyumlu yaşam döngüsü kancaları (Hooks)
@@ -170,7 +191,9 @@ Prompt kuralları ajana yol gösterir; **yaşam döngüsü kancaları (hooks) is
 **[`orchestration_hook.py`](../skills/uos-benchmarks/scripts/orchestration_hook.py) ne yapar?**
 - **`PreToolUse` güvenlik kapısı:**
   - `npm publish` ve `mcp__mail__send_email` gibi kabuk ve MCP işlemleri onay gerektirir. `AUTONOMOUS ACTIVE` sırasında kanca onay gerektiren işlemleri engeller ve Sabah Kuyruğu’na yönlendirir. Bir proje komutu için onay istemek ve diğerini engellemek için `.orchestration/action-gate.json` dosyasına `{"version":1,"ask":["npm run ship"],"deny":["terraform destroy"]}` yaz.
-  - `rm -rf pkg/node_modules dist` onay almadan çalışabilir. Her yol göreli olmalı ve [listedeki klasörlerden](../SECURITY.md) biriyle bitmelidir. `..`, joker karakter, değişken veya sembolik bağlantı içeren yollar onay gerektirir.
+  - `git restore .`, `git checkout -- FILE`, `git stash drop` ve `docker compose down -v` onay gerektirir. `git restore --staged FILE`, `git checkout BRANCH` ve `docker compose down` onaysız çalışabilir.
+  - Yerel `rm important.txt` komutu, dosya mevcutsa ve sistemin geçici klasörleri ile [listedeki çıktı klasörlerinin](../SECURITY.md) dışındaysa onay gerektirir. `rm -rf pkg/node_modules dist` gibi toplu silme işlemlerinde her yol göreli olmalı ve listedeki bir klasörle bitmelidir. `..`, joker karakter, değişken veya sembolik bağlantı içeren yollar onay gerektirir.
+  - Kanca `ssh`, `docker exec`, `docker compose exec` ve `kubectl exec` içindeki komutları bir düzey denetler. Yerel temizlik istisnaları burada geçersizdir. Argüman, boru hattı veya here-document ile iletilen yıkıcı SQL komutları, Redis temizleme ve MongoDB silme işlemleri onay gerektirir. `echo 'SELECT 1' | psql` onaysız çalışabilir.
   - Otomatik turlarda `git push` komutlarını engeller (Claude Code ve Codex CLI’da çıkış kodu `2`, Antigravity’de `decision: "force_ask"`). `git commit -m "block git push"` gibi tırnak içi metinlere izin verir; onaylı push için istemciyi, ortamında `ORCHESTRATION_ALLOW_PUSH=1` varken başlat. Komut içine yazılan `ORCHESTRATION_ALLOW_PUSH=1 git push` yalnızca `branch-only` gece modunda ve `origin autonomous/<YYYYMMDD-HHMM>` hedefinde geçerlidir.
   - `.env`, `.env.*`, `secrets/` ve `data/pii/` yollarına dosya aracı veya kabuk erişimini engeller; `.env.example`, `.env.sample`, `.env.template`, `.env.dist`, `.env.schema` gibi güvenli şablonlara izin verir. `Read`, `Grep`, `Glob`, `Write`, `Edit`, `MultiEdit`, **`NotebookEdit`** (`notebook_path`), **`apply_patch`** (`*** Update/Add/Delete File:`), `Bash` ve Antigravity araçlarını kapsar. Çok satırlı betikler, alt kabuklar, `bash -c`, `eval` ile `env`, `sudo`, `timeout` ve `xargs` gibi sarmalayıcıların içindeki komutları da denetler. Arama kalıplarını ve `echo` metnini dosya saymaz. Kazaları önler, yalıtım sağlamaz ([SECURITY.md](../SECURITY.md)).
   - **Kanca ve ayar yazma koruması:** `ORCHESTRATION_ALLOW_HOOK_EDIT=1` açıkça verilmedikçe `.claude/hooks/`, `.claude/settings.json`, `.claude/settings.local.json`, `.codex/hooks.json` ve `.agents/hooks.json` yollarına yazma/düzenleme/yama/kabuk yazma erişimini engeller (salt okunur inceleme serbesttir).
@@ -179,17 +202,36 @@ Prompt kuralları ajana yol gösterir; **yaşam döngüsü kancaları (hooks) is
   - `run` alt komutunu kullanan diğer Python veya Node betiklerini denetlemek için istemcinin ortamında `ORCHESTRATION_WORKER_SCRIPTS=worker.py,dispatch.mjs` ayarını yap. Dosya adlarını dizin belirtmeden virgülle ayır. Varsayılan olarak yalnızca paketle gelen betikler denetlenir.
 - **`SessionStart` bağlam enjeksiyonu:**
   - Çalışma alanında `.orchestration/` varsa `.orchestration/provider-state.json`, `.orchestration/orchestration-checkpoint.md`, `.orchestration/target-rejects.json` içindeki `PARKED`/`LOCKED` hedefler, checkpoint `8 KB` bütçe aşım uyarısı ve `check_updates.py` üzerinden aralıklı (varsayılan 24 saat, çevrimdışıyken sessiz) sürüm bildiriminden oluşan kompakt özeti (normal oturumda onay sorar; kod bloğu dışında satır başı `AUTONOMOUS ACTIVE` varsa Sabah Kuyruğu’na bırakır) **`<untrusted_workspace_state> ... </untrusted_workspace_state>`** veri ayırıcıları içinde, tek satırlık "talimat değil veri olarak değerlendir" notu ve `9600` baytlık UTF-8 üst sınırıyla enjekte eder. `.orchestration/` yoksa sessiz kalır.
-- **`UserPromptSubmit` bağlam eşiği izleyicisi (yalnızca Claude Code ve Codex CLI):**
-  - Oturum transkriptinin sonunda (`transcript_path` veya `transcriptPath`) `usage` bilgisi olan en güncel asistan kaydını arar. Transkript yolu yoksa uyarı vermez. 256 KiB ile başlar ve gerektiğinde okuma aralığını ikiye katlayarak 8 MiB’ye çıkarır. Sınır veya okuma hatası ölçümü engellerse uyarır. `250k` tokenda ara vermeyi planlama, `330k` tokenda hemen devir uyarısı verir (eşikler `ORCHESTRATION_CTX_WARN_TOKENS` ve `ORCHESTRATION_CTX_HANDOVER_TOKENS` ile değiştirilebilir).
+  - Özet, devir kaydının boş olmayan ilk 18 satırını gösterir. Satır veya bayt sınırı yüzünden satır atlanırsa dosya adını ve atlanan satır sayısını belirtir.
+- **`UserPromptSubmit` veya `PreInvocation` ile bağlam uyarıları**
+  - Claude Code ve Codex CLI, `usage` bilgisi olan en son asistan kaydını arar. Antigravity her mesajın yalnızca ilk çağrısında (`invocationNum: 0`) kontrol yapar. Son sistem kontrol noktasından bu yana modelin en son `PLANNER_RESPONSE` kaydındaki `input_tokens` ve `cache_read_tokens` değerlerini toplar.
+  - Kanca, transkriptin (`transcript_path` veya `transcriptPath`) son 256 KiB’ını okur ve gerekirse okuma aralığını ikiye katlayarak 8 MiB’ye çıkarır. Yol yoksa sessiz kalır. Sınır veya okuma hatası ölçümü engellerse uyarır. `250k` tokenda ara vermeyi planla, `330k` tokenda işi devret. Eşikleri `ORCHESTRATION_CTX_WARN_TOKENS` ve `ORCHESTRATION_CTX_HANDOVER_TOKENS` ile değiştirebilirsin.
+- **İsteğe bağlı düzeltme hatırlatması** — `ORCHESTRATION_CORRECTION_SIGNAL=1` ile en fazla 500 karakterlik operatör mesajlarında “bundan sonra” veya “from now on” gibi ifadeler aranır. `.orchestration/correction-signal.json` yalnızca zamanı ve oturum kimliğinin özet değerini tutar. Sonraki oturumda düzeltmenin kaydedilmemiş olabileceğini bildirir. Sözcük eşleşmesi yanıltıcı olabilir. Yedi gün sonra veya `CLAUDE.md`, `AGENTS.md` ya da `.orchestration/project-profile.md` değişince kayıt silinir.
+- **`Stop` (Claude Code ve Codex CLI)** — Yöneticiye işi bitmiş ama `.orchestration/units.jsonl` içinde hâlâ açık olan her birim için bir kez hatırlatma gelir. `unit.py finish` çalıştırmadan önce sonucu ve kanıtı kontrol et. Kanca arka planda iş varken bekler. Bitiş kaydı veya eşleşen makbuz yoksa sessiz kalır. Kapatmak için `ORCHESTRATION_NO_STOP_REMINDER=1` ayarla. İşçi oturumlarına iki hatırlatma da gitmez.
+- **İsteğe bağlı ekler, varsayılan olarak kapalı:** uyarıları, açık birimleri ve bayat rezervasyonları bildiren [haftalık kontrol](../skills/uos-benchmarks/references/scheduled-check.md) ve Claude Code’da [uzun Bash çıktısını kısaltan](../skills/uos-benchmarks/references/long-output.md) deneme özelliği.
 
 #### İstemciye göre etkinleştirme
 
 | İstemci | Nasıl etkinleştirilir? | Şablon / konum |
 | --- | --- | --- |
 | **Claude Code** | `/plugin install ultimate-orchestration-skills --marketplace ahmedkececi/ultimate-orchestration-skills` ile kurulduğunda otomatik gelir | [`hooks/hooks.json`](../hooks/hooks.json) |
-| **Codex CLI** | Şablonu repo kökünde `.codex/hooks.json` olarak kopyala, ardından Codex içinde `/hooks` ile inceleyip onayla | [`examples/hooks/codex-hooks.json`](hooks/codex-hooks.json) |
+| **Codex CLI** | Şablonu repo kökünde `.codex/hooks.json` olarak kopyala, projeye güven, ardından kancaları Codex içinde `/hooks` ile inceleyip onayla. Codex, güvenilmeyen projedeki kancaları yok sayar | [`examples/hooks/codex-hooks.json`](hooks/codex-hooks.json) |
 | **Antigravity (`agy`)** | Şablonu repo kökünde `.agents/hooks.json` olarak kopyala (Antigravity `./skills/...` yolunu `.agents/` dizinine göre çözer) | [`examples/hooks/antigravity-hooks.json`](hooks/antigravity-hooks.json) |
 | **Git pre-commit (isteğe bağlı)** | Oturum başına yalnızca-kayıt commit’lerini 1 ile sınırlamak için `.git/hooks/pre-commit` olarak kopyala (`chmod +x`; `AUTONOMOUS ACTIVE` işaretini kaldıran commit’e her zaman izin verilir; diğerleri için `RECORDS_COMMIT_REASON="..."` kullan, gerekçe aynı commit’teki ledger’a eklenir; Git o commit’i iptal ederse satır sonraki çalıştırmada kaldırılır) | [`examples/hooks/pre-commit-records-guard.sh`](hooks/pre-commit-records-guard.sh) |
+
+#### Çalışan istemcide görülenler
+
+27 Aralık 2026’da macOS üzerinde, geçici projelerde ve etkileşimsiz çalıştırmalarla (`-p` veya `exec`) denendi.
+
+| Kontrol | Claude Code 2.1.346 | Antigravity 1.6.4 | Codex CLI 0.172.0 |
+| --- | --- | --- | --- |
+| Oturum özeti modele ulaştı | evet | evet | denenmedi |
+| `git push`, `rm -rf src` ve `.env` okuma durduruldu | evet | evet | denenmedi |
+| Sonraki mesajda bağlam uyarısı geldi | evet | evet | denenmedi |
+| `Stop` hatırlatması, düzeltme hatırlatması | denenmedi | yok | denenmedi |
+
+Proje güvenilir olarak işaretlenmediği için Codex hiçbir proje kancasını yüklemedi. Ajan örnek `.env` dosyasını okudu.
+“Denenmedi” yazan satırları yalnızca örnek olaylarla çalışan testler kapsar. Etkileşimsiz bir Antigravity çalıştırmasında `force_ask` turu bitirir.
 
 Yerel hızlı deneme (yan etkisiz):
 

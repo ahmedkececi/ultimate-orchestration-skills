@@ -35,6 +35,7 @@ u1  accepted  proven
 ```
 
 ## Quick install
+[Start with one message, read links safely and remove UOS](examples/start-remove-safety.md#english)
 
 Pick one option for your client. Each installs the coordinator preset(s), companion skills, and helper scripts.
 
@@ -45,6 +46,8 @@ Pick one option for your client. Each installs the coordinator preset(s), compan
 ```
 
 **Shell installer (no Node.js — Codex, Claude Code, Antigravity):**
+
+The installer uses Python 3 to check the latest GitHub release's SHA-256 before unpacking. Through v4.3.1 it clones the release tag and warns that there is no checksum. Use `--ref main` for the development version.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ahmedkececi/ultimate-orchestration-skills/main/install.sh | sh -s -- --client codex
@@ -59,7 +62,7 @@ npx skills add ahmedkececi/ultimate-orchestration-skills --agent codex --copy \
   --skill uos-memory --skill uos-benchmarks --skill uos-update --skill uos-protect --skill uos-close
 ```
 
-Update installed skills in chat with `/uos-update` (`$uos-update` in Codex), or roll back with `install.sh --rollback`. For update options, pre-v3 upgrades and local overrides, see [Workspace files & FAQ](examples/workspace-and-faq.md#updating-installed-skills).
+Update to the latest published release in chat with `/uos-update` (`$uos-update` in Codex), or roll back with `install.sh --rollback`. For update options, pre-v3 upgrades and local overrides, see [Workspace files & FAQ](examples/workspace-and-faq.md#updating-installed-skills).
 
 ## First run
 
@@ -78,14 +81,18 @@ All scripts live in `skills/uos-benchmarks/scripts/` (or your installed `uos-ben
 | Command | Purpose | Guide |
 | --- | --- | --- |
 | `unit.py start / finish / resume` | Open a unit (brief, ownership, lane, reservation), close it with checks/receipt/burn, or resume | [Unit workflow](skills/uos-benchmarks/references/unit-workflow.md) |
+| `cloud_unit.py submit / command / status / fetch` | Run an open unit in the provider's cloud and check the changes locally | [Cloud units](skills/uos-benchmarks/references/cloud-units.md) |
 | `plan.py --workspace . --units FILE` | Order approved units against a read-only quota snapshot before starting anything | [Planning](skills/uos-benchmarks/references/planning.md) |
 | `panel.py --workspace . [--interval 5] [--once]` | Live tabs for quota, each account, units and spend in a second terminal, with optional notifications | [Live panel](examples/live-panel.md) |
+| `web_panel.py --workspace . [--demo]` | Open the read-only panel in a local browser. Use `--demo` for invented data | [Browser panel](examples/live-panel.md#browser-panel) |
 | `spend.py --workspace . [--days 30]` | Add up the tokens in local Claude, Codex and Gemini logs and price them as API calls | [Spend](examples/live-panel.md#spend) |
 | `read_quota.py --source all --write` | Refresh Codex logs, Claude OAuth/cache and Antigravity RPC, or `--source manual` for one pool | [Quota routing](skills/uos-benchmarks/references/quota-routing.md) |
 | `resolve_lanes.py --workspace . --role ROLE --unit-size SIZE` | Rank authorized lanes with `--difficulty easy`, `--high-stakes`, `--restricted-data`, `--compact` | [Decision fields](skills/uos-benchmarks/references/quota-routing.md#read-the-decision) |
 | `receipt.py check / show / run` | Run checks and verify that changed files and tests still match the saved receipt | [Unit workflow](skills/uos-benchmarks/references/unit-workflow.md) |
 | `outcomes.py --workspace . record / report` | Record accepted or rejected first deliveries so local results count beside public scores | [Scores & outcomes](skills/uos-benchmarks/references/quota-routing.md#scores-and-outcomes) |
 | `shared_quota.py enable / status / map / disable` | Share open quota reservations across projects on the same computer | [Shared reservations](skills/uos-benchmarks/references/quota-routing.md#reserve-capacity-and-record-burn) |
+| `shared_quota.py link` · `team_work.py join / status` | Share one subscription between computers, or see who works on which files, through a folder you already sync | [Shared work](skills/uos-benchmarks/references/shared-work.md) |
+| `connect_ai.py add / trial / run` | Connect a model that speaks the Anthropic Messages or OpenAI Responses API, with a spending limit | [Connect a model](skills/uos-benchmarks/references/connect-ai.md) |
 | `session_audit.py --workspace . --strict [--autonomous]` | Check budgets, lock, quota readiness, overnight plan (`--autonomous-plan`) and closing time | [Hooks & overnight](examples/autonomous-and-hooks.md#english) |
 | `manager_lock.py status / claim / heartbeat / release` | Guard a workspace against two managers running at once | [Workspace & FAQ](examples/workspace-and-faq.md#workspace-files) |
 | `/uos-benchmarks` · `refresh.py --preview` | Refresh workspace model scores on demand and preview routing changes before saving | [Collection guide](skills/uos-benchmarks/references/collection.md) |
@@ -115,6 +122,7 @@ All scripts live in `skills/uos-benchmarks/scripts/` (or your installed `uos-ben
 File size, token use and subscription quota are three different things (file bytes are not tokens):
 
 - **File size (measured, 2026-12-27):** Upfront skill text load is **85.5–86.5% fewer bytes** at session start across the five coordinator presets. Method: UTF-8 byte count of `SKILL.md` versus `SKILL.md` plus on-demand `references/*.md` in `skills/uos-{astra,fable,neon,opus,sol}/`, checked by [`tests/test_matrix.py`](tests/test_matrix.py) and matched in [`docs/index.html`](docs/index.html).
+- **Decisions (measured, 2026-12-27):** On 28 written situations, Sol made the expected choice in 80 of 84 answers with UOS and 72 of 84 without, Astra in 81 and 71. The gain is in the cases that depend on UOS rules. In the other 19 there was none, and UOS added about 19,000 input tokens per decision ([method and limits](evals/README.md#result-of-27-december-2026)).
 - **Token use (not measured here):** This repository does not hold a measured percentage of session token savings. Any token numbers shown in the [interactive simulator](https://ahmedkececi.github.io/ultimate-orchestration-skills/) are modeled estimates that depend on task mix and effort.
 - **Subscription quota (not measured here):** Rolling five-hour and weekly limits depend on subscription tier and model weight, not raw token counts. This repository does not hold a measured percentage of quota savings; cold-start burn rates in `resolve_lanes.py` and runway figures in the simulator are estimates until calibrated with your own runs.
 
@@ -128,6 +136,7 @@ File size, token use and subscription quota are three different things (file byt
 # Local account quota readings, single-manager lock, caches, units, autonomous plans, and prune backups
 .orchestration/provider-state.json
 .orchestration/units.jsonl
+.orchestration/cloud-units.json
 .orchestration/receipts/
 .orchestration/manager-lock.json
 .orchestration/.*.lock
@@ -136,6 +145,12 @@ File size, token use and subscription quota are three different things (file byt
 .orchestration/session-stamp.json
 .orchestration/pool-limits.json
 .orchestration/closing-times.json
+.orchestration/team-work.json
+.orchestration/ai-connections.json
+.orchestration/ai-spend.json
+.orchestration/scheduled-check.json
+.orchestration/correction-signal.json
+.orchestration/stop-reminders/
 .orchestration/autonomous-*.md
 .orchestration/pending-backups/
 .orchestration/memory-audit/
