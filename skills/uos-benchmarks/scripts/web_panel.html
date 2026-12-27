@@ -170,7 +170,8 @@ h2.warn { color:var(--warn) }
 <script nonce="NONCE">
 "use strict";
 const $ = selector => document.querySelector(selector);
-let lang = navigator.language.toLowerCase().startsWith("tr") ? "tr" : "en";
+let lang = location.hash.slice(1) || navigator.language.toLowerCase();
+lang = lang.startsWith("tr") ? "tr" : "en";
 let data, tab = "general", opened = null, period = 30, day = null, problem = "";
 let previousScroll = 0, previousKey;
 const local = (en, tr) => lang === "tr" ? tr : en;

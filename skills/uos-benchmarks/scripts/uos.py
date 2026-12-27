@@ -174,11 +174,17 @@ def main(argv=None):
     workspace = args.workspace.resolve() if args.workspace else project(Path.cwd())
     if not workspace.is_dir():
         parser.error("--workspace must be a directory")
-    lang = args.lang or language()
+    import dashboard
+
+    saved = dashboard.load_settings()
+    chosen = args.lang or saved.get("lang")
+    if args.lang and args.lang != saved.get("lang"):
+        dashboard.save_settings({**saved, "lang": args.lang})  # So that a plain `uos` speaks it too.
+    lang = chosen or language()
     if args.place == "web":
         import web_panel
 
-        code = web_panel.main(["--workspace", str(workspace), "--background"])
+        code = web_panel.main(["--workspace", str(workspace), "--background", *(["--lang", chosen] if chosen else [])])
         if not code:
             print(WORDS[lang][0])
         return code

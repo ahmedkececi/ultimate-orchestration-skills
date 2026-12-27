@@ -82,6 +82,15 @@ class CommandTests(unittest.TestCase):
         (self.home / ".orchestration").mkdir()  # The home folder is never a project.
         self.assertEqual(uos.project(inner, installed), project)
 
+    def test_the_language_is_remembered(self):
+        with patch.dict(os.environ, {"ORCHESTRATION_SHARED_QUOTA": str(self.home / "uos" / "shared.json")}), \
+                patch("web_panel.main", return_value=0) as web, patch("panel.main") as terminal, patch("builtins.print"):
+            uos.main(["--workspace", str(self.home), "--lang", "tr"])
+            uos.main(["--workspace", str(self.home)])
+            uos.main(["t", "--workspace", str(self.home)])
+        self.assertEqual([call.args[0][-2:] for call in web.call_args_list], [["--lang", "tr"]] * 2)
+        self.assertEqual(terminal.call_args.args[0][-1], "tr")
+
     def test_words_and_window(self):
         with patch.dict(os.environ, {"LC_ALL": "tr_TR.UTF-8"}):
             self.assertEqual(uos.language(), "tr")

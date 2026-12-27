@@ -236,7 +236,8 @@ def settings_path():
 def load_settings():
     try:
         data = json.loads(settings_path().read_text(encoding="utf-8"))
-        return {"notify": data.get("notify") is True, "seen": dict(data.get("seen") or {})}
+        found = {"notify": data.get("notify") is True, "seen": dict(data.get("seen") or {})}
+        return dict(found, lang=data["lang"]) if data.get("lang") in ("en", "tr") else found
     except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         return {"notify": False, "seen": {}}
 

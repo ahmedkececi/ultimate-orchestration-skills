@@ -9,6 +9,7 @@
 
 In Codex the chat command is `$uos-panel`. `uos` finds the project around your folder. In your home folder it opens the project where UOS was installed last.
 The browser panel keeps running when you close the terminal. It stops ten minutes after you close its page.
+`uos --lang tr` or `uos t --lang tr` changes the language, and later starts keep it.
 
 The installer and `/uos-panel` write the `uos` command to `~/.local/bin`, or to another folder of yours that the shell already searches. On Windows this is `%LOCALAPPDATA%\Microsoft\WindowsApps\uos.cmd`.
 If the shell does not find it, ask your manager in the chat: it can add the folder to `PATH`. Another program with the name `uos` is never replaced. Set `ORCHESTRATION_NO_COMMAND=1` if you do not want the command.
@@ -122,6 +123,7 @@ When sharing is enabled with `shared_quota.py`, the panel shows other projects' 
 
 Codex'te sohbet komutu `$uos-panel`. `uos`, bulunduğun klasörün projesini açar. Ev klasöründeysen UOS'un son kurulduğu projeyi açar.
 Terminali kapatsan da tarayıcı paneli çalışır. Sayfasını kapattıktan on dakika sonra kendisi durur.
+Dil bir kez `uos --lang tr` ile seçilir, sonraki açılışlar bunu hatırlar.
 
 Kurucu ve `/uos-panel`, `uos` komutunu `~/.local/bin` klasörüne veya kabuğun zaten baktığı başka bir klasörüne yazar. Windows'ta yeri `%LOCALAPPDATA%\Microsoft\WindowsApps\uos.cmd`.
 Kabuk komutu bulamazsa sohbette yöneticine sor, klasörü `PATH`'e ekleyebilir. `uos` adlı başka bir programın üzerine yazılmaz. Komutu istemiyorsan `ORCHESTRATION_NO_COMMAND=1` ayarla.

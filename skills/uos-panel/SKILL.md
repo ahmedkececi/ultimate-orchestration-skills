@@ -14,7 +14,7 @@ description: >-
 | `/uos-panel` | `python3 -I -B <skills>/uos-benchmarks/scripts/uos.py` |
 | `/uos-panel t` | `python3 -I -B <skills>/uos-benchmarks/scripts/uos.py t --window` |
 
-Add `--lang tr` or `--lang en` for the language of this chat.
+Add `--lang tr` or `--lang en` for the language of this chat. It is remembered for the next time.
 
 - The browser panel runs on its own and stops ten minutes after its page is closed. Give the operator the printed link, because a remote or sandboxed session may not open a browser. The link holds an access token, so write it nowhere else.
 - If this client can run a command in a terminal panel beside the chat, run the second command there without `--window`.

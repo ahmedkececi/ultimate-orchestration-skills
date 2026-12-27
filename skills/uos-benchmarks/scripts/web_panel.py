@@ -244,6 +244,7 @@ def background(args):
     if not url:
         print("The panel could not start. Try web_panel.py without --background.", file=sys.stderr)
         return 1
+    url += "#" + args.lang if args.lang else ""
     print(url, flush=True)
     if not args.no_open:
         webbrowser.open(url)
@@ -258,6 +259,7 @@ def main(argv=None):
     parser.add_argument("--no-open", action="store_true")
     parser.add_argument("--demo", action="store_true")
     parser.add_argument("--background", action="store_true", help="Keep running without this terminal until the page is closed.")
+    parser.add_argument("--lang", choices=("en", "tr"), help="With --background. Default: the language of the browser.")
     parser.add_argument("--until-closed", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if not 0 <= args.port <= 65535:
