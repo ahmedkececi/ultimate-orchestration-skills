@@ -161,7 +161,7 @@ class ImportPreviewTests(unittest.TestCase):
         self.assertEqual([path.read_bytes() for path in backups], [original])
         baseline, _, tail = self.output.read_text(encoding="utf-8").partition(refresh.DELIMITER)
         self.assertEqual(baseline.rstrip(), refresh.BASELINE.read_text(encoding="utf-8").rstrip())
-        self.assertEqual(tail, original.decode().partition(refresh.DELIMITER)[2])
+        self.assertEqual(tail, original.decode().replace("\r\n", "\n").partition(refresh.DELIMITER)[2])
         before = self.files()
         same = self.command("--compare-reference")
         self.assertEqual(same.returncode, 0, same.stderr)
