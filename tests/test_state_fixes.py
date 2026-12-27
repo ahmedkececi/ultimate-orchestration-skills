@@ -3,12 +3,17 @@
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
-from test_resolve_lanes import SCRIPTS_DIR, authorized_lane, fresh_state, profile_text, resolve_lanes, run_script
-from test_resolve_lanes_benchmarks import observation
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
+from test_resolve_lanes import SCRIPTS_DIR, authorized_lane, fresh_state, profile_text, resolve_lanes, run_script  # noqa: E402
+from test_resolve_lanes_benchmarks import observation  # noqa: E402
 
 import outcomes
 import pool_limits

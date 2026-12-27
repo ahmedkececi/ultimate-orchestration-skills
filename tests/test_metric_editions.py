@@ -4,11 +4,16 @@ from datetime import date, timedelta
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from test_updater import benchmarks, catalogs, refresh, resolve_lanes, run_script, sample_check, sample_measurement
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
+from test_updater import benchmarks, catalogs, refresh, resolve_lanes, run_script, sample_check, sample_measurement  # noqa: E402
 import profiles
 
 
