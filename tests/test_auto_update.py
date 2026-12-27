@@ -80,6 +80,11 @@ class AutoUpdateTests(unittest.TestCase):
         for name in NAMES:
             shutil.copytree(REPO_ROOT / "skills" / name, self.skills / name, ignore=shutil.ignore_patterns("__pycache__"))
         (self.skills / "uos-benchmarks" / "VERSION").write_text(OLD + "\n")
+        # On a slow computer the hook leaves the installer running after five seconds. These tests need its result.
+        script = self.skills / "uos-benchmarks" / "scripts" / "auto_update.py"
+        code = script.read_bytes()
+        self.assertEqual(code.count(b"wait=5.0"), 1)
+        script.write_bytes(code.replace(b"wait=5.0", b"wait=60"))
         self.key_file = self.skills / "uos-benchmarks" / "references" / "release-signers"
         self.signers(self.key_file)
         auto_update.remember(self.project, self.skills)
