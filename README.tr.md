@@ -83,7 +83,7 @@ Tüm betikler `skills/uos-benchmarks/scripts/` (veya kurulu `uos-benchmarks/scri
 | `unit.py start / finish / resume` | İş birimi aç (brif, dosya sahipliği, şerit, rezervasyon), kontrol/makbuz/tüketimle kapat veya kaldığın yerden sürdür | [Birim akışı](skills/uos-benchmarks/references/unit-workflow.md) |
 | `cloud_unit.py submit / command / status / fetch` | Açık birimi sağlayıcının bulutunda çalıştır, değişiklikleri yerelde denetle | [Bulut birimleri](skills/uos-benchmarks/references/cloud-units.md#türkçe) |
 | `plan.py --workspace . --units DOSYA` | Onaylı işleri salt okunur kota görüntüsüne göre sırala; hiçbir şey başlatmaz veya ayırmaz | [Planlama](skills/uos-benchmarks/references/planning.md) |
-| `/uos-panel` · `uos` · `uos t` | Paneli sohbetten aç, ya da terminalinden tarayıcıda (`uos`) veya olduğun yerde (`uos t`) aç | [Paneli açma](examples/live-panel.md#paneli-açma) |
+| `/uos-panel` · `uos` · `uos t` | Paneli sohbetten aç (Codex'te `!uos`), ya da terminalinden tarayıcıda (`uos`) veya olduğun yerde (`uos t`) aç | [Paneli açma](examples/live-panel.md#paneli-açma) |
 | `panel.py --workspace . [--interval 5] [--once] [--lang tr]` | İkinci terminalde kota, her hesap, işler ve harcama için canlı sekmeler; istersen bildirim | [Canlı panel](examples/live-panel.md#canlı-panel) |
 | `web_panel.py --workspace . [--demo]` | Salt okunur paneli yerel tarayıcıda aç. Örnek veriler için `--demo` kullan | [Tarayıcı paneli](examples/live-panel.md#tarayıcı-paneli) |
 | `logins.py --workspace . [--add]` | Bu bilgisayardaki tüm Claude, Codex ve Gemini girişlerini kotalarıyla bul, projeye ekle | [Kota yönlendirme](skills/uos-benchmarks/references/quota-routing.md#route-a-named-codex-account) |

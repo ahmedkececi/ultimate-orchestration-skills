@@ -1,7 +1,7 @@
 {
   "4.6.0": {
     "automatic": [
-      "/uos-panel opens the panel from the chat, and /uos-panel t opens it in a terminal window.",
+      "/uos-panel opens the panel from the chat, and /uos-panel t opens it in a terminal window. In Codex, write !uos.",
       "In a terminal, `uos` opens the panel in the browser and `uos t` opens it in place.",
       "The browser panel keeps running when the terminal is closed. It stops after its page is closed."
     ],

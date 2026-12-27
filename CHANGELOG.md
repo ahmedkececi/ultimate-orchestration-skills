@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- `/uos-panel` opens the panel from the chat, in the browser or with `/uos-panel t` in a terminal window.
+- `/uos-panel` opens the panel from the chat, in the browser or with `/uos-panel t` in a terminal window. Codex has no `/` commands for skills: use `!uos` or `$uos-panel` there.
 - `uos` opens the browser panel from any terminal and `uos t` the terminal panel. The installer writes this command. It never replaces another program with the same name, and `ORCHESTRATION_NO_COMMAND=1` turns it off.
 - `web_panel.py --background` keeps the browser panel running when the terminal is closed. It stops ten minutes after its page is closed.
 

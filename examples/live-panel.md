@@ -7,7 +7,7 @@
 | In the chat | `/uos-panel` | `/uos-panel t` |
 | In your terminal | `uos` | `uos t` |
 
-In Codex the chat command is `$uos-panel`. Codex asks for your approval, because its sandbox blocks the panel.
+In Codex, write `!uos`. Codex keeps `/` for its own commands, so the skill is `$uos-panel` there. With the skill, Codex asks for your approval, because its sandbox blocks the panel.
 In the terminal client of Claude Code or Codex, `!uos` opens it at once and asks no model. `uos` finds the project around your folder. In your home folder it opens the project where UOS was installed last.
 The browser panel keeps running when you close the terminal. It stops ten minutes after you close its page.
 `uos --lang tr` or `uos t --lang tr` changes the language, and later starts keep it.
@@ -122,7 +122,7 @@ When sharing is enabled with `shared_quota.py`, the panel shows other projects' 
 | Sohbette | `/uos-panel` | `/uos-panel t` |
 | Terminalde | `uos` | `uos t` |
 
-Codex'te sohbet komutu `$uos-panel`. Korumalı alanı paneli engellediği için Codex onayını ister.
+Codex'te `!uos` yaz. Codex `/` işaretini kendi komutlarına ayırdığı için beceri orada `$uos-panel` adını alır. Beceriyle açarken korumalı alanı paneli engellediği için Codex onayını ister.
 Claude Code veya Codex'in terminal sürümünde `!uos` paneli model kullanmadan hemen açar. `uos`, bulunduğun klasörün projesini açar. Ev klasöründeysen UOS'un son kurulduğu projeyi açar.
 Terminali kapatsan da tarayıcı paneli çalışır. Sayfasını kapattıktan on dakika sonra kendisi durur.
 Dil bir kez `uos --lang tr` ile seçilir, sonraki açılışlar bunu hatırlar.
