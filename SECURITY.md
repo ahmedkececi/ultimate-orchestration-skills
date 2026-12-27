@@ -51,7 +51,7 @@ Current checks:
 | Version | Supported |
 | --- | --- |
 | `3.1.x` | Yes |
-| `< 4.3.0` | No — please upgrade via `/uos-update` or [`install.sh`](install.sh) |
+| `< 4.3.1` | No — please upgrade via `/uos-update` or [`install.sh`](install.sh) |
 
 ## Reporting a Vulnerability
 

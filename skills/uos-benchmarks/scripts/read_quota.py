@@ -1755,9 +1755,14 @@ def read_antigravity(
     }
 
 
+def find_agy():
+    """The client, also when a hook or an app started us without the PATH of the user's shell."""
+    return shutil.which("agy") or shutil.which("agy", path=str(Path.home() / ".local" / "bin"))
+
+
 def read_antigravity_usage(home, now):
     """Read the quota of the login in a separate home folder. The client asks no model for this."""
-    command = [shutil.which("agy") or "agy", "usage", "--json"]
+    command = [find_agy() or "agy", "usage", "--json"]
     try:
         result = subprocess.run(command, env={**os.environ, "HOME": str(home)}, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=AGY_USAGE_TIMEOUT)
@@ -1795,13 +1800,21 @@ def read_antigravity_usage(home, now):
 
 
 def read_gemini_login(now, daemon_dir=None):
-    """Read the login in use. The client knows both quotas, the app only the five-hour one."""
-    if daemon_dir is None and not os.environ.get("GEMINI_DAEMON_DIR") and shutil.which("agy"):
+    """Read the login in use. The client knows both quotas and needs no app. The app knows the five-hour one."""
+    folder = _resolve_antigravity_daemon_dir(daemon_dir)
+    if daemon_dir is not None or os.environ.get("GEMINI_DAEMON_DIR"):
+        return read_antigravity(folder, now)
+    client = find_agy()
+    if client:
         try:
             return read_antigravity_usage(Path.home(), now)
         except QuotaError:
             pass
-    return read_antigravity(_resolve_antigravity_daemon_dir(daemon_dir), now)
+    try:
+        return read_antigravity(folder, now)
+    except QuotaError as err:
+        advice = "Run `agy login`" if client else "Install the `agy` client and run `agy login`"
+        raise QuotaError(f"Could not read the Gemini quota. {advice}, or start Antigravity.", kind=err.kind) from err
 
 
 def _renew_claude_login(home):

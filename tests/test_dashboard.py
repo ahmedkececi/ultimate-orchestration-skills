@@ -159,6 +159,20 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("unit-9", self.text(screen, 80, 16))
         self.assertTrue(self.text(screen, 80, 16).isascii() or screen.lang == "tr")
 
+    def test_long_names_are_not_cut_without_a_mark(self):
+        for uid, seat in (("payment-provider-test", "codex-kisisel"), ("u2", "codex-is2")):
+            unit.append_event(self.ws / unit.LOG, uid, "started", time="2026-12-20T11:49:00Z", target="api",
+                              lane={"model": "gpt-6.3-astra", "effort": "high", "pool": "codex", "runner": "codex"},
+                              account=seat, role="coding", base="a" * 40, owned=["src"])
+        screen = self.screen()
+        for columns in (88, 70):
+            text = self.text(screen, columns)
+            self.assertIn("payment-provider-test", text)
+            self.assertRegex(text, r"payment-provider-test +(Astra 6.3 - )?kisisel ")
+            self.assertNotIn("~", text)
+        text = self.text(screen, 60)
+        self.assertRegex(text, r"payment-provi.*~ +kisisel|payment-provider-test +kisisel")
+
     def test_words_exist_in_both_languages(self):
         self.assertEqual(dashboard.EN.keys(), dashboard.TR.keys())
         for key, text in dashboard.EN.items():

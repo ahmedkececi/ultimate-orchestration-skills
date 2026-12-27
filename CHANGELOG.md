@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [4.3.1] - 2026-12-27
+
+### Fixed
+
+- The Gemini quota is found while Antigravity is closed, also when a hook or an app starts UOS without `~/.local/bin` on its `PATH`. Before, that case still asked you to start Antigravity.
+- If no Gemini quota can be read, the message says to run `agy login`, or to install the `agy` client.
+- The live panel no longer cuts texts at the edge. On a narrow screen it leaves out the less important part, and a name that is too long ends with `…`.
+
 ## [4.3.0] - 2026-12-27
 
 ### Added

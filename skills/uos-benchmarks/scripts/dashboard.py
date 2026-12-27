@@ -157,6 +157,8 @@ class Row(list):
             size = width_of(text)
             if size > over:
                 text = panel.clip(text, size - over)
+                if text.strip():  # A mark shows that the text goes on.
+                    text = panel.clip(text, size - over - 1).rstrip() + "…"
                 self.append((text, *style))
             over = self.width - width
         return self.add(" " * (width - self.width))
@@ -800,27 +802,34 @@ class Dashboard:
         return body + self.job_boxes(now, short=True)
 
     def about(self, group, now):
-        row, used = Row(), [a for a in group if a["used"]]
+        """The line below a bar. Parts that do not fit are left out whole, the least needed first."""
+        parts, used = {}, [a for a in group if a["used"]]
+        full, reset = sum(a["full"] for a in group), group[0]["windows"]["five_hour"]["reset"]
         if len(group) > 1:
-            row.add(self.t("together", n=len(group)), "dim")
+            parts["count"] = Row().add(self.t("together", n=len(group)), "dim")
             if used:
-                row.add(f" · {self.t('now')} ", "dim")
+                names = parts["names"] = Row().add(self.t("now") + " ", "dim")
                 for i, account in enumerate(used[:3]):
-                    row.add(" " if i else "").add("● ", account["color"]).add(self.name(account))
-            full = sum(a["full"] for a in group)
+                    names.add(" " if i else "").add("● ", account["color"]).add(self.name(account))
+                names.add(f" +{len(used) - 3}" if len(used) > 3 else "", "dim")
             if full:
-                row.add(" · ", "dim").add(self.t("full", n=full), "red")
+                parts["full"] = Row().add(self.t("full", n=full), "red")
         else:
-            reset = group[0]["windows"]["five_hour"]["reset"]
             if group[0]["flag"]:
-                row.add(self.t(group[0]["flag"]) + "  ", "yellow")
+                parts["full"] = Row().add(self.t(group[0]["flag"]), "yellow")
             if reset:
-                row.add(self.t("resets", t=self.time((reset - now).total_seconds())), "dim")
+                parts["count"] = Row().add(self.t("resets", t=self.time((reset - now).total_seconds())), "dim")
             elif not group[0]["known"]:
-                row.add(self.t("no reading"), "dim")
+                parts["count"] = Row().add(self.t("no reading"), "dim")
         ages = [age_of(a) for a in group if a["known"]]
         if ages and max(ages) > OLD:
-            row.add(" · " if row else "", "dim").add(self.t("read", t=self.time(max(ages))), "yellow")
+            parts["age"] = Row().add(self.t("read", t=self.time(max(ages))), "yellow")
+        for name in ("names", "count"):
+            if sum(part.width + 3 for part in parts.values()) - 3 > self.width - 17:
+                parts.pop(name, None)
+        row = Row()
+        for part in parts.values():
+            row.add(" · " if row else "", "dim").put(part)
         return row
 
     def provider(self, now):
@@ -908,14 +917,35 @@ class Dashboard:
     def spinner(self, now):
         return "*" if self.ascii else SPINNER[int(now.timestamp() * 5) % len(SPINNER)]
 
+    def place(self, item, short=False):
+        """Model and account of a running unit, or only the account."""
+        account = self.account_of(item)
+        words = [pretty_model(item["model"])] if item["model"] else []
+        if account and account["name"]:
+            words = [account["name"]] if short else [*words, account["name"]]
+        return " · ".join(words) or "?"
+
+    def columns(self):
+        """Widths of the name and the place, equal for all running units. The bar gets the rest."""
+        jobs = [item for item in self.data["jobs"] if item["kind"] == "running"]
+        room = self.width - 4 - 20 - 8
+        names = max((width_of(item["id"]) for item in jobs), default=0) + 4
+        for short in (False, True):
+            places = max((width_of(self.place(item, short)) for item in jobs), default=0) + 2
+            if names + places <= room:
+                break
+        else:
+            places = min(places, room // 2)
+        spare = room - places
+        first = min(max(names, 20 if self.width >= 80 else 0), spare)
+        return first, places + min(4, max(0, spare - first - 12)), short
+
     def running(self, item, now):
         inner = self.width - 4
         account = self.account_of(item)
         color = account["color"] if account else SHADES[item["provider"]][1]
-        place = pretty_model(item["model"]) if item["model"] else "?"
-        if account and account["name"]:
-            place += " · " + account["name"]
-        first, second = (20, 23) if inner >= 80 else (18, 20) if inner >= 70 else (14, 12)
+        first, second, short = self.columns()
+        place = self.place(item, short)
         row = Row().add(self.spinner(now) + " ", color).put(Row().add(item["id"], "white").to(first - 3)).to(first)
         row.put(Row().add(place, "dim").to(second - 1)).to(first + second)
         spent = (now - item["start"]).total_seconds() if item["start"] and item["start"] <= now else None
@@ -954,10 +984,12 @@ class Dashboard:
                 row.add("  " + detail, "yellow" if kind == "waiting" else "dim")
                 if not short:
                     cost = self.costs.get(item["ws"], {}).get(item["id"])
+                    extra = [("  " + self.usd(cost["usd"]), "text")] if cost else []
                     if item["model"]:
-                        row.add("  " + pretty_model(item["model"]), "dim")
-                    if cost:
-                        row.add(f"  {self.usd(cost['usd'])}", "text")
+                        extra.insert(0, ("  " + pretty_model(item["model"]), "dim"))
+                    for text, shade in extra:
+                        if row.width + width_of(text) <= self.width - 4:
+                            row.add(text, shade)
                 lines.append((row, ("job", job_key(item))))
             if len(lines) < len(jobs):
                 lines.append(Row().add("  " + self.t("more", n=len(jobs) - len(lines)), "dim"))
@@ -1159,8 +1191,9 @@ class Dashboard:
         for row, picked in self.lines(now, columns, height):
             text, last = "", None
             for part, color, back, bold in row:
-                part = panel.Panel.clean(self, part) if self.ascii and not part.translate(ASCII).isascii() else part
-                part = part.translate(ASCII) if self.ascii else part
+                if self.ascii:
+                    part = part.translate(ASCII)
+                    part = part if part.isascii() else panel.Panel.clean(self, part)
                 if self.color:
                     style = "\033[0;" + ("1;" if bold else "") + self.code(38, color) + ";" + self.code(
                         48, back or (PICKED if picked else BACK)) + "m"
