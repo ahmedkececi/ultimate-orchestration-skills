@@ -29,7 +29,7 @@ Do not take a unit over because the delegate is slow or failed. Fix the brief, t
 
 ## Choosing a lane
 
-Refresh quota, then ask the resolver: `resolve_lanes.py --role <role> --unit-size <xs|s|m|l|xl> --unit <id>`. It weighs measured score, headroom, authorization and results from this project, and prints `dispatch_ok`. Take its recommended lane unless a row below names a better fit; then gate that lane with `--candidate MODEL:EFFORT`. If `dispatch_ok` is `false`, use the next healthy lane, split the unit or wait for the reset.
+Refresh quota, then ask the resolver: `resolve_lanes.py --role <role> --unit-size <xs|s|m|l|xl> --unit <id>`. Use `--difficulty easy` only for a clear spec, a cheap check and nothing sensitive (never auth, security, live data, migrations or restricted decisions), or `--high-stakes` for work that is expensive to get wrong. Take its recommended lane unless a row below names a better fit; then gate that lane with `--candidate MODEL:EFFORT`. Start only when `decision.can_start` is true (for quota blocks, switch lanes, split or wait).
 
 | Work | Lane |
 | --- | --- |

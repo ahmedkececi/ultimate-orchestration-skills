@@ -6,6 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [3.2.0] - 2026-12-27
+
+### Added
+
+- The resolver gives one start decision. `decision.can_start` is true only when the lane may start now. `decision.recommended`, `decision.best_scored` and a reason code say why a stronger lane was not used.
+- `--difficulty easy` sends clear, cheap-to-check work to a lane that is good enough instead of the strongest one: at least 75 points, not limited, and preferably outside the manager's own pool. The floor is on by default. Set `easy_floor` to `null` in the profile's `orchestration-routing:v1` block to turn it off. Work that is not marked easy is ranked as before.
+- `--high-stakes` asks for an independent review of the unit, says whether a reviewer of another family can start, and never applies the easy floor.
+- `refresh.py --preview` shows which recommendations a score import would change. An import that would leave a role without any lane that can start is refused.
+
+### Changed
+
+- Quota learning keeps its samples, highest ratio and date for the five-hour and the weekly window separately. Good five-hour samples no longer relax the weekly margin. Learned values fade after 30 days, and a zero delta no longer counts as evidence.
+
+### Fixed
+
+- On Windows, a failed save of quota or score files reports the real error and leaves no temporary file.
+
+### Upgrade notes
+
+- `dispatch_ok` still exists with the same meaning. New text uses `decision.can_start`.
+- Learned quota values from v3.1 without a date count as 90 days old, so the first projections after the update are slightly more careful.
+
 ## [3.1.1] - 2026-12-27
 
 ### Fixed

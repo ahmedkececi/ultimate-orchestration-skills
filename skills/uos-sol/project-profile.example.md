@@ -77,3 +77,10 @@ same model and effort. `resolve_lanes.py --list-lanes` prints the result.
   {"model": "gemini-4-hydrogen", "effort": "high", "pool": "gemini", "runner": "agy", "roles": ["knowledge", "accuracy"]}
 ]
 ```
+
+For easy work, this optional block sets a score floor of 75 and favors lanes outside the manager's pool. Set `easy_floor` to `null` to turn the floor off.
+
+<!-- orchestration-routing:v1 -->
+```json
+{"easy_floor": 75, "manager_pool": "codex"}
+```

@@ -507,6 +507,45 @@ class SkillIntegrityTests(unittest.TestCase):
         self.assertLess(text.rindex('--source "<tmp_dir>/repo"'), text.index('rm -rf -- "<tmp_dir>"'))
         self.assertLess(text.index("update each directory separately"), text.index('rm -rf -- "<tmp_dir>"'))
 
+    def test_coordinator_routing_decisions(self):
+        pools = {
+            "uos-opus": "claude",
+            "uos-fable": "claude",
+            "uos-sol": "codex",
+            "uos-astra": "codex",
+            "uos-neon": "gemini",
+        }
+        for preset in COORDINATOR_PRESETS:
+            folder = SKILLS_DIR / preset
+            with self.subTest(preset=preset, check="routing"):
+                profile = (folder / "project-profile.example.md").read_text(encoding="utf-8")
+                self.assertEqual(
+                    resolve_lanes.parse_routing(profile),
+                    {"easy_floor": 75, "manager_pool": pools[preset]},
+                )
+                self.assertIn('"easy_floor": 75', profile)
+                self.assertIn("`null`", profile)
+
+            skill = (folder / "SKILL.md").read_text(encoding="utf-8")
+            with self.subTest(preset=preset, check="easy"):
+                easy = next((line for line in skill.splitlines() if "--difficulty easy" in line), "")
+                for term in ("clear spec", "cheap check", "nothing sensitive", "never auth",
+                             "security", "live data", "migrations", "restricted decisions"):
+                    self.assertIn(term, easy)
+            with self.subTest(preset=preset, check="high-stakes"):
+                self.assertIn("--high-stakes", skill)
+            with self.subTest(preset=preset, check="start"):
+                self.assertIn("only when `decision.can_start` is true", skill)
+                self.assertNotIn("dispatch_ok", skill)
+
+    def test_routing_guidance_in_both_languages(self):
+        for path in ("README.md", "examples/first-run.md"):
+            english, turkish = (REPO_ROOT / path).read_text(encoding="utf-8").split("## Türkçe", 1)
+            for language, section in (("en", english), ("tr", turkish)):
+                for term in ("--difficulty easy", "--high-stakes", "decision.can_start", "refresh.py --preview"):
+                    with self.subTest(path=path, language=language, term=term):
+                        self.assertIn(term, section)
+
     def test_example_project_profiles_authorize_valid_lanes(self):
         state_path = REPO_ROOT / "examples" / "provider-state.json"
         now = resolve_lanes.parse_iso_utc("2026-11-21T16:00:00Z")

@@ -16,7 +16,7 @@ python3 -I skills/uos-benchmarks/scripts/refresh.py \
   | awk '/^## Live workspace measurements/{show=1} /^<!-- observations:start -->/{exit} show'
 ```
 
-The full `--preview` output prints the bundled historical snapshot first, the live workspace tables next, and the serialized JSON observations at the bottom. The `awk` filter above isolates **Live workspace measurements**; omit the pipe to inspect the entire document or redirect it to a file in a scratch directory you control. The preview never modifies your workspace.
+`refresh.py --preview` shows which routing decisions an import would change before you save it. Omit the `awk` filter to see the comparison above the historical snapshot, live tables and JSON observations. The filter shows only **Live workspace measurements**.
 
 Under **Benchmark coverage by model and effort**, you will see the exact coverage matrix rendered by the helper (models sorted alphabetically, cohort in parentheses, and `-` for every unverified benchmark column):
 
@@ -49,6 +49,11 @@ python3 -I skills/uos-benchmarks/scripts/resolve_lanes.py \
   --role coding --unit-size l \
   --state examples/provider-state.json --now 2026-11-21T16:00:00Z
 ```
+
+Start a worker only when `decision.can_start` is true, even with `--candidate`. In Markdown, look for `can_start: true` on the `Decision` line.
+
+- Add `--difficulty easy` only when the spec is clear, the check is cheap and nothing sensitive is involved. Never use it for auth, security, live data, migrations or restricted decisions.
+- If a mistake would be expensive, use `--high-stakes` to require independent review.
 
 What the output demonstrates:
 
@@ -221,7 +226,7 @@ python3 -I -B "$scripts/resolve_lanes.py" --workspace . --role coding \
   --unit-size xs --unit oku-001 --format json
 ```
 
-Yazım başarılı olduğunda JSON çıktısında `candidate.dispatch_ok` ve `pending_unit.stored` alanlarını kontrol edin. İkisi de `true` ise aynı hesabı çalıştırın. Hesap son kontrolde engellenirse `resolve_lanes.py --cancel-unit oku-001` ile rezervasyonu bırakın ve başka bir hesabı yeni deneme kimliğiyle değerlendirin.
+Aynı hesapta işi yalnızca JSON çıktısında `decision.can_start` değeri `true` ise başlatın. Hesap son kontrolde engellenirse `resolve_lanes.py --cancel-unit oku-001` ile rezervasyonu bırakın ve başka bir hesabı yeni deneme kimliğiyle değerlendirin.
 
 ```sh
 python3 -I -B "$scripts/codex_pool.py" --workspace . run --home work1 --unit oku-001 -- \
@@ -233,9 +238,12 @@ python3 -I -B "$scripts/codex_pool.py" --workspace . run --home work1 --unit oku
 
 ### Çevrimdışı demo özeti
 
-Yukarıdaki [çevrimdışı komutu](#preview-model-data-offline) Git ve Python 3.9+ ile çalıştırabilirsin. `awk` filtresi yalnızca canlı çalışma alanı tablolarını gösterir; boru (`|`) kısmını kaldırırsan üstte tarihsel arşiv, altta JSON gözlemleriyle birlikte tam çıktıyı görebilirsin. Doğrulanmamış testler `-` görünür; değerler gösterim amaçlıdır.
+Yukarıdaki [çevrimdışı komutu](#preview-model-data-offline) Git ve Python 3.9+ ile çalıştırabilirsin. `refresh.py --preview`, içe aktarılan ölçümlerin hangi yönlendirme kararlarını değiştireceğini kaydetmeden önce gösterir. `awk` filtresi yalnızca canlı çalışma alanı tablolarını gösterir. Filtreyi kaldırırsan karşılaştırmayı tarihsel arşivin üstünde görebilirsin. Doğrulanmamış testler `-` görünür; değerler gösterim amaçlıdır.
 
 [Kota devri örneğinde](#follow-a-quota-handoff) ilk havuz birleşik taşıma eşiğine (**%90** taşıma / **%95** durdurma — hem 5 saatlik hem haftalık pencerede) ulaşınca veya iş öncesi `--unit-size` kontrolü `projected-overflow` (`>= %95`) işaretleyince kalan iş yetkili ikinci havuza aktarılır.
+
+- `--difficulty easy` yalnızca tanımı net, doğrulama maliyeti düşük ve hassas konulara dokunmayan işler içindir. Kimlik doğrulama, güvenlik, canlı veri, veri geçişleri veya kısıtlı kararlar için asla kullanma.
+- Hatanın bedeli yüksekse bağımsız inceleme için `--high-stakes` kullan.
 
 [Çevrimdışı hat çözümleme](#resolve-lanes-deterministically-offline) bölümündeki `resolve_lanes.py` komutları bu eşiği, `--unit-size l` taşma korumasını ve çapraz aile inceleme sıralamasını örnek `provider-state.json` üzerinde doğrudan gösterir: `--role coding` için sağlıklı `claude-opus-5-6` (`high`, skor `95`, `%42` kalan kota) ilk sırada önerilir. `claude-opus-5-6` `medium` (skor `94`) ±3 puanlık eşdeğerlik bandındadır.
 
