@@ -1,51 +1,68 @@
 # Project accounts
 
-Read the provider's terms first. The operator decides which login a project
-may use. Never use another login to bypass a limit. OpenAI forbids bypassing
-rate limits. Anthropic and Google do not clearly allow continuing on another
-account when one is full. Claude and Gemini never switch accounts on their
-own. Use another approved provider or wait. The Codex pool is unchanged.
+A project can name the Claude and Gemini accounts it uses. Each account keeps
+its own quota, reservations and calibration under a key such as `claude:work`.
+This is for your own accounts, up to five for each provider. The Codex pool has
+its own file, see `quota-routing.md`.
 
 Run these examples from the project root. Set `scripts` to the installed
-`uos-benchmarks/scripts` folder. Use the client's own login command.
+`uos-benchmarks/scripts` folder. Give each account its own login folder and
+sign in once with the client's own command.
 
 ```sh
 CLAUDE_CONFIG_DIR="$HOME/.claude-work" claude auth login
-python3 -B "$scripts/accounts.py" set --pool claude --name work --home '~/.claude-work'
-python3 -B "$scripts/accounts.py" set --pool gemini --name private
-python3 -B "$scripts/accounts.py" list
+mkdir -p "$HOME/.gemini-work" && HOME="$HOME/.gemini-work" agy login
+python3 -B "$scripts/accounts.py" set --pool claude --name main
+python3 -B "$scripts/accounts.py" add --pool claude --name work --home '~/.claude-work'
+python3 -B "$scripts/accounts.py" set --pool gemini --name main
+python3 -B "$scripts/accounts.py" add --pool gemini --name work --home '~/.gemini-work'
 python3 -B "$scripts/accounts.py" check
-python3 -B "$scripts/accounts.py" env --pool claude
-python3 -B "$scripts/read_quota.py" --source claude --write
 ```
 
-Prefix the approved Claude runner with the assignment printed by `env`.
-For example, run `CLAUDE_CONFIG_DIR="$HOME/.claude-work" claude -p`.
-`env` prints POSIX shell text. In PowerShell, set `$env:CLAUDE_CONFIG_DIR`
-to the folder instead. Relative folders start at the project root. Without a home, the alias labels
-the current login and `env` prints nothing. Verify the login before each use.
-Named Claude readings skip global caches. If the reader cannot see the login,
-use a manual reading from that account.
+`set` names the account in use. `add` lists a spare one. An account without
+`--home` uses the client's default login, so only one account can go without.
 
-Antigravity has no supported login folder option in `agy --help`.
-Gemini accepts only a name. Sign in to the right account yourself.
-`GEMINI_DAEMON_DIR` locates the running hub. It cannot select a login.
-For Gemini, `check` reports the daemon folder. Login checks use the exit
-status of `claude auth status` or `agy usage` and discard all client output.
-A failed check can also mean the service is unavailable.
+## Switch when the quota runs short
 
-The optional `.orchestration/accounts.json` looks like this.
+Switching is off until you add a spare account. After that, `unit.py start`
+checks the account in use. If its quota cannot take the unit, it reads the
+spare accounts in order and changes to the first one with room. It prints the
+change. With no room anywhere, the unit does not start and nothing changes.
+The new account stays in use until it runs short too. Running units keep the
+account they started on. A pool that you closed or protected stays that way.
+
+`unit.py start` prints an `Environment:` line for an account with its own
+folder. Start the worker with it, for example
+`CLAUDE_CONFIG_DIR="$HOME/.claude-work" claude -p`. `accounts.py env --pool
+claude --name work` prints the same as POSIX shell text. In PowerShell, set
+`$env:CLAUDE_CONFIG_DIR` instead.
+
+Only `unit.py start` switches. `resolve_lanes.py`, `plan.py` and the panel use
+the account in use now. The session you are talking to keeps its own login.
+Change by hand with `accounts.py switch --pool claude --name work`. Remove one
+account with `unset --pool claude --name work`, or all of them without
+`--name`.
+
+## Good to know
+
+- Antigravity has no login folder option, so UOS gives it another `HOME`. Its
+  settings, history and Git identity then come from that folder too. macOS may
+  say that no keychain was found. The client then keeps the login in the folder.
+- An unused Claude login needs a new access token after some hours.
+  `unit.py` runs `claude -p /usage` with that login to renew it. This asks no model.
+- On Windows, Antigravity has one login for each Windows user. Use a name only.
+- The names and folders are in `.orchestration/accounts.json`. Do not commit it.
+  Use 1 to 32 lowercase letters, digits or hyphens. Never use an email or ID.
+- Use the same name for the same login in every project. A name takes
+  precedence over `shared_quota.py map`.
+- `check` tests each login and hides the client's output. `no` can also mean
+  that the service is unavailable.
+- `read_quota.py` reads the account in use. If it cannot see a login, enter a
+  manual reading for it.
 
 ```json
-{"version":1,"accounts":{"claude":{"name":"work","home":"~/.claude-work"},"gemini":{"name":"private"}}}
+{"version":1,"accounts":{"claude":{"name":"main"}},"spares":{"claude":[{"name":"work","home":"~/.claude-work"}]}}
 ```
 
-Use 1 to 32 lowercase letters, digits or hyphens. Never use an email or ID.
-Use the same alias for the same login across projects and a different alias
-for each other login. An alias takes precedence over `shared_quota.py map`.
-Quota, reservations and calibration use keys such as `claude:work`.
-Refresh quota after choosing an account and before recording its burn.
-Pending units keep their original key. To restore the default, run
-`python3 -B "$scripts/accounts.py" unset --pool claude`.
-
-This was tested with fake homes and one real login per provider. It was not tried with a second real account.
+This was tested with one real login for each provider and with stand-in
+accounts. It was not tried with a second real account.

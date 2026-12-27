@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [4.2.0] - 2026-12-27
+
+### Added
+
+- List up to five of your own Claude and Gemini accounts per project with `accounts.py add`. When the account in use has no room for a unit, `unit.py start` changes to the next one that has. It is off until you add a spare account. See `references/accounts.md`.
+- `accounts.py switch` changes the account by hand. `unset --name` removes one account, and `env --name` prints the login folder of one.
+- A Gemini account can have its own login folder on macOS and Linux. UOS reads its five-hour and weekly quota with `agy usage`.
+- A listed Claude account that has not been used for some hours has an expired access token. `unit.py` lets Claude Code renew it with `/usage`, which asks no model.
+- `unit.py start` prints the environment that the worker needs for an account with its own folder.
+
+### Fixed
+
+- The quota of a Claude account with its own folder is read from the macOS Keychain. Before, only a login file or a cache was found.
+- A named account on the default Claude login finds the usage cache of that login.
+- `unit.py finish` refreshes the quota of a named Claude or Gemini account, also after a switch.
+- A compiled Python file was in the repository by mistake. It is removed, and `.gitignore` keeps such files out.
+
+### Changed
+
+- The guides no longer ask you to read the provider's terms before using several accounts. This replaces the note in 4.1.0 that UOS never switches between Claude or Gemini accounts.
+
+### Known limits
+
+- This was tested with one real login for each provider and with stand-in accounts. It was not tried with a second real account.
+- Only `unit.py start` switches. The planner and the panel use the account in use now.
+- On Windows, Antigravity has one login for each Windows user, so a Gemini account is only a name there.
+
 ## [4.1.0] - 2026-12-27
 
 ### Added

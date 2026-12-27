@@ -5353,6 +5353,7 @@ def resolve_from_paths(
     difficulty="normal",
     high_stakes=False,
     manager_pool=None,
+    selected_accounts=None,
 ):
     """Load files from disk and return the structured lane resolution report dict."""
     _validate_stale_minutes(stale_minutes)
@@ -5361,6 +5362,8 @@ def resolve_from_paths(
     unit_id = _validate_unit_id(unit) if unit is not None else None
     if unit_id is not None and norm_unit_size is None:
         raise ValueError("unit requires unit_size.")
+    if unit_id is not None and selected_accounts is not None:
+        raise ValueError("selected_accounts is for a preview and cannot reserve a unit.")
     ws = Path(workspace)
     if not ws.exists() or not ws.is_dir():
         raise ValueError(f"Workspace directory does not exist: {ws}")
@@ -5428,7 +5431,7 @@ def resolve_from_paths(
     with project_lock, shared_quota.transaction(ws) as sharing:
         eval_now = now if now is not None else datetime.now(timezone.utc)
         limits = read_limits(ws, eval_now)
-        selected = accounts.selections(accounts.load(ws))
+        selected = accounts.selections(accounts.load(ws)) if selected_accounts is None else selected_accounts
 
         state_loaded = False
         raw_state = None

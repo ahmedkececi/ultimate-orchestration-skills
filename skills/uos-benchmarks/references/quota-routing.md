@@ -66,8 +66,6 @@ Calibration keeps a sample count, a max ratio and a last sample time for each wi
 
 ## Route a named Codex account
 
-Read [OpenAI's terms](https://openai.com/policies/terms-of-use/) before you use several accounts. They forbid circumventing rate limits.
-
 In scanned Codex session logs, a verified matching `account_id` takes precedence over newer unlabelled readings. Conflicting explicit account evidence rules out unlabelled fallback. A legacy single-account home with only unlabelled logs can still use inferred attribution. If the reader reports `multiple_accounts`, use `--codex-account <id>`. A missing match with conflicting evidence reports `account_not_found` and `unscoped session fallback refused`.
 
 When changing an already bound account on a home, finish existing reservations under the original account or choose a separate home. Use a reading that identifies the new account. A successful account change resets only that home's calibration. When a pool with `account: null` first binds to an explicit account, the new reading is saved and can block dispatch if usage is high. Existing open units for the pool are marked `account_unverified: true`. Their burn can release reservations while skipping calibration. Refresh and rerun the gate if the launcher reports a changed or unverified identity.

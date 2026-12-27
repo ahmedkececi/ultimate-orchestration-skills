@@ -2,12 +2,14 @@
 
 import argparse
 from datetime import datetime, timedelta, timezone
+import hashlib
 import http.client
 import json
 import math
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import urllib.error
@@ -62,6 +64,8 @@ SWIFT_REF_EPOCH = 978307200  # 2001-01-01T00:00:00Z (macOS Core Data / Swift Dat
 
 ANTIGRAVITY_RPC_PATH = "/exa.language_server_pb.LanguageServerService/GetUserStatus"
 ANTIGRAVITY_HTTP_TIMEOUT = 5
+AGY_USAGE_TIMEOUT = 30
+CLAUDE_RENEW_TIMEOUT = 60
 _HUB_FILE_RE = re.compile(r"^hub_.*\.json$")
 _ANTIGRAVITY_POOL_FIELDS = ("poolId", "pool", "quotaPool", "quotaGroup", "quotaBucket", "bucketId")
 QUOTA_WINDOWS = ("five_hour", "weekly")
@@ -776,14 +780,14 @@ def _read_claude_oauth_block(credentials_path):
         return {}
 
 
-def _read_claude_keychain_block():
+def _read_claude_keychain_block(service=CLAUDE_KEYCHAIN_SERVICE):
     """Read the login that Claude Code keeps in the macOS Keychain instead of a file.
 
     Output is parsed in memory only; neither the secret nor the tool's stderr is reported.
     """
     try:
         result = subprocess.run(
-            ["/usr/bin/security", "find-generic-password", "-s", CLAUDE_KEYCHAIN_SERVICE, "-w"],
+            ["/usr/bin/security", "find-generic-password", "-s", service, "-w"],
             stdin=subprocess.DEVNULL, capture_output=True, timeout=CLAUDE_KEYCHAIN_TIMEOUT, check=False,
         )
         return _parse_claude_oauth_block(result.stdout.decode("utf-8")) if result.returncode == 0 else {}
@@ -791,10 +795,10 @@ def _read_claude_keychain_block():
         return {}
 
 
-def _claude_token_and_plan(credentials_path, now, *, use_keychain=False):
+def _claude_token_and_plan(credentials_path, now, *, keychain_service=None):
     oauth = _read_claude_oauth_block(credentials_path)
-    if not oauth and use_keychain:
-        oauth = _read_claude_keychain_block()
+    if not oauth and keychain_service:
+        oauth = _read_claude_keychain_block(keychain_service)
     plan = oauth.get("subscriptionType")
     plan = plan.strip() if isinstance(plan, str) and plan.strip() else None
     expires_at = _finite_number(oauth.get("expiresAt"))
@@ -1376,10 +1380,14 @@ def read_claude(
     """Read Claude quota: live OAuth API -> observation -> ~/.claude.json -> CodexBar cache."""
     cred_path = _resolve_claude_credentials_path(credentials_path)
     # An explicit path or CLAUDE_CONFIG_DIR selects one login, so never replace it with the default one.
-    use_keychain = (
-        sys.platform == "darwin" and credentials_path is None and not os.environ.get("CLAUDE_CONFIG_DIR")
-    )
-    token, plan, token_err = _claude_token_and_plan(cred_path, now, use_keychain=use_keychain)
+    service = None
+    if sys.platform == "darwin":
+        if credentials_path is None and not os.environ.get("CLAUDE_CONFIG_DIR"):
+            service = CLAUDE_KEYCHAIN_SERVICE
+        elif named_account:  # Claude Code adds a digest of the folder to the name of its Keychain item.
+            digest = hashlib.sha256(str(cred_path.parent).encode("utf-8")).hexdigest()
+            service = f"{CLAUDE_KEYCHAIN_SERVICE}-{digest[:8]}"
+    token, plan, token_err = _claude_token_and_plan(cred_path, now, keychain_service=service)
     live_error_kind = None
     live_reason = token_err
 
@@ -1446,7 +1454,7 @@ def read_claude(
             fallback_notes.append(obs_err)
 
     # Fallback 2: ~/.claude.json cachedUsageUtilization
-    if named_account:
+    if named_account and (credentials_path is not None or os.environ.get("CLAUDE_CONFIG_DIR")):
         claude_json_path = cred_path.parent / ".claude.json"
     cache_parsed, cache_err = _read_claude_json_cache(claude_json_path, now)
     if cache_parsed is not None:
@@ -1745,6 +1753,84 @@ def read_antigravity(
         "supported_windows": ["five_hour"],
         "warnings": warnings,
     }
+
+
+def read_antigravity_usage(home, now):
+    """Read the quota of the login in a separate home folder. The client asks no model for this."""
+    command = [shutil.which("agy") or "agy", "usage", "--json"]
+    try:
+        result = subprocess.run(command, env={**os.environ, "HOME": str(home)}, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=AGY_USAGE_TIMEOUT)
+        groups = json.loads(result.stdout.decode("utf-8"))["command"]["data"]["groups"]
+        buckets = {bucket["id"]: bucket for group in groups for bucket in group["buckets"]}
+        windows = {}
+        for window, name in (("five_hour", "gemini-5h"), ("weekly", "gemini-weekly")):
+            bucket = buckets[name]
+            left = _finite_number(bucket["remaining_fraction"])
+            if left is None or not 0 <= left <= 1:
+                raise ValueError("invalid remaining fraction")
+            reset = None if bucket.get("disabled") else _parse_iso_optional(bucket.get("reset_time"))
+            windows[window] = round((1 - left) * 100, 1), format_iso_precise(reset) if reset else None
+    except (OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError,
+            subprocess.SubprocessError) as err:
+        raise QuotaError("Could not read this Gemini login. Run `agy login` with its folder as HOME.",
+                         kind="unavailable") from err
+    now_iso = format_iso_precise(now)
+    resets = [reset for _, reset in windows.values() if reset]
+    return {
+        "source": "antigravity",
+        "origin": "agy_usage",
+        "provider": "gemini",
+        **{f"{window}_pct": pct for window, (pct, _) in windows.items()},
+        **{f"{window}_resets_at": reset for window, (_, reset) in windows.items()},
+        "resets_at": min(resets) if resets else None,
+        "source_time": now_iso,
+        "observed_at": now_iso,
+        "pools": [{"pool": "gemini", "models": [], "used_pct": windows["five_hour"][0],
+                   "remaining_fraction": round(1 - windows["five_hour"][0] / 100, 3),
+                   "reset_time": windows["five_hour"][1]}],
+        "supported_windows": ["five_hour", "weekly"],
+        "warnings": [],
+    }
+
+
+def _renew_claude_login(home):
+    """An access token lasts hours. Claude Code renews it when it shows /usage, which asks no model."""
+    command = [shutil.which("claude") or "claude", "-p", "/usage", "--no-session-persistence"]
+    env = {**os.environ, "CLAUDE_CONFIG_DIR": str(home)} if home else None
+    try:
+        subprocess.run(command, env=env, cwd=home or Path.home(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=CLAUDE_RENEW_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        pass  # The next reading tells what is wrong.
+
+
+def _read_claude_account(home, now):
+    options = {"named_account": True, "credentials_path": home / ".credentials.json" if home else None}
+    try:
+        reading = read_claude(now, **options)
+        if reading["origin"] == "oauth_api":
+            return reading
+    except QuotaError as err:
+        if err.kind != "auth_missing":
+            raise
+    _renew_claude_login(home)
+    return read_claude(now, **options)
+
+
+def read_account(workspace, key, now):
+    """Read one listed account, also when another one is in use."""
+    entry = accounts.find(workspace, key)
+    if entry is None:
+        raise QuotaError(f"Unknown account {key}.", kind="unavailable")
+    home = accounts.home_of(workspace, entry)
+    if key.startswith("claude:"):
+        reading = _read_claude_account(home, now)
+    elif home:
+        reading = read_antigravity_usage(home, now)
+    else:
+        reading = read_antigravity(_resolve_antigravity_daemon_dir(), now)
+    return {**reading, "provider": key}
 
 
 # ---------------------------------------------------------------------------
@@ -2103,7 +2189,7 @@ def apply_reading(state, reading):
         pools = reading.get("pools") or []
         if not any(p.get("pool") == "gemini" for p in pools):
             raise QuotaError("Antigravity response has no gemini pool; provider-state.json not updated.")
-        updated_windows = ("five_hour",)
+        updated_windows = tuple(reading.get("supported_windows", ("five_hour",)))
     elif source == "manual":
         updated_windows = reading["updated_windows"]
 
@@ -2223,7 +2309,8 @@ def apply_reading(state, reading):
         entry["note"] = _merge_note_fragment(
             entry.get("note"),
             ANTIGRAVITY_NOTE_PREFIX,
-            f"{ANTIGRAVITY_NOTE_PREFIX} (weekly unread; single window GetUserStatus)",
+            f"{ANTIGRAVITY_NOTE_PREFIX} " + ("(weekly unread; single window GetUserStatus)"
+                                          if updated_windows == ("five_hour",) else "(agy usage)"),
         )
     elif reading.get("note") is not None:
         entry["note"] = reading["note"]
@@ -2243,6 +2330,7 @@ def read_all(
     claude_json=None,
     codexbar_cache=None,
     antigravity_daemon_dir=None,
+    antigravity_home=None,
 ):
     """Run codex, claude, and antigravity independently without one failure crashing others."""
     sources = {}
@@ -2289,7 +2377,8 @@ def read_all(
     )
     run_one(
         "antigravity",
-        lambda: read_antigravity(antigravity_daemon_dir, now),
+        lambda: (read_antigravity_usage(antigravity_home, now) if antigravity_home
+                 else read_antigravity(antigravity_daemon_dir, now)),
     )
 
     return {
@@ -2476,9 +2565,10 @@ def main(argv=None):
         entries = accounts.load(args.workspace) if args.source != "codex" else {}
         selected = accounts.selections(entries)
         if "claude" in selected and args.source in ("all", "claude"):
-            home = accounts.claude_home(args.workspace, entries)
+            home = accounts.home_of(args.workspace, entries["claude"])
             if home:
                 args.claude_credentials = home / ".credentials.json"
+        agy_home = accounts.home_of(args.workspace, entries.get("gemini", {}))
         path = None
         if args.write:
             path = state_path_for(args.workspace)
@@ -2497,6 +2587,7 @@ def main(argv=None):
                 claude_json=args.claude_json,
                 codexbar_cache=args.codexbar_cache,
                 antigravity_daemon_dir=agy_daemon_dir,
+                antigravity_home=agy_home,
             )
             any_ok = any(item["ok"] for item in summary["sources"].values())
             write_errors = []
@@ -2565,7 +2656,7 @@ def main(argv=None):
                 codexbar_cache_path=args.codexbar_cache,
             )
         elif args.source == "antigravity":
-            reading = read_antigravity(agy_daemon_dir, now)
+            reading = read_antigravity_usage(agy_home, now) if agy_home else read_antigravity(agy_daemon_dir, now)
         else:
             reading = read_codex(
                 codex_home,

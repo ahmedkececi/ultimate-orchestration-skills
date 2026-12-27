@@ -1,7 +1,7 @@
 """Open, finish or resume a delegated unit from the project root."""
 
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -13,6 +13,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import accounts
 import brief_lint
 import codex_pool
 import outcomes
@@ -26,6 +27,9 @@ from state_lock import state_lock
 
 
 LOG = ".orchestration/units.jsonl"
+FRESH_READING = timedelta(minutes=5)
+# Another account cannot help with these.
+NOT_QUOTA = {"not_authorized", "restricted_data", "pool_not_allowed", "pool_closed", "pool_up", "protected", "no_score"}
 
 
 def load_units(path, *, repair=False):
@@ -76,11 +80,15 @@ def append_event(path, uid, event, **fields):
     return row
 
 
-def describe_start(item):
+def describe_start(ws, item):
     lane = item["lane"]
     print(f"Can start: yes ({item['id']})")
     print(f"Lane: {lane['model']}:{lane['effort']} ({lane['pool']})")
     print(f"Account: {item['account']}")
+    if accounts.named(item["account"]):
+        entry = accounts.find(ws, item["account"]) or {}
+        for name, value in accounts.login_env(ws, lane["pool"], entry).items():
+            print(f"Environment: {name}={shlex.quote(value)}")
     print(f"Runner: {lane['runner']}")
     print(f"Base commit: {item['base']}")
     print(f"Reservation: {item['id']}")
@@ -131,6 +139,57 @@ def selected_lane(report):
     return chosen
 
 
+def has_room(ws, request, pool, selected):
+    """True if the pool can take this unit, False if its quota is in the way, None if it is not in question."""
+    report = lanes.resolve_from_paths(workspace=ws, selected_accounts=selected, **request)
+    rows = [row for row in report["ranked"] + report["excluded"] if row["pool"] == pool]
+    if request["candidate"]:
+        model, effort = lanes.parse_candidate_spec(request["candidate"])
+        rows = [row for row in rows if lanes.lane_key(row["model"], row["effort"], pool)
+                == lanes.lane_key(model, effort, pool)]
+    if any("reasons" not in row and lanes.dispatch_ok(row) for row in rows):
+        return True
+    codes = [set(lanes._reason_codes(row, advisory=False, strict_review=False)) for row in rows]
+    return False if any(row and not row & NOT_QUOTA for row in codes) else None
+
+
+def switch_full_accounts(ws, request):
+    """Move a pool with spare accounts to the next one that has room for this unit."""
+    path = ws / lanes.WORKSPACE_STATE
+    everyone = {pool: rows for pool, rows in accounts.load_all(ws).items() if len(rows) > 1}
+    if not everyone or not path.exists():
+        return
+    selected = accounts.selections(accounts.load(ws))
+
+    def refresh(key):
+        entry = read_quota.load_state(path).get(key, {})
+        try:
+            age = datetime.now(timezone.utc) - lanes.parse_iso_utc(entry.get("observed_at"))
+            if timedelta(0) <= age < FRESH_READING:
+                return
+        except ValueError:
+            pass
+        try:
+            refresh_quota(ws, key)
+        except (read_quota.QuotaError, OSError) as error:
+            print(f"Warning: no new reading for {key}. {error}", file=sys.stderr)
+
+    for pool, rows in everyone.items():
+        if has_room(ws, request, pool, selected) is not False:
+            continue
+        refresh(selected[pool])
+        if has_room(ws, request, pool, selected):
+            continue
+        for entry in rows[1:]:
+            key = f"{pool}:{entry['name']}"
+            refresh(key)
+            if has_room(ws, request, pool, {**selected, pool: key}):
+                accounts.switch(ws, pool, entry["name"])
+                print(f"Switched account: {selected[pool]} has no room for this unit, using {key}")
+                selected[pool] = key
+                break
+
+
 def start(ws, path, args):
     uid = args.unit
     receipt.receipt_path(ws, uid)
@@ -152,11 +211,12 @@ def start(ws, path, args):
             if prior["event"] != "started":
                 raise ValueError(f"{uid} already finished. Use unit.py show {uid}.")
             shared_quota.is_enabled()  # An unreadable shared store also blocks a replay.
-            return describe_start(prior)
+            return describe_start(ws, prior)
         check_ownership(ws, units, owned)
         target = check_target(ws, args.target, brief, uid)
         if args.account:
             request["candidate_pool"] = "codex"
+        switch_full_accounts(ws, request)
         if args.brief:
             preview = lanes.resolve_from_paths(workspace=ws, **request)
             chosen = preview["candidate"] or preview["recommended"]
@@ -189,7 +249,7 @@ def start(ws, path, args):
         except OSError:
             lanes.cancel_unit(ws / lanes.WORKSPACE_STATE, unit=uid, unstarted=True)
             raise
-        describe_start(row)
+        describe_start(ws, row)
 
 
 def changed(ws, data):
@@ -310,6 +370,8 @@ def refresh_quota(ws, pool):
         if home is None:
             return False
         reading = read_quota.read_codex(home["path"], now, explicit_codex_home=True, pool=pool)
+    elif accounts.named(pool):
+        reading = read_quota.read_account(ws, pool, now)
     else:
         return False
     path = ws / lanes.WORKSPACE_STATE

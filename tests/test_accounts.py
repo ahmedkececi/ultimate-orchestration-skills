@@ -3,10 +3,12 @@
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from io import StringIO
+import hashlib
 import json
 import os
 from pathlib import Path
 import shlex
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -17,10 +19,12 @@ if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 
 from test_resolve_lanes import authorized_lane, fresh_state, profile_text, resolve_lanes as lanes, run_script  # noqa: E402
+import accounts
 import panel
 import read_quota
 import session_audit
 import shared_quota
+import unit
 
 
 NOW = datetime(2026, 12, 21, 12, tzinfo=timezone.utc)
@@ -77,11 +81,89 @@ class AccountTests(unittest.TestCase):
         saved = self.config.read_bytes()
         for bad in ("user@example.invalid", "X", "x/y", "x" * 33, ""):
             self.cli("set", "--pool", "claude", "--name", bad, success=False)
-        self.cli("set", "--pool", "gemini", "--name", "other", "--home", "dir", success=False)
         self.cli("set", "--pool", "codex", "--name", "other", success=False)
         self.assertEqual(self.config.read_bytes(), saved)
         self.cli("unset", "--pool", "claude")
         self.assertEqual(json.loads(self.config.read_text())["accounts"], {"gemini": {"name": "private"}})
+
+    def test_spare_accounts(self):
+        self.cli("set", "--pool", "claude", "--name", "a1")
+        self.assertNotIn("spares", json.loads(self.config.read_text()))
+        for name in ("a2", "a3", "a4", "a5"):
+            self.cli("add", "--pool", "claude", "--name", name, "--home", "~/" + name)
+        saved = self.config.read_bytes()
+        self.cli("add", "--pool", "claude", "--name", "a6", "--home", "~/a6", success=False)
+        self.assertEqual(self.cli("list").splitlines(), ["claude:a1"] + [f"claude:a{n} spare" for n in range(2, 6)])
+        self.assertEqual(shlex.split(self.cli("env", "--pool", "claude", "--name", "a3")),
+                         ["CLAUDE_CONFIG_DIR=" + str(self.ws / "a3")])
+        self.cli("env", "--pool", "claude", "--name", "a9", success=False)
+        self.cli("switch", "--pool", "claude", "--name", "a9", success=False)
+        self.assertEqual(self.config.read_bytes(), saved)
+        self.cli("switch", "--pool", "claude", "--name", "a3")
+        self.assertEqual([row["name"] for row in accounts.load_all(self.ws)["claude"]], ["a3", "a4", "a5", "a1", "a2"])
+        self.cli("unset", "--pool", "claude", "--name", "a3")
+        self.assertEqual(accounts.selections(accounts.load(self.ws)), {"claude": "claude:a4"})
+        for name, home in (("a4", "~/new"), ("a6", "~/a5")):
+            self.cli("add", "--pool", "claude", "--name", name, "--home", home, success=False)
+        self.cli("add", "--pool", "claude", "--name", "a6", success=False)  # a1 has the default folder.
+        self.cli("unset", "--pool", "claude")
+        self.assertEqual(json.loads(self.config.read_text()), {"version": 1, "accounts": {}})
+
+    @unittest.skipIf(os.name == "nt", "Antigravity keeps one login for each Windows user")
+    def test_gemini_home(self):
+        self.cli("set", "--pool", "gemini", "--name", "private", "--home", "~/work dir")
+        self.assertEqual(shlex.split(self.cli("env", "--pool", "gemini")), ["HOME=" + str(self.home)])
+        client = self.ws / "agy"
+        client.write_text("""#!/bin/sh
+test "$HOME" = "%s" && test "$*" = "usage --json" || exit 1
+cat <<'X'
+{"command":{"data":{"groups":[{"buckets":[
+{"id":"gemini-weekly","remaining_fraction":0.7,"reset_time":"2026-12-23T00:00:00Z"},
+{"id":"gemini-5h","remaining_fraction":0.05,"reset_time":"2026-12-21T14:00:00Z"}]}]}}}
+X
+""" % self.home)
+        client.chmod(0o700)
+        with patch.dict(os.environ, PATH=str(self.ws) + os.pathsep + os.environ["PATH"]):
+            self.read("--source", "antigravity")
+        entry = json.loads(self.state.read_text())["gemini:private"]
+        self.assertEqual((entry["five_hour_pct"], entry["weekly_pct"]), (95, 30))
+        self.assertEqual(entry["supported_windows"], ["five_hour", "weekly"])
+        client.write_text("#!/bin/sh\necho secret@example.invalid; exit 1\n")
+        with patch.dict(os.environ, PATH=str(self.ws) + os.pathsep + os.environ["PATH"]), \
+                self.assertRaises(read_quota.QuotaError) as caught:
+            read_quota.read_account(self.ws, "gemini:private", NOW)
+        self.assertNotIn("secret", str(caught.exception))
+
+    @unittest.skipIf(os.name == "nt", "The fake client is a shell script")
+    def test_expired_claude_login_is_renewed_once(self):
+        self.select()
+        login = self.home / ".credentials.json"
+        login.write_text(json.dumps({"claudeAiOauth": {"accessToken": "old", "expiresAt": 1}}))
+        client = self.ws / "claude"
+        client.write_text("""#!/bin/sh
+echo "$*" >> "$HOME/calls"
+echo '{"claudeAiOauth":{"accessToken":"new","expiresAt":9999999999999}}' > "$CLAUDE_CONFIG_DIR/.credentials.json"
+""")
+        client.chmod(0o700)
+        reply = {"five_hour": {"utilization": 42}, "seven_day": {"utilization": 31}}
+        with patch.dict(os.environ, PATH=str(self.ws) + os.pathsep + os.environ["PATH"]), \
+                patch.object(read_quota, "_read_claude_keychain_block", return_value={}), \
+                patch.object(read_quota, "_fetch_claude_live", return_value=(reply, None, None)) as fetch:
+            reading = read_quota.read_account(self.ws, "claude:work", NOW)
+            read_quota.read_account(self.ws, "claude:work", NOW)
+        self.assertEqual((reading["provider"], reading["five_hour_pct"]), ("claude:work", 42))
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], ["new", "new"])
+        self.assertEqual((self.ws / "calls").read_text(), "-p /usage --no-session-persistence\n")
+
+    def test_keychain_item_of_a_separate_folder(self):
+        with patch.object(sys, "platform", "darwin"), \
+                patch.object(read_quota, "_read_claude_keychain_block", return_value={}) as keychain:
+            for args in ({"credentials_path": Path("/tmp/work/.credentials.json")}, {}):
+                with self.assertRaises(read_quota.QuotaError):
+                    read_quota.read_claude(NOW, named_account=True, **args)
+        digests = [hashlib.sha256(str(folder).encode()).hexdigest()[:8] for folder in (Path("/tmp/work"), self.ws / "other")]
+        self.assertEqual([call.args[0] for call in keychain.call_args_list],
+                         ["Claude Code-credentials-" + digest for digest in digests])
 
     @unittest.skipIf(os.name == "nt", "The fake clients are shell scripts")
     def test_check_hides_client_output(self):
@@ -254,3 +336,124 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(set(state["_calibration"]["pools"]), {"claude:work"})
         self.assertEqual(state["claude:work"]["five_hour_pct"], 17)
         self.assertEqual(state["claude"]["five_hour_pct"], 20)
+
+
+class SwitchTests(unittest.TestCase):
+    """A unit starts on a spare account when the one in use has no room."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(dir=Path(__file__).parent)
+        self.addCleanup(directory.cleanup)
+        self.ws = Path(directory.name).resolve()
+        env = patch.dict(os.environ, HOME=str(self.ws), USERPROFILE=str(self.ws),
+                         ORCHESTRATION_SHARED_QUOTA=str(self.ws / "private" / "shared.json"))
+        env.start()
+        self.addCleanup(env.stop)
+        for args in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q",
+                                      "--allow-empty", "-m", "base"]):
+            subprocess.run(["git", *args], cwd=self.ws, check=True)
+        self.state = self.ws / lanes.WORKSPACE_STATE
+        self.state.parent.mkdir()
+        self.state.write_text("{}")
+        self.usage = {}
+        reader = patch.object(read_quota, "read_account", side_effect=self.fake_reading)
+        self.reads = reader.start()
+        self.addCleanup(reader.stop)
+
+    def fake_reading(self, _ws, key, now):
+        if key not in self.usage:
+            raise read_quota.QuotaError("no login", kind="unavailable")
+        return {**read_quota.read_manual(key.partition(":")[0], five_hour=self.usage[key], weekly=5, now=now),
+                "provider": key}
+
+    def use(self, pool, names, *other_lanes):
+        model, effort = (MODEL, "medium") if pool == "claude" else ("gemini-4-neon", "high")
+        (self.ws / lanes.WORKSPACE_PROFILE).write_text(profile_text(authorized_lane(model, effort, pool), *other_lanes))
+        rows = [{"name": name, "home": "~/" + name} for name in names]
+        self.state.with_name("accounts.json").write_text(json.dumps(
+            {"version": 1, "accounts": {pool: rows[0]}, **({"spares": {pool: rows[1:]}} if rows[1:] else {})}))
+
+    def start(self, uid, *args):
+        self.reads.reset_mock()
+        with redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+            code = unit.main(["start", "--workspace", str(self.ws), "--unit", uid, "--role", "coding",
+                              "--unit-size", "s", *args])
+        return code, out.getvalue() + err.getvalue()
+
+    def active(self, pool="claude"):
+        return accounts.selections(accounts.load(self.ws))[pool]
+
+    def test_full_account_makes_room_for_the_next(self):
+        for pool in ("claude", "gemini"):
+            with self.subTest(pool=pool):
+                self.state.write_text("{}")
+                self.use(pool, ["one", "two", "three"])
+                self.usage = {f"{pool}:one": 96, f"{pool}:two": 91, f"{pool}:three": 10}
+                code, text = self.start(pool)
+                self.assertEqual(code, 0, text)
+                self.assertIn(f"Switched account: {pool}:one", text)
+                self.assertIn(f"Account: {pool}:three", text)
+                variable = {"claude": "CLAUDE_CONFIG_DIR", "gemini": "HOME"}[pool]
+                self.assertIn(f"Environment: {variable}={shlex.quote(str(self.ws / 'three'))}", text)
+                self.assertEqual(self.active(pool), pool + ":three")
+                pending = json.loads(self.state.read_text())["_pending"][pool]
+                self.assertEqual(pending["pool"], pool + ":three")
+
+    def test_projected_use_counts(self):
+        self.use("claude", ["one", "two"])
+        self.usage = {"claude:one": 89, "claude:two": 10}
+        code, text = self.start("u1")
+        self.assertEqual((code, self.active()), (0, "claude:two"), text)
+
+    def test_account_with_room_stays(self):
+        self.use("claude", ["one", "two"])
+        self.usage = {"claude:one": 20, "claude:two": 0}
+        self.assertEqual(self.start("u1")[0], 0)
+        self.assertEqual(self.active(), "claude:one")
+        self.assertEqual([call.args[1] for call in self.reads.call_args_list], ["claude:one"])
+        self.assertEqual(self.start("u2")[0], 0)
+        self.reads.assert_not_called()
+
+    def test_nothing_changes_without_room(self):
+        self.use("claude", ["one", "two", "gone"])
+        self.usage = {"claude:one": 96, "claude:two": 97}
+        code, text = self.start("u1")
+        self.assertEqual(code, 1)
+        self.assertIn("no new reading for claude:gone", text)
+        self.assertEqual(self.active(), "claude:one")
+        self.start("u2")  # The full accounts were just read.
+        self.assertEqual([call.args[1] for call in self.reads.call_args_list], ["claude:gone"])
+
+    def test_no_switch_without_spares_or_for_other_reasons(self):
+        self.use("claude", ["one"])
+        self.usage = {"claude:one": 96, "claude:two": 1}
+        self.assertEqual(self.start("u1")[0], 1)
+        self.reads.assert_not_called()
+        self.use("claude", ["one", "two"])
+        (self.state.parent / "pool-limits.json").write_text(json.dumps(
+            {"claude": {"mode": "close", "until": None}}))
+        code, text = self.start("u1")
+        self.assertEqual(code, 1)
+        self.assertIn("no_lane", text)
+        self.reads.assert_not_called()
+        self.assertEqual(self.active(), "claude:one")
+
+    def test_running_unit_keeps_its_account(self):
+        self.use("claude", ["one", "two"])
+        self.usage = {"claude:one": 20, "claude:two": 10}
+        self.assertEqual(self.start("old")[0], 0)
+        accounts.switch(self.ws, "claude", "two")
+        code, text = self.start("old")
+        self.assertEqual(code, 0, text)
+        self.assertIn(f"CLAUDE_CONFIG_DIR={shlex.quote(str(self.ws / 'one'))}", text)
+        self.usage["claude:one"] = 24
+        with redirect_stdout(StringIO()) as out:
+            code = unit.main(["finish", "--workspace", str(self.ws), "--unit", "old", "--result", "accepted",
+                              "--no-receipt", "read only"])
+        self.assertEqual(code, 0)
+        self.assertIn("refreshed quota", out.getvalue())
+        self.assertEqual(json.loads(self.state.read_text())["claude:one"]["five_hour_pct"], 24)
+
+
+if __name__ == "__main__":
+    unittest.main()
