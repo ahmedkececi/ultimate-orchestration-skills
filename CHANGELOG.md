@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [3.4.0] - 2026-12-27
+
+### Added
+
+- `unit.py start` opens a unit of work with one command: it checks the brief, the target and file ownership, picks the lane and reserves quota. `unit.py finish` closes it: it runs the checks, writes a receipt, records quota, result or rejection, and frees the reservation. Both can be repeated after a crash. `unit.py resume` shows a new session what is running, what is proven and the next command for each unit.
+- `receipt.py` binds a result to the checks that ran and to the changed files. Weakened tests, skipped checks and files outside the unit's paths are flagged. A receipt turns stale when its files change.
+- Projects on one computer can share their quota reservations, so two projects cannot both spend the last part of the same subscription. Turn it on with `shared_quota.py enable`.
+- The optional hook asks before publishing, deploying, sending messages, spending money, changing live databases and deleting recursively, also through MCP tools. In an approved unattended run it refuses instead and points to the Morning Queue. Regenerated folders such as `node_modules` do not ask.
+
+### Changed
+
+- The five presets use the two unit commands instead of up to eight separate scripts. The scripts still work on their own.
+
+### Upgrade notes
+
+- With the hook installed, `rm -rf` outside regenerated folders now asks. The hook recognises common command forms and is not a sandbox.
+
 ## [3.3.0] - 2026-12-27
 
 ### Added
