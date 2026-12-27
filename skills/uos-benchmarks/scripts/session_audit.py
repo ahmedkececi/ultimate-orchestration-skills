@@ -29,6 +29,7 @@ from urllib.parse import unquote
 # Isolated mode (python3 -I) leaves the script directory off sys.path; add it for sibling imports.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import auto_update  # noqa: E402
 import check_updates  # noqa: E402
 import manager_lock  # noqa: E402
 import notify  # noqa: E402
@@ -1350,6 +1351,10 @@ def run_audit(
     # A --dry-run preview must not fetch or write update-check.json; read the cache only.
     if check_update and not dry_run:
         update_report = check_updates.check_for_updates(ws, autonomous=autonomous, now=update_now)
+        try:
+            update_report["notice"] = auto_update.follow(update_report, ws)
+        except Exception:  # The audit goes on with the plain notice.
+            pass
     else:
         update_report = check_updates.check_for_updates(
             ws, cached_only=True, autonomous=autonomous, now=update_now
@@ -1570,6 +1575,8 @@ def _scheduled_check(args):
         print(json.dumps({"problems": problems}))
     elif changes:
         print(_problem_text(changes))
+    if not args.dry_run and not args.no_update_check:
+        auto_update.update_if_idle(ws)
     return 4 if problems else 0
 
 
@@ -1826,6 +1833,17 @@ def main(argv=None):
         print(json.dumps(report, indent=2, ensure_ascii=False))
     else:
         print(format_text(report))
+        if not (args.dry_run or args.no_update_check or args.autonomous):
+            # Clients without a session hook update here. All modules above are already loaded.
+            ws = Path(args.workspace).resolve()
+            version = auto_update.update_if_idle(ws)
+            if version:
+                print(f"\nUOS was updated to v{version}. Read your skill file again before you go on, and run this "
+                      "audit once more for the news.")
+            else:
+                notice = auto_update.guide_or_none(ws)
+                if notice:
+                    print(f"\n{notice}")
 
     if args.strict and report["context_budget"]["over"]:
         return 1

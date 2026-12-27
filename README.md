@@ -62,7 +62,7 @@ npx skills add ahmedkececi/ultimate-orchestration-skills --agent codex --copy \
   --skill uos-memory --skill uos-benchmarks --skill uos-update --skill uos-protect --skill uos-close
 ```
 
-Update to the latest published release in chat with `/uos-update` (`$uos-update` in Codex), or roll back with `install.sh --rollback`. For update options, pre-v3 upgrades and local overrides, see [Workspace files & FAQ](examples/workspace-and-faq.md#updating-installed-skills).
+UOS updates itself between sessions and tells you if a step is left for you. Version 4.3.1 and older need `/uos-update` (`$uos-update` in Codex) one last time. Roll back with `install.sh --rollback`. For update options, pre-v3 upgrades and local overrides, see [Workspace files & FAQ](examples/workspace-and-faq.md#updating-installed-skills).
 
 ## First run
 

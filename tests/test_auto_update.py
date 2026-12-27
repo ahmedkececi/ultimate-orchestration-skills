@@ -1,0 +1,322 @@
+"""Automatic updates: signed releases, the real installer and the real session hook."""
+
+from datetime import datetime, timedelta, timezone
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = REPO_ROOT / "skills" / "uos-benchmarks" / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+import auto_update  # noqa: E402
+
+NAMES = ("uos-sol", "uos-astra", "uos-benchmarks", "uos-update", "uos-overnight", "uos-memory", "uos-protect",
+         "uos-close")
+OLD, NEW = "4.4.0", "4.5.0"
+
+
+def git(*args):
+    subprocess.run(["git", *args], check=True, capture_output=True)
+
+
+@unittest.skipIf(sys.platform == "win32" or not shutil.which("ssh-keygen"), "needs sh and ssh-keygen")
+class AutoUpdateTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.shared = tempfile.TemporaryDirectory()
+        cls.base = Path(cls.shared.name).resolve()
+        cls.key = cls.base / "key"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "test", "-f", str(cls.key)], check=True)
+        cls.files = cls.release(cls.base / "good", NEW)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.shared.cleanup()
+
+    @classmethod
+    def signers(cls, path):
+        path.write_text("uos-release " + cls.key.with_suffix(".pub").read_text())
+
+    @classmethod
+    def release(cls, folder, version, change=None):
+        root = folder / f"uos-{version}"
+        shutil.copytree(REPO_ROOT / "skills", root / "skills", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copy(REPO_ROOT / "install.sh", root)
+        (root / "skills" / "uos-benchmarks" / "VERSION").write_text(version + "\n")
+        cls.signers(root / "skills" / "uos-benchmarks" / "references" / "release-signers")
+        if change:
+            change(root)
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode="w:gz") as bundle:
+            bundle.add(root, root.name)
+        archive = data.getvalue()
+        sums = folder / "SHA256SUMS"
+        sums.write_text(f"{hashlib.sha256(archive).hexdigest()}  uos-{version}.tar.gz\n")
+        subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", str(cls.key), "-n", "uos-release", str(sums)],
+                       check=True, capture_output=True)
+        return {"SHA256SUMS": sums.read_bytes(), "SHA256SUMS.sig": (folder / "SHA256SUMS.sig").read_bytes(),
+                f"uos-{version}.tar.gz": archive}
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.project = Path(self.temporary.name).resolve() / "project"
+        self.skills = self.project / ".agents" / "skills"
+        self.orch = self.project / ".orchestration"
+        self.orch.mkdir(parents=True)
+        git("init", "-q", str(self.project))
+        for name in NAMES:
+            shutil.copytree(REPO_ROOT / "skills" / name, self.skills / name, ignore=shutil.ignore_patterns("__pycache__"))
+        (self.skills / "uos-benchmarks" / "VERSION").write_text(OLD + "\n")
+        self.key_file = self.skills / "uos-benchmarks" / "references" / "release-signers"
+        self.signers(self.key_file)
+        auto_update.remember(self.project, self.skills)
+
+    def fetch(self, files=None):
+        return lambda url: (files or self.files)[url.rsplit("/", 1)[1]]
+
+    def stage(self, version=NEW, files=None):
+        return auto_update.stage(version, self.skills, self.key_file, self.fetch(files))
+
+    def apply(self):
+        return auto_update.apply(self.skills, self.key_file, wait=60)
+
+    def version(self):
+        return auto_update.version_of(self.skills)
+
+    def hook(self, **payload):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ORCHESTRATION"))}
+        env["ORCHESTRATION_NO_UPDATE_CHECK"] = "1"
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", str(self.skills / "uos-benchmarks" / "scripts" / "orchestration_hook.py"),
+             "--client", "codex", "--event", "session-start"],
+            input=json.dumps({"cwd": str(self.project), "source": "startup", **payload}), env=env, capture_output=True,
+            text=True, encoding="utf-8")
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        return result.stdout
+
+    def test_session_start_installs_and_explains(self):
+        (self.orch / "provider-state.json").write_text('{"mine": {"status": "ok"}}')
+        self.assertIsNone(self.stage())
+        self.assertEqual(self.version(), OLD)
+        # A resumed session already works with the old text.
+        self.hook(source="resume")
+        self.assertEqual(self.version(), OLD)
+        output = self.hook()
+        self.assertEqual(self.version(), NEW)
+        self.assertIn(f"[UOS updated] v{OLD} -> v{NEW}", output)
+        self.assertIn("nothing to do", output)
+        self.assertLess(output.index("[UOS updated]"), output.index("<untrusted_workspace_state>"))
+        self.assertEqual((self.orch / "provider-state.json").read_text(), '{"mine": {"status": "ok"}}')
+        self.assertTrue(list((self.project / ".agents/skill-backups/by-target/skills").glob("*/uos-sol/SKILL.md")))
+        self.assertFalse((auto_update.home(self.skills) / "staged").exists())
+        # The news stops once the manager has passed it on.
+        self.assertIn("[UOS updated]", self.hook())
+        subprocess.run([sys.executable, "-I", "-B", str(self.skills / "uos-benchmarks/scripts/auto_update.py"), "told"],
+                       check=True)
+        self.assertNotIn("[UOS updated]", self.hook())
+
+    def test_open_work_waits(self):
+        self.stage()
+        now = datetime.now(timezone.utc)
+
+        def unit(time):
+            (self.orch / "units.jsonl").write_text(json.dumps(
+                {"schema_version": 1, "id": "login", "event": "started", "time": time.isoformat()}) + "\n")
+
+        unit(now)
+        self.assertIsNone(self.apply())
+        (self.orch / "units.jsonl").write_text("{broken}\n{}\n")
+        self.assertIsNone(self.apply())
+        unit(now - timedelta(days=4))
+        (self.orch / "orchestration-checkpoint.md").write_text("- **AUTONOMOUS ACTIVE** until 07:00\n")
+        self.assertIsNone(self.apply())
+        self.assertEqual(self.version(), OLD)
+        (self.orch / "orchestration-checkpoint.md").unlink()
+        self.assertEqual(self.apply(), NEW)
+
+    def test_another_project_with_open_work_waits(self):
+        other = self.project.parent / "other"
+        (other / ".orchestration").mkdir(parents=True)
+        auto_update.remember(other, self.skills)
+        self.stage()
+        (other / ".orchestration" / "orchestration-checkpoint.md").write_text("- **AUTONOMOUS ACTIVE**\n")
+        self.assertIsNone(self.apply())
+
+    def test_bad_downloads_are_refused(self):
+        archive = f"uos-{NEW}.tar.gz"
+        stranger = self.project.parent / "stranger"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(stranger)], check=True)
+        sums = self.project.parent / "SHA256SUMS"
+        sums.write_bytes(self.files["SHA256SUMS"])
+        subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", str(stranger), "-n", "uos-release", str(sums)],
+                       check=True, capture_output=True)
+        other_key = sums.with_name("SHA256SUMS.sig").read_bytes()
+        cases = {
+            "changed archive": {**self.files, archive: self.files[archive] + b"x"},
+            "changed sums": {**self.files, "SHA256SUMS": self.files["SHA256SUMS"].replace(b"4.5.0", b"4.6.0")},
+            "other key": {**self.files, "SHA256SUMS.sig": other_key},
+            "no signature": {k: v for k, v in self.files.items() if not k.endswith(".sig")},
+        }
+        for name, files in cases.items():
+            with self.subTest(name), self.assertRaises((ValueError, KeyError)):
+                self.stage(files=files)
+        # A correct signature for one version does not open the door for another.
+        with self.assertRaises(ValueError):
+            self.stage("4.6.0", {**self.files, "uos-4.6.0.tar.gz": self.files[archive]})
+        self.assertIsNone(self.apply())
+        self.assertFalse((auto_update.home(self.skills) / "staged").exists())
+
+    def test_a_release_that_does_not_run_is_not_kept(self):
+        def broken(root):
+            (root / "skills/uos-benchmarks/scripts/resolve_lanes.py").write_text("raise SystemExit(3)\n")
+
+        files = self.release(self.project.parent / "broken", NEW, broken)
+        with self.assertRaisesRegex(ValueError, "does not run"):
+            self.stage(files=files)
+        # Even when it only breaks after the installation, the old version comes back.
+        with mock.patch.object(auto_update, "runs", return_value=True):
+            self.stage(files=files)
+        before = auto_update.fingerprint(self.skills)
+        self.assertIsNone(self.apply())
+        self.assertEqual((self.version(), auto_update.fingerprint(self.skills)), (OLD, before))
+        self.assertIn(NEW, auto_update.load_state(self.skills)["failed"])
+        report = {"update_available": True, "latest_version": NEW, "notice": "Run /uos-update."}
+        text = auto_update.follow(report, self.project, self.skills, self.fail, self.key_file)
+        self.assertIn("did not install or run", text)
+
+    def test_new_helper_skills_arrive_and_removed_ones_stay_away(self):
+        shutil.rmtree(self.skills / "uos-memory")
+        auto_update.save_state({}, self.skills)
+        auto_update.remember(self.project, self.skills)
+
+        def extra(root):
+            shutil.copytree(root / "skills/uos-close", root / "skills/uos-extra")
+            script = root / "install.sh"
+            script.write_text(script.read_text().replace("uos-protect uos-close\"", "uos-protect uos-close uos-extra\""))
+
+        self.stage(files=self.release(self.project.parent / "extra", NEW, extra))
+        self.assertEqual(self.apply(), NEW)
+        self.assertTrue((self.skills / "uos-extra" / "SKILL.md").is_file())
+        self.assertFalse((self.skills / "uos-memory").exists())
+
+    def test_reasons_to_leave_the_install_alone(self):
+        def reason():
+            return auto_update.blocker(auto_update.load_state(self.skills), self.skills, self.key_file)
+
+        self.assertIsNone(reason())
+        with mock.patch.dict(os.environ, {"ORCHESTRATION_NO_AUTO_UPDATE": "1"}):
+            self.assertEqual(reason(), "off")
+        skill = self.skills / "uos-sol" / "SKILL.md"
+        text = skill.read_text(encoding="utf-8")
+        skill.write_text(text + "\nmy own rule\n", encoding="utf-8")
+        self.assertEqual(reason(), "edited")
+        self.assertEqual(self.stage(), "edited")
+        skill.write_text(text, encoding="utf-8")
+        self.key_file.rename(self.key_file.with_name("gone"))
+        self.assertEqual(reason(), "unsigned")
+        self.key_file.with_name("gone").rename(self.key_file)
+        (self.skills / "uos-memory").rename(self.project / "moved")
+        (self.skills / "uos-memory").symlink_to(self.project / "moved")
+        self.assertEqual(reason(), "linked")
+        shutil.rmtree(self.project / ".git")
+        (self.project / ".git").write_text("gitdir: elsewhere\n")
+        self.assertEqual(reason(), "worktree")
+        self.assertEqual(auto_update.placement(Path("/home/a/.claude/plugins/cache/x/1/skills")), "plugin")
+        self.assertEqual(auto_update.placement(REPO_ROOT / "skills"), "source")
+
+    def test_follow_downloads_once_and_explains(self):
+        report = {"update_available": True, "latest_version": NEW, "notice": "Run /uos-update."}
+        calls = []
+        self.assertIn("being downloaded", auto_update.follow(report, self.project, self.skills, calls.append, self.key_file))
+        self.assertEqual(calls, [NEW])
+        self.stage()
+        self.assertIn("installs itself", auto_update.follow(report, self.project, self.skills, self.fail, self.key_file))
+        auto_update.save_state({"attempt": {"version": NEW, "error": "offline", "time": datetime.now(
+            timezone.utc).isoformat()}}, self.skills)
+        self.assertIn("tried again later", auto_update.follow(report, self.project, self.skills, self.fail, self.key_file))
+        self.assertIsNone(auto_update.follow({"update_available": False}, self.project, self.skills, self.fail, self.key_file))
+
+    def test_update_from_4_3_1_completes_the_hooks_once(self):
+        codex, agy = self.project / ".codex/hooks.json", self.project / ".agents/hooks.json"
+        codex.parent.mkdir()
+        for path, name in ((codex, "codex"), (agy, "antigravity")):
+            template = json.loads((REPO_ROOT / f"examples/hooks/{name}-hooks.json").read_text())
+            template.get("hooks", {}).pop("Stop", None)
+            template.pop("orchestration-context", None)
+            path.write_text(json.dumps(template))
+        data = json.loads(codex.read_text())
+        data["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": "say done"}]}]
+        codex.write_text(json.dumps(data))
+        backup = self.project / ".agents/skill-backups/by-target/skills/20261227T120000Z-000001/uos-benchmarks"
+        backup.mkdir(parents=True)
+        (backup / "VERSION").write_text("4.3.1\n")
+
+        text = auto_update.guide(self.project, self.skills)
+        self.assertIn("v4.3.1 -> v4.4.0", text)
+        self.assertIn("1. Codex: type /hooks", text)
+        self.assertIn("web panel", text)
+        saved = json.loads(codex.read_text())["hooks"]["Stop"]
+        self.assertEqual(saved[0]["hooks"][0]["command"], "say done")
+        shipped = json.loads((REPO_ROOT / "examples/hooks/codex-hooks.json").read_text())["hooks"]["Stop"]
+        self.assertEqual(saved[1:], shipped)
+        self.assertEqual(json.loads(agy.read_text()),
+                         json.loads((REPO_ROOT / "examples/hooks/antigravity-hooks.json").read_text()))
+        # The user takes one out again. It stays out.
+        codex.write_text(json.dumps(data))
+        self.assertEqual(json.loads(codex.read_text()), data)
+        auto_update.guide(self.project, self.skills)
+        self.assertEqual(json.loads(codex.read_text()), data)
+        self.assertIsNotNone(auto_update.guide(self.project, self.skills))
+        self.assertIsNone(auto_update.guide(self.project, self.skills))
+
+    def test_a_first_install_and_foreign_hooks_stay_quiet(self):
+        hooks = self.project / ".codex/hooks.json"
+        hooks.parent.mkdir()
+        hooks.write_text('{"hooks": {"SessionStart": [{"hooks": [{"command": "date"}]}]}}')
+        self.assertIsNone(auto_update.guide(self.project, self.skills))
+        self.assertIn("date", hooks.read_text())
+        self.assertNotIn("Stop", hooks.read_text())
+
+    def test_unread_news_is_joined_with_the_next_update(self):
+        auto_update.save_state({"told": "4.3.1"}, self.skills)
+        self.assertIn("v4.3.1 -> v4.4.0", auto_update.guide(self.project, self.skills))
+        (self.skills / "uos-benchmarks" / "VERSION").write_text(NEW)
+        self.assertIn("v4.3.1 -> v4.5.0", auto_update.guide(self.project, self.skills))
+
+    def test_own_files_stay_out_of_git(self):
+        git("-C", str(self.project), "add", ".agents")
+        listed = subprocess.run(["git", "-C", str(self.project), "status", "--porcelain", "-uall"], capture_output=True,
+                                text=True, check=True).stdout
+        self.assertNotIn("auto-update/", listed)
+
+    def test_tracked_skills_ask_for_a_commit(self):
+        git("-C", str(self.project), "add", ".agents")
+        auto_update.save_state({"told": "4.3.1"}, self.skills)
+        self.assertIn("Commit them", auto_update.guide(self.project, self.skills))
+
+
+class NewsTests(unittest.TestCase):
+    def test_each_minor_release_has_news(self):
+        entries = json.loads(auto_update.NEWS.read_text(encoding="utf-8"))
+        version = (SCRIPTS.parent / "VERSION").read_text().strip()
+        parsed = auto_update.check_updates.parse_semver(version)
+        if parsed >= (4, 4, 0) and parsed[2] == 0:
+            self.assertIn(version, entries)
+        for entry in entries.values():
+            self.assertEqual(set(entry), {"automatic", "optional"})
+            for item in entry["optional"]:
+                self.assertEqual(set(item), {"what", "say"})
+
+
+if __name__ == "__main__":
+    unittest.main()

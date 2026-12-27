@@ -62,7 +62,7 @@ npx skills add ahmedkececi/ultimate-orchestration-skills --agent codex --copy \
   --skill uos-memory --skill uos-benchmarks --skill uos-update --skill uos-protect --skill uos-close
 ```
 
-Sohbet içinde `/uos-update` (Codex’te `$uos-update`) ile yayımlanan son sürüme güncelle veya `install.sh --rollback` ile geri al. Güncelleme seçenekleri, v3 öncesi geçiş ve yerel uyarlamalar için [Çalışma alanı ve SSS](examples/workspace-and-faq.md#güncelleme-ve-v3-geçişi) sayfasına bak.
+UOS oturumlar arasında kendini günceller ve sana kalan bir adım varsa söyler. 4.3.1 ve daha eski sürümlerde son bir kez `/uos-update` (Codex’te `$uos-update`) çalıştır. `install.sh --rollback` ile geri alabilirsin. Güncelleme seçenekleri, v3 öncesi geçiş ve yerel uyarlamalar için [Çalışma alanı ve SSS](examples/workspace-and-faq.md#güncelleme-ve-v3-geçişi) sayfasına bak.
 
 ## Başlangıç
 

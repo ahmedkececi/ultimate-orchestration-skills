@@ -14,7 +14,15 @@ Safely upgrade an existing installation of [`ahmedkececi/ultimate-orchestration-
 
 > **Scope distinction:** This skill updates the **skill package itself** (coordinator presets, helper scripts, and templates). To refresh **model catalogs and benchmark measurements** in `.orchestration/model-measurements.md`, use `uos-benchmarks` instead.
 
+## Automatic updates
+
+`auto_update.py` in `uos-benchmarks/scripts` normally does this work between sessions. When the operator asks about updates, start with `python3 -I -B <skills>/uos-benchmarks/scripts/auto_update.py status`. `on` and `off` change the setting. Turn it on or off only when the operator asks. Use the steps below when `status` names a reason that stops it, when the operator wants the update now, or for a version they name.
+
+After any update, pass on the news and the remaining steps that the session start shows, one step at a time, in the operator's language. Offer to do each step that you can do yourself.
+
 ## Hard safety invariants
+
+These apply to the update by hand below.
 
 1. **Never delete existing skill folders with `rm -rf`.** Always let `install.sh` move each replaced folder to `<skills parent>/skill-backups/` (outside `skills/`, so clients never load duplicates).
 2. **Never modify `.orchestration/`.** Preserve `.orchestration/project-profile.md`, `backlog.md`, `target-rejects.json`, `provider-state.json` (including `_calibration` and `_pending`), `orchestration-checkpoint.md`, `orchestration-ledger.md`, `model-measurements.md`, `provider-catalogs.json`, `manager-lock.json`, `manager-claims/`, `update-check.json`, `autonomous-*.md`, `session-stamp.json`, `pool-limits.json`, `codex-pool.json`, and `skill-local/` untouched.

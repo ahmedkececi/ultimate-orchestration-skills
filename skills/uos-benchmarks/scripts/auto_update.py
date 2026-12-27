@@ -1,0 +1,622 @@
+"""Update installed UOS skills without a step for the user, and say what is left to do afterwards.
+
+A new release is downloaded in the background, checked against the signing key that came with the
+installed version, and installed when the next session starts and no work is open. `install.sh` keeps
+a backup. If the new version does not run, the old one is put back.
+Turn it off with `auto_update.py off` or ORCHESTRATION_NO_AUTO_UPDATE=1.
+"""
+
+import argparse
+from datetime import datetime, timedelta, timezone
+import gzip
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from urllib.parse import urlparse
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+# Isolated mode (python3 -I) leaves the script directory off sys.path; add it for sibling imports.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import check_updates  # noqa: E402
+from resolve_lanes import _write_json_atomic, format_iso_precise, parse_iso_utc  # noqa: E402
+from state_lock import file_mutex  # noqa: E402
+
+
+SKILLS = Path(__file__).resolve().parents[2]
+SIGNERS = Path(__file__).resolve().parents[1] / "references" / "release-signers"
+NEWS = Path(__file__).resolve().parents[1] / "references" / "whats-new.json"
+SIGNER, NAMESPACE = "uos-release", "uos-release"
+DOWNLOADS = f"https://github.com/{check_updates.DEFAULT_REPO}/releases/download"
+# Skills that existed when this version was made. A name outside this list is new in the release.
+KNOWN = ("uos-add-provider", "uos-astra", "uos-benchmarks", "uos-close", "uos-fable", "uos-memory", "uos-neon",
+         "uos-opus", "uos-overnight", "uos-protect", "uos-sol", "uos-update")
+MANAGERS = ("astra", "fable", "neon", "opus", "sol")
+MAX_DOWNLOAD = 30 * 1024 * 1024
+MAX_UNPACKED = 120 * 1024 * 1024
+RETRY = timedelta(hours=6)
+FORGOTTEN_UNIT = timedelta(days=3)
+MAX_NOTICES = 3
+QUIET = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+DETACHED = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
+            if os.name == "nt" else {"start_new_session": True})
+PLUGIN, SOURCE, WORKTREE, LINKED = "plugin", "source", "worktree", "linked"
+REASONS = {
+    PLUGIN: "Claude Code updates plugins itself",
+    SOURCE: "this is a source checkout",
+    WORKTREE: "this is a linked Git worktree",
+    LINKED: "a skill folder is a link",
+    "off": "automatic updates are off",
+    "unsigned": "this version has no signing key",
+    "windows": "this is not available on Windows yet",
+    "tools": "sh or ssh-keygen is missing",
+    "edited": "installed skill files were changed by hand",
+    "failed": "this release did not install or run here",
+}
+
+
+def home(skills=SKILLS):
+    return skills.parent / "skill-backups" / "auto-update"
+
+
+def load_state(skills=SKILLS):
+    try:
+        data = json.loads((home(skills) / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_state(state, skills=SKILLS):
+    folder = home(skills)
+    if folder.is_symlink() or folder.parent.is_symlink():
+        raise OSError("Refusing a linked skill-backups folder")
+    folder.mkdir(parents=True, exist_ok=True)
+    ignore = folder / ".gitignore"
+    if not ignore.exists():
+        ignore.write_text("*\n", encoding="utf-8")  # Local to this computer, so keep it out of the project's Git.
+    _write_json_atomic(folder / "state.json", state)
+
+
+def version_of(skills=SKILLS):
+    return check_updates.read_installed_version(script_dir=skills / "uos-benchmarks" / "scripts")
+
+
+def newer(left, right):
+    left, right = check_updates.parse_semver(left), check_updates.parse_semver(right)
+    return bool(left and right and left > right)
+
+
+def installed(skills=SKILLS):
+    return sorted(p.name for p in skills.iterdir() if p.name in KNOWN and (p / "SKILL.md").is_file())
+
+
+def fingerprint(skills=SKILLS):
+    digest = hashlib.sha256()
+    for name in installed(skills):
+        for path in sorted((skills / name).rglob("*")):
+            if "__pycache__" in path.parts or path.name == ".DS_Store" or not path.is_file():
+                continue
+            digest.update(path.relative_to(skills).as_posix().encode() + b"\0")
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def _repository(skills):
+    return next((p for p in skills.parents if (p / ".git").exists()), None)
+
+
+def placement(skills=SKILLS):
+    """Name an install that something else owns, or None."""
+    parts = skills.parts
+    if any(parts[i:i + 2] == (".claude", "plugins") for i in range(len(parts))):
+        return PLUGIN
+    if (skills.parent / ".claude-plugin" / "plugin.json").is_file():
+        return SOURCE
+    repository = _repository(skills)
+    if repository and (repository / ".git").is_file():
+        return WORKTREE
+    if skills.is_symlink() or any((skills / name).is_symlink() for name in installed(skills)):
+        return LINKED
+    return None
+
+
+def blocker(state, skills=SKILLS, signers=SIGNERS):
+    """Return why this install cannot update itself, or None."""
+    owner = placement(skills)
+    if owner:
+        return owner
+    if state.get("off") or os.environ.get("ORCHESTRATION_NO_AUTO_UPDATE", "").strip().lower() in ("1", "true", "yes", "on"):
+        return "off"
+    if os.name == "nt":
+        return "windows"
+    if not signers.is_file():
+        return "unsigned"
+    if not shutil.which("sh") or not shutil.which("ssh-keygen"):
+        return "tools"
+    known = state.get("fingerprint", {})
+    if known.get("version") == version_of(skills) and known.get("sha256") != fingerprint(skills):
+        return "edited"
+    return None
+
+
+def open_work(workspace, now=None):
+    """Return what is still going on in one project, or None. Anything unreadable counts as work."""
+    import manager_lock
+    from markdown_blocks import strip_fenced_code_blocks
+    from unit import load_units
+
+    now = now or datetime.now(timezone.utc)
+    folder = Path(workspace) / ".orchestration"
+    if not folder.is_dir():
+        return None
+    try:
+        if manager_lock.get_status(workspace, now=now)["active"]:
+            return "a manager session is active"
+        checkpoint = folder / "orchestration-checkpoint.md"
+        if checkpoint.is_file():
+            text = strip_fenced_code_blocks(checkpoint.read_text(encoding="utf-8-sig", errors="replace"))
+            if re.search(r"^\s*[-*]\s*\*\*AUTONOMOUS ACTIVE\*\*", text, re.MULTILINE):
+                return "unattended work is active"
+        for uid, item in load_units(folder / "units.jsonl").items():
+            if item["event"] != "closed" and now - parse_iso_utc(item["time"]) < FORGOTTEN_UNIT:
+                return f"unit {uid} is open"
+    except (OSError, ValueError, KeyError, TypeError, manager_lock.LockError) as exc:
+        return f"the work records cannot be read ({type(exc).__name__})"
+    return None
+
+
+def busy(state):
+    for workspace in state.get("workspaces", []):
+        reason = open_work(workspace)
+        if reason:
+            return reason
+    return None
+
+
+class _HttpsOnly(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urlparse(newurl)
+        host = (target.hostname or "").lower()
+        if target.scheme != "https" or not (host == "github.com" or host.endswith(".githubusercontent.com")):
+            raise ValueError(f"Refusing redirect to {host!r}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def download(url):
+    request = Request(url, headers={"User-Agent": "ultimate-orchestration-skills-update-check"})
+    with build_opener(_HttpsOnly()).open(request, timeout=30) as response:
+        data = response.read(MAX_DOWNLOAD + 1)
+    if len(data) > MAX_DOWNLOAD:
+        raise ValueError("The download is too large")
+    return data
+
+
+def verify(sums, signature, archive, version, signers=SIGNERS):
+    """The signature covers SHA256SUMS, which names the version and the archive's hash."""
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "SHA256SUMS.sig"
+        path.write_bytes(signature)
+        result = subprocess.run(
+            ["ssh-keygen", "-Y", "verify", "-f", str(signers), "-I", SIGNER, "-n", NAMESPACE, "-s", str(path)],
+            input=sums, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+    if result.returncode:
+        raise ValueError("The release signature is not valid")
+    if sums.decode("ascii").split() != [hashlib.sha256(archive).hexdigest(), f"uos-{version}.tar.gz"]:
+        raise ValueError("The archive does not match its signed SHA-256")
+
+
+def unpack(archive, version, target):
+    name = f"uos-{version}"
+    with gzip.GzipFile(fileobj=io.BytesIO(archive)) as stream:
+        data = stream.read(MAX_UNPACKED + 1)
+    if len(data) > MAX_UNPACKED:
+        raise ValueError("The archive is too large")
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as bundle:
+        for member in bundle.getmembers():
+            parts = member.name.split("/")
+            if (parts[0] != name or ".." in parts or ".git" in parts or "\\" in member.name or ":" in member.name
+                    or not (member.isfile() or member.isdir())):
+                raise ValueError(f"Unsafe archive member: {member.name!r}")
+            member.mode &= 0o755
+        bundle.extractall(target)
+    root = Path(target) / name
+    if version_of(root / "skills") != version:
+        raise ValueError("The archive holds another version")
+    return root
+
+
+def runs(skills):
+    """Start the scripts every session needs. Uses an empty project, so nothing is written."""
+    scripts = skills / "uos-benchmarks" / "scripts"
+    env = {**os.environ, "ORCHESTRATION_NO_UPDATE_CHECK": "1", "ORCHESTRATION_NO_AUTO_UPDATE": "1"}
+    with tempfile.TemporaryDirectory() as folder:
+        for script, args in (("orchestration_hook.py", ["--client", "claude", "--event", "session-start"]),
+                             ("resolve_lanes.py", ["--help"]), ("session_audit.py", ["--help"])):
+            try:
+                result = subprocess.run([sys.executable, "-I", "-B", str(scripts / script), *args], env=env,
+                                        input=json.dumps({"cwd": folder}).encode(), stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL, timeout=20)
+            except (OSError, subprocess.TimeoutExpired):
+                return False
+            if result.returncode:
+                return False
+    return True
+
+
+def wanted(release, skills=SKILLS):
+    """Keep the installed set and add helpers that are new in this release for the installed managers."""
+    names = installed(skills)
+    for manager in MANAGERS:
+        if f"uos-{manager}" not in names:
+            continue
+        plan = subprocess.run(
+            ["sh", str(release / "install.sh"), "--source", str(release), "--dir", str(skills),
+             "--preset", manager, "--dry-run"], capture_output=True, text=True, encoding="utf-8", timeout=60)
+        if plan.returncode:
+            raise ValueError("The new installer refused this folder")
+        for name in re.findall(r"^  - ([a-z0-9-]+)$", plan.stdout, re.MULTILINE):
+            if name not in names and name not in KNOWN:
+                names.append(name)
+    return names
+
+
+def stage(version, skills=SKILLS, signers=SIGNERS, fetch=download):
+    """Download, verify and try a release. Nothing in the skills folder changes."""
+    folder = home(skills)
+    with file_mutex(folder / ".lock", timeout_sec=0.2):
+        state = load_state(skills)
+        reason = blocker(state, skills, signers)
+        if reason or not newer(version, version_of(skills)) or state.get("staged") == version:
+            return reason
+        state["attempt"] = {"version": version, "time": format_iso_precise(datetime.now(timezone.utc))}
+        save_state(state, skills)
+        try:
+            base = f"{DOWNLOADS}/v{version}"
+            sums, signature = fetch(f"{base}/SHA256SUMS"), fetch(f"{base}/SHA256SUMS.sig")
+            archive = fetch(f"{base}/uos-{version}.tar.gz")
+            verify(sums, signature, archive, version, signers)
+            with tempfile.TemporaryDirectory(dir=folder) as temporary:
+                release = unpack(archive, version, temporary)
+                if not runs(release / "skills"):
+                    raise ValueError("The new version does not run on this computer")
+                names = wanted(release, skills)
+                shutil.rmtree(folder / "staged", ignore_errors=True)
+                os.replace(release, folder / "staged")
+        except Exception as exc:
+            state["attempt"]["error"] = str(exc)[:160]
+            save_state(state, skills)
+            raise
+        state.update(staged=version, skills=names)
+        save_state(state, skills)
+    return None
+
+
+def _installer(folder, *args):
+    return subprocess.Popen(["sh", str(folder / "staged" / "install.sh"), *args], **QUIET, **DETACHED)
+
+
+def apply(skills=SKILLS, signers=SIGNERS, wait=5.0):
+    """Install the staged release. Return the new version, or None when it has to wait."""
+    folder = home(skills)
+    with file_mutex(folder / ".lock", timeout_sec=0.2):
+        state = load_state(skills)
+        version, old = state.get("staged"), version_of(skills)
+        if version and not newer(version, old):
+            state.pop("staged")
+            save_state(state, skills)
+            shutil.rmtree(folder / "staged", ignore_errors=True)
+            return None
+        if (not newer(version, old) or version in state.get("failed", []) or blocker(state, skills, signers)
+                or busy(state) or version_of(folder / "staged" / "skills") != version):
+            return None
+        names = [name for name in state.get("skills", []) if re.fullmatch(r"uos-[a-z0-9-]+", name)]
+        before = installed(skills)
+        # A client may stop its hook early. The installer runs on its own, so it is never cut in half.
+        child = _installer(folder, "--source", str(folder / "staged"), "--dir", str(skills),
+                           "--skills", " ".join(names), "--ref", f"v{version}")
+        try:
+            code = child.wait(wait)
+        except subprocess.TimeoutExpired:
+            return None
+        if code == 0 and version_of(skills) == version and runs(skills):
+            state.pop("staged", None)
+            state["from"] = old
+            state["fingerprint"] = {"version": version, "sha256": fingerprint(skills)}
+            save_state(state, skills)
+            shutil.rmtree(folder / "staged", ignore_errors=True)
+            return version
+        if version_of(skills) != old:
+            _installer(folder, "--rollback", "--dir", str(skills), "--skills", " ".join(before)).wait()
+        state["failed"] = [*state.get("failed", []), version][-10:]
+        state.pop("staged", None)
+        save_state(state, skills)
+    return None
+
+
+def _spawn_stage(version):
+    subprocess.Popen([sys.executable, "-I", "-B", str(Path(__file__).resolve()), "stage", version], **QUIET, **DETACHED)
+
+
+def remember(workspace, skills=SKILLS):
+    """Note this project and the files as installed, so that later checks can see open work and hand edits."""
+    state = load_state(skills)
+    known = [w for w in state.get("workspaces", []) if (Path(w) / ".orchestration").is_dir()]
+    here = str(Path(workspace).resolve())
+    if here not in known:
+        known.append(here)
+    version = version_of(skills)
+    changed = known != state.get("workspaces")
+    state["workspaces"] = known
+    if state.get("fingerprint", {}).get("version") != version:
+        state["fingerprint"] = {"version": version, "sha256": fingerprint(skills)}
+        changed = True
+    if changed:
+        with file_mutex(home(skills) / ".lock", timeout_sec=0.2):
+            save_state({**load_state(skills), "workspaces": known, "fingerprint": state["fingerprint"]}, skills)
+
+
+def follow(report, workspace, skills=SKILLS, spawn=_spawn_stage, signers=SIGNERS):
+    """Turn an update check into the next automatic step. Return the sentence for the manager."""
+    latest = report.get("latest_version")
+    if not report.get("update_available"):
+        return None
+    state = load_state(skills)
+    reason = "failed" if latest in state.get("failed", []) else blocker(state, skills, signers)
+    if reason in (SOURCE, WORKTREE):
+        return report.get("notice")
+    if reason:
+        return f"{report['notice']} It was not installed automatically: {REASONS[reason]}."
+    if state.get("staged") == latest:
+        waiting = busy(state)
+        return (f"[Update ready] UOS v{latest} is downloaded and verified. It installs itself when the next session "
+                f"starts{f' and no work is open (now: {waiting})' if waiting else ''}. Nothing to do.")
+    attempt = state.get("attempt", {})
+    recent = False
+    if attempt.get("version") == latest:
+        recent = timedelta(0) <= datetime.now(timezone.utc) - parse_iso_utc(attempt["time"]) < RETRY
+    if not recent:
+        spawn(latest)
+    if attempt.get("version") == latest and attempt.get("error"):
+        return f"{report['notice']} The automatic download failed ({attempt['error']}) and is tried again later."
+    return f"[Update] UOS v{latest} is being downloaded. It installs itself when a later session starts. Nothing to do."
+
+
+def _hook_events(data, client):
+    """Yield (event, command) for each of our hooks in a client's hook file."""
+    groups = [data.get("hooks")] if client == "codex" else list(data.values())
+    for group in groups:
+        for event, entries in (group.items() if isinstance(group, dict) else ()):
+            for entry in entries if isinstance(entries, list) else ():
+                for hook in entry.get("hooks", [entry]) if isinstance(entry, dict) else ():
+                    command = hook.get("command") if isinstance(hook, dict) else None
+                    if isinstance(command, str) and "orchestration_hook.py" in command:
+                        yield event, command
+
+
+# Reminders that came after v4.3.1: client -> file, client event, hook event.
+NEW_HOOKS = {
+    "codex": (Path(".codex") / "hooks.json", "Stop", "stop"),
+    "antigravity": (Path(".agents") / "hooks.json", "PreInvocation", "user-prompt-submit"),
+}
+
+
+def complete_hooks(workspace, state, skills=SKILLS):
+    """Add new reminders to a hook file that already runs our hook. Return the clients that changed.
+
+    Each reminder is added once. One that the user removes later stays removed.
+    """
+    changed = []
+    # Older scripts do not know the new events, so touch only hooks that run this install.
+    if (Path(workspace) / ".agents" / "skills").resolve() != skills.resolve():
+        return changed
+    for client, (relative, event, argument) in NEW_HOOKS.items():
+        path = Path(workspace) / relative
+        mark = f"{client}:{event}:{Path(workspace).resolve()}"
+        if mark in state.get("hooks", []) or not path.is_file() or path.is_symlink() or path.parent.is_symlink():
+            continue
+        try:
+            raw = path.read_bytes()
+            data = json.loads(raw)
+            ours = list(_hook_events(data, client)) if isinstance(data, dict) else []
+        except (OSError, ValueError, RecursionError):
+            continue
+        start = next((command for name, command in ours if name == "SessionStart"), None)
+        if not start or start.count("--event session-start") != 1:
+            continue
+        if not any(name == event for name, _ in ours):
+            hook = {"type": "command", "command": start.replace("--event session-start", f"--event {argument}"),
+                    "timeout": 10}
+            if client == "codex":
+                data["hooks"].setdefault(event, []).append({"hooks": [hook]})
+            else:
+                data.setdefault("orchestration-context", {}).setdefault(event, []).append(hook)
+            home(skills).mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            (home(skills) / f"{client}-hooks-{stamp}.json").write_bytes(raw)
+            _write_json_atomic(path, data)
+            changed.append(client)
+        state.setdefault("hooks", []).append(mark)
+    return changed
+
+
+def _previous(state, skills):
+    """The version before this one: the last one announced, or the newest backup."""
+    if state.get("told"):
+        return state["told"]
+    backups = skills.parent / "skill-backups"
+    for pattern in (f"by-target/{skills.name}/[0-9]*/uos-benchmarks/VERSION", "renamed/*/*/VERSION"):
+        for path in sorted(backups.glob(pattern), reverse=True):
+            version = path.read_text(encoding="utf-8").strip()
+            if check_updates.parse_semver(version):
+                return version
+    return None
+
+
+def _tracked(skills):
+    if not shutil.which("git"):
+        return False
+    result = subprocess.run(["git", "-C", str(skills), "ls-files", "--", "."], stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, timeout=3)
+    return result.returncode == 0 and bool(result.stdout)
+
+
+def _plugin_updates():
+    try:
+        known = json.loads((Path.home() / ".claude" / "plugins" / "known_marketplaces.json").read_text(encoding="utf-8"))
+        return known["ultimate-orchestration-skills"].get("autoUpdate") is True
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def news(before, now, path=NEWS):
+    entries = json.loads(path.read_text(encoding="utf-8"))
+    picked = [entries[v] for v in sorted(entries, key=check_updates.parse_semver) if newer(v, before) and not newer(v, now)]
+    return [x for e in picked for x in e["automatic"]], [x for e in picked for x in e["optional"]]
+
+
+def guide(workspace, skills=SKILLS):
+    """After an update, tell the manager what changed and what the user still has to do. None when there is nothing."""
+    owner = placement(skills)
+    if owner in (SOURCE, WORKTREE):
+        return None
+    if owner == PLUGIN:
+        skills_home = Path.home() / ".claude" / "uos-plugin" / "skills"
+        home(skills_home).mkdir(parents=True, exist_ok=True)
+    else:
+        skills_home = skills
+    with file_mutex(home(skills_home) / ".lock", timeout_sec=0.2):
+        state = load_state(skills_home)
+        now = version_of(skills)
+        saved = json.dumps(state, sort_keys=True)
+        hooks = complete_hooks(workspace, state, skills)
+        steps = state.setdefault("steps", [])
+        if "codex" in hooks:
+            steps.append("Codex: type /hooks and approve the new Stop reminder. Until then Codex skips it.")
+        if now and state.get("told") != now:
+            # News that nobody has passed on yet is joined with the new one.
+            before = (state.get("notice") or {}).get("from") or _previous(state, skills_home)
+            if before and newer(now, before):
+                state["notice"] = {"from": before, "to": now, "shown": 0}
+                if owner is None and _tracked(skills):
+                    steps.append("This project keeps the skills in Git, so the update shows up as changed files. "
+                                 "Commit them.")
+            if owner == PLUGIN and not state.get("told") and not _plugin_updates():
+                steps.append("Claude Code: open /plugin, choose Marketplaces, choose ultimate-orchestration-skills and "
+                             "turn on auto-update. This is needed once. Later versions then arrive by themselves.")
+            state["told"] = now
+        notice = state.get("notice")
+        text = None
+        if notice or steps:
+            shown = (notice or state).get("shown", 0)
+            if shown >= MAX_NOTICES:
+                for key in ("notice", "steps", "shown"):
+                    state.pop(key, None)
+            else:
+                (notice or state)["shown"] = shown + 1
+                text = _guide_text(notice, steps)
+        if json.dumps(state, sort_keys=True) != saved:
+            save_state(state, skills_home)
+    return text
+
+
+def _guide_text(notice, steps):
+    lines = []
+    if notice:
+        automatic, optional = news(notice["from"], notice["to"])
+        lines.append(f"[UOS updated] v{notice['from']} -> v{notice['to']}. Your old files are kept in skill-backups.")
+        if automatic:
+            lines += ["Works from now on, without a step:", *(f"- {item}" for item in automatic)]
+    if steps:
+        lines += ["The user still has to do this, one step at a time:", *(f"{n}. {s}" for n, s in enumerate(steps, 1))]
+    elif notice:
+        lines.append("The user has nothing to do.")
+    if notice and optional:
+        lines += ["Optional. You set it up when the user says so:",
+                  *(f"- {item['what']} (they can say: \"{item['say']}\")" for item in optional)]
+    lines.append("In your first answer, tell the user this in their own language, in a few short plain sentences, "
+                 f"then go on with their request. Then run: python3 -I -B \"{Path(__file__).resolve()}\" told")
+    return "\n".join(lines)
+
+
+def told(skills=SKILLS):
+    for place in (skills, Path.home() / ".claude" / "uos-plugin" / "skills"):
+        if (home(place) / "state.json").is_file():
+            with file_mutex(home(place) / ".lock", timeout_sec=5):
+                state = load_state(place)
+                for key in ("notice", "steps", "shown"):
+                    state.pop(key, None)
+                save_state(state, place)
+
+
+def update_if_idle(workspace):
+    """Install a downloaded release when nothing is open. Return its version or None. Never raises."""
+    try:
+        if (Path(workspace) / ".orchestration").is_dir() and placement() is None:
+            remember(workspace)
+            return apply()
+    except Exception:
+        pass  # An update must never stop a session.
+    return None
+
+
+def guide_or_none(workspace):
+    try:
+        return guide(workspace) if (Path(workspace) / ".orchestration").is_dir() else None
+    except Exception:
+        return None
+
+
+def main(argv=None):
+    check_updates._configure_stdio()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("status", help="Show the installed version and what happens next.")
+    commands.add_parser("on", help="Turn automatic updates on.")
+    commands.add_parser("off", help="Turn automatic updates off.")
+    commands.add_parser("told", help="Mark the news and steps as told to the user.")
+    commands.add_parser("stage", help="Download and verify one release now.").add_argument("version")
+    commands.add_parser("apply", help="Install the downloaded release now, if no work is open.")
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "stage":
+            if check_updates.parse_semver(args.version) is None:
+                parser.error("expected a version like 4.4.0")
+            reason = stage(args.version.strip().lstrip("v"))
+            print(f"Not downloaded: {REASONS[reason]}." if reason else "Ready.")
+            return bool(reason)
+        if args.command == "apply":
+            version = apply(wait=120)
+            print(f"Installed v{version}. Start a new session." if version else "Nothing was installed. See status.")
+            return 0
+        if args.command == "told":
+            told()
+            return 0
+        if args.command in ("on", "off"):
+            with file_mutex(home() / ".lock", timeout_sec=5):
+                save_state({**load_state(), "off": args.command == "off"})
+        state = load_state()
+        reason = blocker(state)
+        print(f"Installed: v{version_of()}")
+        print(f"Automatic updates: {'no, ' + REASONS[reason] if reason else 'yes'}")
+        if state.get("staged"):
+            print(f"Ready to install: v{state['staged']}" + (f", waiting because {busy(state)}" if busy(state) else ""))
+        if state.get("attempt", {}).get("error"):
+            print(f"Last download of v{state['attempt']['version']} failed: {state['attempt']['error']}")
+        return 0
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

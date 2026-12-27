@@ -1,0 +1,32 @@
+{
+  "4.4.0": {
+    "automatic": [
+      "UOS updates itself between sessions on macOS and Linux. It never does so while work is open, and it keeps a backup.",
+      "Small, clear jobs are done by the manager itself instead of a worker, which saves quota.",
+      "More dangerous commands need the user's approval, for example removing source files or discarding changes in Git.",
+      "The manager is reminded of finished work that was not closed yet, where the reminder hook is installed."
+    ],
+    "optional": [
+      {
+        "what": "A live panel in the browser, also on the phone screen size",
+        "say": "open the web panel"
+      },
+      {
+        "what": "Another AI model as an extra worker, with a monthly budget",
+        "say": "connect another AI"
+      },
+      {
+        "what": "Workers that run in the cloud",
+        "say": "run this in the cloud"
+      },
+      {
+        "what": "One subscription shared between several computers without surprises",
+        "say": "share my quota between my computers"
+      },
+      {
+        "what": "A weekly health check that sends a notification",
+        "say": "set up the weekly check"
+      }
+    ]
+  }
+}

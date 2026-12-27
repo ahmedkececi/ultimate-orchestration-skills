@@ -1,4 +1,4 @@
-"""Build the archive and checksum for a tagged release."""
+"""Build the archive, checksum and signature for a tagged release."""
 
 import argparse
 import gzip
@@ -12,6 +12,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--sign-key", type=Path, help="Signing key. Installed versions update only from a signed release.")
     args = parser.parse_args()
     if not re.fullmatch(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", args.tag):
         parser.error("expected a tag like vX.Y.Z")
@@ -29,6 +30,11 @@ def main():
             compressed.write(tar)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     (args.out / "SHA256SUMS").write_bytes(f"{digest}  {archive.name}\n".encode("ascii"))
+    signature = args.out / "SHA256SUMS.sig"
+    signature.unlink(missing_ok=True)
+    if args.sign_key:
+        subprocess.run(["ssh-keygen", "-Y", "sign", "-f", str(args.sign_key), "-n", "uos-release",
+                        str(args.out / "SHA256SUMS")], check=True)
 
 
 if __name__ == "__main__":

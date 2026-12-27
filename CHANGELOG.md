@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- UOS updates itself. A new release is downloaded in the background, its signature is checked, and it is installed when the next session starts and no work is open. The old version comes back if the new one does not run. Then the manager says what is new and which steps are left for you. This starts after the update to this version, so 4.3.1 needs `/uos-update` one last time. Turn it off with `auto_update.py off`. The Claude Code plugin needs its own auto-update turned on once. On Windows you still run `/uos-update`.
+- New UOS reminders are added to existing Codex and Antigravity hook files, once, with a copy of the old file. Codex asks you to approve them in `/hooks`.
 - `web_panel.py` opens the live panel in a local browser, read only, in English or Turkish, on a computer or a phone-sized window. `--demo` shows invented data. See `examples/live-panel.md`.
 - `connect_ai.py` connects another model that speaks the Anthropic Messages or OpenAI Responses API. A model gets work only after a small trial. A paid connection needs a monthly budget, and the key stays in your environment. See `references/connect-ai.md`.
 - `shared_quota.py link` shares the open reservations and Codex readings of one subscription between your computers through a folder you already sync.
@@ -17,7 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `examples/start-remove-safety.md`: start with one message, read links safely, remove UOS completely.
 - `/uos-close` can save project decisions and useful links as short files that are read only when needed.
 - Reminders from the hook: `Stop` names finished units that are still open, once each. `ORCHESTRATION_CORRECTION_SIGNAL=1` adds a reminder when you corrected the manager and no rule was saved.
-- Antigravity now gets the context size warning too, through `PreInvocation`. Copy the new `examples/hooks/antigravity-hooks.json`.
+- Antigravity now gets the context size warning too, through `PreInvocation`.
 - `long_output.py`, an experiment for Claude Code that shortens long Bash output. It is off by default.
 - `evals/run.py --baseline` compares decisions with and without UOS, and `grade.py` shows time and tokens. The first results are in `evals/README.md`.
 - `tests/run_parallel.py --changed` runs only the tests that a change can affect.
