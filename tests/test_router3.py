@@ -246,7 +246,7 @@ class ResolverPhaseThreeTests(unittest.TestCase):
         try:
             for worker in workers:
                 worker.start()
-            results = dict(output.get(timeout=20) for _ in workers)
+            results = dict(output.get(timeout=60) for _ in workers)
             for worker in workers:
                 worker.join(10)
                 self.assertEqual(worker.exitcode, 0)

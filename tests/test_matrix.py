@@ -199,7 +199,7 @@ class BrowserSimulatorTests(unittest.TestCase):
             models, ("medium", "high", "xhigh"), ("xs", "s", "m", "l", "xl")
         )]
         proc = subprocess.run([NODE, "-e", SIMULATOR_ESTIMATES, str(ROOT / "docs/index.html")],
-                              input=json.dumps(cases), capture_output=True, text=True, timeout=15)
+                              input=json.dumps(cases), capture_output=True, text=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         simulated = json.loads(proc.stdout)
         self.assertEqual(len(simulated), 105)

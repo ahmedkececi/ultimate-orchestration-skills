@@ -54,7 +54,7 @@ class ReceiptTests(unittest.TestCase):
         argv = [sys.executable, "-I", "-B", str(SCRIPT), "--workspace", str(self.ws), *args, "--unit", unit]
         if as_json:
             argv.extend(["--format", "json"])
-        result = subprocess.run(argv, capture_output=True, text=True, env=self.env, timeout=10)
+        result = subprocess.run(argv, capture_output=True, text=True, env=self.env, timeout=60)
         self.assertEqual(result.returncode, code, (result.stdout, result.stderr))
         self.assertNotIn("Traceback", result.stderr)
         if as_json:

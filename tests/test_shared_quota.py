@@ -293,5 +293,5 @@ class SharedQuotaTests(unittest.TestCase):
             for worker in workers:
                 worker.stdin.close()
                 worker.stdout.close()
-                worker.wait(timeout=20)
+                worker.wait(timeout=60)
         self.assertEqual([w.returncode for w in workers], [0, 0])

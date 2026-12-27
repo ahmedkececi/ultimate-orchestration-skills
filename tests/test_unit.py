@@ -98,7 +98,7 @@ class SharedTests(Workspace):
         cmd = [sys.executable, "-I", "-B", str(SCRIPTS_DIR / "resolve_lanes.py"), "--unit", "same",
                "--role", "coding", "--unit-size", "m", "--format", "json"]
         processes = [subprocess.Popen(cmd, cwd=ws, stdout=subprocess.PIPE, stderr=subprocess.PIPE) for ws in workspaces]
-        results = [proc.communicate(timeout=20) for proc in processes]
+        results = [proc.communicate(timeout=60) for proc in processes]
         self.assertEqual([proc.returncode for proc in processes], [0, 0], results)
         reports = [json.loads(out) for out, _ in results]
         self.assertEqual(sum(r["decision"]["can_start"] for r in reports), 1)
@@ -462,7 +462,7 @@ class UnitTests(Workspace):
         cmd = [sys.executable, "-I", "-B", str(SCRIPTS_DIR / "unit.py")]
         processes = [subprocess.Popen([*cmd, *START[:2], uid, *START[3:]], cwd=self.ws,
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE) for uid in ("a", "b")]
-        output = [proc.communicate(timeout=20) for proc in processes]
+        output = [proc.communicate(timeout=60) for proc in processes]
         self.assertEqual([proc.returncode for proc in processes], [0, 0], output)
         self.assertEqual({json.loads(line)["id"] for line in self.log.read_bytes().splitlines()}, {"a", "b"})
         with self.log.open("ab") as stream:

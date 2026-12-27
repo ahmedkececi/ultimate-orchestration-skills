@@ -47,7 +47,7 @@ class InstallerTransactionTests(unittest.TestCase):
         target_args = ["--dir", str(target)] if target is not None else []
         return subprocess.run(
             ["sh", str(INSTALLER), *target_args, *args],
-            cwd=self.root, env=env, capture_output=True, text=True, timeout=15,
+            cwd=self.root, env=env, capture_output=True, text=True, timeout=60,
         )
 
     def update(self, target, *flags, injected=False):

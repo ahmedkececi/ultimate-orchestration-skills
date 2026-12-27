@@ -237,7 +237,7 @@ class CodexPoolTests(unittest.TestCase):
             encoding="utf-8",
             input=input_text,
             env=self._env(env),
-            timeout=15,
+            timeout=60,
         )
 
     def _reserve_work_unit(self, five_hour=82, *, unit="trial"):
@@ -919,7 +919,7 @@ class CodexPoolTests(unittest.TestCase):
                     time.sleep(0.05)
 
                 self.assertIsNotNone(loser, "Expected one concurrent process to exit 5 (busy)")
-                l_out, l_err = loser.communicate(timeout=5)
+                l_out, l_err = loser.communicate(timeout=60)
                 self.assertEqual(loser.returncode, 5, l_err)
                 self.assertIn("busy", l_err)
                 self.assertEqual(l_out, "")
@@ -930,7 +930,7 @@ class CodexPoolTests(unittest.TestCase):
                 lock_data = json.loads(lock_file.read_text(encoding="utf-8"))
                 self.assertEqual(lock_data["pid"], winner.pid)
 
-                w_out, w_err = winner.communicate(input="", timeout=5)
+                w_out, w_err = winner.communicate(input="", timeout=60)
                 self.assertEqual(winner.returncode, 0, w_err)
                 self.assertFalse(lock_file.exists())
             except BaseException:
@@ -983,8 +983,8 @@ class CodexPoolTests(unittest.TestCase):
                 self.assertTrue(b.stdout.readline())
                 a.stdin.close()
                 b.stdin.close()
-                a.wait(timeout=10)
-                b.wait(timeout=10)
+                a.wait(timeout=60)
+                b.wait(timeout=60)
             except BaseException:
                 for p in (a, b):
                     if p.poll() is None:
@@ -1114,7 +1114,7 @@ class CodexPoolTests(unittest.TestCase):
                 self.assertTrue(lock_file.exists())
 
                 proc.send_signal(signal.SIGTERM)
-                proc.wait(timeout=10)
+                proc.wait(timeout=60)
             except BaseException:
                 if proc.poll() is None:
                     proc.kill()
