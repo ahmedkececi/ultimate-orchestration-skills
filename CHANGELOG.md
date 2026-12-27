@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [4.4.0] - 2026-12-27
+
 ### Added
 
 - UOS updates itself. A new release is downloaded in the background, its signature is checked, and it is installed when the next session starts and no work is open. The old version comes back if the new one does not run. Then the manager says what is new and which steps are left for you. This starts after the update to this version, so 4.3.1 needs `/uos-update` one last time. Turn it off with `auto_update.py off`. The Claude Code plugin needs its own auto-update turned on once. On Windows it needs Git for Windows.
@@ -38,6 +40,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Known limits
 
+- Automatic updates were tried between test releases on macOS, Linux and Windows. The first real one is the update after this version.
 - After `shared_quota.py link`, UOS 4.3.1 and older reject the quota file. Run `unlink` before you go back.
 - No real provider account was tried with `connect_ai.py`, no second computer with `link` or `team_work.py`, and no real cloud task with `cloud_unit.py`. They were tested with local servers, separate folders and fake clients.
 - The hooks were seen working in Claude Code and Antigravity. In Codex only the tests cover them, see `examples/autonomous-and-hooks.md`.
