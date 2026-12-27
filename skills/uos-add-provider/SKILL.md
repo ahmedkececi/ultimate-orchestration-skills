@@ -32,4 +32,6 @@ This skill depends on the sibling [uos-benchmarks](../uos-benchmarks/) skill. Be
    python3 -I <updater-skill-dir>/scripts/catalogs.py register --workspace /path/to/project --input provider.json
    ```
 
+4. Offer to [connect the selected models](../uos-benchmarks/references/connect-ai.md) with `<updater-skill-dir>/scripts/connect_ai.py`. Ask for the key variable name only. Show the estimate and wait for approval before a paid trial.
+
 Report the models added, score gaps, provider documentation and setup prerequisites. Registration stores the discovery source in `.orchestration/provider-catalogs.json`. The updater stores model measurements in `.orchestration/model-measurements.md`. The project profile still governs runner authorization, credentials, private data and budget.

@@ -99,6 +99,10 @@ def other_reservations(ws, data, pools, now):
         return {}
     project = shared_quota._digest(str(ws.resolve()) + data["salt"])[:16]
     records = {key: item for key, item in data["reservations"].items() if item["project"] != project}
+    if "link" in data:
+        peers = shared_quota.computers(data, now, quiet=True) or []
+        records.update(shared_quota.remote_records(peers))
+        pools.update(shared_quota.with_readings(ws, pools, now, data, project, peers))
     reserved = shared_quota._status({"reservations": records}, now)["accounts"]
     for account in reserved:
         pool = account.partition(":")[0]

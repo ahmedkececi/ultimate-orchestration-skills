@@ -16,12 +16,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import accounts
 import brief_lint
 import codex_pool
+import connect_ai
 import outcomes
 import read_quota
 import receipt
 import reject_tracker
 import resolve_lanes as lanes
 import shared_quota
+import team_work
 from catalogs import _configure_stdio, safe_output, write_atomic
 from state_lock import state_lock
 
@@ -82,6 +84,13 @@ def append_event(path, uid, event, **fields):
 
 def describe_start(ws, item):
     lane = item["lane"]
+    card = connect_ai.load(ws).get(lane["pool"])
+    if card or "connection" in lane:
+        if not card or lane.get("connection") != connect_ai.digest(card) or not connect_ai.approved(card, lane["model"]):
+            raise ValueError("Connection changed. Repeat the trial and reserve a new unit.")
+        runner = f"connect_ai.py run --unit {item['id']}"
+    else:
+        runner = lane["runner"]
     print(f"Can start: yes ({item['id']})")
     print(f"Lane: {lane['model']}:{lane['effort']} ({lane['pool']})")
     print(f"Account: {item['account']}")
@@ -89,7 +98,7 @@ def describe_start(ws, item):
         entry = accounts.find(ws, item["account"]) or {}
         for name, value in accounts.login_env(ws, lane["pool"], entry).items():
             print(f"Environment: {name}={shlex.quote(value)}")
-    print(f"Runner: {lane['runner']}")
+    print(f"Runner: {runner}")
     print(f"Base commit: {item['base']}")
     print(f"Reservation: {item['id']}")
     print(f"Afterwards: {lane['verification']} verification, then unit.py finish --unit {item['id']} with result and proof.")
@@ -174,8 +183,9 @@ def switch_full_accounts(ws, request):
         except (read_quota.QuotaError, OSError) as error:
             print(f"Warning: no new reading for {key}. {error}", file=sys.stderr)
 
+    connections = connect_ai.load(ws)
     for pool, rows in everyone.items():
-        if has_room(ws, request, pool, selected) is not False:
+        if pool in connections or has_room(ws, request, pool, selected) is not False:
             continue
         refresh(selected[pool])
         if has_room(ws, request, pool, selected):
@@ -204,6 +214,7 @@ def start(ws, path, args):
     digest = hashlib.sha256(identity.encode()).hexdigest()
     with state_lock(path):
         units = load_units(path, repair=True)
+        team = team_work.Team(ws)
         if uid in units:
             prior = units[uid]
             if prior["request"] != digest:
@@ -211,8 +222,11 @@ def start(ws, path, args):
             if prior["event"] != "started":
                 raise ValueError(f"{uid} already finished. Use unit.py show {uid}.")
             shared_quota.is_enabled()  # An unreadable shared store also blocks a replay.
+            team.publish(units)
             return describe_start(ws, prior)
         check_ownership(ws, units, owned)
+        if not args.despite_others:
+            team.check(owned)
         target = check_target(ws, args.target, brief, uid)
         if args.account:
             request["candidate_pool"] = "codex"
@@ -222,7 +236,9 @@ def start(ws, path, args):
             chosen = preview["candidate"] or preview["recommended"]
             runner = "codex"
             if chosen:
-                if chosen["pool"] == "gemini" or (chosen.get("runner") or "").startswith("agy"):
+                if "connection" in chosen:
+                    runner = (chosen["runner"] or "codex").split()[0]
+                elif chosen["pool"] == "gemini" or (chosen.get("runner") or "").startswith("agy"):
                     runner = "agy"
                 elif chosen["pool"] == "claude":
                     runner = "claude"
@@ -241,6 +257,8 @@ def start(ws, path, args):
         if not decision["reserved"]:
             raise ValueError("No reservation was saved.")
         lane = {key: chosen[key] for key in ("model", "effort", "pool", "runner")}
+        if "connection" in chosen:
+            lane.update(connection=chosen["connection"], key_env=connect_ai.load(ws)[lane["pool"]]["key_env"])
         lane["verification"] = decision["required_verification"]
         try:
             row = append_event(path, uid, "started", request=digest, role=args.role, size=args.unit_size,
@@ -249,6 +267,8 @@ def start(ws, path, args):
         except OSError:
             lanes.cancel_unit(ws / lanes.WORKSPACE_STATE, unit=uid, unstarted=True)
             raise
+        units[uid] = row
+        team.publish(units)
         describe_start(ws, row)
 
 
@@ -379,6 +399,8 @@ def refresh_quota(ws, pool):
         state = read_quota.apply_reading(read_quota.load_state(path), reading)
         if not reading.get("write_skipped"):
             lanes._write_json_atomic(path, state)
+            if reading.get("source") == "codex":
+                read_quota.share_codex(ws, state, now)
             return True
     return False
 
@@ -412,7 +434,7 @@ def settle(ws, item, steps, retry):
     burn = lanes.record_burn(path, unit=uid) if retry else None
     if not burn or not burn["pending_cleared"]:
         try:
-            if refresh_quota(ws, item["account"]):
+            if "connection" not in item["lane"] and refresh_quota(ws, item["account"]):
                 steps.append("refreshed quota")
                 burn = None
         except (read_quota.QuotaError, codex_pool.PoolError, OSError):
@@ -484,7 +506,8 @@ def finish(ws, path, args):
             raise ValueError("Cannot change a recorded completion time.")
         retry = "result" in item
         if not retry:
-            fields = proof(ws, item, args, steps)
+            with connect_ai.without_keys(ws, item["lane"], args.check):
+                fields = proof(ws, item, args, steps)
             if args.result == "rejected":
                 recorded = reject_tracker.record_rejection(
                     ws, target=item["target"], unit=uid, event_id=uid, reject_type=args.reject_type,
@@ -495,6 +518,10 @@ def finish(ws, path, args):
             with state_lock(path):
                 item.update(append_event(path, uid, "result", result=args.result, **fields))
             steps.append("recorded result")
+        team = team_work.Team(ws)
+        if team.link:
+            with state_lock(path):
+                team.publish(load_units(path))
         settle(ws, item, steps, retry)
         if item["event"] != "closed":
             outcome(ws, item, steps)
@@ -575,6 +602,7 @@ def main(argv=None):
     opening.add_argument("--brief")
     opening.add_argument("--owns", nargs="+", action="extend", default=[])
     opening.add_argument("--target")
+    opening.add_argument("--despite-others", action="store_true")
     closing = commands.add_parser("finish")
     closing.add_argument("--unit", required=True)
     closing.add_argument("--result", required=True, choices=("accepted", "rejected", "cancelled"))

@@ -1,6 +1,7 @@
 """Zero-dependency unit and CLI tests for resolve_lanes.py."""
 
 from datetime import datetime, timezone
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -949,6 +950,81 @@ class CorruptStateTests(unittest.TestCase):
     def test_oversized_alpha_is_a_validation_error(self):
         with self.assertRaisesRegex(ValueError, "alpha"):
             resolve_lanes.parse_calibration({"_calibration": {"alpha": 10**400}})
+
+
+class ConnectionTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir=Path(__file__).parent)
+        self.addCleanup(tmp.cleanup)
+        self.ws = Path(tmp.name)
+        self.folder = self.ws / ".orchestration"
+        self.folder.mkdir()
+        self.card = dict(runner="claude", base_url="http://127.0.0.1:8000", key_env=None,
+                         models=["new", "other"], limit="local", data_class="publishable")
+        self.lane = dict(authorized_lane("new", "medium", "lab", restricted_data=True), runner="claude -p")
+        self.save()
+
+    def save(self, passed=True):
+        digest = hashlib.sha256(json.dumps(self.card, sort_keys=True).encode()).hexdigest()
+        trial = {"passed": passed, "date": "2026-12-20", "digest": digest}
+        self.cards = {"lab": {**self.card, "trials": {"new": trial}}}
+        (self.folder / "ai-connections.json").write_text(json.dumps(self.cards))
+        (self.folder / "project-profile.md").write_text(profile_text(self.lane))
+
+    def resolve(self, **args):
+        options = dict(candidate="new:medium", difficulty="easy")
+        return resolve_lanes.resolve_from_paths(workspace=self.ws, **{**options, **args})
+
+    def test_explicit_easy_only_and_never_recommended(self):
+        report = self.resolve(unit_size="xs", unit="one")
+        self.assertTrue(report["decision"]["can_start"], report["candidate"])
+        self.assertTrue(report["decision"]["reserved"])
+        self.assertIsNone(report["candidate"]["score"])
+        self.assertIn("trial", " ".join(report["candidate"]["reasons"]))
+        self.assertIsNone(self.resolve(candidate=None)["recommended"])
+        self.card["data_class"] = "restricted"
+        self.save()
+        with self.assertRaisesRegex(ValueError, "--high-stakes cannot be combined with --difficulty easy"):
+            self.resolve(high_stakes=True)
+        for args in (dict(difficulty="normal"), dict(difficulty="hard"), dict(difficulty="normal", high_stakes=True),
+                     dict(restricted_data=True), dict(role="accuracy"), dict(allowed_providers=["elsewhere"])):
+            with self.subTest(args=args):
+                self.assertFalse(self.resolve(**args)["decision"]["can_start"])
+
+    def test_scored_lane_needs_its_own_current_trial_and_both_permissions(self):
+        (self.folder / "model-measurements.md").write_text(
+            "| Model | Provider | Coding | Reasoning | Accuracy |\n|---|---|---|---|---|\n"
+            "| new (medium) | lab | 88 | 85 | 83 |\n")
+        (self.folder / "provider-state.json").write_text(json.dumps({
+            "lab": fresh_state(datetime.now(timezone.utc).isoformat())}))
+        self.save(passed=False)
+        self.assertFalse(self.resolve()["decision"]["can_start"])
+        self.assertIsNone(self.resolve(candidate=None)["recommended"])
+        self.save()
+        self.assertTrue(self.resolve(difficulty="normal")["decision"]["can_start"])
+        self.assertFalse(self.resolve(restricted_data=True)["decision"]["can_start"])
+        self.cards["lab"]["data_class"] = "restricted"
+        (self.folder / "ai-connections.json").write_text(json.dumps(self.cards))
+        self.assertFalse(self.resolve()["decision"]["can_start"])
+        self.card["data_class"] = "restricted"
+        self.save()
+        self.assertTrue(self.resolve(restricted_data=True)["decision"]["can_start"])
+        self.lane["restricted_data"] = False
+        self.save()
+        self.assertFalse(self.resolve(restricted_data=True)["decision"]["can_start"])
+        self.lane["model"] = "other"
+        self.save()
+        self.assertFalse(self.resolve(candidate="other:medium")["decision"]["can_start"])
+
+    def test_percent_keeps_quota_checks_even_without_a_score(self):
+        self.card["limit"] = "percent"
+        self.save()
+        self.assertFalse(self.resolve()["decision"]["can_start"])
+        for pct in (20, 90, 100):
+            state = fresh_state(datetime.now(timezone.utc).isoformat(), weekly_pct=pct)
+            (self.folder / "provider-state.json").write_text(json.dumps({"lab": state}))
+            self.assertEqual(self.resolve()["decision"]["can_start"], pct == 20)
+        self.assertFalse(self.resolve(unit_size="m", unit="blocked")["decision"]["reserved"])
 
 
 if __name__ == "__main__":

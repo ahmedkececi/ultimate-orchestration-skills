@@ -14,6 +14,7 @@ For a locked target, record approval with `reject_tracker.py approve` and date i
 Use `--candidate MODEL:EFFORT` to select a lane. Add `--account codex-NAME` for a named Codex home.
 Use a new ID for each attempt. Repeating a start shows the saved answer.
 Run the printed profile template once. Start does not launch a worker.
+To let the computer sleep, use a [cloud worker](cloud-units.md) in place of the printed runner.
 
 ```sh
 python3 -I -B "$scripts/unit.py" finish --unit api-1 --result accepted \

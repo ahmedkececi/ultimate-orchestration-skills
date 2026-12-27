@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Share quota reservations between projects on this computer.
+"""Share quota reservations between projects and linked computers.
 
 Take the project state lock first, then enter transaction(workspace). No shared
 operation takes a project lock, so two projects cannot wait on each other.
 Reconcile against the locked pending IDs, add others() to local totals, then
 reserve before writing the project snapshot. Each change is saved immediately.
-An error must stop dispatch. Only a missing file means sharing is off.
+A private store error must stop dispatch. Only a missing file means sharing is off.
 """
 
 import argparse
@@ -25,7 +25,7 @@ from threading import local
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import accounts
-from catalogs import _configure_stdio
+from catalogs import _configure_stdio, fields, rows
 import resolve_lanes
 from state_lock import state_lock
 
@@ -34,6 +34,14 @@ FINISHED_TTL = timedelta(hours=6)
 ALIAS = accounts.ALIAS
 PROJECT = re.compile(r"[0-9a-f]{16}")
 NOTICE = "Other computers and the provider's web page are not visible."
+LATE = "A late sync can let two units start at once. Sharing reduces this risk but cannot prevent it."
+OFFLINE = "Other computers are not visible now. Using only this computer's data."
+MAX_BYTES = 1024 * 1024
+SKEW = timedelta(minutes=5)
+ID = re.compile(r"[0-9a-f]{32}")
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
+SNAPSHOT = re.compile(r"(quota|team)-([0-9a-f]{32})\.json")
+INVALID = (ValueError, TypeError, AttributeError, KeyError, OverflowError, RuntimeError, OSError)
 _local = local()
 
 
@@ -48,6 +56,8 @@ def _path():
 def _pool(pool):
     pool = pool.lower()
     if accounts.named(pool):
+        return pool
+    if pool.startswith("codex:") and ALIAS.fullmatch(pool[6:]):
         return pool
     if pool.startswith(("codex:", "codex-")) and resolve_lanes.CODEX_SEAT_ID.fullmatch(pool[6:]):
         return "codex:" + pool[6:]
@@ -80,7 +90,12 @@ def _unique(pairs):
 
 
 def _validate(data):
-    if data.keys() != {"version", "salt", "aliases", "reservations"}:
+    if "link" in data:
+        link = data["link"]
+        fields(link, "folder id name readings", "Quota link")
+        check_link(link)
+        _check_readings(link["readings"], None)
+    if data.keys() - {"link"} != {"version", "salt", "aliases", "reservations"}:
         raise ValueError("Invalid shared quota fields.")
     if type(data["version"]) is not int or data["version"] != 1:
         raise ValueError("Unsupported shared quota version.")
@@ -97,22 +112,234 @@ def _validate(data):
             raise ValueError("Invalid reservation fields.")
         if not re.fullmatch(r"[0-9a-f]{16}:[0-9a-f]{64}", rid) or rid[:16] != item["project"]:
             raise ValueError("Invalid reservation ID.")
-        pool, sep, alias = item["account"].partition(":")
-        seat = pool == "codex" and alias == alias.lower() and resolve_lanes.CODEX_SEAT_ID.fullmatch(alias)
-        if _pool(pool) != pool or (sep and not seat and not ALIAS.fullmatch(alias)):
-            raise ValueError("Invalid reservation account.")
-        for field in ("five_hour_pct", "weekly_pct"):
-            resolve_lanes._validate_pct_value(item[field], field)
-        created = datetime.fromisoformat(item["created"])
-        expires = datetime.fromisoformat(item["expires"])
-        if created.tzinfo is None or expires.tzinfo is None or item["status"] not in ("reserved", "started", "finished"):
-            raise ValueError("Invalid reservation time or status.")
-        if item["status"] == "finished":
-            valid = created <= expires - FINISHED_TTL < created + resolve_lanes.PENDING_TTL
-        else:
-            valid = expires == created + resolve_lanes.PENDING_TTL
-        if not valid:
-            raise ValueError("Invalid reservation expiry.")
+        _reservation(item)
+
+
+def _reservation(item):
+    pool, sep, alias = item["account"].partition(":")
+    seat = pool == "codex" and alias == alias.lower() and resolve_lanes.CODEX_SEAT_ID.fullmatch(alias)
+    if _pool(pool) != pool or (sep and not seat and not ALIAS.fullmatch(alias)):
+        raise ValueError("Invalid reservation account.")
+    for field in ("five_hour_pct", "weekly_pct"):
+        resolve_lanes._validate_pct_value(item[field], field)
+    created = datetime.fromisoformat(item["created"])
+    expires = datetime.fromisoformat(item["expires"])
+    if created.tzinfo is None or expires.tzinfo is None or item["status"] not in ("reserved", "started", "finished"):
+        raise ValueError("Invalid reservation time or status.")
+    if item["status"] == "finished":
+        valid = created <= expires - FINISHED_TTL < created + resolve_lanes.PENDING_TTL
+    else:
+        valid = expires == created + resolve_lanes.PENDING_TTL
+    if not valid:
+        raise ValueError("Invalid reservation expiry.")
+
+
+def check_link(link):
+    if not Path(link["folder"]).is_absolute() or not ID.fullmatch(link["id"]) or not NAME.fullmatch(link["name"]):
+        raise ValueError("Invalid shared folder, ID or name.")
+
+
+def folder_files(folder, kind):
+    if folder.is_symlink() or not folder.is_dir():
+        raise ValueError("Use an existing folder without symlinks.")
+    files = {}
+    for path in folder.iterdir():
+        match = SNAPSHOT.fullmatch(path.name)
+        if match:
+            if match[1] != kind:
+                raise ValueError("Use separate folders for quota and team work.")
+            files[match[2]] = path
+    return files
+
+
+def new_link(folder, name, kind, prior):
+    folder = folder.expanduser()
+    folder_files(folder, kind)
+    folder = folder.resolve()
+    if folder in _path().resolve().parents:
+        raise ValueError("Keep the private quota file outside the shared folder.")
+    if prior and prior["folder"] != str(folder):
+        raise ValueError("Leave or unlink the previous folder first.")
+    uid = prior["id"] if prior else secrets.token_hex(16)
+    link = {"folder": str(folder), "id": uid, "name": name if name is not None else "pc-" + uid[:6]}
+    check_link(link)
+    return link
+
+
+def snapshot_path(link, kind):
+    folder = Path(link["folder"])
+    if folder.is_symlink() or folder.resolve() != folder:
+        raise ValueError("Invalid shared folder.")
+    return folder / f"{kind}-{link['id']}.json"
+
+
+def stamp(value, now=None):
+    if not re.fullmatch(r"[0-9-]{10}T[0-9:]{8}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})", value):
+        raise ValueError("Invalid time.")
+    when = resolve_lanes.parse_iso_utc(value)
+    if now and when - now > SKEW:
+        raise ValueError("Time in the future.")
+    return when
+
+
+def read_snapshot(path, now):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_BYTES:
+        raise ValueError("Invalid shared file.")
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    with os.fdopen(fd, "rb") as stream:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode) or (not hasattr(os, "O_NOFOLLOW") and not os.path.samestat(info, opened)):
+            raise ValueError("Shared file changed.")
+        raw = stream.read(MAX_BYTES + 1)
+    if len(raw) > MAX_BYTES:
+        raise ValueError("Shared file too large.")
+    data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
+    stamp(data["time"], now)
+    if not NAME.fullmatch(data["name"]):
+        raise ValueError("Invalid name.")
+    return data
+
+
+def _check_readings(readings, now):
+    for account, windows in readings.items():
+        if account != "codex" and not (account.startswith("codex:") and _pool(account) == account):
+            raise ValueError("Invalid Codex account.")
+        if not windows or windows.keys() - set(resolve_lanes.QUOTA_WINDOWS):
+            raise ValueError("Invalid Codex windows.")
+        for item in windows.values():
+            fields(item, "pct resets_at observed_at source_time", "Codex window")
+            resolve_lanes._validate_pct_value(item["pct"], "pct")
+            if not stamp(item["source_time"], now) <= stamp(item["observed_at"], now) < stamp(item["resets_at"]):
+                raise ValueError("Invalid reading time.")
+
+
+def _computer(path, uid, now):
+    data = read_snapshot(path, now)
+    fields(data, "version id name time reservations readings", "Computer")
+    if type(data["version"]) is not int or data["version"] != 1 or data["id"] != uid:
+        raise ValueError("Invalid computer.")
+    for item in rows(data["reservations"], "Reservations"):
+        fields(item, "account five_hour_pct weekly_pct created expires status", "Reservation")
+        stamp(item["created"], now)
+        expiry = stamp(item["expires"])
+        _reservation(item)
+        if item["status"] == "finished" and expiry - FINISHED_TTL - now > SKEW:
+            raise ValueError("Finish in the future.")
+    _check_readings(data["readings"], now)
+    return data
+
+
+def computers(data, now, *, include_self=False, quiet=False):
+    if "link" not in data:
+        return []
+    if hasattr(_local, "computers"):
+        return _local.computers
+    link = data["link"]
+    try:
+        files = folder_files(snapshot_path(link, "quota").parent, "quota")
+    except INVALID:
+        if not quiet:
+            print("Warning:", OFFLINE, file=sys.stderr)
+        result = None
+    else:
+        result = []
+        for uid, path in files.items():
+            if not include_self and uid == link["id"]:
+                continue
+            try:
+                result.append(_computer(path, uid, now))
+            except INVALID as error:
+                reason = "time in the future" if "in the future" in str(error) else "invalid file"
+                if not quiet:
+                    print(f"Warning: skipped {path.name} ({reason}).", file=sys.stderr)
+    if hasattr(_local, "store"):
+        _local.computers = result
+    return result
+
+
+def _windows(state):
+    for key, entry in state.items():
+        pool = resolve_lanes.normalize_state_key(key)
+        if (pool == "codex" or resolve_lanes._is_codex_account(pool)) and isinstance(entry, dict):
+            for window in resolve_lanes.QUOTA_WINDOWS:
+                yield key, pool, entry, window
+
+
+def _reading(entry, window, now):
+    obs = resolve_lanes._quota_observation(entry, window)
+    source = resolve_lanes._quota_time(obs["source_time"])
+    read = resolve_lanes._quota_time(entry.get(window + "_observed_at", entry.get("observed_at")))
+    reset = resolve_lanes._quota_time(obs["resets_at"])
+    if (obs["pct"] is None or not source or not read or not reset or not source <= read <= now < reset
+            or entry.get(window + "_source_stale", entry.get("source_stale"))):
+        return None
+    return {"pct": obs["pct"], "source_time": source.isoformat(), "observed_at": read.isoformat(),
+            "resets_at": reset.isoformat()}
+
+
+def share_readings(workspace, state, now, *, routing=False):
+    with _store(workspace) as (path, data, project):
+        if not data or "link" not in data or not isinstance(state, dict):
+            return state
+        readings = data["link"]["readings"]
+        changed = False
+        for _, pool, entry, window in _windows(state):
+            item = _reading(entry, window, now)
+            if not item:
+                continue
+            account = _account(data, project, pool, workspace)
+            windows = readings.setdefault(account, {})
+            old = windows.get(window)
+            if old:
+                if stamp(old["source_time"]) > stamp(item["source_time"]):
+                    continue
+                if not resolve_lanes._window_reset(old, item):
+                    item["pct"] = max(item["pct"], old["pct"])
+                if item == old:
+                    continue
+            windows[window] = item
+            changed = True
+        if changed:
+            _save(path, data, now)
+        if routing:
+            return with_readings(workspace, state, now, data, project, computers(data, now) or [])
+
+
+def with_readings(workspace, state, now, data, project, peers):
+    """Overlay matching counters for routing only. Never write a peer's data back as local."""
+    result = dict(state)
+    for key, pool, entry, window in _windows(state):
+        account = _account(data, project, pool, workspace)
+        local = resolve_lanes._quota_observation(entry, window)
+        source = resolve_lanes._quota_time(local["source_time"])
+        reset = resolve_lanes._quota_time(local["resets_at"])
+        if not source or not reset or reset <= now or source > now:
+            continue
+        own = data["link"]["readings"].get(account, {}).get(window)
+        best = []
+        if (own and source == stamp(own["source_time"]) and stamp(own["observed_at"]) <= now
+                and own["pct"] > (local["pct"] or 0) and not resolve_lanes._window_reset(local, own)):
+            best.append(own)
+        for pc in peers:
+            item = pc["readings"].get(account, {}).get(window)
+            if (item and source < stamp(item["source_time"]) and stamp(item["observed_at"]) <= now
+                    and now < stamp(item["resets_at"]) and not resolve_lanes._window_reset(local, item)):
+                best.append(item)
+        if best:
+            newest = max(best, key=lambda item: stamp(item["source_time"]))
+            updated = dict(result[key])
+            updated[window + "_pct"] = max([local["pct"] or 0] + [item["pct"] for item in best])
+            updated[window + "_source_time"] = newest["source_time"]
+            observed = resolve_lanes._quota_time(entry.get(window + "_observed_at", entry.get("observed_at")))
+            updated[window + "_observed_at"] = max(observed or source, stamp(newest["observed_at"])).isoformat()
+            updated[window + "_source_stale"] = False
+            result[key] = updated
+    return result
+
+
+def routing_state(workspace, state, now):
+    return share_readings(workspace, state, now, routing=True)
 
 
 def _exists(path):
@@ -157,22 +384,52 @@ def _store(workspace=None, *, create=False):
         yield path, data, project
 
 
-def _save(path, data):
+def _save(path, data, now=None):
     _validate(data)
+    write_file(path, data)
+    if "link" in data:
+        _publish(data, now)
+
+
+def write_file(path, data):
     with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
         temp = Path(handle.name)
         try:
             json.dump(data, handle, indent=2, allow_nan=False)
             handle.write("\n")
+            if handle.tell() > MAX_BYTES and SNAPSHOT.fullmatch(path.name):
+                raise ValueError("Shared file too large.")
             handle.flush()
             os.fsync(handle.fileno())
             handle.close()
-            os.chmod(temp, 0o600)
+            os.chmod(temp, 0o644 if path.name.startswith("team-") else 0o600)  # Teammates read team files.
             if path.is_symlink():
                 raise ValueError("Shared quota cannot use a symlink.")
             os.replace(temp, path)
         finally:
             temp.unlink(missing_ok=True)
+
+
+def _publish(data, now):
+    link = data["link"]
+    now = resolve_lanes._evaluation_time(now)
+    active = [{k: v for k, v in row.items() if k != "project"} for row in data["reservations"].values()
+              if datetime.fromisoformat(row["expires"]) > now]
+    try:
+        path = snapshot_path(link, "quota")
+        folder_files(path.parent, "quota")
+        write_file(path, {"version": 1, "id": link["id"], "name": link["name"], "time": now.isoformat(),
+                          "reservations": active, "readings": link["readings"]})
+    except INVALID:
+        print("Warning: could not publish this computer's quota.", file=sys.stderr)
+
+
+def _unlink(link):
+    if link:
+        try:
+            snapshot_path(link, "quota").unlink(missing_ok=True)
+        except INVALID:
+            print("Warning: could not remove this computer's file.", file=sys.stderr)
 
 
 def is_enabled():
@@ -191,6 +448,8 @@ def transaction(workspace):
         try:
             yield store[1] is not None
         finally:
+            if hasattr(_local, "computers"):
+                del _local.computers
             del _local.store
             del _local.workspace
 
@@ -214,9 +473,11 @@ def others(workspace, pool, now, *, source_time=None):
         source = resolve_lanes._evaluation_time(source_time) if source_time is not None else None
         _prune(records, now)
         if len(records) != count:
-            _save(path, data)
-        for item in records.values():
-            if item["account"] != account or item["project"] == project:
+            _save(path, data, now)
+        remote = [item for pc in computers(data, now) or [] for item in pc["reservations"]
+                  if datetime.fromisoformat(item["expires"]) > now]
+        for item in [*records.values(), *remote]:
+            if item["account"] != account or item.get("project") == project:
                 continue
             # Only this caller's reading covers the finished unit. Other projects may be behind.
             if item["status"] == "finished" and source is not None:
@@ -253,7 +514,7 @@ def reserve(workspace, pool, unit_id, five_hour_pct, weekly_pct, now=None):
             **amounts, "project": project, "status": "reserved",
             "created": now.isoformat(), "expires": (now + resolve_lanes.PENDING_TTL).isoformat(),
         }
-        _save(path, data)
+        _save(path, data, now)
         return rid
 
 
@@ -273,7 +534,7 @@ def update(workspace, unit_id, status, now=None):
         item["status"] = status
         if status == "finished":
             item["expires"] = (now + FINISHED_TTL).isoformat()
-        _save(path, data)
+        _save(path, data, now)
 
 
 def release(workspace, unit_id):
@@ -298,10 +559,26 @@ def reconcile(workspace, own_pending_ids):
             _save(path, data)
 
 
+def remote_records(peers):
+    return {f"{pc['id']}:{i}": dict(item, project=pc["id"]) for pc in peers
+            for i, item in enumerate(pc["reservations"])}
+
+
 def _status(data, now):
     accounts = {}
+    report = {"enabled": data is not None, "accounts": accounts, "notice": NOTICE}
     if data is not None:
-        for item in data["reservations"].values():
+        records = data["reservations"]
+        if "link" in data:
+            peers = computers(data, now, include_self=True)
+            report["computers"] = [{"name": pc["name"], "id": pc["id"],
+                                    "age_seconds": max(0, int((now - stamp(pc["time"])).total_seconds()))}
+                                   for pc in peers or []]
+            remote = [pc for pc in peers or [] if pc["id"] != data["link"]["id"]]
+            records = {**records, **remote_records(remote)}
+            visibility = OFFLINE if peers is None else f"Linked folder. Other computers visible: {len(remote)}."
+            report["notice"] = f"{visibility} The provider's web page is not visible. {LATE}"
+        for item in records.values():
             if datetime.fromisoformat(item["expires"]) <= now:
                 continue
             account = accounts.setdefault(item["account"], {"five_hour_pct": 0, "weekly_pct": 0, "projects": {}})
@@ -314,7 +591,7 @@ def _status(data, now):
     for account in accounts.values():
         account["five_hour_pct"] = round(account["five_hour_pct"], 4)
         account["weekly_pct"] = round(account["weekly_pct"], 4)
-    return {"enabled": data is not None, "accounts": accounts, "notice": NOTICE}
+    return report
 
 
 def _print_status(report, output_format):
@@ -327,15 +604,21 @@ def _print_status(report, output_format):
         for project, counts in sorted(account["projects"].items()):
             unit = "unit" if counts["units"] == 1 else "units"
             print(f"  {project}  {counts['units']} {unit}, oldest {counts['age_seconds']}s")
-    print(NOTICE)
+    for pc in report.get("computers", []):
+        print(f"{pc['name']} ({pc['id'][:8]})  file age {pc['age_seconds']}s")
+    print(report["notice"])
 
 
 def main(argv=None):
     _configure_stdio()
-    parser = argparse.ArgumentParser(description="Share quota reservations on this computer.")
+    parser = argparse.ArgumentParser(description="Share quota reservations across projects and computers.")
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("enable", help="Create the private quota file.")
     commands.add_parser("disable", help="Archive the quota file.")
+    link = commands.add_parser("link", help="Share quota through an existing synced folder.")
+    link.add_argument("--folder", type=Path, required=True)
+    link.add_argument("--name")
+    commands.add_parser("unlink", help="Stop sharing across computers.")
     mapping = commands.add_parser("map", help="Use a different login for this project.")
     mapping.add_argument("--workspace", type=Path, required=True)
     mapping.add_argument("--pool", required=True)
@@ -345,14 +628,32 @@ def main(argv=None):
     args = parser.parse_args(argv)
     workspace = getattr(args, "workspace", None)
     try:
-        with _store(workspace, create=args.action == "enable") as (path, data, project):
-            if args.action == "enable":
-                if data is None:
-                    _save(path, {"version": 1, "salt": secrets.token_hex(16), "aliases": {}, "reservations": {}})
+        create = args.action in ("enable", "link")
+        if args.action == "link" and args.folder.expanduser().resolve() in _path().resolve().parents:
+            raise ValueError("Keep the private quota file outside the shared folder.")
+        with _store(workspace, create=create) as (path, data, project):
+            if create and data is None:
+                data = {"version": 1, "salt": secrets.token_hex(16), "aliases": {}, "reservations": {}}
+            if args.action == "link":
+                prior = data.get("link")
+                link = new_link(args.folder, args.name, "quota", prior)
+                data["link"] = dict(link, readings=prior["readings"] if prior else {})
+                _save(path, data)
+                print(f"Linked {link['name']}. {LATE}")
+            elif args.action == "unlink":
+                if data and "link" in data:
+                    link = data.pop("link")
+                    _save(path, data)
+                    _unlink(link)
+                print(NOTICE)
+            elif args.action == "enable":
+                if not path.exists():
+                    _save(path, data)
                 print("Shared quota is enabled.")
             elif args.action == "disable":
                 if data is not None:
                     path.rename(path.with_name(f"{path.name}.{secrets.token_hex(8)}.disabled"))
+                    _unlink(data.get("link"))
                 print("Shared quota is disabled.")
             elif args.action == "map":
                 if data is None:

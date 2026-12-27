@@ -50,7 +50,7 @@ The evidence grade uses only the benchmark rows behind the recommended score. `s
 
 ## Reserve capacity and record burn
 
-Run `shared_quota.py enable` to count reservations from other projects on this computer. The resolver checks and reserves the same account under one shared lock. An unreadable shared file blocks dispatch. Use `shared_quota.py status` to inspect totals. See the [unit workflow](unit-workflow.md) to open and close work.
+Run `shared_quota.py enable` to count reservations from other projects on this computer. A local lock covers the account check and reservation. An unreadable private quota file blocks dispatch. Use `shared_quota.py link --folder DIR --name laptop` to share through an existing synced folder. If that folder is unavailable, dispatch continues with local data and a warning. Late sync can allow two starts. Use `shared_quota.py status` to see totals and file ages. See [shared work](shared-work.md) for login keys and team ownership. See the [unit workflow](unit-workflow.md) to open and close work.
 
 Gate each attempt with `resolve_lanes.py --unit-size <size> --unit <id>`. A successful gate saves the request, resolved lane and pre-dispatch observations under `_pending`. The projection adds outstanding reservations to current usage and the new attempt's estimated burn with its safety margin. Reservations apply per supported window and quota constraint, including a named account and its shared Codex pool when configured.
 

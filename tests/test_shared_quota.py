@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -295,3 +296,179 @@ class SharedQuotaTests(unittest.TestCase):
                 worker.stdout.close()
                 worker.wait(timeout=60)
         self.assertEqual([w.returncode for w in workers], [0, 0])
+
+
+def publish():
+    ws = Path(sys.argv[1])
+    now = datetime.fromisoformat(input())
+    for i in range(10):
+        quota.reserve(ws, "claude", "attempt", 8.4, 2, now)
+        quota.update(ws, "attempt", "started", now)
+        quota.others(ws, "claude", now)
+    print(1)
+
+
+class LinkedTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir=Path(__file__).parent)
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.folder = self.root / "sync"
+        self.folder.mkdir()
+        env = patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        for name in ("desk", "laptop"):
+            self.use(name)
+            self.cli("link", "--folder", self.folder, "--name", name)
+
+    def use(self, name):
+        os.environ["ORCHESTRATION_SHARED_QUOTA"] = str(self.root / name / "shared-quota.json")
+
+    def cli(self, *args):
+        result = run_script("shared_quota.py", *map(str, args))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def files(self):
+        return {json.loads(path.read_text())["name"]: path for path in self.folder.iterdir()}
+
+    def test_private_simultaneous_writes_and_unlink(self):
+        workers = []
+        for name in ("desk", "laptop"):
+            self.use(name)
+            workers.append(subprocess.Popen(
+                [sys.executable, "-B", "-c", "from test_shared_quota import publish; publish()", str(self.root)],
+                cwd=Path(__file__).parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+            ))
+        for worker in workers:
+            print(NOW.isoformat(), file=worker.stdin, flush=True)
+        for worker in workers:
+            self.assertEqual(worker.communicate(timeout=30)[0], "1\n")
+            self.assertEqual(worker.returncode, 0)
+        files = self.files()
+        self.assertEqual(set(files), {"desk", "laptop"})
+        for name, path in files.items():
+            self.use(name)
+            data = json.loads(path.read_text())
+            self.assertEqual(set(data), {"version", "id", "name", "time", "reservations", "readings"})
+            self.assertEqual(path.name, f"quota-{data['id']}.json")
+            self.assertEqual(set(data["reservations"][0]),
+                             {"account", "five_hour_pct", "weekly_pct", "created", "expires", "status"})
+            self.assertEqual(quota.others(self.root, "claude", NOW)["units"], 1)
+        status = json.loads(self.cli("status", "--format", "json"))
+        self.assertEqual({row["name"] for row in status["computers"] if row["age_seconds"] >= 0}, set(files))
+        self.assertIn("late sync", status["notice"].lower())
+        self.use("laptop")
+        self.cli("unlink")
+        self.assertTrue(quota.is_enabled())
+        self.assertEqual(quota.others(self.root, "claude", NOW), EMPTY)
+        self.assertEqual(set(self.files()), {"desk"})
+        self.use("desk")
+        self.assertEqual(quota.others(self.root, "claude", NOW), EMPTY)
+
+    def test_finished_expired_and_alias(self):
+        self.cli("map", "--workspace", self.root, "--pool", "codex", "--account", "work")
+        quota.reserve(self.root, "codex", "hidden", 2, 4, NOW - timedelta(hours=1))
+        quota.update(self.root, "hidden", "finished", NOW - timedelta(minutes=1))
+        self.use("desk")
+        self.assertEqual(quota.others(self.root, "codex", NOW), EMPTY)
+        held = quota.others(self.root, "codex-work", NOW, source_time=NOW - timedelta(minutes=1))
+        self.assertEqual(held, {"five_hour": 2, "weekly": 4, "units": 1})
+        self.assertEqual(quota.others(self.root, "codex:work", NOW, source_time=NOW), EMPTY)
+        self.assertEqual(quota.others(self.root, "codex:work", NOW + timedelta(hours=6)), EMPTY)
+
+    def test_old_file_keeps_only_live_reservations_at_evaluation_time(self):
+        then = NOW - timedelta(days=7)
+        quota.reserve(self.root, "gemini", "old", 20, 2, then)
+        quota.reserve(self.root, "gemini", "recent", 10, 1, then + timedelta(hours=24))
+        self.use("desk")
+        self.assertEqual(quota.others(self.root, "gemini", then + timedelta(hours=48)),
+                         {"five_hour": 10, "weekly": 1, "units": 1})
+
+    def test_codex_keeps_the_highest_value_on_a_later_read(self):
+        reset = (NOW + timedelta(hours=2)).isoformat()
+        state = {"codex": {"five_hour_pct": 80, "resets_at": reset,
+                           "observed_at": (NOW - timedelta(minutes=1)).isoformat()}}
+        self.cli("map", "--workspace", self.root, "--pool", "codex", "--account=-alias")
+        with quota.transaction(self.root):
+            quota.routing_state(self.root, state, NOW)
+        state["codex"].update(five_hour_pct=20, observed_at=NOW.isoformat())
+        with quota.transaction(self.root):
+            merged = quota.routing_state(self.root, state, NOW)
+        self.assertEqual(merged["codex"]["five_hour_pct"], 80)
+        self.assertEqual(state["codex"]["five_hour_pct"], 20)
+
+    def test_untrusted_files_and_missing_folder(self):
+        quota.reserve(self.root, "claude", "private", 3, 1, NOW)
+        good = self.files()["laptop"]
+        self.use("desk")
+        data = json.loads(good.read_text())
+        copy = good.with_name(good.stem + " (conflicted copy).json")
+        copy.write_bytes(good.read_bytes())
+        bad = []
+        for i, change in enumerate(({"extra": True}, {"time": (NOW + timedelta(hours=1)).isoformat()},
+                                    {"reservations": [dict(data["reservations"][0], weekly_pct=True)]},
+                                    {"reservations": [dict(data["reservations"][0], account="bad@mail")]})):
+            uid = str(i) * 32
+            path = self.folder / f"quota-{uid}.json"
+            path.write_text(json.dumps(dict(data, id=uid, **change)))
+            bad.append(path)
+        for i, raw in enumerate(("{", " " * 1100000, None), 5):
+            path = self.folder / ("quota-" + str(i) * 32 + ".json")
+            if raw is None:
+                path.symlink_to(good)
+            else:
+                path.write_text(raw)
+            bad.append(path)
+        with patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertEqual(quota.others(self.root, "claude", NOW)["units"], 1)
+        for path in bad:
+            self.assertIn(path.name, err.getvalue())
+        self.assertIn("future", err.getvalue())
+        self.assertNotIn(copy.name, err.getvalue())
+        self.folder.rename(self.root / "gone")
+        with patch("sys.stderr", new_callable=io.StringIO) as err:
+            quota.reserve(self.root, "claude", "local", 5, 1, NOW)
+            self.assertEqual(quota.others(self.root / "other", "claude", NOW)["five_hour"], 5)
+        self.assertIn("not visible", err.getvalue())
+        self.assertIn("not visible", self.cli("status"))
+        self.assertFalse(self.folder.exists())
+
+    def test_codex_write_and_routing_per_window(self):
+        from test_read_quota import event, write_log
+        from test_resolve_lanes import authorized_lane, fresh_state, profile_text
+        ws = self.root / "project"
+        (ws / ".orchestration").mkdir(parents=True)
+        path = ws / resolve_lanes.WORKSPACE_STATE
+        path.write_text("{}")
+        lane = authorized_lane("gpt-6.2-sol", "high", "codex")
+        (ws / resolve_lanes.WORKSPACE_PROFILE).write_text(profile_text(lane))
+        reset = int(NOW.timestamp()) + 3600
+        source = NOW - timedelta(minutes=2)
+        log = event(source.isoformat(), primary=(300, 77, reset), secondary=(10080, 15, reset))
+        log["payload"]["rate_limits"]["account_id"] = "private@example.org"
+        write_log(self.root, "usage.jsonl", [log])
+        result = run_script("read_quota.py", "--workspace", str(ws), "--codex-home", str(self.root),
+                            "--now", NOW.isoformat(), "--write")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        published = self.files()["laptop"].read_text()
+        self.assertNotIn("private@", published)
+        self.assertEqual(set(json.loads(published)["readings"]), {"codex"})
+        self.use("desk")
+        stamp = (source - timedelta(minutes=1)).isoformat()
+        end = datetime.fromtimestamp(reset, timezone.utc).isoformat()
+        state = fresh_state(stamp, origin="session_log", source_time=stamp, resets_at=end)
+
+        def project(**changes):
+            path.write_text(json.dumps({"codex": dict(state, **changes)}))
+            row = resolve_lanes.resolve_from_paths(workspace=ws, now=NOW, unit_size="m",
+                                                   candidate="gpt-6.2-sol:high")["candidate"]
+            return row["projected_five_hour_pct"], row["projected_weekly_pct"]
+
+        local = project(source_time=NOW.isoformat(), observed_at=NOW.isoformat())
+        self.assertEqual(local[0], 27)
+        self.assertEqual(project(), (84, local[1]))
+        self.assertEqual(project(five_hour_resets_at=(NOW + timedelta(hours=2)).isoformat()), local)
+        self.cli("map", "--workspace", ws, "--pool", "codex", "--account", "personal")
+        self.assertEqual(project(), local)

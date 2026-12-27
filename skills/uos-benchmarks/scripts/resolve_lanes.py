@@ -3313,7 +3313,11 @@ NOT_ALLOWLISTED = "not in --providers allowlist"
 PERMISSION_REASONS = frozenset({NOT_AUTHORIZED, NOT_RESTRICTED, NOT_ALLOWLISTED})
 POOL_CLOSED = "the operator closed this pool for delegated work"
 NOT_INDEPENDENT = "a high-stakes review needs a reviewer from another known model family; the operator decides"
+TRIAL_REQUIRED = "run connect_ai.py trial for this model and current card"
+RUNNER_MISMATCH = "profile runner does not match the connection"
 EXCLUSION_CODES = {
+    TRIAL_REQUIRED: "trial_required",
+    RUNNER_MISMATCH: "runner_mismatch",
     NOT_AUTHORIZED: "not_authorized",
     NOT_RESTRICTED: "restricted_data",
     NOT_ALLOWLISTED: "pool_not_allowed",
@@ -3330,7 +3334,7 @@ def _check_request(role, author_family, difficulty, high_stakes):
         raise ValueError("--high-stakes with --role review requires --author-family.")
 
 
-def _evaluate_candidate(candidate_spec, candidate_pool, eligible, excluded, *, authorized_lanes):
+def _evaluate_candidate(candidate_spec, candidate_pool, eligible, excluded, *, authorized_lanes, easy_trial=False):
     """Inspect a specific MODEL:EFFORT lane without altering the overall ranking."""
     req_model, req_effort = parse_candidate_spec(candidate_spec)
     target_model_key = canonical_model_id(req_model).lower()
@@ -3356,7 +3360,12 @@ def _evaluate_candidate(candidate_spec, candidate_pool, eligible, excluded, *, a
             reasons = list(row["state_reasons"])
             if not authorized:
                 reasons.append("advisory ranking only: no explicit authorized lanes")
-            if row["score"] is None:
+            trial = row["score"] is None and "connection" in row and easy_trial and authorized
+            if trial:
+                reasons.append("no score, trial passed for an explicit easy candidate with publishable data")
+            elif row["score"] is None and "connection" in row:
+                reasons.append("no score, requires --candidate, easy difficulty, publishable data and no high stakes")
+            elif row["score"] is None:
                 reasons.append("no comparable score for this candidate")
             return {
                 "requested": candidate_spec,
@@ -3386,7 +3395,8 @@ def _evaluate_candidate(candidate_spec, candidate_pool, eligible, excluded, *, a
                 "reservation_budgets": row["reservation_budgets"],
                 "flags": list(row["flags"]),
                 "reasons": reasons,
-                "dispatch_ok": dispatch_ok(row, authorized=authorized),
+                "dispatch_ok": dispatch_ok(row, authorized=authorized, easy_trial=trial),
+                **({"connection": row["connection"]} if "connection" in row else {}),
             }
 
     for row in excluded if not ambiguous else ():
@@ -3500,6 +3510,7 @@ def resolve_lanes(
     selected_accounts=None,
     reservations=None,
     pool_limits=None,
+    connections=None,
     outcomes=None,
     easy_bounds=None,
     difficulty="normal",
@@ -3562,7 +3573,10 @@ def resolve_lanes(
         review_check = role == "review" and norm_author is not None
         same_family = review_check and family == norm_author
         cross_family = review_check and family not in (norm_author, "unknown")
+        card = (connections or {}).get(pool)
         lane_account = account if pool == "codex" else (selected_accounts or {}).get(pool)
+        if card:
+            lane_account = None
 
         model_name = lane["model"] if lane else cand["model"]
         est = (
@@ -3595,7 +3609,14 @@ def resolve_lanes(
         exclusion_reasons = []
         if authorized_lanes is not None and (lane is None or role not in lane["roles"]):
             exclusion_reasons.append(NOT_AUTHORIZED)
-        if restricted_data and (lane is None or not lane["restricted_data"]):
+        if card:
+            import connect_ai
+            if not connect_ai.approved(card, model_name):
+                exclusion_reasons.append(TRIAL_REQUIRED)
+            if lane and lane["runner"].split()[0] != card["runner"]:
+                exclusion_reasons.append(RUNNER_MISMATCH)
+        if restricted_data and (lane is None or not lane["restricted_data"] or
+                                (card and card["data_class"] != "restricted")):
             exclusion_reasons.append(NOT_RESTRICTED)
         if allowed_set is not None and pool not in allowed_set:
             exclusion_reasons.append(NOT_ALLOWLISTED)
@@ -3771,6 +3792,7 @@ def resolve_lanes(
             {
                 "model": model_name,
                 "runner": lane["runner"] if lane else None,
+                **({"connection": connect_ai.digest(card)} if card else {}),
                 "effort": cand["effort"],
                 "pool": pool,
                 **quota_fields,
@@ -4022,7 +4044,8 @@ def resolve_lanes(
             )
 
     candidate_report = (
-        _evaluate_candidate(candidate, candidate_pool, eligible, excluded, authorized_lanes=authorized_lanes)
+        _evaluate_candidate(candidate, candidate_pool, eligible, excluded, authorized_lanes=authorized_lanes,
+                            easy_trial=difficulty == "easy" and not high_stakes and not restricted_data)
         if candidate is not None
         else None
     )
@@ -4038,7 +4061,7 @@ def resolve_lanes(
             candidates, provider_states, role="review", author_family=author["family"], cohort=cohort,
             allowed_providers=allowed_providers, authorized_lanes=authorized_lanes, restricted_data=restricted_data,
             state_loaded=state_loaded, account=account, reservations=reservations, pool_limits=pool_limits,
-            selected_accounts=selected_accounts,
+            selected_accounts=selected_accounts, connections=connections,
             outcomes=outcomes, unit_size=norm_unit_size, safety_margin=norm_safety_margin, calibration=calibration,
         )["ranked"]
         if author["family"] == "unknown" or not any(
@@ -4265,7 +4288,7 @@ def render_markdown(report):
                 hr_str = f"headroom `{cur_hr}`"
             reason_str = (
                 f" · reason: {_md_cell('; '.join(cand['reasons']))}"
-                if (not cand["dispatch_ok"] and cand.get("reasons"))
+                if (not cand["dispatch_ok"] or (cand.get("connection") and cand["score"] is None)) and cand.get("reasons")
                 else ""
             )
             lines.append(
@@ -4793,7 +4816,7 @@ def _locally_weak(item):
     return bool(item["local"]) and item["local"]["verdict"] == "weak"
 
 
-def dispatch_ok(recommended, *, authorized=True):
+def dispatch_ok(recommended, *, authorized=True, easy_trial=False):
     """Reject stale lanes and lanes past the observed or projected move mark.
 
     Overflowing lanes (projected >= 95%) never become the recommendation; they are excluded and
@@ -4803,7 +4826,7 @@ def dispatch_ok(recommended, *, authorized=True):
     if not authorized or not isinstance(recommended, dict):
         return False
     return not (
-        ("score" in recommended and recommended["score"] is None)
+        ("score" in recommended and recommended["score"] is None and not easy_trial)
         or recommended.get("stale")
         or recommended.get("quota_unknown")
         or recommended.get("pending_replay")
@@ -4870,6 +4893,8 @@ def build_decision(result, pending_unit, *, role, difficulty, high_stakes, easy_
         codes.append("ambiguous" if "ambiguous" in candidate["flags"] else "not_found")
     elif not chosen:
         codes.append("advisory_only" if advisory else "independence_required" if strict_review else "no_lane")
+    if candidate and candidate["dispatch_ok"] and candidate["score"] is None:
+        codes = ["easy_trial"]
     codes = codes or ["ready"]
     if difficulty == "easy" and role != "review":
         if easy_floor is None:
@@ -5173,6 +5198,7 @@ def _store_pending(result, unit_id, request, path, raw_state, pending, provider_
     snapshot = {
         "pool": pool,
         "route_pool": chosen["pool"],
+        **({"connection": chosen["connection"]} if "connection" in chosen else {}),
         "model": chosen["model"],
         "effort": chosen["effort"],
         "unit_size": request["unit_size"],
@@ -5424,6 +5450,10 @@ def resolve_from_paths(
 
     # The profile and measurements are read-only. Serialize the actual decision
     # and snapshot against other writers, without creating a mutex for advisory calls.
+    import connect_ai
+    connections = connect_ai.load(ws)
+    if connections and unit_id and resolved_state_path is None:
+        resolved_state_path = ws / WORKSPACE_STATE
     writing = unit_id is not None and authorized_lanes is not None and resolved_state_path is not None
     import shared_quota
 
@@ -5434,20 +5464,21 @@ def resolve_from_paths(
         selected = accounts.selections(accounts.load(ws)) if selected_accounts is None else selected_accounts
 
         state_loaded = False
-        raw_state = None
+        raw_state = {}
         provider_states = {}
         state_warnings = []
         calibration = empty_calibration()
         pending = {}
         reservations = {}
 
-        if resolved_state_path is not None:
+        if resolved_state_path is not None and resolved_state_path.is_file():
             try:
                 raw_state = json.loads(resolved_state_path.read_text(encoding="utf-8-sig"))
             except (json.JSONDecodeError, RecursionError) as err:
                 raise ValueError(f"Invalid JSON in {resolved_state_path}: {err}") from err
             provider_states, state_warnings = parse_provider_state(
-                raw_state, eval_now, stale_minutes, selected_accounts=selected,
+                shared_quota.routing_state(ws, raw_state, eval_now) if sharing else raw_state,
+                eval_now, stale_minutes, selected_accounts=selected,
             )
             calibration = parse_calibration(raw_state)
             pending, reservations = _reconcile_reservations(parse_pending(raw_state), provider_states, eval_now)
@@ -5473,6 +5504,8 @@ def resolve_from_paths(
 
         workspace_obs = parse_workspace_observations(meas_text, as_of=eval_now.date().isoformat(), warnings=state_warnings)
         candidates = merge_candidates(historical, workspace_obs)
+        if connections:
+            connect_ai.prepare(ws, connections, candidates, provider_states, authorized_lanes, candidate, eval_now)
         easy_learning = routing.pop("easy_learning")
         classes = by_class(load_outcomes(ws), canonical_model_id, warnings=state_warnings)
         bounds = {
@@ -5501,6 +5534,7 @@ def resolve_from_paths(
             selected_accounts=selected,
             reservations=reservations,
             pool_limits=limits,
+            connections=connections,
             outcomes=verdicts(classes),
             easy_bounds=bounds,
             difficulty=difficulty,
