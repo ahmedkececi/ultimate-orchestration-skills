@@ -79,11 +79,13 @@ def temporary(path):
 def launcher(scripts):
     """Try the newest install first. The others take over when a project was deleted."""
     if WINDOWS:
-        lines = [f'if exist "{path}" ( "{sys.executable}" -I -B "{path}" %* & exit /b )'.replace("%*", "\0")
-                 .replace("%", "%%").replace("\0", "%*") for path in scripts]
+        # A plain `exit /b` can lose the exit code, and %errorlevel% inside a block is read too early.
+        lines = ['if not defined uos if exist "{0}" set "uos={0}"'.format(path.replace("%", "%%")) for path in scripts]
         return "\r\n".join(["@echo off", f"rem {MARK}. Opens the UOS panel. You can delete this file.",
-                            "chcp 65001 >nul", *lines, "echo UOS was not found. Write /uos-panel in a project with UOS.",
-                            "exit /b 1", ""])
+                            "setlocal", "chcp 65001 >nul", 'set "uos="', *lines,
+                            "if not defined uos echo UOS was not found. Write /uos-panel in a project with UOS.",
+                            "if not defined uos exit /b 1",
+                            '"' + sys.executable.replace("%", "%%") + '" -I -B "%uos%" %*', "exit /b %errorlevel%", ""])
     lines = [f'[ -f {shlex.quote(path)} ] && exec python3 -I -B {shlex.quote(path)} "$@"' for path in scripts]
     return "\n".join(["#!/bin/sh", f"# {MARK}. Opens the UOS panel. You can delete this file.", *lines,
                       'echo "UOS was not found. Write /uos-panel in a project with UOS." >&2', "exit 1", ""])
@@ -92,7 +94,7 @@ def launcher(scripts):
 def known(text):
     """The installs that an older launcher names, if they still exist."""
     if WINDOWS:
-        found = [line.split('"')[1].replace("%%", "%") for line in text.splitlines() if line.startswith("if exist ")]
+        found = [line.split('"')[1].replace("%%", "%") for line in text.splitlines() if line.startswith("if not defined uos if exist ")]
     else:
         found = [shlex.split(line)[2] for line in text.splitlines() if line.startswith("[ -f ")]
     return [path for path in found if Path(path).is_file()]

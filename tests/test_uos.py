@@ -53,6 +53,13 @@ class CommandTests(unittest.TestCase):
             shutil.rmtree(first.parent)
             self.assertEqual(self.run_command()[0], 1)
 
+    def test_the_windows_command_names_its_installs(self):
+        scripts = [str(self.install("100% a & b")), str(self.install("çay"))]
+        with patch.object(uos, "WINDOWS", True):
+            text = uos.launcher(scripts)
+            self.assertEqual(uos.known(text), scripts)
+        self.assertEqual(text.splitlines()[-1], "exit /b %errorlevel%")
+
     def test_another_program_is_never_replaced(self):
         script, other = self.install("a"), self.bin / self.name
         other.write_text("mine")
