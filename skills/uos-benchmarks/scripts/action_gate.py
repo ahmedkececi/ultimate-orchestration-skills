@@ -193,9 +193,10 @@ def _file_removal(workspace, directory, arg):
             path = path.relative_to(root)
     except (FileNotFoundError, NotADirectoryError):
         return False
-    except (OSError, RuntimeError, ValueError):
-        return True
-    return not _output_dir(workspace, str(path.parent), nested=True)
+    except (OSError, RuntimeError, ValueError) as err:
+        # Windows rejects names such as *.txt, so no such file exists.
+        return getattr(err, "winerror", None) != 123
+    return not _output_dir(workspace, path.parent.as_posix(), nested=True)
 
 
 def _expand(workspace, directory, arg):

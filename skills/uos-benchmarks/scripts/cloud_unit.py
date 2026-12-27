@@ -42,10 +42,11 @@ def clean(value):
 
 
 def run(ws, *argv, data=None, env=None, check=True, limit=MAX_DIFF):
-    # Codex writes account details to error.log in its working directory.
+    # Codex writes account details to error.log in its working directory. On Windows it can be codex.cmd.
+    program = codex_pool._resolve_codex_bin(argv[0])
     workdir = TemporaryDirectory() if argv[:2] == ("codex", "cloud") else nullcontext(ws)
     with workdir as cwd, TemporaryFile(dir=ws / ".orchestration") as output:
-        result = subprocess.run(argv, cwd=cwd, env={**os.environ, "GIT_NO_LAZY_FETCH": "1", **(env or {})}, timeout=120,
+        result = subprocess.run([program, *argv[1:]], cwd=cwd, env={**os.environ, "GIT_NO_LAZY_FETCH": "1", **(env or {})}, timeout=120,
                                 input=data, stdin=subprocess.DEVNULL if data is None else None,
                                 stdout=output, stderr=subprocess.DEVNULL)
         if check and result.returncode:
@@ -186,12 +187,13 @@ def launch(ws, path, args, prior):
         c if c.isprintable() or c in "\n\t" else "?" for c in preview), flush=True)
     if not args.yes:
         raise Refused("Review the repository and prompt, then repeat with --yes.")
-    if not args.env or args.env.startswith("-") or "\0" in prompt:
-        raise Refused("Invalid environment or prompt.")
+    # codex.cmd on Windows passes its arguments through a shell. The prompt goes to standard input.
+    if not args.env or args.env.startswith("-") or re.search(r'[&|<>^%"!\x00-\x1f]', args.env + branch):
+        raise Refused("Invalid environment or branch.")
     row.update(state="submitting")
     save(path, uid, row)
-    _, raw = run(ws, "codex", "cloud", "exec", "--env", args.env, "--branch", branch,
-                 *(["--"] if prompt.startswith("-") else []), prompt, env=env, limit=4096)
+    _, raw = run(ws, "codex", "cloud", "exec", "--env", args.env, "--branch", branch, "-",
+                 data=prompt.encode(), env=env, limit=4096)
     address = raw.decode().strip()
     url = urlsplit(address)
     task = url.path.rstrip("/").rsplit("/", 1)[-1]

@@ -918,8 +918,8 @@ class ManagerHookTests(unittest.TestCase):
         nested.mkdir()
         answer = json.loads(self.hook("stop", cwd=str(nested)))
         self.assertEqual(answer["decision"], "block")
-        self.assertIn("unit.py finish --unit open", answer["reason"])
-        self.assertIn("unit.py finish --unit retry --result rejected", answer["reason"])
+        self.assertRegex(answer["reason"], r"unit\.py'? finish --unit open")
+        self.assertRegex(answer["reason"], r"unit\.py'? finish --unit retry --result rejected")
         self.assertNotIn("--unit done", answer["reason"])
         self.assertEqual(self.hook("stop", "codex", session_id="another"), "")
         self.event("later", "started")
@@ -927,7 +927,7 @@ class ManagerHookTests(unittest.TestCase):
             "_pending": {"later": {"finished_at": "2026-01-01T00:02:00Z"}, "other": {"finished_at": "2026-01-01T00:02:00Z"}}
         }))
         reason = json.loads(self.hook("stop", "codex"))["reason"]
-        self.assertIn("unit.py finish --unit later", reason)
+        self.assertRegex(reason, r"unit\.py'? finish --unit later")
         self.assertNotIn("other", reason)
 
     def test_stop_requires_matching_receipt_and_intact_log(self):
@@ -945,7 +945,7 @@ class ManagerHookTests(unittest.TestCase):
         self.log.write_bytes(saved + b'{"event":')
         self.assertEqual(self.hook("stop"), "")
         self.log.write_bytes(saved)
-        self.assertIn("unit.py finish --unit check", self.hook("stop"))
+        self.assertRegex(self.hook("stop"), r"unit\.py'? finish --unit check")
 
     def test_stop_defers_on_conflicting_or_damaged_completion_evidence(self):
         self.event("job", "started")
@@ -961,7 +961,7 @@ class ManagerHookTests(unittest.TestCase):
         tr = self.root / "session.jsonl"
         tr.write_text(json.dumps({"type": "session_meta", "payload": {
             "id": "private-session", "originator": "codex_cli_rs", "source": "cli"}}) + "\n")
-        self.assertIn("unit.py finish --unit job --result", self.hook("stop", "codex", transcript_path=str(tr)))
+        self.assertRegex(self.hook("stop", "codex", transcript_path=str(tr)), r"unit\.py'? finish --unit job --result")
 
     def test_worker_sessions_neither_record_nor_receive_reminders(self):
         self.event("open", "started")

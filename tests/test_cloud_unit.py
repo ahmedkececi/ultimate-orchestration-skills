@@ -30,7 +30,8 @@ Path("error.log").write_text("private account ID")
 with (ws.parent / "workdirs").open("a") as stream:
     print(json.dumps([sys.argv[2], str(Path.cwd()), Path.cwd().stat().st_mode & 0o077]), file=stream)
 with (ws / "calls").open("a") as stream:
-    print(json.dumps([os.environ.get("CODEX_HOME"), *sys.argv[1:]]), file=stream)
+    prompt = [sys.stdin.buffer.read().decode()] if sys.argv[2] == "exec" else []
+    print(json.dumps([os.environ.get("CODEX_HOME"), *sys.argv[1:], *prompt]), file=stream)
 print("token=never-show-this", file=sys.stderr)
 action = sys.argv[2]
 if action == "exec":
@@ -61,9 +62,11 @@ class CloudTests(Workspace):
         env.start()
         self.addCleanup(env.stop)
         os.environ.pop("CODEX_POOL_CONFIG", None)
-        fake = self.root / "codex"
+        fake = self.root / ("fake_codex.py" if os.name == "nt" else "codex")
         fake.write_text("#!/usr/bin/env python3\n" + FAKE)
         fake.chmod(0o755)
+        if os.name == "nt":
+            (self.root / "codex.cmd").write_text(f'@"{sys.executable}" "{fake}" %*\n')
         self.remote = self.root / "remote.git"
         self.git("init", "-q", "-b", "main")
         self.git("init", "-q", "--bare", str(self.remote))
@@ -94,7 +97,7 @@ class CloudTests(Workspace):
 
     def track(self, branch, oid):
         # The bare fixture serves one detached snapshot at a time.
-        (self.remote / "objects/info/alternates").write_text(str(self.ws / ".git/objects") + "\n")
+        (self.remote / "objects/info/alternates").write_bytes(os.fsencode((self.ws / ".git/objects").as_posix()) + b"\n")
         (self.remote / "HEAD").write_text(oid + "\n")
         self.git("fetch", "-q", "origin", f"HEAD:refs/remotes/origin/{branch}")
 
@@ -119,10 +122,12 @@ class CloudTests(Workspace):
             self.assertIn(value, preview)
         self.assertFalse(self.calls.exists())
         self.assertFalse(self.cloud.exists())
+        self.assertIn("Invalid", self.submit("--env", "a&b", ok=False))
+        self.assertFalse(self.calls.exists())
         self.submit()
         home, *argv = json.loads(self.calls.read_text())
         self.assertEqual(home, os.environ["CODEX_HOME"])
-        self.assertEqual(argv[:-1], ["cloud", "exec", "--env", "sandbox", "--branch", "main"])
+        self.assertEqual(argv[:-1], ["cloud", "exec", "--env", "sandbox", "--branch", "main", "-"])
         self.assertTrue(argv[-1].startswith(self.prompt.read_text()))
         for part in ("src", "Change nothing else", "pull request", "merge", "publish"):
             self.assertIn(part, argv[-1])

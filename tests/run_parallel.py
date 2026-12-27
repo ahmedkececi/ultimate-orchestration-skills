@@ -85,7 +85,7 @@ def _select_modules(changed, sources, tests):
     """Follow imports and file references back to the tests that use them."""
     for path in sorted(changed):
         if path.name == "__init__.py" or (path.parts[0] == "tests" and path.suffix == ".py" and path not in tests):
-            print(f"Running all tests: shared or missing test code {path}")
+            print(f"Running all tests: shared or missing test code {path.as_posix()}")
             return None
 
     users = defaultdict(set)
