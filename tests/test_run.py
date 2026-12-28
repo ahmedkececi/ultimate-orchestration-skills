@@ -540,7 +540,8 @@ class RunTests(unittest.TestCase):
     def test_missing_client_takes_another_lane(self):
         (self.bin / "codex").write_text("#!/does/not/exist\n")
         self.plan(writes("good"))
-        self.start("--candidate", CODEX, "--or-other")
+        text = self.start("--candidate", CODEX, "--or-other")
+        self.assertIn("cannot start now. It already failed here.", text)
         self.assertEqual([call["client"] for call in self.calls()], ["claude"])
 
     def test_shell_syntax_in_a_check_is_refused_before_the_work(self):

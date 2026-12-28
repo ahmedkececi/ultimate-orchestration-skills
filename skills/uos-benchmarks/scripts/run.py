@@ -213,7 +213,7 @@ def choose(ws, request, tried=(), *, write=True, copy=False, avoid=(), note=lamb
             seat = row["account"] if row["pool"] == "codex" else None
             return row, spec_of(row) if explicit or seat or row is not best else None, seat, decision
     chosen = report["candidate"] or best or {}
-    reasons = " ".join([*(why.reason(code, "en") for code in decision["reason_codes"]),
+    reasons = " ".join([*(why.reason(code, "en") for code in decision["reason_codes"] if code != "ready"),
                         *(["An author is from the same family."] if chosen.get("family") in avoid else []),
                         *(["It already failed here."] if tried else []),
                         *(["A real start reads the quota first."] if dry and unread else [])])
