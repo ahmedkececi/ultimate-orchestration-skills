@@ -2,7 +2,7 @@
 
 import argparse
 from collections import deque
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout, suppress
 import io
 import json
 import os
@@ -29,6 +29,7 @@ import resolve_lanes as lanes
 import review_brief
 import runners
 import unit
+from unit import REQUEST
 import why
 import workcopy
 from catalogs import _configure_stdio, safe_output, write_atomic
@@ -42,7 +43,6 @@ MAX_DIFF = 12 * 1024
 MAX_OUTPUT = 3 * 1024
 STATUS = ("proven", "failed", "a person has to decide", "could not start")
 CLIENTS = {pool: client for client, pool in cloud_unit.POOLS.items()}
-REQUEST = ("role", "unit_size", "difficulty", "high_stakes", "restricted_data", "author_family", "candidate", "account")
 # These failures concern the whole account. The others concern one lane.
 ACCOUNT_KINDS = {"quota", "rate", "login", "server", "network"}
 # Decision codes that allow a lane.
@@ -169,7 +169,8 @@ def codex_seat(ws):
     return json.loads(done.stdout)["account"] if done.returncode == 0 else None
 
 
-def choose(ws, request, tried=(), *, write=True, copy=False, avoid=(), note=lambda text: None, dry=False, terminal=None):
+def choose(ws, request, tried=(), *, write=True, copy=False, avoid=(), note=lambda text: None, dry=False,
+           terminal=None):
     """Return the first lane that may start with the arguments that select it, and the decision."""
     explicit = request["candidate"]
     strict = request["role"] == "review" and request["high_stakes"]
@@ -183,19 +184,19 @@ def choose(ws, request, tried=(), *, write=True, copy=False, avoid=(), note=lamb
             unit.switch_full_accounts(ws, asked)
         return lanes.resolve_from_paths(workspace=ws, **asked)
 
+    def untried(row):
+        return account_of(row) not in tried and [row["model"], row["effort"], row["pool"]] not in tried
+
     def usable(row, report):
         if explicit:
             ready = report["decision"]["can_start"]
         else:
             ready = (lanes.dispatch_ok(row, authorized=not report["advisory"]) and (row["cross_family"] or not strict)
                      and not runners.resting(ws, account_of(row), time.time()))
-        return ready and known(row) and row["family"] not in avoid and not failed(row)
+        return ready and known(row) and row["family"] not in avoid and untried(row)
 
     def known(row):
         return write and not copy if "connection" in row else row["pool"] in CLIENTS
-
-    def failed(row):
-        return account_of(row) in tried or [row["model"], row["effort"], row["pool"]] in tried
 
     report = resolve()
     rows = report["ranked"] + report["excluded"]
@@ -204,7 +205,7 @@ def choose(ws, request, tried=(), *, write=True, copy=False, avoid=(), note=lamb
     if not dry and any([refresh(ws, account) for account in sorted(unread)]):
         report = resolve()
     waiting = report["decision"].get("wait_lane")
-    if waiting and account_of(waiting) not in tried and [waiting[k] for k in ("model", "effort", "pool")] not in tried:
+    if waiting and untried(waiting):
         seconds = report["decision"]["wait_seconds"]
         note(f"{spec_of(waiting)} has quota again after a wait of {seconds} seconds.")
         if not dry:
@@ -225,7 +226,7 @@ def choose(ws, request, tried=(), *, write=True, copy=False, avoid=(), note=lamb
     if chosen:
         reasons += [text for true, text in (
             (chosen["family"] in avoid, "An author is from the same family."),
-            (failed(chosen), "It already failed here."),
+            (not untried(chosen), "It already failed here."),
             (not known(chosen), "UOS cannot start it for this work."),
             (not explicit and runners.resting(ws, account_of(chosen), time.time()),
              "It failed repeatedly and rests for up to 15 minutes.")) if true]
@@ -359,16 +360,13 @@ class Run:
     @contextmanager
     def lock(self):
         self.dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        mutex = file_mutex(self.dir / ".lock", timeout_sec=0)
-        try:
-            mutex.__enter__()
-        except TimeoutError:
-            raise Stop(2, f"{self.uid} is running in another process.") from None
-        try:
+        with ExitStack() as lock:
+            try:
+                lock.enter_context(file_mutex(self.dir / ".lock", timeout_sec=0))
+            except TimeoutError:
+                raise Stop(2, f"{self.uid} is running in another process.") from None
             self.__init__(self.ws, self.uid)  # Another process may have moved on before the lock.
             yield self
-        finally:
-            mutex.__exit__(None, None, None)
 
     @contextmanager
     def quiet(self):
@@ -435,10 +433,8 @@ class Run:
         """Mark the reservation as used. A connected pool does this itself."""
         if "connection" not in item["lane"]:
             now = lanes.format_iso_precise(lanes._evaluation_time(None))
-            try:
+            with suppress(codex_pool.PoolError):
                 codex_pool._update_unit(self.ws, item["id"], lambda row: row.setdefault("started_at", now))
-            except codex_pool.PoolError:
-                pass
 
     def finished(self, item):
         """Record when the worker ended. The manager still decides the result."""
@@ -449,8 +445,8 @@ class Run:
         with state_lock(self.log.with_name("unit-" + item["id"])):
             snapshot, skipped = unit.burn_snapshot(state, item["id"], now)
             if not skipped:
-                ended = lanes.mark_unit_finished(state, unit=item["id"], now=now,
-                                                 finished_at=None if snapshot.get("finished_at") else ended)["finished_at"]
+                stamp = None if snapshot.get("finished_at") else ended
+                ended = lanes.mark_unit_finished(state, unit=item["id"], now=now, finished_at=stamp)["finished_at"]
             with state_lock(self.log):
                 unit.append_event(self.log, item["id"], "finished", time=ended)
 
@@ -544,7 +540,8 @@ class Run:
     def save_outside(self):
         """Save uncommitted files outside the owned paths. Git has no other copy if the worker damages them."""
         files = states(self.ws, receipt.changed_files(self.ws, "HEAD"))
-        outside = {name: state for name, state in files.items() if state[0] and not receipt.owns(name, self.job["owns"])}
+        outside = {name: state for name, state in files.items()
+                   if state[0] and not receipt.owns(name, self.job["owns"])}
         if outside:
             with workcopy._workspace(self.ws) as (root, _):
                 workcopy._save(root, workcopy._ref(root, "outside", self.uid), workcopy._capture(root, [*outside]),
@@ -583,8 +580,8 @@ class Run:
         codes = lanes._reason_codes(row, advisory=False, strict_review=False) if row else ["not_authorized"]
         codes = [code for code in codes if code in lanes.EXCLUSION_CODES.values()]
         if codes or report["advisory"]:
-            raise Stop(2, f"{spec_of(lane)} is no longer allowed here. "
-                       f"{' '.join(why.reason(code, 'en') for code in codes or ['advisory_only'])} Its next turn did not start.")
+            reasons = " ".join(why.reason(code, "en") for code in codes or ["advisory_only"])
+            raise Stop(2, f"{spec_of(lane)} is no longer allowed here. {reasons} Its next turn did not start.")
 
     def turn(self, item, prompt, *, session=None, correction=False, **fields):
         """Start the worker once and record how it ended."""
@@ -606,7 +603,8 @@ class Run:
                                    self.dir / f"{item['id']}-{number}.log", self.job["timeout"],
                                    session=session, again=number > 1)
         if kind == "denied" and result.completed and result.exit_code == 0:
-            if any(not name.startswith(".orchestration/") for name in workcopy._diff(folder, before, capture(folder, owned))):
+            changes = workcopy._diff(folder, before, capture(folder, owned))
+            if any(not name.startswith(".orchestration/") for name in changes):
                 kind = "ok"  # It worked around the refusal. The checks decide.
                 self.note("The worker asked for a tool or file that is not allowed and went on without it.")
         self.ended(result)
@@ -642,7 +640,8 @@ class Run:
         if BLOCKED.search(result.message or ""):
             kind, why = "blocked", BLOCKED_REPORT
         if kind in ("blocked", "denied"):
-            self.step(item, state="worked", kind=kind, why=self.public(why), session=result.session, ended=receipt.utc_now())
+            self.step(item, state="worked", kind=kind, why=self.public(why),
+                      session=result.session, ended=receipt.utc_now())
         elif result.completed:
             self.found = found + "The worker had finished. Its work was not checked yet."
             self.step(item, state="worked", kind="ok", session=result.session, ended=receipt.utc_now())
@@ -803,8 +802,8 @@ class Run:
             if len(output.encode("utf-8")) > 2000 and not row["timed_out"]:  # A receipt keeps only the last 2 KB.
                 with tempfile.TemporaryDirectory() as directory:
                     path = Path(directory, "output")
-                    receipt.run_check(self.folder, [sys.executable, "-I", "-B", "-c", TEE, str(path), *shlex.split(check)],
-                                      self.job["check_timeout"])
+                    argv = [sys.executable, "-I", "-B", "-c", TEE, str(path), *shlex.split(check)]
+                    receipt.run_check(self.folder, argv, self.job["check_timeout"])
                     if path.exists():
                         output = self.public(path.read_text(encoding="utf-8", errors="replace")) or output
             reason = "time limit" if row["timed_out"] else f"exit {row['exit_code']}"
@@ -841,7 +840,8 @@ class Run:
                 self.prepare(item)
                 self.turn(item, self.prompt())
             elif state == "left":
-                self.settle(item, "rejected" if self.changes()[0] else "cancelled", item["run"].get("why") or "Stopped.")
+                self.settle(item, "rejected" if self.changes()[0] else "cancelled",
+                            item["run"].get("why") or "Stopped.")
             elif state == "working":
                 self.recover(item)
             elif state == "worked":
@@ -939,9 +939,9 @@ class Run:
         text += show_difference(files, patch) + "\n"
         units = self.units()
         # Everyone who wrote files is an author.
-        authors = {row["lane"].get("family") or lanes._infer_model_family(row["lane"]["model"])
-                   for row in (units[uid] for uid in job["attempts"] if uid in units) if row.get("result") != "cancelled"}
-        author = item["lane"].get("family") or lanes._infer_model_family(item["lane"]["model"])
+        authors = {unit.author_family(units[uid]) for uid in job["attempts"]
+                   if uid in units and units[uid].get("result") != "cancelled"}
+        author = unit.author_family(item)
         request = dict(role="review", unit_size=job["unit_size"], difficulty="normal", high_stakes=True,
                        restricted_data=job["restricted_data"], author_family=author, candidate=candidate, account=None)
         tried, why, job["review_tree"], terminal = [], "No reviewer answered.", tree, sys.stderr
@@ -1019,14 +1019,15 @@ class Run:
             return 2, "Files changed during the review, so it does not count."
         blockers = self.public(fields["BLOCKERS"], whole=True)
         scope, quality = (verdict if verdict == "pass" else "fail" for verdict in verdicts)
+        note = blockers if clear else "Unclear answer. " + self.public(message, whole=True)
         unit.record_review(self.ws, item["id"], by=spec_of(reviewer["lane"]), scope=scope, quality=quality,
-                           note=clip(blockers if clear else "Unclear answer. " + self.public(message, whole=True), 1000))
-        self.job["reviews"].append({"unit": reviewer["id"], "tree": tree, "clear": clear, "blockers": clip(blockers, 2000)})
+                           note=clip(note, 1000))
+        self.job["reviews"].append(dict(unit=reviewer["id"], tree=tree, clear=clear, blockers=clip(blockers, 2000)))
         self.save()
-        try:
-            self.settle(reviewer, "accepted" if clear else "cancelled", no_receipt="read-only review" if clear else None)
-        except ValueError:  # Unowned changes in the project block the proof of a read-only unit.
-            pass
+        # Unowned changes in the project block the proof of a read-only unit.
+        with suppress(ValueError):
+            self.settle(reviewer, "accepted" if clear else "cancelled",
+                        no_receipt="read-only review" if clear else None)
         self.end_open_review()
         if not clear:
             return 2, "The review answer was unclear, so it is no approval."
@@ -1048,7 +1049,8 @@ class Run:
         units = self.units()
         items = [units[uid] for uid in job["attempts"] if uid in units]
         if items:
-            lines.append("LANE: " + " -> ".join(f"{spec_of(item['lane'])} ({item['account']}, {item['id']})" for item in items))
+            lanes_used = (f"{spec_of(item['lane'])} ({item['account']}, {item['id']})" for item in items)
+            lines.append("LANE: " + " -> ".join(lanes_used))
             files = self.changes()[0]
             names = ", ".join(f"{change} {name}" for name, change in list(files.items())[:10])
             lines.append(f"FILES: {len(files)} changed" + (f": {names}" if files else "")
@@ -1079,7 +1081,8 @@ class Run:
         lines += [f"CHECK FAILED: {shlex.join(row['argv'])} (exit {row['exit_code']}) "
                   + (row["output_tail"].strip().splitlines() or [""])[-1][:200] for row in failed[:3]]
         if data["flags"]:
-            lines.append("FLAGS: " + ", ".join(f"{flag['id']} {flag['kind']} {flag['file']}" for flag in data["flags"][:5]))
+            flags = (f"{flag['id']} {flag['kind']} {flag['file']}" for flag in data["flags"][:5])
+            lines.append("FLAGS: " + ", ".join(flags))
         if data["outside_owned"]:
             lines.append("OUTSIDE OWNED PATHS: " + ", ".join(data["outside_owned"][:5]))
         if self.folder != self.ws:
@@ -1128,8 +1131,8 @@ def new_job(ws, args):
         raise ValueError("Use non-empty checks and positive time limits.")
     if args.accept and args.copy:
         raise ValueError("--accept cannot accept a copy. Land it first.")
-    ignored = subprocess.run(["git", "check-ignore", "-q", f"{RUNS}/x"], cwd=ws, stdin=subprocess.DEVNULL).returncode == 0
-    if receipt.owns(".orchestration/runs", owns) and not ignored:
+    result = subprocess.run(["git", "check-ignore", "-q", f"{RUNS}/x"], cwd=ws, stdin=subprocess.DEVNULL)
+    if receipt.owns(RUNS, owns) and result.returncode != 0:
         raise ValueError("Own narrower paths or add .orchestration/ to .gitignore.")
     names = REQUEST + ("target", "despite_others", "copy", "timeout", "check_timeout", "no_fix", "no_handover",
                        "or_other", "review", "accept")
@@ -1222,7 +1225,8 @@ def undo(ws, args):
     run = Run(ws, args.unit)
     with run.lock():
         if not args.redo and run.job and run.job["copy"] and ("folder" not in run.job or run.job["folder"]):
-            raise Stop(2, f"Land the copy before using undo, or save and close it with workcopy.py close --unit {args.unit}.")
+            raise Stop(2, f"Land the copy before using undo, or save and close it with "
+                       f"workcopy.py close --unit {args.unit}.")
         command, uid = "redo" if args.redo else "undo", run.last()["id"] if run.job else args.unit
         return workcopy.main(["--workspace", str(ws), command, "--unit", uid,
                               *(["--force"] if args.force else [])])
@@ -1295,28 +1299,19 @@ def main(argv=None):
             sub.add_argument("--unit", required=True)
     subs["_check"].add_argument("--name", choices=("before", "checks"), required=True)
     sub = subs["start"]
-    sub.add_argument("--role", choices=lanes.ROLES, required=True)
-    sub.add_argument("--unit-size", choices=lanes.UNIT_SIZES, required=True)
-    sub.add_argument("--difficulty", choices=lanes.DIFFICULTIES, default="normal")
-    sub.add_argument("--high-stakes", action="store_true")
-    sub.add_argument("--restricted-data", action="store_true")
-    sub.add_argument("--author-family")
-    sub.add_argument("--candidate", metavar="MODEL:EFFORT")
-    sub.add_argument("--account")
-    sub.add_argument("--or-other", action="store_true", help="Allow another lane if --candidate cannot work.")
-    sub.add_argument("--brief", required=True)
-    sub.add_argument("--owns", nargs="+", action="extend", required=True)
-    sub.add_argument("--target")
-    sub.add_argument("--despite-others", action="store_true")
+    unit.start_arguments(sub, automatic=True)
     sub.add_argument("--check", action="append", required=True, help="Command to run without a shell")
-    sub.add_argument("--check-timeout", type=float, default=300, metavar="SECONDS", help="Seconds per check (default 300)")
+    sub.add_argument("--check-timeout", metavar="SECONDS", **receipt.CHECK_TIMEOUT)
     sub.add_argument("--timeout", type=float, default=60, metavar="MIN", help="Minutes per worker turn (default 60)")
-    sub.add_argument("--copy", action="store_true", help="Work in a separate folder.")
-    sub.add_argument("--no-fix", action="store_true", help="No correction round.")
-    sub.add_argument("--no-handover", action="store_true", help="No second lane after files were written.")
-    sub.add_argument("--review", action="store_true", help="Get the independent review if one is required.")
-    sub.add_argument("--accept", action="store_true", help="Accept if proven, without open flags and without a due review.")
-    sub.add_argument("--dry-run", action="store_true", help="Show the lane and start nothing.")
+    for flag, help_text in (
+        ("--copy", "Work in a separate folder."),
+        ("--no-fix", "No correction round."),
+        ("--no-handover", "No second lane after files were written."),
+        ("--review", "Get the independent review if one is required."),
+        ("--accept", "Accept if proven, without open flags and without a due review."),
+        ("--dry-run", "Show the lane and start nothing."),
+    ):
+        sub.add_argument(flag, action="store_true", help=help_text)
     subs["resume"].add_argument("--or-other", action="store_true")
     subs["review"].add_argument("--candidate", metavar="MODEL:EFFORT")
     subs["undo"].add_argument("--force", action="store_true")

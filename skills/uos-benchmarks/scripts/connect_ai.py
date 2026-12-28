@@ -23,7 +23,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import resolve_lanes as lanes
 import shared_quota
 from benchmarks import price_text
-from catalogs import PRICE_UNIT, RATE_FIELDS, _configure_stdio, official_url, registry, safe_output, valid_url, workspace_path
+from catalogs import (PRICE_UNIT, RATE_FIELDS, _configure_stdio, official_url, registry, safe_output, valid_url,
+                      workspace_path)
 from pool_limits import read_limits
 from state_lock import state_lock
 
@@ -35,8 +36,8 @@ PRICES = ("input_usd", "output_usd", "cache_read_usd", "cache_write_usd")
 ESTIMATE = (10000, 2000)
 MOVE = Decimal(str(lanes.WEEKLY_MOVE_PCT)) / 100
 STOP = Decimal(str(lanes.WEEKLY_STOP_PCT)) / 100
-SECRET = re.compile(r"(?i)(?:^|[./_-])(?:sk[-_]|gh[pousr]_|github_pat_|xox[baprs]-|AIza|AKIA|bearer[-_]|(?:hf|gsk)_[a-z0-9]{16})"
-                    r"|[a-z0-9]{32}")
+SECRET = re.compile(r"(?i)(?:^|[./_-])(?:sk[-_]|gh[pousr]_|github_pat_|xox[baprs]-|AIza|AKIA|bearer[-_]"
+                    r"|(?:hf|gsk)_[a-z0-9]{16})|[a-z0-9]{32}")
 NAMES = ("auto_name", "name")  # Only shown. No trial or budget depends on them.
 API_HOSTS = {"openai": "api.openai.com", "anthropic": "api.anthropic.com",
              "google": "generativelanguage.googleapis.com", "deepseek": "api.deepseek.com"}
@@ -113,14 +114,12 @@ def validate(card):
         for price in overrides.values():
             validate_prices(price)
         fields.update(prices)
-        if "model_prices" in card:
-            fields.add("model_prices")
+        fields.update(card.keys() & {"model_prices", "listed_prices"})
         if "listed_prices" in card:
             sources = card["listed_prices"]
             if sources.keys() - overrides.keys() or not all(valid_url(url) for url in sources.values()):
                 raise ValueError("Check the listed price sources.")
-            fields.add("listed_prices")
-    fields.update(card.keys() & set(NAMES))
+    fields.update(card.keys() & NAMES)
     if "auto_name" in card and not re.fullmatch(r"[\w.:-]+-[1-9][0-9]*", card["auto_name"]):
         raise ValueError("Check the automatic name.")
     shown = card.get("name", "-")
@@ -256,8 +255,8 @@ def cost(card, usage, model=None):
         return Decimal(sum(usage))
     prices = prices_for(card, model)
     inputs, outputs, *cached = usage
-    rates = (prices["input_usd"], prices["output_usd"],
-             prices.get("cache_read_usd", prices["input_usd"]), prices.get("cache_write_usd", prices["input_usd"]))
+    base = prices["input_usd"]
+    rates = (base, prices["output_usd"], prices.get("cache_read_usd", base), prices.get("cache_write_usd", base))
     return sum(Decimal(str(rate)) * n for rate, n in zip(rates, (inputs, outputs, *cached))) / 1000000
 
 
@@ -300,10 +299,8 @@ def balance(ledger, pool, card, month):
 
 
 def save_budget(path, card, ledger):
-    if "budget" in card:
-        shared_quota.write_file(path, ledger)
-    else:
-        lanes._write_json_atomic(path, ledger)
+    write = shared_quota.write_file if "budget" in card else lanes._write_json_atomic
+    write(path, ledger)
 
 
 def register_budget(ws, card, old):
@@ -371,11 +368,11 @@ def budget_projection(card, model, size, state, planned=0):
     used, limit = (Decimal(state["api_budget"][k]) for k in ("spent", "limit"))
     projected = used + planned + (estimate(card, model, size) if size is not None else 0)
     if not fits(card, projected, limit):
-        if "budget" not in card:
-            return dict(state, excluded=True, effective_state="budget", reasons=["monthly budget too low"])
-        return dict(state, excluded=True, effective_state="budget", reasons=["API budget at the 95% stop line"])
+        reason = "API budget at the 95% stop line" if "budget" in card else "monthly budget too low"
+        return dict(state, excluded=True, effective_state="budget", reasons=[reason])
     if not fits(card, projected, limit, worker=True):
-        return dict(state, deprioritized=True, effective_state="deprioritized", reasons=["API budget at the 90% move line"])
+        return dict(state, deprioritized=True, effective_state="deprioritized",
+                    reasons=["API budget at the 90% move line"])
     return state
 
 
@@ -414,11 +411,10 @@ def prepare(ws, cards, candidates, states, authorized, candidate, now):
             pool = key[2]
             if pool in cards and key not in known and key == lanes.lane_key(model, effort, pool):
                 candidates.append(dict(model=lane["model"], effort=effort, pool=pool, source="connection",
-                                       profiles={}, family=lanes._infer_model_family(model), index=None, latency_s=None))
+                                       profiles={}, family=lanes._infer_model_family(model),
+                                       index=None, latency_s=None))
     for pool, card in cards.items():
-        if card["limit"] == "percent":
-            continue
-        if states.get(pool, {}).get("status") == "down":
+        if card["limit"] == "percent" or states.get(pool, {}).get("status") == "down":
             continue
         states[pool] = dict(scope=pool, status="up", effective_state="up", excluded=False, stale=False,
                             quota_unknown=False, deprioritized=False, reasons=[], headroom=None,
@@ -493,18 +489,17 @@ def result(runner, output):
         data = json.loads(output)
         ok = data.get("type") == "result" and not data.get("is_error") and data.get("subtype") == "success"
         message = data.get("result")
+        cache_fields = "cache_read_input_tokens", "cache_creation_input_tokens"
     else:
         events = [json.loads(line) for line in output.splitlines() if line.strip()]
         data = next((e for e in reversed(events) if e.get("type") == "turn.completed"), {})
         ok = bool(data)
         message = next((e["item"]["text"] for e in reversed(events) if e.get("type") == "item.completed"
                         and e["item"].get("type") == "agent_message"), "")
+        cache_fields = "cached_input_tokens", "cache_write_input_tokens"
     usage = data.get("usage") or {}
     inputs, outputs = usage.get("input_tokens"), usage.get("output_tokens")
-    if runner == "claude":
-        read_tokens, write_tokens = usage.get("cache_read_input_tokens", 0), usage.get("cache_creation_input_tokens", 0)
-    else:
-        read_tokens, write_tokens = usage.get("cached_input_tokens", 0), usage.get("cache_write_input_tokens", 0)
+    read_tokens, write_tokens = (usage.get(field, 0) for field in cache_fields)
     counts = (inputs, outputs, read_tokens, write_tokens)
     tokens = None
     if all(type(n) is int and n >= 0 for n in counts) and sum(counts):
@@ -696,10 +691,10 @@ def main(argv=None):
     add.add_argument("--budget")
     for name in (*BUDGETS, *PRICES):
         add.add_argument("--" + name.replace("_", "-"), type=int if name.endswith("_tokens") else float)
-    add.add_argument("--model-price", action="append", default=[], metavar="MODEL=INPUT,OUTPUT[,CACHE_READ[,CACHE_WRITE]]")
-    commands.add_parser("list")
-    commands.add_parser("show")
-    commands.add_parser("remove")
+    add.add_argument("--model-price", action="append", default=[],
+                     metavar="MODEL=INPUT,OUTPUT[,CACHE_READ[,CACHE_WRITE]]")
+    for name in ("list", "show", "remove"):
+        commands.add_parser(name)
     naming = commands.add_parser("rename", help="Change the shown name only. An empty name restores the automatic one.")
     naming.add_argument("--name", required=True)
     budget = commands.add_parser("budget", allow_abbrev=False)
@@ -791,17 +786,17 @@ def main(argv=None):
                     card[kind] = int(limit) if card["limit"] == "tokens" else float(limit)
                 print(json.dumps({"pool": pool, "display_name": display_names(cards)[pool],
                                   **{k: v for k, v in card.items() if k not in NAMES}}, indent=2))
-                if kind:
+                if kind == "monthly_usd":
+                    print(f"Estimated USD this month: {used:f}")
+                elif kind:
                     label = "USD" if card["limit"] == "money" else "tokens"
-                    if kind == "monthly_usd":
-                        print(f"Estimated USD this month: {used:f}")
-                    else:
-                        print(f"Estimated {label} spent ({period}) {used:f}")
+                    print(f"Estimated {label} spent ({period}) {used:f}")
                 if card["limit"] == "money":
                     for field in PRICES[2:]:
                         models = [m for m in card["models"] if field not in prices_for(card, m)]
                         if models:
-                            print(f"{field.replace('_usd', '').replace('_', ' ').capitalize()} uses the full input price for {', '.join(models)}.")
+                            label = field.replace("_usd", "").replace("_", " ").capitalize()
+                            print(f"{label} uses the full input price for {', '.join(models)}.")
     except (OSError, KeyError, TypeError, RecursionError, OverflowError, AttributeError):
         print("Connection failed. Check the pool, local files and client installation.", file=sys.stderr)
         return 1

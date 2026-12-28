@@ -2,7 +2,7 @@
 
 import argparse
 from collections import Counter
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import notify
 import read_quota
 import receipt
+from receipt import owned_paths
 import resolve_lanes as lanes
 from catalogs import _configure_stdio, safe_output, write_atomic
 from state_lock import file_mutex, state_lock
@@ -55,13 +56,6 @@ def unit_rows(ws):
     return {row["id"]: row for row in json.loads(result.stdout)}
 
 
-def owned_paths(ws, names):
-    paths = [(ws / name).resolve() for name in names]
-    for path in paths:
-        path.relative_to(ws)
-    return paths
-
-
 def candidates(ws, data, rows, say):
     owners = {uid: owned_paths(ws, row["owned"]) for uid, row in rows.items() if row["status"] in OPEN}
     for item in data["units"]:
@@ -75,7 +69,7 @@ def candidates(ws, data, rows, say):
         paths = owned_paths(ws, item["owns"])
         deps = ", ".join(dep for dep in item["after"] if dep not in accepted)
         conflicts = ", ".join(prior for prior, held in owners.items() if prior != uid and any(
-            left == right or left in right.parents or right in left.parents for left in paths for right in held))
+            receipt.overlaps(left, right) for left in paths for right in held))
         why = []
         if data["paused"]:
             why.append(say("queue is paused", "kuyruk duraklatıldı"))
@@ -142,7 +136,8 @@ def edit(ws, path, args, say):
                 elif args.place == "before" and args.before in by_id and args.before != uid:
                     index = units.index(by_id[args.before])
                 else:
-                    raise ValueError(say("Use first or before another unit.", "first veya before ile başka bir iş kullan."))
+                    raise ValueError(say("Use first or before another unit.",
+                                         "first veya before ile başka bir iş kullan."))
                 units.insert(index, item)
                 message = say(f"Moved {uid}.", f"{uid} taşındı.")
         save(path, data)
@@ -168,10 +163,8 @@ def stop(process):
         if process.poll() is None:
             process.kill()
     else:
-        try:
+        with suppress(ProcessLookupError, PermissionError):
             os.killpg(process.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
 
 
 def next_reset(ws):
@@ -219,7 +212,8 @@ def release_lost(path):
 def run(ws, path, args, say):
     end = deadline(args.until) if args.until else None
     if end:
-        print(say(f"No new work after {end:%Y-%m-%d %H:%M}.", f"{end:%d.%m.%Y %H:%M} sonrasında yeni iş başlamaz."), flush=True)
+        print(say(f"No new work after {end:%Y-%m-%d %H:%M}.",
+                  f"{end:%d.%m.%Y %H:%M} sonrasında yeni iş başlamaz."), flush=True)
     for uid in release_lost(path):
         print(say(f"{uid} was interrupted. Check it with uos run resume --unit {uid}.",
                   f"{uid} yarıda kaldı. uos run resume --unit {uid} ile kontrol et."), flush=True)
@@ -232,6 +226,12 @@ def run(ws, path, args, say):
     def interrupt(signum, frame):
         nonlocal interrupts
         interrupts += 1
+
+    def wait():
+        if interrupts >= 2:
+            for process, _ in active.values():
+                stop(process)
+        time.sleep(0.1)
 
     def reap():
         nonlocal quota, look
@@ -295,17 +295,11 @@ def run(ws, path, args, say):
                 look = time.monotonic() + 2
             if not active:
                 break
-            if interrupts >= 2:
-                for process, _ in active.values():
-                    stop(process)
-            time.sleep(0.1)
+            wait()
     finally:
         try:
             while any(process.poll() is None for process, _ in active.values()):
-                if interrupts >= 2:
-                    for process, _ in active.values():
-                        stop(process)
-                time.sleep(0.1)
+                wait()
             reap()
         finally:
             for _, files in active.values():
@@ -365,7 +359,8 @@ def main(argv=None):
     def say(en, tr_text):
         return tr_text if tr else en
 
-    if args.command == "work" and args.until is not None and not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", args.until):
+    if (args.command == "work" and args.until is not None
+            and not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", args.until)):
         parser.error(say("Use HH:MM for --until.", "--until için SS:DD kullan."))
     try:
         ws = args.workspace.resolve()

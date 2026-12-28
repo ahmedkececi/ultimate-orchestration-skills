@@ -1,7 +1,8 @@
 """Run checks and record the files and test changes they cover."""
 
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
+from contextlib import suppress
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -28,6 +29,7 @@ from state_lock import state_lock
 
 
 EXIT = {"proven": 0, "valid": 0, "failed": 1, "needs-review": 3, "stale": 4}
+CHECK_TIMEOUT = dict(type=float, default=300, help="Seconds per check (default 300)")
 SECRET_OPTION = r"--[\w-]*(?:token|password|passwd|secret|api[_-]?key|private[_-]?key)"
 SECRET = re.compile(
     rf"""(?ix)
@@ -80,10 +82,8 @@ def run_check(ws, argv, timeout):
                 if os.name == "nt":
                     proc.kill()
                 else:
-                    try:
+                    with suppress(ProcessLookupError, PermissionError):
                         os.killpg(proc.pid, signal.SIGKILL)
-                    except (ProcessLookupError, PermissionError):
-                        pass
                 output = exc.output or b""
                 code = 124
     except OSError as exc:
@@ -167,6 +167,17 @@ def owned_path(value):
     if not value or path.is_absolute() or PureWindowsPath(value).drive or ".." in path.parts:
         raise ValueError(f"Invalid workspace-relative --owned path: {value!r}")
     return path.as_posix()
+
+
+def owned_paths(ws, names):
+    paths = [(ws / name).resolve() for name in names]
+    for path in paths:
+        path.relative_to(ws)
+    return paths
+
+
+def overlaps(left, right):
+    return left == right or left in right.parents or right in left.parents
 
 
 def nfc(name):
@@ -296,9 +307,9 @@ def losses(before, after):
     # Reserve same-file matches first. Prefer both title and body over either alone.
     for key in (itemgetter(0, 2, 3), itemgetter(0, 2), itemgetter(0, 3),
                 itemgetter(2, 3), itemgetter(3), itemgetter(2)):
-        candidates = {}
+        candidates = defaultdict(list)
         for test in reversed(remaining):
-            candidates.setdefault(key(test), []).append(test)
+            candidates[key(test)].append(test)
         pending, unmatched = unmatched, []
         for old in pending:
             matches = candidates.get(key(old))
@@ -314,22 +325,18 @@ def losses(before, after):
                 transferred = Counter(line for _, line in assertions(match[3]))
                 counts[match[0]].subtract(transferred)
                 counts.setdefault(name, Counter()).update(transferred)
-    for name in before.keys() - after.keys():
-        if name not in moved:
-            yield "deleted-file", name, 1
-    for name, number, _, _ in unmatched:
-        yield "deleted-test", name, number
+    yield from (("deleted-file", name, 1) for name in before.keys() - after.keys() if name not in moved)
+    yield from (("deleted-test", name, number) for name, number, _, _ in unmatched)
 
     for name, lines in before.items():
         old = list(assertions(lines))
         new = counts.get(name, Counter())
         if len(old) > sum(new.values()):
             for number, line in old:
-                if new[line] > 0:
-                    new[line] -= 1
-                    continue
-                yield "assertion-loss", name, number
-                break
+                new[line] -= 1
+                if new[line] < 0:
+                    yield "assertion-loss", name, number
+                    break
 
 
 def markers(files):
@@ -376,10 +383,10 @@ def scan(ws, base, changes, files):
 
     findings.extend(losses(before, after))
     old_markers = Counter()
-    limits = {}
+    limits = defaultdict(list)
     for kind, name, number, key in markers(before):
         if kind == "tolerance":
-            limits.setdefault((name, key[0]), []).append(key[1])
+            limits[name, key[0]].append(key[1])
         else:
             old_markers[kind, key] += 1
     for kind, name, number, key in markers(after):
@@ -463,25 +470,21 @@ def run(ws, args, *, unit_changes=None):
             import unit
             with state_lock(ws / unit.LOG):
                 item = unit.load_units(ws / unit.LOG, only=args.unit).get(args.unit, {})
-        if "initial" in item and item["base"] == base and set(map(nfc, item["owned"])) == set(map(nfc, owned)):
+        recorded = "initial" in item and item["base"] == base and set(map(nfc, item["owned"])) == set(map(nfc, owned))
+        if recorded:
             owned = item["owned"]
 
-            def unit_changes():
-                return unit.unit_changes(ws, item)
-        else:
-            def unit_changes():
-                return changed_files(ws, base), {}
+        def unit_changes():
+            return unit.unit_changes(ws, item) if recorded else (changed_files(ws, base), {})
 
     changes, others = unit_changes()
     files = fingerprints(ws, changes)
-    unstable = []
-    checks = []
+    unstable, checks = [], []
     for _ in range(2 if commands else 0):
         checks = [run_check(ws, argv, args.timeout) for argv in commands]
         changes, others = unit_changes()
         after = fingerprints(ws, changes)
-        unstable = different_files(files, after)
-        files = after
+        unstable, files = different_files(files, after), after
         if not unstable:
             break
     flags = scan(ws, base, changes, files)
@@ -496,10 +499,9 @@ def run(ws, args, *, unit_changes=None):
         "started_at": started, "finished_at": utc_now(), "checks": checks, "fingerprints": files,
         "owned": owned, "outside_owned": outside_owned(files, owned), "flags": flags,
     }
-    if others:
-        data["other_units"] = others
-    if unstable:
-        data["unstable_files"] = unstable
+    for field, value in (("other_units", others), ("unstable_files", unstable)):
+        if value:
+            data[field] = value
     data["verdict"] = verdict(data)
     path = receipt_path(ws, args.unit)
     with state_lock(path):
@@ -525,8 +527,7 @@ def summary(data):
     for flag in data["flags"]:
         state = "accepted" if "reason" in flag else "open"
         yield f"{flag['id']} {state} {flag['kind']} {flag['file']!r}:{flag['line']}"
-    for name in data["outside_owned"]:
-        yield f"Outside owned paths: {name!r}"
+    yield from (f"Outside owned paths: {name!r}" for name in data["outside_owned"])
 
 
 def main(argv=None):
@@ -535,15 +536,14 @@ def main(argv=None):
     parser.add_argument("--workspace", default=".")
     parser.add_argument("--format", choices=("text", "json"), default="text")
     sub = parser.add_subparsers(dest="command", required=True)
-    common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--unit", required=True)
-    common.add_argument("--format", choices=("text", "json"), default=argparse.SUPPRESS)
-    sub.add_parser("check", parents=[common])
-    sub.add_parser("show", parents=[common])
-    p = sub.add_parser("run", parents=[common])
+    commands = {name: sub.add_parser(name) for name in ("check", "show", "run")}
+    for command in commands.values():
+        command.add_argument("--unit", required=True)
+        command.add_argument("--format", choices=("text", "json"), default=argparse.SUPPRESS)
+    p = commands["run"]
     p.add_argument("--base", required=True)
     p.add_argument("--check", action="append", default=[], help="Command to run without a shell")
-    p.add_argument("--timeout", type=float, default=300, help="Seconds per check (default 300)")
+    p.add_argument("--timeout", **CHECK_TIMEOUT)
     p.add_argument("--owned", nargs="+", action="extend", default=[])
     p.add_argument("--accept-flag", action="append", default=[])
     p.add_argument("--reason", default="")
@@ -553,12 +553,11 @@ def main(argv=None):
         if Path(os.fsdecode(git(ws, "rev-parse", "--show-toplevel")).rstrip("\n")).resolve() != ws:
             raise ValueError("Use the Git repository root as --workspace.")
         path = receipt_path(ws, args.unit)
+        if args.command != "run" or path.exists():
+            data = read_receipt(path, args.unit)
         if args.command == "run":
-            if path.exists():
-                read_receipt(path, args.unit)
             data = run(ws, args)
         else:
-            data = read_receipt(path, args.unit)
             commit(ws, data["base"])
         status = data["verdict"]
         if args.command == "check":
@@ -576,10 +575,8 @@ def main(argv=None):
     except (ValueError, OSError, OverflowError) as exc:
         if args.format == "json":
             print(json.dumps({"error": str(exc)}))
-        elif isinstance(exc, CheckError):
-            print(exc, file=sys.stderr)
         else:
-            print(f"ERROR: {exc}", file=sys.stderr)
+            print(exc if isinstance(exc, CheckError) else f"ERROR: {exc}", file=sys.stderr)
         return 2
 
 

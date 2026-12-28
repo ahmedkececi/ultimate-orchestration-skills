@@ -22,10 +22,9 @@ VERDICT = re.compile(r"(\*\*|__)?(pass|fail)(?(1)\1)", re.IGNORECASE)
 
 
 def _excerpt(value, limit):
-    raw = value.strip().encode("utf-8")
-    if len(raw) > limit:
-        return raw[:limit - 3].decode("utf-8", errors="ignore") + "..."
-    return value.strip()
+    value = value.strip()
+    raw = value.encode("utf-8")
+    return raw[:limit - 3].decode("utf-8", errors="ignore") + "..." if len(raw) > limit else value
 
 
 def build(ws, task, base, files, *, round=1, earlier="", recipe=""):
@@ -51,7 +50,7 @@ def build(ws, task, base, files, *, round=1, earlier="", recipe=""):
     if task:
         sections.append(f"Task\n{task.strip()}")
     if files:
-        sections.append("Files in scope\n" + "\n".join(str(path) for path in files))
+        sections.append("Files in scope\n" + "\n".join(map(str, files)))
     sections.append("Use these fields. List what you checked and what you could not check.\n" + "\n".join(
         f"{name}:" + (" pass|fail" if name in VERDICTS else "") for name in FIELDS))
     return "\n\n".join(sections)
@@ -77,7 +76,8 @@ def parse(text):
         elif block is not None:
             block.append(line)
 
-    result = {name: "\n\n".join("\n".join(block).strip() for block in blocks).strip() for name, blocks in fields.items()}
+    result = {name: "\n\n".join("\n".join(block).strip() for block in blocks).strip()
+              for name, blocks in fields.items()}
     for name in VERDICTS:
         verdict = VERDICT.fullmatch(result[name]) if len(fields[name]) == 1 else None
         result[name] = verdict[2].lower() if verdict else "unclear"

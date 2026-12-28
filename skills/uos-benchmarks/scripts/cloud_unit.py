@@ -1,7 +1,7 @@
 """Send an open unit to a cloud worker and check its patch locally."""
 
 import argparse
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from datetime import datetime, timezone
 import json
 import os
@@ -46,7 +46,8 @@ def run(ws, *argv, data=None, env=None, check=True, limit=MAX_DIFF):
     program = codex_pool._resolve_codex_bin(argv[0])
     workdir = TemporaryDirectory() if argv[:2] == ("codex", "cloud") else nullcontext(ws)
     with workdir as cwd, TemporaryFile(dir=ws / ".orchestration") as output:
-        result = subprocess.run([program, *argv[1:]], cwd=cwd, env={**os.environ, "GIT_NO_LAZY_FETCH": "1", **(env or {})}, timeout=120,
+        env = {**os.environ, "GIT_NO_LAZY_FETCH": "1", **(env or {})}
+        result = subprocess.run([program, *argv[1:]], cwd=cwd, env=env, timeout=120,
                                 input=data, stdin=subprocess.DEVNULL if data is None else None,
                                 stdout=output, stderr=subprocess.DEVNULL)
         if check and result.returncode:
@@ -136,8 +137,8 @@ def source(ws, item, branch):
     if run(ws, "git", "merge-base", "--is-ancestor", item["base"], head, check=False)[0]:
         raise Refused("The fetched branch does not contain the unit base. Push and fetch first.")
     common = git(ws, "merge-base", "HEAD", head).strip().decode()
-    if git(ws, "--literal-pathspecs", "diff", "--no-ext-diff", "--no-renames", "--name-only", "--ignore-submodules=none",
-           common, "HEAD", "--", *item["owned"]):
+    if git(ws, "--literal-pathspecs", "diff", "--no-ext-diff", "--no-renames", "--name-only",
+           "--ignore-submodules=none", common, "HEAD", "--", *item["owned"]):
         raise Refused("Push changes in the owned paths first.")
     url = git(ws, "remote", "get-url", remote).decode().strip()
     repo = url.split("?", 1)[0].split("#", 1)[0].rsplit("@", 1)[-1]
@@ -212,7 +213,7 @@ def launch(ws, path, args, prior):
 def status(ws, row):
     if row["state"] != "submitted":
         return row["state"]
-    try:
+    with suppress(OSError, ValueError, codex_pool.PoolError, subprocess.TimeoutExpired):
         if row["runner"] != "codex":
             return "ready" if tip(ws, row["ref"]) else "unknown"
         code, raw = run(ws, "codex", "cloud", "status", row["task"], env=login(ws, row["account"]),
@@ -220,8 +221,6 @@ def status(ws, row):
         match = re.fullmatch(r"\[(READY|PENDING|APPLIED|ERROR)\] ([^\r\n]+)\r?\n?", raw.decode())
         if match and match[2].isprintable() and (match[1] == "READY") == (code == 0):
             return match[1].lower()
-    except (OSError, ValueError, codex_pool.PoolError, subprocess.TimeoutExpired):
-        pass
     return "unknown"
 
 
@@ -229,10 +228,9 @@ def show(ws, rows, as_json):
     result = []
     for uid, row in rows.items():
         entry = {"unit": clean(uid), "runner": row["runner"], "state": status(ws, row)}
-        if row.get("task"):
-            entry["task"] = clean(row["task"])
-        if row.get("ref"):
-            entry["ref"] = clean(row["ref"])
+        for field in ("task", "ref"):
+            if row.get(field):
+                entry[field] = clean(row[field])
         if row.get("remote"):
             entry["fetch"] = shlex.join(["git", "fetch", clean(row["remote"])])
         result.append(entry)
@@ -266,8 +264,7 @@ def check_patch(ws, patch, owned):
         if mode not in (b"100644", b"100755"):
             raise Refused("Symlink, submodule or unsupported file mode.")
     # Use Git's own path decoding and strip count for inspection and application.
-    stats = git(ws, "apply", "-p1", "--numstat", "-z", data=patch)
-    stats += git(ws, "apply", "-p1", "--numstat", "-z", "-R", data=patch)
+    stats = b"".join(git(ws, "apply", "-p1", "--numstat", "-z", *flags, data=patch) for flags in ((), ("-R",)))
     links = {Path(os.fsdecode(entry.split(b"\t", 1)[1])) for entry in git(ws, "ls-files", "--stage", "-z").split(b"\0")
              if entry.startswith((b"120000 ", b"160000 "))}
     names = set()

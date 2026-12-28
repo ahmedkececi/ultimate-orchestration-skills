@@ -1,7 +1,7 @@
 """Save undo points and test changes in isolated Git worktrees."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import math
@@ -501,35 +501,30 @@ def combine(ws, uids, checks, timeout):
         raise ValueError("Use distinct units and a positive timeout.")
     ws, common = _project(ws)
     root = _copy_path(ws, common, "combine").parent
-    with tempfile.TemporaryDirectory(prefix=".uos-combine-", dir=root) as directory:
+    with tempfile.TemporaryDirectory(prefix=".uos-combine-", dir=root) as directory, ExitStack() as cleanup:
         path = Path(directory) / "copy"
-        added = False
-        try:
-            with _workspace(ws) as (ws, common):
-                sources = [_copy_info(ws, common, uid) for uid in uids]
-                _tracked(ws)
-                head = commit(ws, "HEAD")
-                _tree(ws, head)
-                _add(ws, path, head)
-                added = True
-                applied = {}
-                for uid, (source, info) in zip(uids, sources):
-                    target = _capture(source, exclude=info["copied"])
-                    files = _diff(ws, info["base"], target)
-                    _, conflicts = _land(path, info["base"], target, files)
-                    if conflicts:
-                        return {"status": "conflict", "checks": [], "conflicts": {
-                            name: [prior for prior in applied if any(
-                                owns(name, [other]) or owns(other, [name]) for other in applied[prior])] + [uid]
-                            for name in conflicts}}
-                    applied[uid] = files
-            _setup(ws, path)
-            results = [run_check(path, argv, timeout) for argv in checks]
-            return {"status": "failed" if any(item["exit_code"] for item in results) else "passed",
-                    "units": uids, "checks": results}
-        finally:
-            if added:
-                _remove(ws, path)
+        with _workspace(ws) as (ws, common):
+            sources = [_copy_info(ws, common, uid) for uid in uids]
+            _tracked(ws)
+            head = commit(ws, "HEAD")
+            _tree(ws, head)
+            _add(ws, path, head)
+            cleanup.callback(_remove, ws, path)
+            applied = {}
+            for uid, (source, info) in zip(uids, sources):
+                target = _capture(source, exclude=info["copied"])
+                files = _diff(ws, info["base"], target)
+                _, conflicts = _land(path, info["base"], target, files)
+                if conflicts:
+                    return {"status": "conflict", "checks": [], "conflicts": {
+                        name: [prior for prior in applied if any(
+                            owns(name, [other]) or owns(other, [name]) for other in applied[prior])] + [uid]
+                        for name in conflicts}}
+                applied[uid] = files
+        _setup(ws, path)
+        results = [run_check(path, argv, timeout) for argv in checks]
+        return {"status": "failed" if any(item["exit_code"] for item in results) else "passed",
+                "units": uids, "checks": results}
 
 
 def prune(ws, days=14, *, delete=False):
@@ -555,40 +550,32 @@ def main(argv=None):
     parser.add_argument("--workspace", default=".")
     parser.add_argument("--format", choices=("text", "json"), default="text")
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("snapshot", "undo", "redo", "open", "land", "close", "combine", "prune"):
+    actions = dict(snapshot=snapshot, undo=undo, redo=undo, open=open_copy, land=land, close=close_copy,
+                   combine=combine, prune=prune)
+    for name in actions:
         cmd = sub.add_parser(name)
         cmd.add_argument("--workspace", default=argparse.SUPPRESS)
         cmd.add_argument("--format", choices=("text", "json"), default=argparse.SUPPRESS)
         if name in ("snapshot", "land"):
             cmd.add_argument("--owned", nargs="+", action="extend", required=True)
         if name in ("undo", "redo"):
+            cmd.set_defaults(redo=name == "redo")
             cmd.add_argument("--force", action="store_true")
         if name == "close":
             cmd.add_argument("--discard-ignored", action="store_true")
         if name == "combine":
-            cmd.add_argument("--unit", action="append", required=True)
-            cmd.add_argument("--check", action="append", default=[])
+            cmd.add_argument("--unit", dest="uids", metavar="UNIT", action="append", required=True)
+            cmd.add_argument("--check", dest="checks", metavar="CHECK", action="append", default=[])
             cmd.add_argument("--timeout", type=float, default=300)
         elif name == "prune":
             cmd.add_argument("--days", type=float, default=14)
             cmd.add_argument("--delete", action="store_true")
         else:
-            cmd.add_argument("--unit", required=True)
+            cmd.add_argument("--unit", dest="uid", metavar="UNIT", required=True)
     args = parser.parse_args(argv)
-    ws, command = args.workspace, args.command
+    options = {key: value for key, value in vars(args).items() if key not in ("command", "workspace", "format")}
     try:
-        if command in ("snapshot", "land"):
-            result = (snapshot if command == "snapshot" else land)(ws, args.unit, args.owned)
-        elif command in ("undo", "redo"):
-            result = undo(ws, args.unit, redo=command == "redo", force=args.force)
-        elif command == "open":
-            result = open_copy(ws, args.unit)
-        elif command == "close":
-            result = close_copy(ws, args.unit, discard_ignored=args.discard_ignored)
-        elif command == "combine":
-            result = combine(ws, args.unit, args.check, args.timeout)
-        else:
-            result = prune(ws, args.days, delete=args.delete)
+        result = actions[args.command](args.workspace, **options)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         if args.format == "json":
             print(json.dumps({"error": str(exc)}))

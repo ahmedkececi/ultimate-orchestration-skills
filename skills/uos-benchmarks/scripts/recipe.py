@@ -31,15 +31,13 @@ def _read(path):
 
 def _section(contents):
     lines = contents.lstrip("\ufeff").splitlines()
-    start = None
-    for index, (line, (kind, _)) in enumerate(zip(lines, classify_lines(lines))):
-        heading = HEADING.match(line) if kind == TEXT else None
-        if heading:
-            if start is not None:
-                return "\n".join(lines[start:index]).strip()
-            if heading[1] == "##" and heading[2].casefold() in TITLES:
-                start = index
-    return "\n".join(lines[start:]).strip() if start is not None else ""
+    headings = ((index, HEADING.match(lines[index]))
+                for index, (kind, _) in enumerate(classify_lines(lines)) if kind == TEXT)
+    for index, heading in headings:
+        if heading and heading[1] == "##" and heading[2].casefold() in TITLES:
+            end = next((stop for stop, match in headings if match), len(lines))
+            return "\n".join(lines[index:end]).strip()
+    return ""
 
 
 def text(ws):
@@ -48,10 +46,8 @@ def text(ws):
 
 
 def _commands(names, prefix):
-    start = next((prefix + name for name in ("dev", "start", "run") if name in names), "")
-    use = next((prefix + name for name in ("test:e2e", "test:integration", "smoke", "test", "check", "verify")
-                if name in names), "")
-    return start, use
+    choices = (("dev", "start", "run"), ("test:e2e", "test:integration", "smoke", "test", "check", "verify"))
+    return tuple(next((prefix + name for name in group if name in names), "") for group in choices)
 
 
 def _draft(ws):
@@ -60,7 +56,8 @@ def _draft(ws):
     except ValueError:
         package = {}
     scripts = package.get("scripts") if isinstance(package, dict) else None
-    names = {name for name, cmd in scripts.items() if isinstance(cmd, str) and cmd.strip()} if isinstance(scripts, dict) else ()
+    items = scripts.items() if isinstance(scripts, dict) else ()
+    names = {name for name, cmd in items if isinstance(cmd, str) and cmd.strip()}
     start, use = _commands(names, "npm run ")
     if not (start and use):
         makefile = next((ws / name for name in ("GNUmakefile", "makefile", "Makefile") if (ws / name).is_file()), None)
@@ -71,19 +68,18 @@ def _draft(ws):
 
     cleanup = "Stop anything you started and remove test data you created."
     if any((ws / name).is_file() for name in COMPOSE):
-        start, cleanup = "docker compose up -d", "Run `docker compose down` for services you started. Remove test data you created."
+        start = "docker compose up -d"
+        cleanup = "Run `docker compose down` for services you started. Remove test data you created."
 
     if not use:
         pyproject = _read(ws / "pyproject.toml")
         if (any((ws / name).is_file() for name in ("pytest.ini", ".pytest.ini"))
                 or re.search(r"\[tool\.pytest[.\]]|['\"]pytest(?:[<>=~!;\[ '\"])", pyproject)):
             use = "python -m pytest"
-        elif (ws / "pyproject.toml").is_file():
-            use = "python -m unittest discover"
-        elif (ws / "Cargo.toml").is_file():
-            use = "cargo test"
-        elif (ws / "go.mod").is_file():
-            use = "go test ./..."
+        else:
+            checks = (("pyproject.toml", "python -m unittest discover"), ("Cargo.toml", "cargo test"),
+                      ("go.mod", "go test ./..."))
+            use = next((cmd for name, cmd in checks if (ws / name).is_file()), "")
 
     start = f"Run `{start}`." if start else "Set up a local test fixture if needed."
     exercise = "Try the changed flow and a failure case."
@@ -101,7 +97,8 @@ def main(argv=None):
     parser.add_argument("--workspace", type=Path, default=Path("."), help="Project root (default: .).")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("show", help="Print the saved recipe.")
-    commands.add_parser("draft", help="Suggest a recipe.").add_argument("--write", action="store_true", help="Save the draft.")
+    draft = commands.add_parser("draft", help="Suggest a recipe.")
+    draft.add_argument("--write", action="store_true", help="Save the draft.")
     args = parser.parse_args(argv)
     try:
         if args.command == "show":

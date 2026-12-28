@@ -1,6 +1,7 @@
 """Plan approved units against a read-only snapshot of workspace quota."""
 
 import argparse
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from graphlib import TopologicalSorter
@@ -190,10 +191,9 @@ class Snapshot:
             reservations = {}
             for (pool, window), value in used:
                 reservations.setdefault(pool, {})[window] = value
-            result = r.resolve_lanes(**self.inputs, provider_states=self.states, state_loaded=True,
-                                     calibration=self.calibration, reservations=reservations, now=self.now,
-                                     role=role, unit_size=size, restricted_data=restricted, author_family=author)
-            self.cache[k] = result
+            self.cache[k] = r.resolve_lanes(**self.inputs, provider_states=self.states, state_loaded=True,
+                                            calibration=self.calibration, reservations=reservations, now=self.now,
+                                            role=role, unit_size=size, restricted_data=restricted, author_family=author)
         return self.cache[k]
 
     def projected(self, used):
@@ -304,7 +304,8 @@ def search(units, snapshot):
             for choice in choices:
                 if limit and nodes >= limit:
                     return
-                visit({**path, uid: choice}, choice.used, extra + choice.extra, elapsed + choice.seconds, required_score)
+                visit({**path, uid: choice}, choice.used, extra + choice.extra,
+                      elapsed + choice.seconds, required_score)
 
     dependencies = {dep for u in units.values() for dep in u["after"]}
     visit({}, snapshot.initial, 0, 0, (0, 0, 0))
@@ -408,11 +409,9 @@ def file_conflicts(units, order):
 
 def plan(data, raw, now, *, workspace=None, **inputs):
     units, assumed = validate(data)
-    if workspace is None:
-        snapshot = Snapshot(raw, now, inputs)
-    else:
-        with shared_quota.transaction(workspace) as sharing:
-            snapshot = Snapshot(raw, now, inputs, workspace=workspace, sharing=workspace if sharing else None)
+    transaction = shared_quota.transaction(workspace) if workspace is not None else nullcontext()
+    with transaction as sharing:
+        snapshot = Snapshot(raw, now, inputs, workspace=workspace, sharing=workspace if sharing else None)
     best, summary = search(units, snapshot)
     used = best[next(reversed(best))].used if best else snapshot.initial
     elapsed = sum(choice.seconds for choice in best.values())

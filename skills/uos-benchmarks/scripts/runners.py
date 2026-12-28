@@ -1,6 +1,7 @@
 """Launch local workers, read their results and decide what to do next."""
 
 from collections import deque
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 import errno
@@ -132,10 +133,9 @@ class _Events:
         if diagnostic:
             self.result.errors.append(error)
         if isinstance(error, dict):
-            identity = {k: error[k] for k in ("code", "type", "message", "error", "exit_code") if k in error}
-        else:
-            identity = None
-        key = _key(identity or error)
+            fields = ("code", "type", "message", "error", "exit_code")
+            error = {key: error[key] for key in fields if key in error} or error
+        key = _key(error)
         self.error_count = self.error_count + 1 if key == self.last_error else 1
         self.last_error = key
         if self.error_count >= 3:
@@ -260,11 +260,9 @@ def _reader(name, pipe, output):
 
 
 def _send_input(pipe, data):
-    try:
-        with pipe:
-            pipe.write(data)
-    except OSError:  # The worker ended without reading its input.
-        pass
+    # The worker may have ended without reading its input.
+    with suppress(OSError), pipe:
+        pipe.write(data)
 
 
 class _WindowsJob:
@@ -307,26 +305,20 @@ class _WindowsJob:
 
 
 def _signal_group(proc, job, hard=False):
-    if os.name == "nt":
-        if hard:
-            if not (job and job.handle and job.kernel.TerminateJobObject(job.handle, 1)):
-                try:
-                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], check=False, timeout=2,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                except (OSError, subprocess.TimeoutExpired):
-                    pass
-            if proc.poll() is None:
-                proc.kill()
-        else:
-            try:
-                os.kill(proc.pid, signal.CTRL_BREAK_EVENT)
-            except OSError:
-                pass
-        return
-    try:
-        os.killpg(proc.pid, signal.SIGKILL if hard else signal.SIGTERM)
-    except (ProcessLookupError, PermissionError):  # macOS denies a group that has only ended processes.
-        pass
+    if os.name != "nt":
+        # macOS denies a group that has only ended processes.
+        with suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL if hard else signal.SIGTERM)
+    elif not hard:
+        with suppress(OSError):
+            os.kill(proc.pid, signal.CTRL_BREAK_EVENT)
+    else:
+        if not (job and job.handle and job.kernel.TerminateJobObject(job.handle, 1)):
+            with suppress(OSError, subprocess.TimeoutExpired):
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], check=False, timeout=2,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if proc.poll() is None:
+            proc.kill()
 
 
 def _group_alive(proc, job):
@@ -391,15 +383,15 @@ def run(spec, *, timeout, quiet_limit=600, on_line=None, log=None):
             proc = subprocess.Popen(spec.argv, cwd=spec.cwd, env=spec.env, stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options)
         except OSError as error:
-            result.errors.append({"code": "launch_config" if error.errno in (errno.ENOENT, errno.ENOEXEC)
-                                  else "launch_denied" if error.errno in (errno.EACCES, errno.EPERM) else "launch_failed"})
+            codes = {errno.ENOENT: "launch_config", errno.ENOEXEC: "launch_config",
+                     errno.EACCES: "launch_denied", errno.EPERM: "launch_denied"}
+            result.errors.append({"code": codes.get(error.errno, "launch_failed")})
             return result
         if os.name == "nt":
             job = _WindowsJob(proc)
         for name in buffers:
             Thread(target=_reader, args=(name, getattr(proc, name), output), daemon=True).start()
         Thread(target=_send_input, args=(proc.stdin, spec.stdin), daemon=True).start()
-        active = set(buffers)
         last_output = start
         while True:
             now = time.monotonic()
@@ -412,12 +404,12 @@ def run(spec, *, timeout, quiet_limit=600, on_line=None, log=None):
                     result.reason = "quiet"
                 elif events.rule and spec.client != "agy":
                     result.reason = events.rule
-                elif not active and proc.poll() is not None:
+                elif not buffers and proc.poll() is not None:
                     break
                 if result.reason != "exited":
                     _signal_group(proc, job)
                     grace = now + STOP_GRACE
-            elif not _group_alive(proc, job) and not active:
+            elif not _group_alive(proc, job) and not buffers:
                 proc.wait()
                 break
             elif drain is None and now >= grace:
@@ -442,7 +434,6 @@ def run(spec, *, timeout, quiet_limit=600, on_line=None, log=None):
             else:
                 tail = buffers.pop(name)
                 lines = [tail] if tail else []
-                active.remove(name)
             for raw in lines:
                 line = raw.decode("utf-8", errors="replace").rstrip("\r")
                 if name == "stderr":
@@ -500,6 +491,7 @@ _KINDS = {
     "killed": "Worker was stopped.",
     "failed": "Worker failed.",
 }
+_HTTP_STATUS = {"401": "login", "402": "quota", "403": "denied", "429": "rate"}
 _CODES = {
     "usage_limit_reached": "quota", "quota_exceeded": "quota", "insufficient_quota": "quota",
     "rate_limit_error": "rate", "rate_limit_exceeded": "rate", "resource_exhausted": "rate",
@@ -509,17 +501,22 @@ _CODES = {
     "permission_denied": "denied", "permission_error": "denied", "launch_denied": "denied",
 }
 _MESSAGES = {
-    "quota": r"\b(?:usage|weekly|daily|five.hour|5.hour|model.specific) (?:usage )?limit (?:has been )?(?:reached|exceeded)"
+    "quota": r"\b(?:usage|weekly|daily|five.hour|5.hour|model.specific) (?:usage )?limit (?:has been )?"
+             r"(?:reached|exceeded)"
              r"|\b(?:hit|reached) (?:your|the) (?:\w+[ -])?(?:usage )?limit\b"
-             r"|\b(?:(?:daily|weekly|usage) quota (?:is )?(?:exceeded|exhausted)|insufficient (?:quota|credits)|balance depleted"
-             r"|credit balance is too low|exceeded your current quota|out of (?:AI |extra )?(?:credits|usage))\b",
-    "rate": r"\brate.limit(?:ed| exceeded| reached| error)?\b|too many requests|temporarily limiting requests|slow down and try again",
+             r"|\b(?:(?:daily|weekly|usage) quota (?:is )?(?:exceeded|exhausted)|insufficient (?:quota|credits)"
+             r"|balance depleted|credit balance is too low|exceeded your current quota"
+             r"|out of (?:AI |extra )?(?:credits|usage))\b",
+    "rate": r"\brate.limit(?:ed| exceeded| reached| error)?\b|too many requests|temporarily limiting requests"
+            r"|slow down and try again",
     "login": r"\b(?:not logged in|please (?:log|sign) in|unauthori[sz]ed|invalid api key|authentication failed)\b",
     "network": r"\b(?:connection (?:reset|refused|failed|timed out)|econnreset|econnrefused|"
-               r"dns (?:error|failed|lookup failed)|network (?:error|unreachable)|failed to (?:connect|resolve host))\b",
+               r"dns (?:error|failed|lookup failed)|network (?:error|unreachable)"
+               r"|failed to (?:connect|resolve host))\b",
     "server": r"\b(?:server (?:error|overloaded|unavailable)|bad gateway|service unavailable|overloaded_error)\b",
     "context": r"\b(?:context[_ ]length|context window|maximum context|prompt is too long|input is too long)\b",
-    "config": r"\b(?:unknown|unrecogni[sz]ed|invalid|unsupported) (?:model|option|flag|argument)\b|\bmodel\b[^\n]*\bnot found\b"
+    "config": r"\b(?:unknown|unrecogni[sz]ed|invalid|unsupported) (?:model|option|flag|argument)\b"
+              r"|\bmodel\b[^\n]*\bnot found\b"
               r"|\bunexpected argument\b|\bmodel_not_found\b",
     "denied": r"\b(?:permission denied|access denied|operation not permitted|forbidden)\b",
 }
@@ -527,11 +524,8 @@ _RESET = re.compile(r"\b(?:resets?(?: at| in)?|try again (?:at|after|in))\s*[:=]
 
 
 def _status(value):
-    if str(value) in ("401", "402", "403", "429"):
-        return {"401": "login", "402": "quota", "403": "denied", "429": "rate"}[str(value)]
-    if re.fullmatch(r"5\d\d", str(value)):
-        return "server"
-    return None
+    code = str(value)
+    return _HTTP_STATUS.get(code) or ("server" if re.fullmatch(r"5\d\d", code) else None)
 
 
 def _diagnostics(error):
@@ -559,12 +553,12 @@ def classify(result):
     """Return a failure class and a short sentence based on error output."""
     kind = {"quiet": "stuck", "repeated_tool": "stuck", "repeated_error": "stuck",
             "alternating_tools": "stuck", "timeout": "timeout", "killed": "killed"}.get(result.reason)
+    if not kind and result.denied:
+        kind = "denied"
+    if not kind and result.exit_code == 0 and result.completed:
+        kind = "ok"
     if kind:
         return kind, _KINDS[kind]
-    if result.denied:
-        return "denied", _KINDS["denied"]
-    if result.exit_code == 0 and result.completed:
-        return "ok", _KINDS["ok"]
     fields = list(_diagnostics(result.errors))
     message = "\n".join([*(str(row.get("message", "")) for row in fields), result.stderr])
     reset = next((str(row[key]) for row in fields for key in ("resets_at", "reset_at", "reset_time")

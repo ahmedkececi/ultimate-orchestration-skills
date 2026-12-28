@@ -1,6 +1,7 @@
 """Open, finish or resume a delegated unit from the project root."""
 
 import argparse
+from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -28,6 +29,7 @@ from catalogs import _configure_stdio, safe_output, write_atomic
 from state_lock import state_lock
 
 
+REQUEST = ("role", "unit_size", "difficulty", "high_stakes", "restricted_data", "author_family", "candidate", "account")
 LOG = ".orchestration/units.jsonl"
 REVIEW_MODE = ".orchestration/review-mode.json"
 FRESH_READING = timedelta(minutes=5)
@@ -66,14 +68,9 @@ def load_units(path, *, repair=False, only=None):
                 raise ValueError(f"Unknown unit schema at line {number}.")
             item = units.setdefault(row["id"], {})
             item.update(row)
-            if row["event"] == "started":
-                item["started_at"] = row["time"]
-            elif row["event"] == "launched":
-                item["launched_at"] = row["time"]
-            elif row["event"] == "finished":
-                item["finished_at"] = row["time"]
-            elif row["event"] == "review":
-                item["reviewed_at"] = row["time"]
+            event = row["event"]
+            if event in ("started", "launched", "finished", "review"):
+                item["reviewed_at" if event == "review" else event + "_at"] = row["time"]
     return units
 
 
@@ -96,7 +93,8 @@ def describe_start(ws, item):
     lane = item["lane"]
     card = connect_ai.load(ws).get(lane["pool"])
     if card or "connection" in lane:
-        if not card or lane.get("connection") != connect_ai.digest(card) or not connect_ai.approved(card, lane["model"]):
+        if (not card or lane.get("connection") != connect_ai.digest(card)
+                or not connect_ai.approved(card, lane["model"])):
             raise ValueError("Connection changed. Repeat the trial and reserve a new unit.")
         runner = f"connect_ai.py run --unit {item['id']}"
     else:
@@ -113,7 +111,8 @@ def describe_start(ws, item):
     if "dirty_count" in item:
         print(f"Already changed: {item['dirty_count']} " + ("file." if item["dirty_count"] == 1 else "files."))
     print(f"Reservation: {item['id']}")
-    print(f"Afterwards: {lane['verification']} verification, then unit.py finish --unit {item['id']} with result and proof.")
+    print(f"Afterwards: {lane['verification']} verification, then unit.py finish "
+          f"--unit {item['id']} with result and proof.")
 
 
 def check_target(ws, target, brief, uid):
@@ -138,16 +137,14 @@ def check_target(ws, target, brief, uid):
 
 
 def check_ownership(ws, units, owned):
-    paths = [(ws / name).resolve() for name in owned]
-    for path in paths:
-        path.relative_to(ws)
+    paths = receipt.owned_paths(ws, owned)
     for item in units.values():
         if "result" in item:
             continue
         for name in item["owned"]:
             prior = (ws / name).resolve()
             if (receipt.owns(name, owned) or any(receipt.owns(root, [name]) for root in owned)
-                    or any(path == prior or path in prior.parents or prior in path.parents for path in paths)):
+                    or any(receipt.overlaps(path, prior) for path in paths)):
                 raise ValueError(f"Ownership conflict with {item['id']} on {name!r}.")
 
 
@@ -249,12 +246,10 @@ def switch_full_accounts(ws, request):
 
     def refresh(key):
         entry = read_quota.load_state(path).get(key, {})
-        try:
+        with suppress(ValueError):
             age = datetime.now(timezone.utc) - lanes.parse_iso_utc(entry.get("observed_at"))
             if timedelta(0) <= age < FRESH_READING:
                 return
-        except ValueError:
-            pass
         try:
             refresh_quota(ws, key)
         except (read_quota.QuotaError, OSError) as error:
@@ -284,9 +279,7 @@ def start(ws, path, args):
         raise ValueError("--account requires --candidate.")
     owned = sorted(set(receipt.owned_path(name) for name in args.owns))
     brief = (ws / args.brief).read_text(encoding="utf-8-sig") if args.brief else ""
-    request = {key: getattr(args, key) for key in (
-        "role", "unit_size", "difficulty", "high_stakes", "restricted_data", "author_family", "candidate", "account"
-    )}
+    request = {key: getattr(args, key) for key in REQUEST}
     identity = json.dumps([request, args.target, owned, args.brief, brief])
     digest = hashlib.sha256(identity.encode()).hexdigest()
     with state_lock(path):
@@ -345,7 +338,8 @@ def start(ws, path, args):
         if not decision["reserved"]:
             raise ValueError("No reservation was saved.")
         lane = {key: chosen[key] for key in ("model", "effort", "pool", "runner", "family")}
-        goals = reject_tracker.extract_field_values(brief_lint.strip_fenced_code_blocks(brief).splitlines(), ("Goal", "Amaç"))
+        lines = brief_lint.strip_fenced_code_blocks(brief).splitlines()
+        goals = reject_tracker.extract_field_values(lines, ("Goal", "Amaç"))
         goal = {"goal": receipt.redact(goals[0])[:300]} if goals and goals[0] else {}
         if "connection" in chosen:
             lane.update(connection=chosen["connection"], key_env=connect_ai.load(ws)[lane["pool"]]["key_env"])
@@ -471,6 +465,10 @@ def sensitive_file(changes):
     return None
 
 
+def author_family(item):
+    return item["lane"].get("family") or lanes._infer_model_family(item["lane"]["model"])
+
+
 def high_stakes(item):
     return item.get("high_stakes") or item["lane"].get("verification") == "independent review"
 
@@ -483,10 +481,8 @@ def read_review_mode(ws, *, warn=True):
             raise ValueError
         lanes.parse_iso_utc(since)
         return mode, since
-    except FileNotFoundError:
-        pass
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):
-        if warn:
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as error:
+        if warn and not isinstance(error, FileNotFoundError):
             print("Review settings are damaged, so independent review is on.", file=sys.stderr)
     return "on", None
 
@@ -496,13 +492,12 @@ def set_review_mode(ws, mode):
         current, since = read_review_mode(ws, warn=False)
         if mode != current or since is None:
             write_atomic(safe_output(ws, REVIEW_MODE), json.dumps({"mode": mode, "since": receipt.utc_now()}) + "\n")
-    print("Risky work can now be accepted without independent review." if mode == "off" else "Independent review is on.")
+    print("Risky work can now be accepted without independent review." if mode == "off"
+          else "Independent review is on.")
 
 
 def unit_review_mode(ws, item, mode=None):
-    if "result" in item:
-        return item.get("review_mode", "on")
-    return mode or read_review_mode(ws)[0]
+    return item.get("review_mode", "on") if "result" in item else mode or read_review_mode(ws)[0]
 
 
 def review_details(ws, item, changes, *, files=None, mode=None):
@@ -517,17 +512,15 @@ def review_details(ws, item, changes, *, files=None, mode=None):
         if files is None:
             files = receipt.fingerprints(ws, changes)
         different = receipt.different_files(review["fingerprints"], files)
-        author = item["lane"].get("family") or lanes._infer_model_family(item["lane"]["model"])
+        author = author_family(item)
         if different:
             state = "stale"
         elif review["scope"] != "pass" or review["quality"] != "pass":
             state = "failed"
         elif "unknown" in (author, review["family"]):
             state = "unknown-family"
-        elif author == review["family"]:
-            state = "same-family"
         else:
-            state = "passed"
+            state = "same-family" if author == review["family"] else "passed"
     elif risky:
         state = "required" if mode == "on" else "not-reviewed"
     else:
@@ -662,12 +655,10 @@ def settle(ws, item, steps, retry):
     # A previous finish may have saved the reading just before it stopped.
     burn = lanes.record_burn(path, unit=uid) if retry else None
     if not burn or not burn["pending_cleared"]:
-        try:
+        with suppress(read_quota.QuotaError, codex_pool.PoolError, OSError):
             if "connection" not in item["lane"] and refresh_quota(ws, item["account"]):
                 steps.append("refreshed quota")
                 burn = None
-        except (read_quota.QuotaError, codex_pool.PoolError, OSError):
-            pass
     if burn is None:
         burn = lanes.record_burn(path, unit=uid)
     if burn["pending_cleared"]:
@@ -696,7 +687,8 @@ def outcome(ws, item, steps):
         now = datetime.now(timezone.utc)
         rows.append({"unit": item["id"], "role": item["role"], "model": item["lane"]["model"],
                      "effort": item["lane"]["effort"], "result": "pass" if item["result"] == "accepted" else "fail",
-                     "size": item.get("size", "unknown"), "date": now.date().isoformat(), "recorded_at": now.isoformat()})
+                     "size": item.get("size", "unknown"), "date": now.date().isoformat(),
+                     "recorded_at": now.isoformat()})
         write_atomic(path, json.dumps(rows, indent=1) + "\n")
         steps.append("recorded outcome")
 
@@ -769,7 +761,8 @@ def finish(ws, path, args):
                     if waiver is None:
                         require_review(details)
                     if different:
-                        raise ValueError("Files changed since proof: " + ", ".join(map(repr, different)) + ". Repeat checks.")
+                        names = ", ".join(map(repr, different))
+                        raise ValueError(f"Files changed since proof: {names}. Repeat checks.")
                     if mode == "off":
                         fields["review_mode"] = mode
                         unreviewed = (details["risk_file"] or high_stakes(item)) and details["review_state"] != "passed"
@@ -826,17 +819,15 @@ def status(ws, item, pending, *, units=None, mode=None):
     except (ValueError, OSError):
         review = {"review_state": "unavailable", "review_changed": [], "risk_file": None,
                   "review_required": False if mode == "off" else None, "review_mode": mode}
-    return {**item, **review, "status": status, "changed": files, "next": command, "burn_pending": bool(result and pending)}
+    return {**item, **review, "status": status, "changed": files, "next": command,
+            "burn_pending": bool(result and pending)}
 
 
 def show(ws, path, args):
     units = load_units(path)
-    if args.command == "show":
-        if args.unit not in units:
-            raise ValueError(f"Unknown unit {args.unit}.")
-        selected = {args.unit: units[args.unit]}
-    else:
-        selected = units
+    if args.command == "show" and args.unit not in units:
+        raise ValueError(f"Unknown unit {args.unit}.")
+    selected = {args.unit: units[args.unit]} if args.command == "show" else units
     state = ws / lanes.WORKSPACE_STATE
     pending = lanes.parse_pending(read_quota.load_state(state)) if units and state.exists() else {}
     mode = read_review_mode(ws)[0] if any("result" not in item for item in selected.values()) else None
@@ -850,14 +841,16 @@ def show(ws, path, args):
             note += " (burn pending)"
         if row["changed"]:
             note += " changed " + ", ".join(repr(name) for name in row["changed"])
-        print(f"{row['id']} {row['status']}{note} · {row['lane']['model']}:{row['lane']['effort']} · {row['account']}")
+        print(f"{row['id']} {row['status']}{note} · {row['lane']['model']}:{row['lane']['effort']} "
+              f"· {row['account']}")
         if args.command == "show":
             print(f"Base: {row['base']}  Target: {row['target']}  Owned: {row['owned']}")
             print(f"Proof: {row.get('receipt') or row.get('no_receipt') or 'none'}")
             if row.get("review"):
                 review = row["review"]
                 reviewer = review["model"] + (":" + review["effort"] if review["effort"] else "")
-                print(f"Reviewer: {reviewer} ({review['family']}), scope {review['scope']}, quality {review['quality']}")
+                print(f"Reviewer: {reviewer} ({review['family']}), "
+                      f"scope {review['scope']}, quality {review['quality']}")
             if row.get("review_waived"):
                 print(f"Review waiver: {row['review_waived']}")
         review_note = " · Requirement off" if row["review_mode"] == "off" else ""
@@ -869,42 +862,46 @@ def show(ws, path, args):
         print(f"Next: {row['next']}")
 
 
-def main(argv=None):
-    _configure_stdio()
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--workspace", type=Path, default=Path("."))
-    commands = parser.add_subparsers(dest="command", required=True)
-    opening = commands.add_parser("start")
-    opening.add_argument("--unit", required=True)
+def start_arguments(opening, *, automatic=False):
     opening.add_argument("--role", choices=lanes.ROLES, required=True)
     opening.add_argument("--unit-size", choices=lanes.UNIT_SIZES, required=True)
     opening.add_argument("--difficulty", choices=lanes.DIFFICULTIES, default="normal")
     opening.add_argument("--high-stakes", action="store_true")
     opening.add_argument("--restricted-data", action="store_true")
     opening.add_argument("--author-family")
-    opening.add_argument("--candidate")
+    opening.add_argument("--candidate", metavar="MODEL:EFFORT" if automatic else None)
     opening.add_argument("--account")
-    opening.add_argument("--brief")
-    opening.add_argument("--owns", nargs="+", action="extend", default=[])
+    if automatic:
+        opening.add_argument("--or-other", action="store_true", help="Allow another lane if --candidate cannot work.")
+    opening.add_argument("--brief", required=automatic)
+    opening.add_argument("--owns", nargs="+", action="extend", required=automatic, default=None if automatic else [])
     opening.add_argument("--target")
     opening.add_argument("--despite-others", action="store_true")
+
+
+def main(argv=None):
+    _configure_stdio()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--workspace", type=Path, default=Path("."))
+    commands = parser.add_subparsers(dest="command", required=True)
+    opening = commands.add_parser("start")
     launching = commands.add_parser("launched", help="Record that a worker began.")
-    launching.add_argument("--unit", required=True)
     reviewing = commands.add_parser("review", description="Record a review. The caller vouches for who reviewed.")
-    reviewing.add_argument("--unit", required=True)
-    reviewing.add_argument("--by", required=True, metavar="MODEL[:EFFORT]")
-    reviewing.add_argument("--scope", required=True, choices=("pass", "fail"))
-    reviewing.add_argument("--quality", required=True, choices=("pass", "fail"))
-    reviewing.add_argument("--note")
     review_mode = commands.add_parser("review-mode")
-    review_mode.add_argument("mode", choices=("on", "off", "status"))
     closing = commands.add_parser("finish")
-    closing.add_argument("--unit", required=True)
+    for command in (opening, launching, reviewing, closing):
+        command.add_argument("--unit", required=True)
+    start_arguments(opening)
+    reviewing.add_argument("--by", required=True, metavar="MODEL[:EFFORT]")
+    for field in ("--scope", "--quality"):
+        reviewing.add_argument(field, required=True, choices=("pass", "fail"))
+    reviewing.add_argument("--note")
+    review_mode.add_argument("mode", choices=("on", "off", "status"))
     closing.add_argument("--result", required=True, choices=("accepted", "rejected", "cancelled"))
     closing.add_argument("--reject-type", choices=reject_tracker.VALID_TYPES)
     closing.add_argument("--reason", default="")
     closing.add_argument("--check", action="append", default=[])
-    closing.add_argument("--timeout", type=float, default=300, metavar="SECONDS", help="Seconds per check (default 300)")
+    closing.add_argument("--timeout", metavar="SECONDS", **receipt.CHECK_TIMEOUT)
     closing.add_argument("--accept-flag", action="append", default=[])
     closing.add_argument("--no-receipt")
     closing.add_argument("--finished-at")
@@ -928,18 +925,15 @@ def main(argv=None):
                 set_review_mode(ws, args.mode)
             return 0
         path = safe_output(ws, LOG)
-        if args.command == "start":
-            start(ws, path, args)
-        elif args.command == "launched":
+        if args.command == "launched":
             record_launch(ws, args.unit)
             print(f"{args.unit} launched.")
         elif args.command == "review":
             record_review(ws, args.unit, by=args.by, scope=args.scope, quality=args.quality, note=args.note)
             print(f"{args.unit} review recorded.")
-        elif args.command == "finish":
-            finish(ws, path, args)
         else:
-            show(ws, path, args)
+            action = {"start": start, "finish": finish}.get(args.command, show)
+            action(ws, path, args)
     except (ValueError, OSError, KeyError, TypeError, RecursionError, OverflowError, read_quota.QuotaError) as error:
         prefix = "Can start: no" if args.command == "start" else "Unit failed"
         message = str(error) if args.command == "finish" else " ".join(str(error).splitlines())
