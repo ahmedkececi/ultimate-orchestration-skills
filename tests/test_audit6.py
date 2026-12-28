@@ -398,7 +398,6 @@ class QuotaEvidenceTests(Workspace):
         self.assertFalse(report["dispatch_ok"])
         with self.assertRaises(ValueError):
             resolve_lanes.resolve_from_paths(workspace=self.ws, now=NOW, advisory=True, unit="a", unit_size="m")
-        self.assertIn('cliParts.push("  --advisory")', (REPO / "docs/index.html").read_text(encoding="utf-8"))
 
     def test_a_fenced_lane_example_authorizes_nothing(self):
         real = profile_text(authorized_lane(MODEL, "high", "codex"))

@@ -1,65 +1,70 @@
-# <img src=".claude-plugin/icon.png" width="36" height="36" align="absmiddle" alt="Ultimate Orchestration Skills logo" /> Ultimate Orchestration Skills
+# Ultimate Orchestration Skills
 
-[![CI](https://github.com/ahmedkececi/ultimate-orchestration-skills/actions/workflows/ci.yml/badge.svg)](https://github.com/ahmedkececi/ultimate-orchestration-skills/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Clients](https://img.shields.io/badge/Clients-Claude%20Code%20%7C%20Codex%20%7C%20Antigravity-6366f1)](#choose-a-coordinator)
-[![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776ab)](#daily-flow)
+[Türkçe](README.tr.md) · **[Try a handoff](https://ahmedkececi.github.io/ultimate-orchestration-skills/)** · [Install](#quick-install) · [First run](#first-run) · [Commands](#everyday-commands) · [Update](#updates) · [Remove](#removal) · [Safety](#safety) · [MIT](LICENSE)
 
-[Türkçe](README.tr.md) · [Interactive simulator](https://ahmedkececi.github.io/ultimate-orchestration-skills/) · [Offline demo](examples/first-run.md) · [Live panel](examples/live-panel.md) · [Hooks & overnight](examples/autonomous-and-hooks.md#english) · [Security](SECURITY.md)
+**Out of quota halfway through a fix? Another model can pick up the same files.**
 
-Ultimate Orchestration Skills is a set of portable Markdown skills and zero-dependency Python 3.9+ scripts for coordinating coding, reasoning, factual accuracy, knowledge work and review across Claude Code, Codex and Antigravity. Your active session acts as manager: it routes each unit to an authorized model by task profile and live quota headroom, checks each delivery (with a reviewer from another model family when a mistake would be costly), and hands off through `.orchestration/` files when a rolling quota window closes. It runs no daemon, proxy or token vault; you can start with one or two signed-in pools and add more later.
+UOS turns your **Claude Code, Codex or Antigravity** chat into a coordinator. You choose which models can work on a task and which test must pass. UOS checks the remaining quota, assigns the work and runs the test before and after the edit.
 
-![Ultimate Orchestration Skills terminal demo](assets/demo.gif)
+[![Sample CSV fix. Opus runs out of quota. Sol finishes the edit in export.py. Neon reviews it. You decide whether to accept.](assets/handoff.svg)](https://ahmedkececi.github.io/ultimate-orchestration-skills/)
 
-## In use
+[**Simulate a handoff →**](https://ahmedkececi.github.io/ultimate-orchestration-skills/) Run Claude out of quota, then [make the CSV private](https://ahmedkececi.github.io/ultimate-orchestration-skills/?case=private#lab). If only Claude has permission and its quota is low, the job waits. Both examples use invented data in your browser.
 
-Open a unit, run its checks on completion, and watch live state in a second terminal:
+UOS is a set of chat instructions and Python scripts. Start with one account. A handoff needs another eligible model. By default, risky changes also need a reviewer from a different model family.
 
-```sh
-scripts=skills/uos-benchmarks/scripts
-python3 -I -B "$scripts/unit.py" start --unit api-1 --role coding --unit-size s \
-  --target api --owns src/api tests/test_api.py --brief .orchestration/brief.md
-```
+| When this happens | UOS does this |
+| --- | --- |
+| **Quota runs out mid-task** | Another model you allow continues with the same half-finished files. |
+| **A change could break something important** | It saves an undo point. A model from another company has to review the result before you accept it. |
+| **A model says “done”** | It runs your check itself, before and after the edit. |
+| **Weekly quota is about to expire** | Among equally good models, it uses that one first. |
+| **You want to sleep** | `uos queue work` works through your list. Pushing, publishing and spending wait for you. |
 
-Close the unit only after the worker delivers and you accept the work.
+There is no always-on service, proxy or extra package. UOS uses the clients you already signed in to.
 
-```sh
-python3 -I -B "$scripts/unit.py" finish --unit api-1 --result accepted \
-  --check "python3 -B -m unittest tests.test_api"
-python3 -I -B "$scripts/panel.py" --workspace . --once --width 80
-```
+## How it works
 
-```text
-Pools   5h / week   used +reserved   reset / age
-claude  +8% other projects  5h [██▒···] 40%+6% 2h/3m  week [█▒····] 20%+2% 3d/3m
-codex protected  5h [███·······] 33% ?/3m  week no reading
-Running
-u3  demo:high  search  11m  reserved 6%/2%  expected 5m  late
-Done today
-u1  accepted  proven
-```
+1. **Choose.** UOS checks your rules, model scores and quota. If actual or estimated use reaches 90% of a five-hour or weekly limit, UOS looks elsewhere. At 95% it blocks new work on that option.
+2. **Run.** UOS saves an undo point and flags tests that already pass. If quota runs out mid-edit, the next eligible model gets the files and the last message. If a test fails after the edit, the model can get one correction round.
+3. **Review.** For risky changes such as sign-in code, a reviewer from another model family checks two things by default. Did the model do only what you asked? Does the fix work? Editing the files invalidates the review.
+4. **Decide.** The run stays open for acceptance by default. You can inspect the changes, resume an interrupted run or undo the work. Undo skips files Git ignores.
+
+[Run, resume, separate copies and undo](skills/uos-benchmarks/references/run.md) · [Plan several tasks](skills/uos-benchmarks/references/planning.md) · [Overnight work](skills/uos-overnight/SKILL.md)
+
+### See it live
+
+Type `uos` in your project. Quota, running work and everything that waits for you are on one page.
+
+[![The UOS panel with invented sample data. Eight of nine accounts have room. Bars show five-hour and weekly quota for Claude, Codex and Gemini.](docs/panel-web.png)](examples/live-panel.md)
 
 ## Quick install
-[Start with one message, read links safely and remove UOS](examples/start-remove-safety.md#english)
 
-Pick one option for your client. Each installs the coordinator preset(s), companion skills, and helper scripts.
+Open a Git project with at least one commit. You need Python 3.9 or newer and one signed-in client. Pick **one** command. For terminal installs, run it in the project folder (Git Bash on Windows).
 
-**Claude Code plugin (no Node.js):**
+**Claude Code** · Paste in chat to install the plugin.
 
 ```text
 /plugin install ultimate-orchestration-skills --marketplace ahmedkececi/ultimate-orchestration-skills
 ```
 
-**Shell installer (no Node.js — Codex, Claude Code, Antigravity):**
-
-The installer uses Python 3 to check the latest GitHub release's SHA-256 before unpacking. Through v4.3.1 it clones the release tag and warns that there is no checksum. Use `--ref main` for the development version.
+**Codex** · Run in the terminal.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ahmedkececi/ultimate-orchestration-skills/main/install.sh | sh -s -- --client codex
-# or: --client claude | --client antigravity | --preset sol --with-provider
 ```
 
-**Skills CLI (`npx skills add`):**
+**Antigravity** · Run in the terminal.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ahmedkececi/ultimate-orchestration-skills/main/install.sh | sh -s -- --client antigravity
+```
+
+[Inspect the installer](install.sh) before running it. It checks the latest release archive’s SHA-256, copies the skills and tries to add the `uos` command. Look for **Done!**
+
+<details>
+<summary>Other options, including npx for Codex</summary>
+
+If you already use the Skills CLI with Node.js, you can install the Codex skills with this command.
 
 ```sh
 npx skills add ahmedkececi/ultimate-orchestration-skills --agent codex --copy \
@@ -67,84 +72,119 @@ npx skills add ahmedkececi/ultimate-orchestration-skills --agent codex --copy \
   --skill uos-memory --skill uos-benchmarks --skill uos-update --skill uos-protect --skill uos-close --skill uos-panel
 ```
 
-UOS updates itself between sessions and tells you if a step is left for you. Version 4.3.1 and older need `/uos-update` (`$uos-update` in Codex) one last time. Roll back with `install.sh --rollback`. For update options, pre-v3 upgrades and local overrides, see [Workspace files & FAQ](examples/workspace-and-faq.md#updating-installed-skills).
+The plugin and Skills CLI use the repository. To install the verified release in Claude Code, replace `--client codex` with `--client claude` in the Codex terminal command. Add `--dry-run` to preview the installer’s choices. The development option `--ref main` skips the release check.
+
+[Client setup and sign-in](examples/workspace-and-faq.md#cli-install-and-sign-in-reference) · [One-message walkthrough with a local copy](examples/start-remove-safety.md#english)
+
+</details>
 
 ## First run
 
-Open your client in the project root and invoke a coordinator preset (`/uos-opus` in Claude Code, `$uos-sol` in Codex, `/uos-neon` in Antigravity). If `.orchestration/` does not exist yet, the coordinator checks which worker CLIs (`claude`, `codex`, `agy`) are installed and signed in, guides sign-in for the ones you want, and creates `.orchestration/project-profile.md` and `.orchestration/provider-state.json`.
+Start a **new chat** in your project. Pick the line for your client and send it as a message.
 
+**Claude Code**
 ```text
-/uos-opus Check my installed CLIs (claude, codex, agy) and sign-in status, guide me through installing or signing in to the ones I want to use, set up .orchestration/ if missing, and wait for me to give you a task to delegate.
+/uos-opus Set up UOS here. Show me the accounts, allowed files and checks before saving the profile. Wait before starting work.
 ```
 
-See [examples/first-run.md](examples/first-run.md) for offline walkthroughs, handoff checkpoints and more prompts.
+**Codex**
+```text
+$uos-sol Set up UOS here. Show me the accounts, allowed files and checks before saving the profile. Wait before starting work.
+```
 
-## Daily flow
+**Antigravity**
+```text
+/uos-neon Set up UOS here. Show me the accounts, allowed files and checks before saving the profile. Wait before starting work.
+```
 
-All scripts live in `skills/uos-benchmarks/scripts/` (or your installed `uos-benchmarks/scripts/` folder) and run with `python3 -I -B`.
+Sign in through the client yourself. Approve only the accounts and files you want. Setup records the rules in `.orchestration/project-profile.md` and local usage in `.orchestration/provider-state.json`.
 
-| Command | Purpose | Guide |
-| --- | --- | --- |
-| `unit.py start / finish / resume` | Open a unit (brief, ownership, lane, reservation), close it with checks/receipt/burn, or resume | [Unit workflow](skills/uos-benchmarks/references/unit-workflow.md) |
-| `cloud_unit.py submit / command / status / fetch` | Run an open unit in the provider's cloud and check the changes locally | [Cloud units](skills/uos-benchmarks/references/cloud-units.md) |
-| `plan.py --workspace . --units FILE` | Order approved units against a read-only quota snapshot before starting anything | [Planning](skills/uos-benchmarks/references/planning.md) |
-| `/uos-panel` · `uos` · `uos t` | Open the panel from the chat (`!uos` in Codex), or from your terminal in the browser (`uos`) or in place (`uos t`) | [Open the panel](examples/live-panel.md#open-it) |
-| `panel.py --workspace . [--interval 5] [--once]` | Live tabs for quota, each account, units and spend in a second terminal, with optional notifications | [Live panel](examples/live-panel.md) |
-| `web_panel.py --workspace . [--demo]` | Open the panel in a local browser. Use `--demo` for invented data | [Browser panel](examples/live-panel.md#browser-panel) |
-| `logins.py --workspace . [--add]` | Find every Claude, Codex and Gemini login on this computer with its quota, and list them in the project | [Quota routing](skills/uos-benchmarks/references/quota-routing.md#route-a-named-codex-account) |
-| `spend.py --workspace . [--days 30]` | Add up the tokens in local Claude, Codex and Gemini logs and price them as API calls | [Spend](examples/live-panel.md#spend) |
-| `read_quota.py --source all --write` | Refresh Codex logs, Claude OAuth/cache and Antigravity RPC, or `--source manual` for one pool | [Quota routing](skills/uos-benchmarks/references/quota-routing.md) |
-| `resolve_lanes.py --workspace . --role ROLE --unit-size SIZE` | Rank authorized lanes with `--difficulty easy`, `--high-stakes`, `--restricted-data`, `--compact` | [Decision fields](skills/uos-benchmarks/references/quota-routing.md#read-the-decision) |
-| `receipt.py check / show / run` | Run checks and verify that changed files and tests still match the saved receipt | [Unit workflow](skills/uos-benchmarks/references/unit-workflow.md) |
-| `outcomes.py --workspace . record / report` | Record accepted or rejected first deliveries so local results count beside public scores | [Scores & outcomes](skills/uos-benchmarks/references/quota-routing.md#scores-and-outcomes) |
-| `shared_quota.py enable / status / map / disable` | Share open quota reservations across projects on the same computer | [Shared reservations](skills/uos-benchmarks/references/quota-routing.md#reserve-capacity-and-record-burn) |
-| `shared_quota.py link` · `team_work.py join / status` | Share one subscription between computers, or see who works on which files, through a folder you already sync | [Shared work](skills/uos-benchmarks/references/shared-work.md) |
-| `connect_ai.py add / trial / run` | Connect a model that speaks the Anthropic Messages or OpenAI Responses API, with a spending limit | [Connect a model](skills/uos-benchmarks/references/connect-ai.md) |
-| `session_audit.py --workspace . --strict [--autonomous]` | Check budgets, lock, quota readiness, overnight plan (`--autonomous-plan`) and closing time | [Hooks & overnight](examples/autonomous-and-hooks.md#english) |
-| `manager_lock.py status / claim / heartbeat / release` | Guard a workspace against two managers running at once | [Workspace & FAQ](examples/workspace-and-faq.md#workspace-files) |
-| `/uos-benchmarks` · `refresh.py --preview` | Refresh workspace model scores on demand and preview routing changes before saving | [Collection guide](skills/uos-benchmarks/references/collection.md) |
-| `/uos-protect` · `/uos-close` · `/uos-overnight` · `/uos-memory` | Protect or close a pool, run an approved overnight queue, or audit rules/memory with approval | [Hooks & overnight](examples/autonomous-and-hooks.md#english) |
+**See a choice before any work starts.** `uos why --role coding --unit-size m` shows which model has room for a medium coding task. After the plugin or `npx`, open `/uos-panel` in chat (`$uos-panel` in Codex) once to set up the `uos` command. Keep the panel link private. If something looks wrong, run `uos doctor`. If the terminal cannot find `uos`, ask the chat to [check your command path](examples/live-panel.md#open-it).
 
-- **Units (`unit.py start / finish / resume`):** `start` validates the brief, target and `--owns` paths, picks a lane and reserves quota; `finish` runs `--check` commands, writes a receipt, records burn and outcomes, and frees the reservation. `resume` shows a fresh session what is running, proven, or waiting next ([unit workflow](skills/uos-benchmarks/references/unit-workflow.md)).
-- **Planning (`plan.py`):** Checks which approved units fit before the next quota reset without starting or reserving anything ([planning guide](skills/uos-benchmarks/references/planning.md)).
-- **Live panel (`panel.py`):** Shows the quota of all accounts together, one tab per provider with each account in its own color, units with changed files and proof, and what your tokens would cost as API calls. Notifications on macOS, Windows and Linux are off until you press `n`. It uses no model (`--once`, `--ascii`, `--no-color`, `--lang tr`) ([live panel](examples/live-panel.md)).
-- **Easy and high-stakes work:** Start only when `decision.can_start` is true. Use `--difficulty easy` only for clear specs, cheap checks and nothing sensitive (never auth, security, live data, migrations or restricted decisions); use `--high-stakes` to require independent cross-family review ([routing decisions](skills/uos-benchmarks/references/quota-routing.md#read-the-decision)).
-- **Shared quota between projects:** `shared_quota.py enable` tracks reservations in one private file on your machine so two projects cannot both spend the remaining capacity of a subscription ([quota routing](skills/uos-benchmarks/references/quota-routing.md#reserve-capacity-and-record-burn)).
-- **Accounts per project:** `accounts.py` records which Claude or Gemini login a project uses and keeps its quota apart. List up to five of your own accounts per provider and `unit.py start` moves on to the next one when the quota runs short ([project accounts](skills/uos-benchmarks/references/accounts.md)).
-- **Optional hook and approval gate:** `orchestration_hook.py` blocks `git push`, secret/key paths and hook edits, and asks before publish, merge, deploy, live database, message, spend and recursive delete outside regenerated folders (including MCP tools), deferring them to the Morning Queue during `AUTONOMOUS ACTIVE` ([hooks guide](examples/autonomous-and-hooks.md#english), [Security](SECURITY.md)).
-- **Night readiness:** Run `session_audit.py --workspace . --autonomous --strict --autonomous-plan <plan.md> --end-time <ISO>` before `/uos-overnight` to check quota readiness, lock, plan, and closing time ([hooks & overnight](examples/autonomous-and-hooks.md#english), [`uos-overnight`](skills/uos-overnight/SKILL.md)).
+**Give it a real task.** Pick a failing test in your project. Try this in the same chat.
 
-## Choose a coordinator
+> Show me the failing test and the files you plan to change. Once I approve, use UOS to delegate the fix in a separate copy. Keep the test intact. Show the changed lines and both test results before bringing the change back. Leave acceptance and commits to me.
 
-| Preset | Command | Client & Model | When to pick | Project location |
-| --- | --- | --- | --- | --- |
-| [Astra](skills/uos-astra/) | `$uos-astra` | Codex (`gpt-6.3-astra`, medium) | Higher Codex coordinator reasoning when ChatGPT/Codex allowance is plentiful | `.agents/skills/` |
-| [Sol](skills/uos-sol/) | `$uos-sol` | Codex (`gpt-6.2-sol`, xhigh) | Quota-conscious Codex coordinator | `.agents/skills/` |
-| [Neon](skills/uos-neon/) | `/uos-neon` | Antigravity (`gemini-4-neon`, high / Orchestrator) | Antigravity main loop with Native Swarm, PDF/media intake and Codex + Claude workers | `.agents/skills/` |
-| [Mythos/Fable](skills/uos-fable/) | `/uos-fable` | Claude Code (`Mythos` or `Fable`) | Frontier Claude coordinator with scarce allowance; offloads routine execution | `.claude/skills/` |
-| [Opus](skills/uos-opus/) | `/uos-opus` | Claude Code (`Claude Opus 5.6`, high/xhigh) | Everyday Claude Code coordinator, or failover when Mythos/Fable allowance is spent | `.claude/skills/` |
+### Choose a coordinator
+
+The coordinator is the model in your chat. Match its instructions to the model you selected in the client. The project profile lists the models it may ask for help.
+
+| Client | Chat command and model |
+| --- | --- |
+| Claude Code | [`/uos-opus`](skills/uos-opus/SKILL.md) for Claude Opus 5.6 · [`/uos-fable`](skills/uos-fable/SKILL.md) for Mythos or Fable |
+| Codex | [`$uos-sol`](skills/uos-sol/SKILL.md) for `gpt-6.2-sol` · [`$uos-astra`](skills/uos-astra/SKILL.md) for `gpt-6.3-astra` |
+| Antigravity | [`/uos-neon`](skills/uos-neon/SKILL.md) for `gemini-4-neon` |
+
+## Everyday commands
+
+Run these in the **project terminal**. UOS calls a task with a name, a list of files and a check a *unit*.
+
+| I want to… | Command |
+| --- | --- |
+| See quota, tasks and checks | `uos` in a browser · `uos t` in the terminal · [Panel guide](examples/live-panel.md) |
+| List tasks or add one | `uos todo` · `uos todo "Check the last CSV row"` · [Task list](skills/uos-benchmarks/references/todo.md) |
+| Run one task from start to checked result | `uos run start` · [Guide with an example](skills/uos-benchmarks/references/run.md) |
+| Take a task back | `uos undo --unit NAME` |
+| Work through a list, also overnight | `uos queue add`, then `uos queue work` · in chat [`/uos-overnight`](skills/uos-overnight/SKILL.md) |
+| Ask why a model was chosen | `uos why` |
+| See the next step for each unit | `uos status` |
+| Check the independent review setting | `uos review` |
+| Find setup problems without changing anything | `uos doctor` |
+
+In **chat**, `/uos-protect claude` saves Claude for work other accounts can’t take. `/uos-close claude` stops all new assignments to Claude. Use `/uos-protect off claude` or `/uos-close off claude` to reverse the matching setting. **Codex** uses `$` in place of `/`. Your chat and workers already running can continue.
+
+<details>
+<summary>Explore without signing in</summary>
+
+If you have a copy of this repository, run this from its top folder to see the panel with sample data. Stop it with <kbd>Ctrl</kbd>+<kbd>C</kbd>. Keep the printed link private. It includes an access token.
+
+```sh
+python3 -I -B skills/uos-benchmarks/scripts/web_panel.py --demo
+```
+
+[Replay a model choice from sample files](examples/first-run.md#resolve-lanes-deterministically-offline) · [Open the standalone simulator file](docs/index.html) in a browser after downloading it.
+
+</details>
+
+<details>
+<summary>For scripts and larger projects</summary>
+
+- [`unit.py`](skills/uos-benchmarks/references/unit-workflow.md) reserves files and quota for a worker you launch yourself. [`plan.py`](skills/uos-benchmarks/references/planning.md) checks which tasks fit and in what order without reserving anything. [`panel.py`](examples/live-panel.md#terminal-panel) shows progress.
+- [`shared_quota.py`](skills/uos-benchmarks/references/shared-work.md) counts reservations across projects. [`session_audit.py`](examples/autonomous-and-hooks.md#english) checks readiness before unattended work.
+- With [the model selector](skills/uos-benchmarks/references/quota-routing.md#read-the-decision), start only if `decision.can_start` is true. Use `--difficulty easy` only for clear, cheap-to-check, non-sensitive tasks. Exclude authentication, security, live data, migrations and restricted decisions. Use `--high-stakes` for costly mistakes.
+- Preview a [model data import](skills/uos-benchmarks/references/collection.md) with the `refresh.py --preview` option. [Project results](skills/uos-benchmarks/references/quota-routing.md#scores-and-outcomes) can influence later choices.
+
+</details>
 
 ## What is measured and what is not
 
-File size, token use and subscription quota are three different things (file bytes are not tokens):
+**Decisions.** In 28 written situations with three answers each, Sol chose as expected in **80 of 84** with UOS and 72 without. Astra did so in **81 of 84** and 71 without. The gain comes from UOS’s own rules, such as who may read a client file. Elsewhere there was none. UOS adds about 19,000 input tokens to such a decision. [Method and limits](evals/README.md#result-of-27-december-2026)
 
-- **File size (measured, 2026-12-27):** Upfront skill text load is **87.2–87.9% fewer bytes** at session start across the five coordinator presets. Method: UTF-8 byte count of `SKILL.md` versus `SKILL.md` plus on-demand `references/*.md` in `skills/uos-{astra,fable,neon,opus,sol}/`, checked by [`tests/test_matrix.py`](tests/test_matrix.py) and matched in [`docs/index.html`](docs/index.html).
-- **Decisions (measured, 2026-12-27):** On 28 written situations, Sol made the expected choice in 80 of 84 answers with UOS and 72 of 84 without, Astra in 81 and 71. The gain is in the cases that depend on UOS rules. In the other 19 there was none, and UOS added about 19,000 input tokens per decision ([method and limits](evals/README.md#result-of-27-december-2026)).
-- **Token use (not measured here):** This repository does not hold a measured percentage of session token savings. Any token numbers shown in the [interactive simulator](https://ahmedkececi.github.io/ultimate-orchestration-skills/) are modeled estimates that depend on task mix and effort.
-- **Subscription quota (not measured here):** Rolling five-hour and weekly limits depend on subscription tier and model weight, not raw token counts. This repository does not hold a measured percentage of quota savings; cold-start burn rates in `resolve_lanes.py` and runway figures in the simulator are estimates until calibrated with your own runs.
+**Longer work (estimate).** Three plans of equal size give up to **2.7 times** the five-hour quota of one. That is 3 plans × the 90% at which UOS moves on. It assumes any of the three can do the task.
+
+**Upfront skill text** is **87.2–87.9% smaller** across the five coordinators when they read reference files only as needed. Measured 2026-12-28 by counting UTF-8 bytes in each `SKILL.md` alone and with its `references/*.md` files. [Reproduce the measurement](tests/test_matrix.py).
+
+This measures file size. Token use depends on what the chat reads. Subscription quota depends on the plan and model. The quota numbers in the demo are sample starting estimates.
+
+[Model scores](skills/uos-benchmarks/references/model-measurements.md#historical-routing-reference)
 
 ## Safety
 
-- **No daemon, proxy or token vault:** Native CLIs (`claude`, `codex`, `agy`) keep their own sign-ins and sandboxes. Helpers run under `python3 -I -B` with standard-library code only.
-- **Boundaries:** Restricted data stays on explicitly authorized lanes; the presets forbid workers to push, publish, touch live databases, send messages or spend money. The optional hook catches common command forms and is not a sandbox ([Security](SECURITY.md)).
-- **Workspace `.gitignore`:** Commit `project-profile.md`, `orchestration-checkpoint.md`, `orchestration-ledger.md`, `backlog.md`, `target-rejects.json`, `lane-outcomes.json` and `model-measurements.md`. Keep machine-local files ignored (full table in [Workspace files & FAQ](examples/workspace-and-faq.md#workspace-files)):
+- Approved providers receive the work you send them. Keep secrets out of briefs and check commands. Keep [local files](examples/workspace-and-faq.md#workspace-files) such as test records, usage readings and locks out of Git. Also ignore `.orchestration/runs/`, which holds task instructions and model output.
+- Worker instructions forbid pushing, publishing, spending and changing live systems. Keep approval prompts and the client’s file and command restrictions on. The Claude plugin includes [hooks](examples/autonomous-and-hooks.md#english) that check actions as you work. The shell installer leaves them off. `orchestration_hook.py` catches common commands and can miss others. [Security policy](SECURITY.md)
+
+<details>
+<summary>Lines for your <code>.gitignore</code></summary>
+
+These files describe one computer. Everything else in `.orchestration/` can be committed. The last two lines are optional.
 
 ```gitignore
-# Local account quota readings, single-manager lock, caches, units, autonomous plans, and prune backups
 .orchestration/provider-state.json
 .orchestration/units.jsonl
 .orchestration/cloud-units.json
 .orchestration/receipts/
+.orchestration/runs/
+.orchestration/work-queue.json
 .orchestration/manager-lock.json
 .orchestration/.*.lock
 .orchestration/manager-claims/
@@ -161,14 +201,20 @@ File size, token use and subscription quota are three different things (file byt
 .orchestration/autonomous-*.md
 .orchestration/pending-backups/
 .orchestration/memory-audit/
-# Optional: ignore if these hold machine-local account folders
 .orchestration/codex-pool.json
 .orchestration/accounts.json
 ```
 
-## Links
+</details>
 
-- [Türkçe README](README.tr.md) · [Interactive simulator](https://ahmedkececi.github.io/ultimate-orchestration-skills/) · [Offline demo](examples/first-run.md) · [Live panel](examples/live-panel.md) · [Hooks & overnight guide](examples/autonomous-and-hooks.md#english) · [Workspace files, comparison & FAQ](examples/workspace-and-faq.md#english)
-- [Unit workflow](skills/uos-benchmarks/references/unit-workflow.md) · [Planning](skills/uos-benchmarks/references/planning.md) · [Quota routing](skills/uos-benchmarks/references/quota-routing.md) · [Bundled measurements](skills/uos-benchmarks/references/model-measurements.md) · [Add a provider](skills/uos-add-provider/)
-- [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [MIT License](LICENSE)
-- Client skill docs: [Claude Code](https://code.claude.com/docs/en/skills) · [Codex](https://learn.chatgpt.com/docs/build-skills) · [Antigravity](https://antigravity.google/docs/migration/workflows-to-skills/)
+## Updates
+
+For the Claude plugin, use Claude Code’s plugin manager. For copied skills, use `/uos-update` in chat (`$uos-update` in Codex). It previews changes and asks before applying them. With the session hook or session audit, signed updates can also install between sessions when work is idle. [Disable automatic updates or restore a backup](examples/workspace-and-faq.md#updating-installed-skills).
+
+## Removal
+
+Stop active work. Press Ctrl+C in a running queue and `q` in `uos t`. Close the panel tab. Back up `.orchestration/`. Uninstall the plugin in Claude Code, or remove the UOS folders you installed from `.agents/skills/` or `.claude/skills/`. Remove only UOS hook entries. Keep the `uos` command if other projects use it. Leave account files alone. The [removal checklist](examples/start-remove-safety.md#3-remove-uos) covers plugins, shared files and backups.
+
+## License
+
+[MIT](LICENSE) · [Release notes](CHANGELOG.md) · [Contribute](CONTRIBUTING.md) · [Türkçe](README.tr.md)
