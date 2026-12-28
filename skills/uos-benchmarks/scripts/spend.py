@@ -4,7 +4,7 @@
 import argparse
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager, suppress
 from datetime import date, datetime, timedelta
 import hashlib
 import json
@@ -171,7 +171,8 @@ def read_codex(path):
                 continue
             last = total
             read, write = _count(use.get("cached_input_tokens")), _count(use.get("cache_write_input_tokens"))
-            tokens = (max(0, _count(use.get("input_tokens")) - read - write), _count(use.get("output_tokens")), read, write, 0)
+            fresh = max(0, _count(use.get("input_tokens")) - read - write)
+            tokens = (fresh, _count(use.get("output_tokens")), read, write, 0)
             rows["codex", data["timestamp"], total] = stamp, model, tokens, 1, 0
     return rows, about
 
@@ -225,11 +226,8 @@ def _fields(blob, path=(), depth=0, text_paths=()):
 @contextmanager
 def open_gemini(path):
     # Immutable reads create no lock or journal file beside the database.
-    base = sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
-    try:
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as base:
         yield base
-    finally:
-        base.close()
 
 
 def gemini_folders(blob):
@@ -327,7 +325,7 @@ def load_cache():
 
 def save_cache(files):
     path = cache_path()
-    try:
+    with suppress(OSError):  # The next scan only takes longer.
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd, name = tempfile.mkstemp(dir=path.parent, prefix=".spend-")
         try:
@@ -336,9 +334,6 @@ def save_cache(files):
             os.replace(name, path)
         except OSError:
             os.unlink(name)
-            raise
-    except OSError:
-        pass  # The next scan only takes longer.
 
 
 def _read(job):
@@ -387,7 +382,8 @@ def scan(workspaces, days=DAYS, now=None, prices=None):
             seen[name][1:] = result
     if jobs or seen.keys() != cache.keys():
         save_cache(seen)
-    return _report({name: (*seen[name][1:], *owner) for name, owner in owners.items()}, first, now, days, prices, unread)
+    files = {name: (*seen[name][1:], *owner) for name, owner in owners.items()}
+    return _report(files, first, now, days, prices, unread)
 
 
 def _report(files, first, now, days, prices, unread):
@@ -400,11 +396,12 @@ def _report(files, first, now, days, prices, unread):
     sessions = defaultdict(lambda: defaultdict(lambda: [0.0, 0]))
     gemini_sessions = {}
     for (stamp, model, tokens, factor, extra), name in best.values():
-        if not sum(tokens):
+        count = sum(tokens)
+        if not count:
             continue
         price, clean = price_of(prices, model)
         if price is None:
-            unpriced[model or "unknown"] += sum(tokens)
+            unpriced[model or "unknown"] += count
             continue
         usd = cost(price, tokens) * factor + extra
         if files[name][2] == "gemini":
@@ -413,7 +410,7 @@ def _report(files, first, now, days, prices, unread):
         day = datetime.fromtimestamp(stamp).date().isoformat()
         for total in (entries[day, provider, account, clean], sessions[name][clean]):
             total[0] += usd
-            total[1] += sum(tokens)
+            total[1] += count
     return {
         "today": now.date().isoformat(), "days": days, "unpriced": dict(unpriced), "unread": unread,
         "entries": [[*key, *total] for key, total in sorted(entries.items())],
@@ -437,9 +434,8 @@ def totals(entries, field):
 
 
 def by_day(report):
-    days = {}
-    for back in range(report["days"] - 1, -1, -1):
-        days[(date.fromisoformat(report["today"]) - timedelta(days=back)).isoformat()] = Counter()
+    days = {(date.fromisoformat(report["today"]) - timedelta(days=back)).isoformat(): Counter()
+            for back in range(report["days"] - 1, -1, -1)}
     for day, provider, _, _, usd, _ in report["entries"]:
         if day in days:
             days[day][provider] += usd
@@ -456,11 +452,9 @@ def _belongs(cwd, ws, known):
                 break
             link = folder / ".git"
             if link.is_file():
-                try:
+                with suppress(OSError, ValueError):
                     target = link.read_text(encoding="utf-8").partition("gitdir:")[2].strip()
                     inside = (folder / target).resolve().is_relative_to((ws / ".git").resolve())
-                except (OSError, ValueError):
-                    pass
                 break
         known[cwd] = inside
     return known[cwd]

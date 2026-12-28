@@ -19,6 +19,8 @@ CLIENTS = ("claude", "codex", "agy")
 OPEN = ("ready", "in_progress", "blocked")
 PREVIEW = 4
 MARKS = {"ready": " ", "in_progress": "~", "done": "x", "parked": "-"}
+LIST_STATES = {mark: state for state, mark in MARKS.items()}
+TABLE_STATES = {f"[{mark}]": state for mark, state in LIST_STATES.items()}
 CHECKBOX = re.compile(r"^[ \t]*-\s+\[([ xX~-])\][ \t]+(.*)$")
 META = re.compile(r"[ \t]+<!-- todo ([^<>]+) -->$")
 PIPE = re.compile(r"\\.|[|]")
@@ -187,10 +189,8 @@ class _Backlog:
             break
         if self.table is None:
             for idx, (kind, _) in enumerate(kinds):
-                if kind == TEXT:
-                    match = CHECKBOX.match(self.lines[idx].rstrip("\r\n"))
-                    if match:
-                        self._row(idx, _span(self.lines[idx], *match.span(2)), match.span(1), "")
+                if kind == TEXT and (match := CHECKBOX.match(self.lines[idx].rstrip("\r\n"))):
+                    self._row(idx, _span(self.lines[idx], *match.span(2)), match.span(1), "")
             if open_fence is not None:
                 self.insert = open_fence
         taken = {row["number"] for row, *_ in self.rows}
@@ -212,48 +212,36 @@ class _Backlog:
             match = re.match(r"(\[[ x~-]\]|\w+)(?=\s|\(|$)", mark)
             if match:
                 mark = match[1]
-        states = MARKS if self.table is None else {key: f"[{value}]" for key, value in MARKS.items()}
-        state = next((key for key, value in states.items() if mark == value), mark)
+        state = (TABLE_STATES if self.table is not None else LIST_STATES).get(mark, mark)
         if state not in (*MARKS, "blocked"):
             return
         text, (saved, date, by, when, closed) = _metadata(line[slice(*task)])
         if state not in OPEN:
             status_date = re.search(r"\b\d{4}-\d\d-\d\d\b", status_text)
             self.closed_at[idx] = closed or (status_date[0] if status_date else date) or ""
+        end = task[0] + len(text)
         if self.table is not None:
-            text_value = re.sub(r"\\([\\|])", r"\1", text)
-        else:
-            text_value = text
-        row = dict(number=number or saved, text=text_value, state=state, date=date, by=by, when=when)
-        self.rows.append((row, idx, (task[0], task[0] + len(text), task[1]), status, identity))
+            text = re.sub(r"\\([\\|])", r"\1", text)
+        row = dict(number=number or saved, text=text, state=state, date=date, by=by, when=when)
+        self.rows.append((row, idx, (task[0], end, task[1]), status, identity))
 
-    def find(self, number):
+    def find(self, number, open_only=False):
         for entry in self.rows:
-            if entry[0]["number"] == number:
+            row = entry[0]
+            if row["number"] == number:
+                if open_only and row["state"] not in OPEN:
+                    raise TodoError("Item {0} is closed.", number)
                 return entry
         raise TodoError("Item {0} was not found.", number)
 
     def save(self):
-        import stat
-        from tempfile import NamedTemporaryFile
-        from catalogs import _default_file_mode
+        from catalogs import _replace_file
 
         raw = (self.bom + "".join(self.lines)).encode("utf-8")
         if len(raw) > MAX_BYTES:
             raise TodoError("The backlog could not be updated.")
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        mode = stat.S_IMODE(self.path.stat().st_mode) if self.path.exists() else _default_file_mode()
-        stream = NamedTemporaryFile(dir=self.path.parent, delete=False)
-        draft = Path(stream.name)
-        try:
-            with stream:
-                stream.write(raw)
-                stream.flush()
-                os.fsync(stream.fileno())
-            draft.chmod(mode)
-            os.replace(draft, self.path)
-        finally:
-            draft.unlink(missing_ok=True)
+        _replace_file(self.path, raw)
 
     def replace(self, idx, span, value):
         line = self.lines[idx]
@@ -399,9 +387,7 @@ def set_state(ws, number, state, *, open_only=False, record_close=False):
         raise TodoError("Invalid task state.")
 
     def change(backlog):
-        entry = backlog.find(number)
-        if open_only and entry[0]["state"] not in OPEN:
-            raise TodoError("Item {0} is closed.", number)
+        entry = backlog.find(number, open_only)
         if state == "blocked" and backlog.table is None:
             raise TodoError("Invalid task state.")
         backlog.state(entry, state, record_close=record_close or open_only)
@@ -457,10 +443,8 @@ def request_start(ws, number, *, window=None):
             raise TodoError("This client is not installed.")
 
     def change(backlog):
-        entry = backlog.find(number)
+        entry = backlog.find(number, open_only=True)
         row = entry[0]
-        if row["state"] not in OPEN:
-            raise TodoError("Item {0} is closed.", number)
         data = _start_state(ws)
         rel = backlog.path.relative_to(ws).as_posix()
         requests = data.get("requests", {}) if data.get("backlog") == rel else {}
@@ -480,16 +464,18 @@ def request_start(ws, number, *, window=None):
         return dict(row, state="in_progress")
 
     row = _change(ws, change)
-    if window is not None:
-        import uos
-
-        try:
-            if uos.window(_command(number, window), ws):
-                return row
-        except OSError:
-            pass
+    if window is not None and not _open_window(_command(number, window), ws):
         raise TodoError("The item is waiting, but a terminal window could not open.")
     return row
+
+
+def _open_window(command, ws):
+    import uos
+
+    try:
+        return uos.window(command, ws)
+    except OSError:
+        return False
 
 
 def _requests(data, ws, path):
@@ -571,11 +557,23 @@ def handoff(ws, client):
         return message
 
 
+def panel_action(ws, action, value, client=None):
+    """Apply a panel edit and return the message and its arguments."""
+    if action == "add":
+        row = add(ws, value)
+        return ("Added item {0}." if row["added"] else "Item {0} is already open."), row["number"]
+    number = value
+    if action == "start":
+        request_start(ws, number, window=client)
+        return ("Opened a manager for item {0}.", number) if client else ("Asked for, waiting for the manager.",)
+    set_state(ws, number, "done" if action == "done" else "parked", open_only=True)
+    return "Updated item {0}.", number
+
+
 def _start_command(ws, number, args, say):
     import manager_lock
     import shlex
     import subprocess
-    import uos
 
     request_start(ws, number)
     if manager_lock.get_status(ws)["active"]:
@@ -584,12 +582,8 @@ def _start_command(ws, number, args, say):
     if not client:
         return say("Item {0} is queued. Install Claude, Codex or Antigravity to open a manager.", number)
     cmd = _command(number, client)
-    if args.window:
-        try:
-            if uos.window(cmd, ws):
-                return say("Opened a manager for item {0}.", number)
-        except OSError:
-            pass
+    if args.window and _open_window(cmd, ws):
+        return say("Opened a manager for item {0}.", number)
     say("Run this command in the project directory to start item {0}.", number)
     print(subprocess.list2cmdline(cmd) if os.name == "nt" else shlex.join(cmd))
 
@@ -624,9 +618,7 @@ def main(argv=None):
         sub.add_argument("--workspace", type=Path, default=argparse.SUPPRESS)
         sub.add_argument("--lang", choices=("en", "tr"), default=argparse.SUPPRESS)
     argv = list(sys.argv[1:] if argv is None else argv)
-    at = 0
-    while at < len(argv) and argv[at].split("=", 1)[0] in ("--workspace", "--lang"):
-        at += 1 if "=" in argv[at] else 2
+    at = uos.command_index(argv)
     if at == len(argv):
         argv.append("list")
     elif len(argv) == at + 1 and argv[at] not in commands.choices and not argv[at].startswith("-"):
@@ -662,10 +654,10 @@ def main(argv=None):
             _start_command(ws, args.number, args, say)
         elif args.command == "edit":
             duplicate = _edit(ws, args.number, args.text)
-            if duplicate is not None:
-                say("Item {0} is already open.", duplicate)
-            else:
+            if duplicate is None:
                 say("Updated item {0}.", args.number)
+            else:
+                say("Item {0} is already open.", duplicate)
         else:
             set_state(ws, args.number, "done" if args.command == "done" else "parked", record_close=True)
             say("Updated item {0}.", args.number)

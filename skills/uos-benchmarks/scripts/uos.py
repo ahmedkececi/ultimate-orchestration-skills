@@ -41,9 +41,8 @@ COMMANDS = {
 
 
 def language():
-    for name in ("LC_ALL", "LC_MESSAGES", "LANG"):
-        if os.environ.get(name, "").lower().startswith("tr"):
-            return "tr"
+    if any(os.environ.get(name, "").lower().startswith("tr") for name in ("LC_ALL", "LC_MESSAGES", "LANG")):
+        return "tr"
     if sys.platform == "darwin":  # Terminal.app often sets an English LANG on a Turkish Mac.
         try:
             first = subprocess.run(["/usr/bin/defaults", "read", "-g", "AppleLanguages"], stdin=subprocess.DEVNULL,
@@ -65,13 +64,11 @@ def project(start, script=HERE):
     home, start = Path.home(), Path(os.path.abspath(start))
     around = [path for path in (start, *start.parents) if path != home and path not in home.parents]
     for name in (".orchestration", ".git"):
-        for path in around:
-            if (path / name).exists():
-                return path
+        if found := next((path for path in around if (path / name).exists()), None):
+            return found
     base = script.parents[2]  # <project>/.claude/skills/uos-benchmarks/scripts
-    if start == home and base.name in (".claude", ".agents") and base.parent != home:
-        return base.parent
-    return start
+    installed = start == home and base.name in (".claude", ".agents") and base.parent != home
+    return base.parent if installed else start
 
 
 # --- The short command ---
@@ -106,10 +103,9 @@ def launcher(scripts):
 
 def known(text):
     """The installs that an older launcher names, if they still exist."""
-    if WINDOWS:
-        found = [line.split('"')[1].replace("%%", "%") for line in text.splitlines() if line.startswith("if not defined uos if exist ")]
-    else:
-        found = [shlex.split(line)[2] for line in text.splitlines() if line.startswith("[ -f ")]
+    prefix = "if not defined uos if exist " if WINDOWS else "[ -f "
+    found = [line.split('"')[1].replace("%%", "%") if WINDOWS else shlex.split(line)[2]
+             for line in text.splitlines() if line.startswith(prefix)]
     return [path for path in found if Path(path).is_file()]
 
 
@@ -144,12 +140,11 @@ def setup(places=None, script=HERE / "uos.py"):
 
 def command():
     """Write the short command if this install stays and the user did not turn it off."""
-    if temporary(HERE) or os.environ.get("ORCHESTRATION_NO_COMMAND"):
-        return None
-    try:
-        return setup()
-    except (OSError, ValueError, IndexError):
-        return None  # The panel opens without it too.
+    if not (temporary(HERE) or os.environ.get("ORCHESTRATION_NO_COMMAND")):
+        try:
+            return setup()
+        except (OSError, ValueError, IndexError):
+            return None  # The panel opens without it too.
 
 
 # --- Opening ---
@@ -177,6 +172,14 @@ def window(command, workspace):
     return False
 
 
+def command_index(argv):
+    """Skip project options that may precede a command in uos or todo."""
+    index = 0
+    while index < len(argv) and argv[index].split("=", 1)[0] in ("--workspace", "--lang"):
+        index += 1 if "=" in argv[index] else 2
+    return index
+
+
 def main(argv=None):
     _configure_stdio()
     parser = argparse.ArgumentParser(prog="uos", description="uos opens the panel in the browser. uos t opens it in this terminal.",
@@ -187,14 +190,24 @@ def main(argv=None):
     parser.add_argument("--window", action="store_true", help="Open the terminal panel in a new window.")
     parser.add_argument("--setup", action="store_true", help="Only write the short command `uos`.")
     argv = sys.argv[1:] if argv is None else argv
-    index = 0
-    while index < len(argv) and argv[index].split("=", 1)[0] in ("--workspace", "--lang"):
-        index += 1 if "=" in argv[index] else 2
-    if index < len(argv) and argv[index] in COMMANDS:
-        args = parser.parse_args(argv[:index + 1])
-        workspace = args.workspace.resolve() if args.workspace else project(Path.cwd())
-        if not workspace.is_dir():
-            parser.error("--workspace must be a directory")
+    index = command_index(argv)
+    child = index < len(argv) and argv[index] in COMMANDS
+    args = parser.parse_args(argv[:index + 1] if child else argv)
+    if not child:
+        made = command()
+        if args.setup:
+            if made:
+                print(f"Command: uos ({made[0]})" + ("" if made[1] else f"\nNot in PATH yet: {made[0].parent}"))
+            return 0
+        try:  # Codex keeps its sandbox variables after an approval, so they prove nothing.
+            socket.create_server(("127.0.0.1", 0)).close()
+        except OSError:
+            print(SANDBOX)
+            return 3
+    workspace = args.workspace.resolve() if args.workspace else project(Path.cwd())
+    if not workspace.is_dir():
+        parser.error("--workspace must be a directory")
+    if child:
         script, *prefix = COMMANDS[args.place]
         path = HERE / script
         if not path.is_file():
@@ -210,22 +223,7 @@ def main(argv=None):
             rest = ["status"]
         if args.place == "rename" and len(rest) == 2:
             rest = ["--pool", rest[0], "--name", rest[1]]
-        return subprocess.run([sys.executable, "-I", "-B", str(path), *prefix, *rest],
-                              cwd=workspace).returncode
-    args = parser.parse_args(argv)
-    made = command()
-    if args.setup:
-        if made:
-            print(f"Command: uos ({made[0]})" + ("" if made[1] else f"\nNot in PATH yet: {made[0].parent}"))
-        return 0
-    try:  # Codex keeps its sandbox variables after an approval, so they prove nothing.
-        socket.create_server(("127.0.0.1", 0)).close()
-    except OSError:
-        print(SANDBOX)
-        return 3
-    workspace = args.workspace.resolve() if args.workspace else project(Path.cwd())
-    if not workspace.is_dir():
-        parser.error("--workspace must be a directory")
+        return subprocess.run([sys.executable, "-I", "-B", str(path), *prefix, *rest], cwd=workspace).returncode
     import dashboard
 
     saved = dashboard.load_settings()
@@ -242,15 +240,15 @@ def main(argv=None):
             if made and made[1]:
                 print(WORDS[lang][2])
         return code
+    options = ["--workspace", str(workspace), "--lang", lang]
     if args.window:
-        start = [sys.executable, "-I", "-B", str(HERE / "uos.py"), "t", "--workspace", str(workspace), "--lang", lang]
-        if not window(start, workspace):
-            print(WORDS[lang][1])
-            return 1
-        return 0
+        if window([sys.executable, "-I", "-B", str(HERE / "uos.py"), "t", *options], workspace):
+            return 0
+        print(WORDS[lang][1])
+        return 1
     import panel
 
-    return panel.main(["--workspace", str(workspace), "--lang", lang])
+    return panel.main(options)
 
 
 if __name__ == "__main__":

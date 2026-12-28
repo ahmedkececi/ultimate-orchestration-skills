@@ -103,9 +103,14 @@ def spending(screen, demo):
             "unread": report["unread"]}
 
 
-def advice(screen, now, lang, words, old):
+def localized(screen, lang, words):
     view = copy(screen)
-    view.lang, view.words = lang, dict(words, old=old)
+    view.lang, view.words = lang, words
+    return view
+
+
+def advice(screen, now, lang, words, old):
+    view = localized(screen, lang, dict(words, old=old))
 
     def lines(rows):
         """The headline, then the line about quota that ends soon and the color of its dot."""
@@ -187,10 +192,10 @@ class Reader:
         self.words = {"en": page_words("en", dashboard.EN), "tr": page_words("tr", dashboard.TR)}
         if demo:
             self.todo_lock = threading.Lock()
+            examples = (("Check the sample invoice", "ready"), ("Write a welcome note", "ready"),
+                        ("List the shop hours", "done"))
             self.tasks = [dict(number=n, text=text, state=state, date="2026-12-20", by="user", when=None, asked=False)
-                          for n, (text, state) in enumerate((("Check the sample invoice", "ready"),
-                                                            ("Write a welcome note", "ready"),
-                                                            ("List the shop hours", "done")), 1)]
+                          for n, (text, state) in enumerate(examples, 1)]
 
     def todo_snapshot(self):
         if self.demo:
@@ -229,24 +234,15 @@ class Reader:
     def todo_action(self, action, number=None, text=None, client=None):
         if self.demo:
             return self.demo_action(action, number, text)
-        ws = self.workspace
-        if action == "add":
-            row = todo.add(ws, text)
-            return ("Added item {0}." if row["added"] else "Item {0} is already open."), row["number"]
-        if action in ("start", "open"):
-            if action == "open" and manager_lock.get_status(ws)["active"]:
+        if action == "open":
+            action = "start"
+            if manager_lock.get_status(self.workspace)["active"]:
                 client = None
-            todo.request_start(ws, number, window=client)
-            return ("Opened a manager for item {0}.", number) if client else ("Asked for, waiting for the manager.",)
-        todo.set_state(ws, number, "done" if action == "done" else "parked", open_only=True)
-        return "Updated item {0}.", number
+        return todo.panel_action(self.workspace, action, text if action == "add" else number, client)
 
     def hints(self):
-        view, hints = copy(self.screen), {}
-        for lang, words in (("en", dashboard.EN), ("tr", dashboard.TR)):
-            view.lang, view.words = lang, words
-            hints[lang] = view.hint()
-        return hints
+        return {lang: localized(self.screen, lang, words).hint()
+                for lang, words in (("en", dashboard.EN), ("tr", dashboard.TR))}
 
     def snapshot(self, now):
         screen = self.screen
@@ -257,9 +253,7 @@ class Reader:
             if screen.broken:
                 return None
             if screen.away and not self.away:
-                view = copy(screen)
-                view.lang, view.words = "tr", dashboard.TR
-                self.away = {"en": screen.away, "tr": view.while_away(now)}
+                self.away = {"en": screen.away, "tr": localized(screen, "tr", dashboard.TR).while_away(now)}
             if screen.report is not None:
                 screen.price(now)
         groups = {}

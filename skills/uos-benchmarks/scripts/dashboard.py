@@ -276,13 +276,9 @@ def shades_of(color):
 def pretty_model(model):
     """claude-opus-5-6 -> Opus 5.6"""
     name = lanes.canonical_model_id(model).lower()
-    found = (re.fullmatch(r"claude-([a-z]+)-(\d+(?:-\d+)?)", name)
-             or re.fullmatch(r"(?:gpt|gemini)-(?P<v>\d+(?:\.\d+)?)-(?P<n>[a-z]+)", name))
-    if not found:
-        return model
-    values = found.groupdict()
-    word, version = (values["n"], values["v"]) if values else found.groups()
-    return f"{word.capitalize()} {version.replace('-', '.')}"
+    found = (re.fullmatch(r"claude-(?P<word>[a-z]+)-(?P<version>\d+(?:-\d+)?)", name)
+             or re.fullmatch(r"(?:gpt|gemini)-(?P<version>\d+(?:\.\d+)?)-(?P<word>[a-z]+)", name))
+    return f"{found['word'].capitalize()} {found['version'].replace('-', '.')}" if found else model
 
 
 # --- State -----------------------------------------------------------------------------------------------------------
@@ -313,10 +309,7 @@ def save_settings(data):
 
 
 def read_window(entry, window, now):
-    seen = lanes._quota_observation(entry, window)
-    stamp = lanes._quota_time(seen["source_time"] or seen.get("read_at"))
-    reset = lanes._quota_time(seen["resets_at"])
-    pct = seen["pct"]
+    stamp, reset, pct = panel.observation(entry, window)
     if pct is None or not stamp or stamp > now or window not in entry.get("supported_windows", WINDOWS):
         return {"pct": None, "reset": None, "age": None, "stamp": None}
     if reset and reset <= now:
@@ -358,8 +351,7 @@ def collect(workspaces, now, unlisted=()):
     everything = panel.reserved_totals(work, now) if shared is None else None
     for ws, (pools, pending, finished) in work.items():
         folder = ws / ".orchestration"
-        limits = {pool: rule["mode"] for pool, rule in panel.read_object(ws / LIMITS_FILE).items()
-                  if rule["until"] is None or lanes.parse_iso_utc(rule["until"]) > now}
+        limits = panel.active_limits(ws / LIMITS_FILE, now)
         keys = list(account_keys(ws, pools))
         path = folder / "codex-pool.json"
         seats = {"codex-" + home["name"].lower(): home["tier"] for home in load_config(path)["homes"]} if path.is_file() else {}
@@ -400,9 +392,9 @@ def collect(workspaces, now, unlisted=()):
         managers.append((ws.name, lock["lock"] and lock["lock"]["holder"], bool(lock["expired"]),
                          bool(re.search(r"^\s*[-*]\s*\*\*AUTONOMOUS ACTIVE\*\*", checkpoint, re.M))))
         for place, (provider, key, name, chosen) in enumerate(keys):
-            entry, held = pools[key], {}
-            for i, window in enumerate(WINDOWS):
-                held[window] = totals[panel.identity(ws, pools, key), window] + others.get(key, (0, 0))[i]
+            entry = pools[key]
+            held = {window: totals[panel.identity(ws, pools, key), window] + others.get(key, (0, 0))[i]
+                    for i, window in enumerate(WINDOWS)}
             mode = limits.get(key.partition(":")[0]) or (limits.get("codex") if provider == "codex" else None)
             account = {"provider": provider, "key": key, "name": name, "seat": key in seats,
                        "rank": place if provider != "codex" else seats.get(key) == "personal",
@@ -474,7 +466,9 @@ def order(account, now):
     week = account["windows"]["weekly"]
     if account["provider"] != "codex":
         return (account["rank"],)
-    return account["rank"], not ends_soon(week["reset"] and week["reset"].isoformat(), now), max((w["pct"] or 0) + w["held"] for w in account["windows"].values()), account["name"]
+    soon = ends_soon(week["reset"] and week["reset"].isoformat(), now)
+    used = max((w["pct"] or 0) + w["held"] for w in account["windows"].values())
+    return account["rank"], not soon, used, account["name"]
 
 
 def job(ws, kind, uid, words, item, lane, target, account, times, names={}):
@@ -603,9 +597,9 @@ class Dashboard:
         self.workspaces = workspaces
         self.lang, self.color, self.ascii = lang, color, ascii
         self.words = TR if lang == "tr" else EN
-        self.data = self.report = None
+        self.data = self.report = self.detail = self.opened = None
         self.broken = False
-        self.tab, self.detail, self.days = "general", None, spend.DAYS
+        self.tab, self.days = "general", spend.DAYS
         self.pick, self.offset = 0, 0
         self.targets = []
         self.history = defaultdict(list)
@@ -613,7 +607,6 @@ class Dashboard:
         self.away = self.message = ""
         self.settings = load_settings() if settings is None else settings
         self.costs = {}
-        self.opened = None
         self.processes = {}
         self.next_spend = self.next_quota = 0.0
         self.unlisted = []
@@ -794,8 +787,7 @@ class Dashboard:
             self.opened = item, *job_details(item), job_facts(item, self.data["projects"][item["ws"]])
 
     def press(self, key, now):
-        self.message = ""
-        self.away = ""
+        self.message = self.away = ""
         tabs = self.tabs()
         periods = dict(zip(self.t("periods").split(), (1, 7, spend.DAYS)))
         if self.tab == "todo" and self.todo_key(key):
@@ -815,10 +807,8 @@ class Dashboard:
             self.offset += not self.targets
         elif key == "enter" and self.targets:
             kind, value = self.targets[min(self.pick, len(self.targets) - 1)]
-            if kind == "tab":
-                self.go(value)
-            elif kind == "todo":
-                self.go("todo")
+            if kind in ("tab", "todo"):
+                self.go(value if kind == "tab" else "todo")
             else:
                 self.pick = self.offset = 0
                 self.open(value)
@@ -879,19 +869,13 @@ class Dashboard:
         active = self.data["todo"][ws]["active"]
         result = False
         try:
-            if action == "add":
-                row = todo.add(ws, value)
-                key = "Added item {0}." if row["added"] else "Item {0} is already open."
-                value = row["number"]
-            elif action == "start":
+            client = None
+            if action == "start":
                 active = manager_lock.get_status(ws)["active"]
-                client = None if active else next(iter(todo.installed_clients(self.data["todo"][ws]["last"])), None)
-                todo.request_start(ws, value, window=client)
-                key = "Opened a manager for item {0}." if client else "Asked for, waiting for the manager."
-            else:
-                todo.set_state(ws, value, "done" if action == "done" else "parked", open_only=True)
-                key = "Updated item {0}."
-            self.message = panel.todo_word(key, self.lang).format(value)
+                if not active:
+                    client = next(iter(todo.installed_clients(self.data["todo"][ws]["last"])), None)
+            key, *values = todo.panel_action(ws, action, value, client)
+            self.message = panel.todo_word(key, self.lang).format(*values)
             result = True
         except todo.TodoError as exc:
             key, *values = exc.args
@@ -1011,8 +995,7 @@ class Dashboard:
         row.add(self.t(word), color, bold=True).add(" " + self.t("room", a=len(free), n=len(everyone)))
         ends = []
         for provider, group in self.data["groups"].items():
-            rates = [(a, self.pace(a)) for a in group]
-            speed = sum(found[1] for _, found in rates if found)
+            speed = sum(rate[1] for account in group if (rate := self.pace(account)))
             if speed:
                 left = sum(max(0, 100 - a["windows"]["five_hour"]["pct"] - a["windows"]["five_hour"]["held"])
                            for a in group if a["windows"]["five_hour"]["pct"] is not None and not a["full"]) / speed
@@ -1168,9 +1151,9 @@ class Dashboard:
         if soon:
             first = min(soon, key=lambda a: a["opens"])
             row.add(self.t("opens", a=self.name(first), t=self.time((first["opens"] - now).total_seconds())) + " ")
-        paces = [(found[0], a) for a in group for found in [self.pace(a)] if found]
-        if paces and min(paces, key=lambda p: p[0])[0] < 5 * 3600:
-            left, account = min(paces, key=lambda p: p[0])
+        paces = ((rate[0], account) for account in group if (rate := self.pace(account)))
+        left, account = min(paces, key=lambda pair: pair[0], default=(None, None))
+        if left is not None and left < 5 * 3600:
             row.add(self.t("fills", a=self.name(account), t=self.time(left)) + " ")
         following = next((a for a in group if a.get("next")), None)
         if following:
@@ -1383,8 +1366,7 @@ class Dashboard:
             row.add(self.t("tokens", n=panel.short(cost["tokens"], self.lang))).add(f"  {self.t('as api')} ", "dim")
             row.add(f"{self.t('about')} " if cost["shared"] else "", "dim").add(self.usd(cost["usd"]), "white", bold=True)
             lines.append(row)
-        kinds = {"waiting": "yellow"}
-        body += self.box(self.t(item["kind"]), lines, color=kinds.get(item["kind"], "white"))
+        body += self.box(self.t(item["kind"]), lines, color="yellow" if item["kind"] == "waiting" else "white")
         if not item["item"]:
             return body + self.text_box("notes", facts["notes"])
         if facts["goal"]:
@@ -1394,7 +1376,8 @@ class Dashboard:
         lines = []
         for name, added, removed in files:
             row = Row().add(name).to(max(20, self.width - 22)).add("  ")
-            lines.append(row.add(f"+{added} " if added else self.t("new"), "green").add(f"−{removed}" if removed not in ("", "0") else "", "red"))
+            row.add(f"+{added} " if added else self.t("new"), "green")
+            lines.append(row.add(f"−{removed}" if removed not in ("", "0") else "", "red"))
         body += self.box(self.t("files"), self.cut(lines) or [Row().add(self.t("no files"), "dim")], str(len(files) or ""))
         lines = []
         for check in (proof or {}).get("checks", []):
@@ -1427,16 +1410,18 @@ class Dashboard:
         report, inner = self.report, self.width - 4
         if report is None:
             return [(Row().add(" " + self.t("counting long")), None)]
-        sums = {days: sum(entry[4] for entry in spend.since(report, days)) for days in (1, 7, spend.DAYS)}
+        periods = {}
         row = Row()
-        for days, usd in sums.items():
+        for days in (1, 7, spend.DAYS):
             title = self.t("today") if days == 1 else self.t("last", n=days)
+            entries = spend.since(report, days)
+            usd = sum(entry[4] for entry in entries)
+            periods[days] = title, entries, usd
             picked = days == self.days
             row.add(f" {title} ", "white" if picked else "dim", None, picked)
             row.add(self.usd(usd), "green" if picked else "white", None, True).add("     ")
         body = [(row, None), (Row(), None)]
-        title = self.t("today") if self.days == 1 else self.t("last", n=self.days)
-        entries, total = spend.since(report, self.days), sums[self.days]
+        title, entries, total = periods[self.days]
         found = spend.totals(entries, 1)
         size, lines = inner - 13 - 18, []
         for provider, usd in found:

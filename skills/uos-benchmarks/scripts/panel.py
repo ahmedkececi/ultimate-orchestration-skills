@@ -189,15 +189,24 @@ def read_work(ws):
     return pools, pending, finished
 
 
+def observation(entry, window):
+    seen = lanes._quota_observation(entry, window)
+    stamp = lanes._quota_time(seen["source_time"] or seen.get("read_at"))
+    return stamp, lanes._quota_time(seen["resets_at"]), seen["pct"]
+
+
+def active_limits(path, now):
+    return {pool: rule["mode"] for pool, rule in read_object(path).items()
+            if rule["until"] is None or lanes.parse_iso_utc(rule["until"]) > now}
+
+
 def identity(ws, pools, scope):
     if accounts.named(scope):
         return ("alias", scope)
     account = pools[scope].get("account")
     if account:
         return ("account", account)
-    if lanes._is_codex_account(scope):
-        return ("seat", scope)
-    return (ws, scope)
+    return ("seat" if lanes._is_codex_account(scope) else ws, scope)
 
 
 def reserved_totals(work, now):
@@ -224,9 +233,8 @@ def model_effort(model, effort):
 def timings(folder):
     path = folder / "model-measurements.md"
     text = read_text(path if path.is_file() else lanes.BUNDLED_MEASUREMENTS)
-    values = {}
-    for item in lanes.parse_historical_candidates(text):
-        values[model_effort(item["model"], item["effort"])] = item["latency_s"]
+    values = {model_effort(item["model"], item["effort"]): item["latency_s"]
+              for item in lanes.parse_historical_candidates(text)}
     for item in lanes.parse_workspace_observations(text):
         seconds = lanes._workspace_projection(item, None)["latency_s"]
         if seconds:
@@ -445,9 +453,7 @@ def percent(value):
 
 class Panel:
     def __init__(self, workspaces, *, ascii=False, lang="en"):
-        self.workspaces = workspaces
-        self.ascii = ascii
-        self.lang = lang
+        self.workspaces, self.ascii, self.lang = workspaces, ascii, lang
         self.words = TR if lang == "tr" else {}
         self.last = ""
 
@@ -473,10 +479,7 @@ class Panel:
                 return f"{int(seconds / size)}{self.word(name)}"
 
     def window(self, entry, window, reserved, now, size):
-        obs = lanes._quota_observation(entry, window)
-        stamp = lanes._quota_time(obs["source_time"] or obs.get("read_at"))
-        reset = lanes._quota_time(obs["resets_at"])
-        pct = obs["pct"]
+        stamp, reset, pct = observation(entry, window)
         extra = "+" + percent(reserved) if reserved else ""
         if pct is None or not stamp or stamp > now or window not in entry.get("supported_windows", lanes.QUOTA_WINDOWS):
             return self.word("no reading") + extra
@@ -498,12 +501,9 @@ class Panel:
         return f"[{bar}] {percent(pct)}{extra} {times}"
 
     def pool_row(self, name, entry, mode, account, totals, now, width, other):
-        flags = []
-        if mode:
-            flags.append(self.word(MODES[mode]))
+        suffix = " " + self.word(MODES[mode]) if mode else ""
         if entry.get("status") == "down":
-            flags.append(self.word("down"))
-        suffix = "".join(" " + flag for flag in flags)
+            suffix += " " + self.word("down")
         if other and any(other):
             amounts = "/".join(percent(value) for value in (other if other[1] else other[:1]))
             suffix += f"  +{amounts} {self.word('other projects')}"
@@ -535,23 +535,21 @@ class Panel:
         age = self.duration(elapsed) if elapsed is not None else "?"
         windows = snap.get("reservations", {}).get(snap.get("pool"), {})
         amounts = "/".join(percent(windows.get(w, {}).get("remaining")) for w in lanes.QUOTA_WINDOWS)
-        detail = f"  {age}"
-        compact = f" {age}"
+        details = [(age, age)]
         if windows:
-            detail += f"  {self.word('reserved')} {amounts}"
-            compact += " +" + amounts
+            details.append((f"{self.word('reserved')} {amounts}", "+" + amounts))
         expected = times.get(model_effort(model, effort))
         if expected and expected > 0:
-            detail += f"  {self.word('expected')} {self.duration(expected)}"
-            compact += " ~" + self.duration(expected)
+            duration = self.duration(expected)
+            details.append((f"{self.word('expected')} {duration}", "~" + duration))
             if elapsed is not None and elapsed > 2 * expected:
-                detail += "  " + self.word("late")
-                compact += " " + self.word("late")
+                details.append((self.word("late"), self.word("late")))
+        detail = "  " + "  ".join(long for long, _ in details)
         label = self.clean(f"{unit}  {lane}" + (f"  {target}" if target else ""))
         if sum(map(cell_width, label)) + len(detail) <= width:
             return label + detail
         if target or width - len(detail) < 16:
-            detail = compact
+            detail = " " + " ".join(short for _, short in details)
         room = width - len(detail) - 2
         unit = clip(self.clean(unit), room // (3 if target else 2))
         room -= sum(map(cell_width, unit))
@@ -563,8 +561,7 @@ class Panel:
     def project(self, ws, state, totals, now, width, shared):
         pools, pending, finished = state
         folder = ws / ".orchestration"
-        limits = {pool: rule["mode"] for pool, rule in read_object(ws / LIMITS_FILE).items()
-                  if rule["until"] is None or lanes.parse_iso_utc(rule["until"]) > now}
+        limits = active_limits(ws / LIMITS_FILE, now)
         for name in limits:
             pools.setdefault(name, {})
         selected = accounts.selections(accounts.load(ws))
@@ -634,11 +631,8 @@ class Panel:
             lines = [line for title, group in sections.items() if group or title not in optional
                      for line in [title, *(group or ["-"])]]
             self.last = "\n".join(clip(self.clean(line), width) for line in lines)
-        except (OSError, ValueError, TypeError, LookupError, AttributeError, RecursionError, OverflowError,
-                manager_lock.LockError):
-            warning = self.word("Invalid state")
-            if self.last:
-                warning += " - " + self.word("last good frame")
+        except (*UNREADABLE, manager_lock.LockError):
+            warning = self.word("Invalid state") + (" - " + self.word("last good frame") if self.last else "")
             return "\n".join([clip(self.clean(warning), width), *(clip(s, width) for s in self.last.splitlines())])
         return self.last
 

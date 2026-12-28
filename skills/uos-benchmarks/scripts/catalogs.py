@@ -32,37 +32,21 @@ HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 TLD_LABEL = re.compile(r"(?:[a-z]{2,63}|xn--[a-z0-9](?:[a-z0-9-]{0,57}[a-z0-9])?)")
 RESERVED_SUFFIXES = (".localhost", ".local", ".internal", ".home.arpa")
 SOURCE_STATES = {"read", "partial", "unavailable"}
-PROVIDER_ALIASES = {
-    "chatgpt": "openai",
-    "codex": "openai",
-    "claude": "anthropic",
-    "gemini": "google",
-    "agy": "google",
-    "antigravity": "google",
-}
+PROVIDER_ALIASES = {"chatgpt": "openai", "codex": "openai", "claude": "anthropic",
+                    "gemini": "google", "agy": "google", "antigravity": "google"}
 
 
 def valid_date(value):
-    if not isinstance(value, str):
-        return False
     try:
-        return date.fromisoformat(value).isoformat() == value
+        return isinstance(value, str) and date.fromisoformat(value).isoformat() == value
     except ValueError:
         return False
 
 
 def _has_unsafe_url_chars(value):
-    for ch in value:
-        code = ord(ch)
-        if (
-            code < 32
-            or 0x7F <= code <= 0x9F
-            or 0x202A <= code <= 0x202E
-            or 0x2066 <= code <= 0x2069
-            or code in (0x061C, 0x200E, 0x200F)
-        ):
-            return True
-    return False
+    # Control characters and directional marks can hide parts of a URL.
+    return any(code < 32 or 0x7F <= code <= 0x9F or 0x202A <= code <= 0x202E
+               or 0x2066 <= code <= 0x2069 or code in (0x061C, 0x200E, 0x200F) for code in map(ord, value))
 
 
 def _is_public_ip(ip):
@@ -71,18 +55,10 @@ def _is_public_ip(ip):
             return _is_public_ip(ip.ipv4_mapped)
         if ip.sixtofour is not None and not _is_public_ip(ip.sixtofour):
             return False
-        if ip.teredo is not None:
-            server, client = ip.teredo
-            if not (_is_public_ip(server) and _is_public_ip(client)):
-                return False
-    return ip.is_global and not (
-        ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
-        or ip.is_multicast
-        or ip.is_reserved
-        or ip.is_unspecified
-    )
+        if ip.teredo is not None and not all(map(_is_public_ip, ip.teredo)):
+            return False
+    return ip.is_global and not (ip.is_private or ip.is_loopback or ip.is_link_local or
+                                 ip.is_multicast or ip.is_reserved or ip.is_unspecified)
 
 
 def _public_host(host):
@@ -100,29 +76,21 @@ def _public_host(host):
         if ascii_host in ("localhost", "home.arpa") or ascii_host.endswith(RESERVED_SUFFIXES):
             return False
         labels = ascii_host.split(".")
-        if len(labels) < 2:
-            return False
-        if not all(HOST_LABEL.fullmatch(label) for label in labels):
-            return False
-        return bool(TLD_LABEL.fullmatch(labels[-1]))
+        return (len(labels) >= 2 and all(HOST_LABEL.fullmatch(label) for label in labels)
+                and bool(TLD_LABEL.fullmatch(labels[-1])))
     return _is_public_ip(ip)
 
 
 def valid_url(value):
-    if not isinstance(value, str) or re.search(r"[\s<>|\\]", value):
-        return False
-    if _has_unsafe_url_chars(value):
+    if not isinstance(value, str) or re.search(r"[\s<>|\\]", value) or _has_unsafe_url_chars(value):
         return False
     try:
         url = urlsplit(value)
         port = url.port
     except ValueError:
         return False
-    if port == 0 or url.scheme != "https" or not url.hostname:
-        return False
-    if url.username is not None or url.password is not None or "@" in url.netloc:
-        return False
-    return _public_host(url.hostname)
+    return (port != 0 and url.scheme == "https" and bool(url.hostname) and url.username is None
+            and url.password is None and "@" not in url.netloc and _public_host(url.hostname))
 
 
 def read_json(path):
@@ -151,8 +119,12 @@ def _default_file_mode():
 
 def write_atomic(path, contents, newline=None):
     path.parent.mkdir(exist_ok=True)
+    _replace_file(path, contents, mode="w", encoding="utf-8", newline=newline)
+
+
+def _replace_file(path, contents, **options):
     mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else _default_file_mode()
-    file = NamedTemporaryFile(mode="w", encoding="utf-8", newline=newline, dir=path.parent, delete=False)
+    file = NamedTemporaryFile(dir=path.parent, delete=False, **options)
     temp = Path(file.name)
     try:
         with file:  # Windows can neither replace nor delete a file that is still open.
@@ -286,10 +258,7 @@ def validate_provider(entry):
 
 def registry(workspace):
     builtin = read_json(BUILTIN)
-    providers = {
-        entry["id"]: {**entry, "since": builtin["baseline_date"]}
-        for entry in builtin["providers"]
-    }
+    providers = {entry["id"]: {**entry, "since": builtin["baseline_date"]} for entry in builtin["providers"]}
     path = safe_output(workspace, REGISTRY)
     local = []
     if path.exists():
@@ -310,13 +279,8 @@ def official_url(url, provider):
     if not valid_url(url):
         return False
     urls = provider["catalogs"] + provider["release_notes"] + provider.get("usage_docs", [])
-    hosts = {
-        urlsplit(u).hostname.rstrip(".").lower()
-        for u in urls
-        if urlsplit(u).hostname
-    } | {
-        host.rstrip(".").lower() for host in provider.get("official_hosts", [])
-    }
+    hosts = {host.rstrip(".").lower() for u in urls if (host := urlsplit(u).hostname)}
+    hosts.update(host.rstrip(".").lower() for host in provider.get("official_hosts", []))
     return urlsplit(url).hostname.rstrip(".").lower() in hosts
 
 
@@ -342,13 +306,8 @@ def verify_scan(report, providers):
         for source in rows(scan["sources"], "Sources"):
             fields(source, "url status seen", "Source audit")
             url, status = source["url"], source["status"]
-            if (
-                not isinstance(url, str)
-                or not isinstance(status, str)
-                or url not in expected_urls
-                or url in sources
-                or status not in SOURCE_STATES
-            ):
+            if (not isinstance(url, str) or not isinstance(status, str) or url not in expected_urls
+                    or url in sources or status not in SOURCE_STATES):
                 raise ValueError(f"Unknown, invalid or duplicated source audit for {pid}.")
             ids = {identifier(model, "model ID") for model in rows(source["seen"], "Seen model IDs")}
             if status == "unavailable" and ids:
@@ -357,7 +316,6 @@ def verify_scan(report, providers):
             seen.update(model for model in ids if model.lower() not in baseline_keys)
 
         anchors = {}
-        anchor_evidence = []
         for row in rows(scan["anchors"], "Anchors"):
             fields(row, "family model released url", "Anchor")
             family = identifier(row["family"], "model family", SLUG)
@@ -365,11 +323,10 @@ def verify_scan(report, providers):
                 raise ValueError(f"Unexpected or duplicated release anchor {pid}/{family}.")
             if not valid_date(row["released"]) or row["released"] > as_of or not official_url(row["url"], provider):
                 raise ValueError(f"Invalid date or source for anchor {pid}/{family}.")
-            anchors[family] = row["released"]
-            anchor_evidence.append(row)
+            anchors[family] = row
 
-        releases = {}
-        unresolved = set()
+        seen_keys = {model.lower() for model in seen}
+        released_keys, unresolved = set(), set()
         count = 0
         for row in rows(scan["releases"], "Releases"):
             fields(row, "model family released url", "Release")
@@ -377,37 +334,34 @@ def verify_scan(report, providers):
             family = identifier(row["family"], "model family", SLUG)
             if family not in expected_anchors and family not in ("other", "unknown"):
                 raise ValueError(f"Unrecognized model family {pid}/{family}. Use other or unknown.")
-            if not official_url(row["url"], provider) or model.lower() in {known.lower() for known in releases}:
+            key = model.lower()
+            if not official_url(row["url"], provider) or key in released_keys:
                 raise ValueError(f"Release {model} needs a unique record and an official source.")
             released = row["released"]
             if released is not None and (not valid_date(released) or released > as_of):
                 raise ValueError(f"Invalid release date for {model}.")
-            releases[model] = row
-            if model.lower() in baseline_keys:
+            released_keys.add(key)
+            if key in baseline_keys:
                 continue
-            cutoff = anchors.get(family) if family in expected_anchors else provider["since"]
-            if model.lower() not in {known.lower() for known in seen} or family == "unknown" or cutoff is None or released is None:
-                unresolved.add(model)
-                continue
-            if released == cutoff:
+            cutoff = anchors.get(family, {}).get("released") if family in expected_anchors else provider["since"]
+            if key not in seen_keys or family == "unknown" or cutoff is None or released in (None, cutoff):
                 unresolved.add(model)
                 continue
             if released < cutoff:
                 continue
-            if model.lower() in {known.lower() for known in selected}:
+            if key in selected:
                 raise ValueError(f"Ambiguous model ID across providers: {model}. Use qualified IDs.")
-            selected[model] = {"model": model, "provider": pid, "released": released, "url": row["url"]}
+            selected[key] = {"model": model, "provider": pid, "released": released, "url": row["url"]}
             count += 1
 
         missing_sources = sorted(url for url in expected_urls if sources.get(url) != "read")
         missing_anchors = sorted(baseline_ids - {expected_anchors[family] for family in anchors})
-        released_keys = {model.lower() for model in releases}
         unresolved.update(model for model in seen if model.lower() not in released_keys)
         scanned[pid] = {
             "id": pid,
             "complete": not (missing_sources or missing_anchors or unresolved),
             "sources": {url: sources.get(url, "unchecked") for url in sorted(expected_urls)},
-            "anchors": sorted(anchor_evidence, key=lambda row: row["family"]),
+            "anchors": sorted(anchors.values(), key=lambda row: row["family"]),
             "missing_anchors": missing_anchors,
             "unresolved": sorted(unresolved),
             "newer_releases": count,
@@ -461,11 +415,8 @@ def main():
             print(f"Registered {entry['id']} in {workspace / REGISTRY}.")
             return
         providers, _ = registry(workspace)
-        data = (
-            list(providers.values())
-            if args.action == "plan"
-            else verify_scan(read_json(args.input or "-"), providers)
-        )
+        data = (list(providers.values()) if args.action == "plan"
+                else verify_scan(read_json(args.input or "-"), providers))
         print(json.dumps(data, indent=2))
     except (ValueError, OSError, TypeError, KeyError, OverflowError, RecursionError) as error:
         parser.exit(1, f"Catalog operation failed: {error}\n")

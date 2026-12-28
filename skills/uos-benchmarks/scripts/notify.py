@@ -63,9 +63,8 @@ def _parse_url(value):
     url = urlsplit(value)
     if not url.hostname or url.port == 0 or "@" in url.netloc or url.fragment:
         raise ValueError
-    if url.scheme == "https":
-        return url
-    if url.scheme == "http" and (url.hostname == "localhost" or ip_address(url.hostname).is_loopback):
+    if url.scheme == "https" or (url.scheme == "http" and
+                                 (url.hostname == "localhost" or ip_address(url.hostname).is_loopback)):
         return url
     raise ValueError
 
@@ -163,7 +162,8 @@ def main(argv=None):
         if url and _phone_safe(*args[1:]):
             _post(url, *args[1:])
         return 0
-    if len(args) == 3 and args[:2] == ["phone", "--url"]:
+    setting = len(args) == 3 and args[:2] == ["phone", "--url"]
+    if setting:
         try:
             _parse_url(args[2])
         except ValueError:
@@ -171,18 +171,18 @@ def main(argv=None):
             return 2
         print("Messages go through that server. Anyone who knows the topic can read them.", flush=True)
         print("Use a long random topic.", flush=True)
+    if setting or args == ["phone", "--off"]:
         try:
-            _save_url(args[2])
+            if setting:
+                _save_url(args[2])
+            else:
+                _settings_path().unlink(missing_ok=True)
         except (OSError, RuntimeError, ValueError):
-            print("Could not save phone settings.")
+            print("Could not save phone settings." if setting else "Could not turn off phone notices.")
             return 1
-    elif args == ["phone", "--off"]:
-        try:
-            _settings_path().unlink(missing_ok=True)
-        except (OSError, RuntimeError, ValueError):
-            print("Could not turn off phone notices.")
-            return 1
-    elif args == ["phone", "--test"]:
+        print("Phone notices are on." if _phone_url() else "Phone notices are off.")
+        return 0
+    if args == ["phone", "--test"]:
         url = _phone_url()
         if not url:
             print("Phone notices are off.")
@@ -192,7 +192,7 @@ def main(argv=None):
             return 1
         print("Test notice sent.")
         return 0
-    elif args == ["phone"]:
+    if args == ["phone"]:
         if _phone_url():
             print("Phone notices are on.")
             return 0
@@ -203,11 +203,8 @@ def main(argv=None):
         print(f"2. Subscribe to this topic on ntfy.sh: {topic}")
         print(f"3. Run: uos phone --url https://ntfy.sh/{topic}")
         return 0
-    else:
-        print("Usage: notify.py phone [--url URL | --test | --off]")
-        return 0 if args in ([], ["--help"], ["phone", "--help"]) else 2
-    print("Phone notices are on." if _phone_url() else "Phone notices are off.")
-    return 0
+    print("Usage: notify.py phone [--url URL | --test | --off]")
+    return 0 if args in ([], ["--help"], ["phone", "--help"]) else 2
 
 
 if __name__ == "__main__":
