@@ -380,7 +380,7 @@ class WorkcopyTests(unittest.TestCase):
         self.workcopy.snapshot(self.ws, "U-1", ["src"])
         link.unlink()
         self.workcopy.undo(self.ws, "U-1")
-        self.assertEqual(os.readlink(link), str(outside))
+        self.assertEqual(os.readlink(link).removeprefix("\\\\?\\"), str(outside))
         self.assertEqual(secret.read_text(), "keep")
         copy = self.open("U-2")
         self.write("src/link/secret", "do not write outside", copy)

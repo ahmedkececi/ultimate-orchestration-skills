@@ -38,6 +38,7 @@ import os
 from pathlib import Path
 import signal
 import sys
+import time
 
 args = sys.argv[1:]
 home = Path(os.environ["CODEX_HOME"])
@@ -61,7 +62,11 @@ if args and args[-1] == "Reply with exactly OK.":
 print(json.dumps(result), flush=True)
 print("fake codex stderr", file=sys.stderr, flush=True)
 
-if "--wait-stdin" in args or "--echo-stdin" in args:
+if "--trap-signal" in args:
+    # A signal that arrives just before a blocking read would wait for the read.
+    for _ in range(1200):
+        time.sleep(0.05)
+elif "--wait-stdin" in args or "--echo-stdin" in args:
     data = sys.stdin.read()
     if "--echo-stdin" in args:
         print(data.rstrip("\n"), flush=True)
