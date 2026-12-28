@@ -340,6 +340,9 @@ def parse_args(argv=None):
 
 
 def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     args = parse_args(argv)
     requested = args.modules or None
     if args.changed is not None:

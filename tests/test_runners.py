@@ -9,7 +9,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/uos-benchmarks/scripts"))
 import runners
@@ -72,7 +72,7 @@ class RunnerTests(unittest.TestCase):
         result = runners.run(self.fake("""
             import json, sys
             assert sys.stdin.read() == "private prompt"
-            print("notice", file=sys.stderr)
+            sys.stderr.write("notice" + chr(10))
             print(json.dumps({"type": "thread.started", "thread_id": "codex-id"}))
             print(json.dumps({"type": "item.completed", "item": {
                 "type": "agent_message", "text": "The project mentions rate limit and 429."}}))
@@ -91,6 +91,13 @@ class RunnerTests(unittest.TestCase):
         self.assertIn(b"trailing bytes", log.read_bytes())
         if os.name != "nt":
             self.assertEqual(stat.S_IMODE(log.stat().st_mode), 0o600)
+
+    @unittest.skipIf(os.name == "nt", "POSIX process groups")
+    def test_a_group_of_ended_processes_counts_as_gone(self):
+        proc = Mock(pid=1, returncode=0)
+        with patch.object(runners.os, "killpg", side_effect=PermissionError):
+            runners._signal_group(proc, None)
+            self.assertFalse(runners._group_alive(proc, None))
 
     def test_claude_and_agy_results(self):
         usage = {"input_tokens": 3, "output_tokens": 2, "cache_read_input_tokens": 7}

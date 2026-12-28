@@ -325,7 +325,7 @@ def _signal_group(proc, job, hard=False):
         return
     try:
         os.killpg(proc.pid, signal.SIGKILL if hard else signal.SIGTERM)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):  # macOS denies a group that has only ended processes.
         pass
 
 
@@ -336,7 +336,7 @@ def _group_alive(proc, job):
         return proc.returncode is None if alive is None else alive
     try:
         os.killpg(proc.pid, 0)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         return False
     return True
 

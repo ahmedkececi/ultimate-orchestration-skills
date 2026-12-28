@@ -82,7 +82,7 @@ def run_check(ws, argv, timeout):
                 else:
                     try:
                         os.killpg(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
+                    except (ProcessLookupError, PermissionError):
                         pass
                 output = exc.output or b""
                 code = 124

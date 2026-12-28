@@ -1097,8 +1097,10 @@ def run_with_candidates(
 
                     while True:
                         try:
-                            rc = child.wait()
+                            rc = child.wait(timeout=60)  # Without a limit a signal can wait until the worker ends.
                             break
+                        except subprocess.TimeoutExpired:
+                            pass
                         except KeyboardInterrupt:
                             _forward_signal(signal.SIGINT, None)
                     if own_unit_id is not None:

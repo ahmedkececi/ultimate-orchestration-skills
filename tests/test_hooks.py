@@ -1158,6 +1158,9 @@ class ManagerHookTests(unittest.TestCase):
 
     def test_each_rule_file_clears_the_correction(self):
         self.env["ORCHESTRATION_CORRECTION_SIGNAL"] = "1"
+        state = self.orch / "memory-audit/state"
+        state.mkdir(parents=True)
+        (state / "due.json").write_text('{"off": true}')  # A background count would keep a file open.
         for rule in ("CLAUDE.md", "AGENTS.md", ".orchestration/project-profile.md"):
             self.hook("user-prompt-submit", prompt="Bundan sonra kısa yaz.")
             signal = self.orch / "correction-signal.json"

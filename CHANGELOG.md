@@ -53,6 +53,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A check with shell syntax, such as `--check "test && build"`, is refused before the work. Before, everything after the first command could be ignored and the work still counted as proven. Repeat `--check` for each command or use `sh -c '...'`.
 - Files that you had already changed before a unit started no longer block its acceptance, as long as they stay the same.
 - The result of a cloud unit no longer includes commits that others made on the branch in the meantime.
+- A request to stop a Codex worker that comes in a rare moment is no longer held back until the worker ends.
 - A failed check shows its last lines, with credentials hidden. `unit.py start` says what to do when the profile or the first commit is missing.
 
 ## [4.6.1] - 2026-12-27

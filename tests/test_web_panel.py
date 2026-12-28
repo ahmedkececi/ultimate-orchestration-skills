@@ -301,7 +301,7 @@ class WebPanelTests(unittest.TestCase):
         for lang in ("en", "tr"):
             script = (f"const local = (en, tr) => {json.dumps(lang)} === 'tr' ? tr : en;\n{rule}\n"
                       f"console.log(JSON.stringify([...{values}.map(v => short(v)), short(9999.5, 'exact'), short(12500, 'exact')]))")
-            done = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+            done = subprocess.run(["node", "-e", script], capture_output=True, encoding="utf-8", check=True)
             self.assertEqual(json.loads(done.stdout), [*(base.panel.short(value, lang) for value in values), "exact",
                                                        base.panel.short(12500, lang)])
 
@@ -318,7 +318,7 @@ class WebPanelTests(unittest.TestCase):
             const general = jobRow(job);
             tab = "jobs";
             console.log(JSON.stringify([general, jobRow(job)]));"""
-        done = subprocess.run(["node", "-e", code + script], capture_output=True, text=True, check=True)
+        done = subprocess.run(["node", "-e", code + script], capture_output=True, encoding="utf-8", check=True)
         self.assertEqual(json.loads(done.stdout), ["○u1no result · Night shift", "○u1no result · Opus 5.6 · Night shift"])
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
@@ -328,7 +328,7 @@ class WebPanelTests(unittest.TestCase):
         for state in ("required", "waived", "not-reviewed"):
             script = f'const job={{review:{{state:"{state}"}}}}, rows=[], t=x=>x, div=Array, section=Array;\n'
             done = subprocess.run(["node", "-e", script + code + "console.log(JSON.stringify(rows))"],
-                                  capture_output=True, text=True, check=True)
+                                  capture_output=True, encoding="utf-8", check=True)
             self.assertEqual("review due" in done.stdout, state == "required")
 
     def test_page_remembers_the_view_and_loads_nothing_from_outside(self):
@@ -352,7 +352,7 @@ class WebPanelTests(unittest.TestCase):
               return [message, actions.map(([action, client]) => [action, client])];
             })));
             """
-        done = subprocess.run(["node", "-e", rule[0] + script], capture_output=True, text=True, check=True)
+        done = subprocess.run(["node", "-e", rule[0] + script], capture_output=True, encoding="utf-8", check=True)
         self.assertEqual(json.loads(done.stdout), [
             ["todo busy", [["start", None]]],
             ["todo idle", [["start", None], ["open", "agy"], ["open", "codex"]]],
@@ -394,7 +394,7 @@ class WebPanelTests(unittest.TestCase):
               console.log(JSON.stringify([seen,result]));
             })();
             """
-        done = subprocess.run(["node", "-e", code + script], capture_output=True, text=True, check=True)
+        done = subprocess.run(["node", "-e", code + script], capture_output=True, encoding="utf-8", check=True)
         self.assertEqual(json.loads(done.stdout), [
             [["invalid", "Last project"], ["invalid", "Last project"], ["offline", "Last project"]],
             {"message": "Item 1 is closed."},
