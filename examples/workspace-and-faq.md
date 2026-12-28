@@ -104,6 +104,37 @@ All runtime files live under `.orchestration/`:
 | `.orchestration/codex-pool.json` | **Ignore (local-optional)** | Multi-seat `CODEX_HOME` pool config for `codex_pool.py` (ignore when paths/expiry dates are machine-local) |
 | `.orchestration/accounts.json` | **Ignore (local-optional)** | Which Claude or Gemini login this project uses (`accounts.py`); holds names and folders, no credentials |
 
+#### Lines for your `.gitignore`
+
+These files describe one computer. Everything else in `.orchestration/` can be committed. The last two lines are optional.
+
+```gitignore
+.orchestration/provider-state.json
+.orchestration/units.jsonl
+.orchestration/cloud-units.json
+.orchestration/receipts/
+.orchestration/runs/
+.orchestration/work-queue.json
+.orchestration/manager-lock.json
+.orchestration/.*.lock
+.orchestration/manager-claims/
+.orchestration/update-check.json
+.orchestration/session-stamp.json
+.orchestration/pool-limits.json
+.orchestration/closing-times.json
+.orchestration/team-work.json
+.orchestration/ai-connections.json
+.orchestration/ai-spend.json
+.orchestration/scheduled-check.json
+.orchestration/correction-signal.json
+.orchestration/stop-reminders/
+.orchestration/autonomous-*.md
+.orchestration/pending-backups/
+.orchestration/memory-audit/
+.orchestration/codex-pool.json
+.orchestration/accounts.json
+```
+
 ### Operational notes
 
 - **Quota readings, reservations and Codex accounts:** See [quota-routing.md](../skills/uos-benchmarks/references/quota-routing.md) for current-reading rules, `read_quota.py --source all --write` exit codes, Antigravity `pool_map` / `unmapped:` buckets, named Codex accounts (`select` -> `read_quota.py --codex-pool` -> `--account` -> `run --home`), reservations, `--finish-unit`, `--finished-at`, `--cancel-unit`, and post-unit `--record-burn` reconciliation.
@@ -222,6 +253,37 @@ Tüm çalışma zamanı dosyaları `.orchestration/` altında tutulur:
 | `.orchestration/memory-audit/` | **Yoksay** | `/uos-memory` inceleme notları ve oturum alıntıları içeren transkript imleçleri |
 | `.orchestration/codex-pool.json` | **Yoksay (yerel-isteğe bağlı)** | `codex_pool.py` için çoklu `CODEX_HOME` havuz yapılandırması (yollar makineye özelse yoksay) |
 | `.orchestration/accounts.json` | **Yoksay (yerel-isteğe bağlı)** | Projenin hangi Claude veya Gemini hesabını kullandığı (`accounts.py`); ad ve klasör içerir, kimlik bilgisi içermez |
+
+#### `.gitignore` dosyana eklenecek satırlar
+
+Bu dosyalar tek bir bilgisayara aittir. `.orchestration/` içindeki diğer dosyaları commit edebilirsin. Son iki satır isteğe bağlıdır.
+
+```gitignore
+.orchestration/provider-state.json
+.orchestration/units.jsonl
+.orchestration/cloud-units.json
+.orchestration/receipts/
+.orchestration/runs/
+.orchestration/work-queue.json
+.orchestration/manager-lock.json
+.orchestration/.*.lock
+.orchestration/manager-claims/
+.orchestration/update-check.json
+.orchestration/session-stamp.json
+.orchestration/pool-limits.json
+.orchestration/closing-times.json
+.orchestration/team-work.json
+.orchestration/ai-connections.json
+.orchestration/ai-spend.json
+.orchestration/scheduled-check.json
+.orchestration/correction-signal.json
+.orchestration/stop-reminders/
+.orchestration/autonomous-*.md
+.orchestration/pending-backups/
+.orchestration/memory-audit/
+.orchestration/codex-pool.json
+.orchestration/accounts.json
+```
 
 ### İşletim notları
 

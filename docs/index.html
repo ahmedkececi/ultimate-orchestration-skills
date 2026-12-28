@@ -178,6 +178,8 @@
     dl { display:grid; gap:14px 28px; grid-template-columns:auto 1fr; align-items:baseline; margin-top:0 }
     dt { font-size:15px; color:var(--accent) }
     dd { margin:0; color:var(--body) }
+    .features { grid-template-columns:minmax(200px,290px) 1fr; max-width:1040px }
+    .features a { color:inherit }
     footer { padding:0 0 48px; font-size:14px; gap:26px; flex-wrap:wrap }
     .links { column-gap:22px; flex-wrap:wrap }
     .version-pill { font:13px var(--mono) }
@@ -205,7 +207,7 @@
       .wide { display:none }
       .controls { border:0; border-bottom:1px solid var(--line) }
       .narrative { min-height:132px }
-      dl { grid-template-columns:1fr; gap:4px }
+      dl,.features { grid-template-columns:1fr; gap:4px }
       dd { margin-bottom:12px }
       .setup { gap:20px }
     }
@@ -279,6 +281,7 @@
     <a class="brand" href="#main"><img id="mark" src="icon.png" alt="" width="38" height="38"><b>UOS</b><span>Ultimate Orchestration Skills</span></a>
     <nav id="nav" aria-label="Menu">
       <a class="wide" href="#lab" data-i18n="simulate">Model choice</a>
+      <a class="wide" href="#features" data-i18n="featTag">All features</a>
       <a class="top-install" href="#install" data-i18n="install">Install</a>
       <div class="segment" id="languages" role="group" aria-label="Language / Dil">
         <button type="button" data-lang="en" lang="en" aria-label="English" aria-pressed="true">EN</button>
@@ -399,6 +402,89 @@
           <p id="bytes"></p>
           <a class="external" id="profileLink" data-i18n="profileLink">Open this profile ↗</a>
         </div>
+      </details>
+    </section>
+    <section class="wrap section" id="features">
+      <div class="eyebrow"><i></i><span data-i18n="featTag">All features</span></div>
+      <h2 data-i18n="featTitle">Everything UOS can do.</h2>
+      <p class="muted" data-i18n="featIntro">Open a group. Each name leads to its guide.</p>
+      <details>
+        <summary data-i18n="fg1">Choosing the model</summary>
+        <dl class="features">
+          <dt><a data-file="skills/uos-benchmarks/references/quota-routing.md" data-i18n="f1">Quota check before every task</a></dt><dd data-i18n="f1d">UOS reads your five-hour and weekly quota. At 90% new work goes to another model, at 95% nothing new starts there. Estimates improve with your finished tasks.</dd>
+          <dt><a data-file="skills/uos-benchmarks/references/quota-routing.md" data-i18n="f2">Choice by results</a></dt><dd data-i18n="f2d">Published test scores and the quota left decide which model gets the task. With enough history, a model that keeps failing in your project moves down.</dd>
+          <dt><a data-file="skills/uos-benchmarks/references/quota-routing.md" data-i18n="f3">Reasons and preview</a></dt><dd data-i18n="f3d">uos why NAME shows the score, the quota left and up to three alternatives of a task. With --role and --unit-size it tells you before the start whether a model has room.</dd>
+          <dt><a data-file="skills/uos-benchmarks/references/quota-routing.md" data-i18n="f4">Easy and high-stakes work</a></dt><dd data-i18n="f4d">--difficulty easy accepts a model that is good enough. Use it only for clear, non-sensitive work. --high-stakes requires an independent review. Workers start only when decision.can_start is true.</dd>
+          <dt><a data-file="skills/uos-benchmarks/references/quota-routing.md" data-i18n="f5">Expiring quota first</a></dt><dd data-i18n="f5d">Among equally good models, the one whose weekly quota restarts within 48 hours goes first if enough is left.</dd>
+          <dt><a data-file="skills/uos-protect/SKILL.md" data-i18n="f6">Protect or close a subscription</a></dt><dd data-i18n="f6d">/uos-protect keeps one for work nobody else can take. /uos-close gives it no new work. Add 5h to end either by itself.</dd>
+          <dt><a data-file="skills/uos-benchmarks/references/run.md" data-i18n="f7">Your own pick</a></dt><dd data-i18n="f7d">--candidate MODEL:EFFORT names the model and effort. UOS does not replace it unless you add --or-other.</dd>
+          <dt><a data-file="skills/uos-benchmarks/references/quota-routing.md" data-i18n="f8">Track record</a></dt><dd data-i18n="f8d">outcomes.py report shows how often each model’s first delivery was accepted here, with the usual time and quota.</dd>
+          <dt><a data-file="skills/uos-benchmarks/references/planning.md" data-i18n="f9">Plan for several tasks</a></dt><dd data-i18n="f9d">uos plan (plan.py) orders up to twelve tasks, says which fit in the quota now and names tasks whose file lists overlap.</dd>
+        </dl>
+      </details>
+      <details>
+        <summary data-i18n="fg2">Doing the work</summary>
+        <dl class="features">
+          <dt><a data-file="skills/uos-benchmarks/references/run.md" data-i18n="f10">One task from start to finish</a></dt><dd data-i18n="f10d">uos run start checks the brief, picks a model, starts it, runs your checks and allows one correction. --dry-run shows the model without starting.</dd>
+          <dt><a data-file="skills/uos-opus/SKILL.md" data-i18n="f11">Small edits without a handoff</a></dt><dd data-i18n="f11d">The coordinator may make a small, clear edit itself if a check can prove it. Security, live data and similar work still go to another model.</dd>
+          <dt><a data-file="skills/uos-benchmarks/references/unit-workflow.md" data-i18n="f12">Workers you start yourself</a></dt><dd data-i18n="f12d">unit.py start reserves quota and files for them. unit.py finish checks the result and records whether you accept, reject or cancel it.</dd>
+          <dt><a data-file="skills/uos-benchmarks/references/run.md" data-i18n="f13">Handoff of unfinished work</a></dt><dd data-i18n="f13d">When quota, login or time runs out, another allowed model continues with the same files, at most twice.</dd>
+          <dt><a data-file="skills/uos-benchmarks/references/run.md" data-i18n="f14">Recovery from errors</a></dt><dd data-i18n="f14d">Network and server errors are tried again. Claude and Codex workers that are silent for ten minutes are stopped and the task moves on. uos run resume continues after a crash.</dd>
+          <dt><a data-file="skills/uos-benchmarks/references/run.md" data-i18n="f15">Undo and redo</a></dt><dd data-i18n="f15d">uos undo --unit NAME restores the task’s files from before the work. --redo reverses that. If you changed them after the checks, it stops. Files that Git ignores are not covered.</dd>
+          <dt><a data-file="skills/uos-benchmarks/references/run.md" data-i18n="f16">Separate copies</a></dt><dd data-i18n="f16d">With --copy your files stay untouched until uos run land. uos run combine puts several copies together, runs the checks you name and lists conflicts.</dd>
+          <dt><a data-file="skills/uos-overnight/SKILL.md" data-i18n="f17">Queue and overnight work</a></dt><dd data-i18n="f17d">uos queue work runs your list in order, up to four tasks at a time, and starts nothing new after the hour you set. A task can wait for another. /uos-overnight leaves open decisions for the morning.</dd>
+          <dt><a data-file="skills/uos-benchmarks/references/todo.md" data-i18n="f18">One task list</a></dt><dd data-i18n="f18d">uos todo and both panels show, add and finish the tasks of the project’s one Markdown file, or hand them to the coordinator.</dd>
+          <dt><a data-file="skills/uos-benchmarks/references/cloud-units.md" data-i18n="f19">Cloud workers</a></dt><dd data-i18n="f19d">cloud_unit.py hands a task to a provider’s cloud. With Claude and Antigravity you run one command yourself. The change comes back as a patch that you test on your computer. Not yet tried with a real cloud task.</dd>
+        </dl>
+      </details>
+      <details>
+        <summary data-i18n="fg3">Proving the result</summary>
+        <dl class="features">
+          <dt><a data-file="skills/uos-benchmarks/references/unit-workflow.md" data-i18n="f20">Checks before and after</a></dt><dd data-i18n="f20d">UOS runs your checks itself. It names a check that already passed before the work, common signs of weakened tests and results that are out of date.</dd>
+          <dt><a data-file="skills/uos-benchmarks/references/unit-workflow.md" data-i18n="f21">Agreed files only</a></dt><dd data-i18n="f21d">Each task names its files. A change outside them blocks acceptance, and two tasks cannot hold the same file.</dd>
+          <dt><a data-file="skills/uos-benchmarks/references/run.md" data-i18n="f22">Independent review</a></dt><dd data-i18n="f22d">Work marked high-stakes, or in paths with names such as auth, payments or migrations, needs a passing review by a model of another family. uos review off turns this rule off for a project.</dd>
+          <dt><a data-file="skills/uos-opus/references/delegation-and-verification.md" data-i18n="f23">Limit on repeated failure</a></dt><dd data-i18n="f23d">After repeated rejections a task is parked until you decide, whichever model tried it.</dd>
+          <dt><a data-file="skills/uos-benchmarks/scripts/recipe.py" data-i18n="f24">Project check recipe</a></dt><dd data-i18n="f24d">recipe.py draft suggests how to start the project, use it, prove a change and clean up. Reviewers get a short part of it.</dd>
+        </dl>
+      </details>
+      <details>
+        <summary data-i18n="fg4">Accounts and sharing</summary>
+        <dl class="features">
+          <dt><a data-file="skills/uos-benchmarks/references/accounts.md" data-i18n="f25">Several accounts</a></dt><dd data-i18n="f25d">UOS finds your logins, keeps their quotas apart and uses another listed account when one is full. You can also switch by hand. Switching was not yet tried with a second real Claude or Gemini account.</dd>
+          <dt><a data-file="skills/uos-benchmarks/references/shared-work.md" data-i18n="f26">Several projects and computers</a></dt><dd data-i18n="f26d">Once you turn it on, shared_quota.py counts work that your other projects and computers have already reserved. Not yet tried on two real computers.</dd>
+          <dt><a data-file="skills/uos-benchmarks/references/shared-work.md" data-i18n="f27">Teamwork</a></dt><dd data-i18n="f27d">team_work.py shows who works on which files through a synced folder and refuses a new task on them. A late sync can miss one. Not yet tried on two real computers.</dd>
+        </dl>
+      </details>
+      <details>
+        <summary data-i18n="fg5">More models and cost</summary>
+        <dl class="features">
+          <dt><a data-file="skills/uos-benchmarks/references/connect-ai.md" data-i18n="f28">Your own API models</a></dt><dd data-i18n="f28d">connect_ai.py connects models such as DeepSeek, or a local one, through a compatible API after a small trial. The key stays in your environment. uos rename gives the connection a name. Not yet tried with a real provider account.</dd>
+          <dt><a data-file="skills/uos-benchmarks/references/connect-ai.md" data-i18n="f29">API budgets</a></dt><dd data-i18n="f29d">A connection can have a monthly or total budget in dollars or tokens, also shared by several projects. uos budget shows or changes it. New work stops at 95%. A running job can still go over.</dd>
+          <dt><a data-file="skills/uos-benchmarks/references/collection.md" data-i18n="f30">New models and scores</a></dt><dd data-i18n="f30d">/uos-benchmarks looks for new models, their scores and API prices, and imports your own measurements. refresh.py --preview shows the effect first. /uos-add-provider adds a provider.</dd>
+          <dt><a data-file="examples/live-panel.md" data-i18n="f31">What your use is worth</a></dt><dd data-i18n="f31d">The Spend tab and spend.py price your local token use as if you had paid for the API. The Gemini part is an estimate.</dd>
+          <dt><a data-file="evals/README.md" data-i18n="f32">With and without UOS</a></dt><dd data-i18n="f32d">evals/run.py and evals/grade.py compare a model’s decisions with and without UOS, or two models, with time and tokens. It uses your quota.</dd>
+        </dl>
+      </details>
+      <details>
+        <summary data-i18n="fg6">Keeping an eye on it</summary>
+        <dl class="features">
+          <dt><a data-file="examples/live-panel.md" data-i18n="f33">Live panel</a></dt><dd data-i18n="f33d">uos opens it in the browser, uos t (panel.py) in the terminal. It shows quota, accounts, each task with its checks and cost, how long the quota lasts at this pace and what happened while it was closed. The browser also has a board.</dd>
+          <dt><a data-file="skills/uos-benchmarks/references/phone-notice.md" data-i18n="f34">Notices</a></dt><dd data-i18n="f34d">The terminal panel can notify you on the computer. uos phone sets up short notices with counts only, through ntfy. Both are off at first. Not yet tried with a real phone.</dd>
+          <dt><a data-file="skills/uos-benchmarks/references/scheduled-check.md" data-i18n="f35">Health checks</a></dt><dd data-i18n="f35d">uos doctor finds setup problems and their repair step. session_audit.py checks readiness before unattended work, context size, tracked local files and old reservations. It can run weekly.</dd>
+        </dl>
+      </details>
+      <details>
+        <summary data-i18n="fg7">Memory and safety</summary>
+        <dl class="features">
+          <dt><a data-file="skills/uos-memory/SKILL.md" data-i18n="f36">Memory review</a></dt><dd data-i18n="f36d">UOS offers to turn corrections and decisions from your Claude Code, Codex and Antigravity chats into project notes, and finds forgotten work and outdated rules. One “ok” starts it on your Claude quota. uos memory undo takes it back and uos memory auto off stops the offers.</dd>
+          <dt><a data-file="examples/autonomous-and-hooks.md" data-i18n="f37">Continue in a new chat</a></dt><dd data-i18n="f37d">A checkpoint file keeps the state of the work, and a lock allows one coordinator at a time. In long chats the hook suggests a new one.</dd>
+          <dt><a data-file="skills/uos-close/references/records.md" data-i18n="f38">Decisions and sources</a></dt><dd data-i18n="f38d">Ask the chat to save a project decision or a useful link. It is read only when needed.</dd>
+          <dt><a data-file="examples/autonomous-and-hooks.md" data-i18n="f39">Action checks</a></dt><dd data-i18n="f39d">orchestration_hook.py asks before common risky commands and keeps common key files closed. Add your own rules in .orchestration/action-gate.json. It can miss some commands.</dd>
+          <dt><a data-file="examples/autonomous-and-hooks.md" data-i18n="f40">Reminders</a></dt><dd data-i18n="f40d">The hook reminds the coordinator of finished tasks that are still open. Two more are optional: corrections that were not saved, and a limit on commits that change only records.</dd>
+          <dt><a data-file="skills/uos-opus/references/cli-lanes-and-ledger.md" data-i18n="f41">Limits for private data</a></dt><dd data-i18n="f41d">Work that you mark as restricted goes only to models your project profile allows for it. UOS does not recognise private files by itself.</dd>
+          <dt><a data-file="skills/uos-benchmarks/references/long-output.md" data-i18n="f42">Shorter command output</a></dt><dd data-i18n="f42d">An experiment for Claude Code shortens very long Bash output and keeps a local copy with common secrets hidden. Off by default. json_query.py reads only the needed part of a large JSON file.</dd>
+          <dt><a data-file="examples/workspace-and-faq.md" data-i18n="f43">Signed updates</a></dt><dd data-i18n="f43d">For copied skills, new versions install between sessions when no work is open. If its start check fails, the old one comes back. Your own notes in .orchestration/skill-local/ stay as they are.</dd>
+        </dl>
       </details>
     </section>
     <section class="wrap section" id="install">
@@ -733,6 +819,102 @@
           copy: "Copy",
           copied: "Copied",
           select: "Selected · copy manually",
+          featTag: "All features",
+          featTitle: "Everything UOS can do.",
+          featIntro: "Open a group. Each name leads to its guide.",
+          fg1: "Choosing the model",
+          f1: "Quota check before every task",
+          f1d: "UOS reads your five-hour and weekly quota. At 90% new work goes to another model, at 95% nothing new starts there. Estimates improve with your finished tasks.",
+          f2: "Choice by results",
+          f2d: "Published test scores and the quota left decide which model gets the task. With enough history, a model that keeps failing in your project moves down.",
+          f3: "Reasons and preview",
+          f3d: "uos why NAME shows the score, the quota left and up to three alternatives of a task. With --role and --unit-size it tells you before the start whether a model has room.",
+          f4: "Easy and high-stakes work",
+          f4d: "--difficulty easy accepts a model that is good enough. Use it only for clear, non-sensitive work. --high-stakes requires an independent review. Workers start only when decision.can_start is true.",
+          f5: "Expiring quota first",
+          f5d: "Among equally good models, the one whose weekly quota restarts within 48 hours goes first if enough is left.",
+          f6: "Protect or close a subscription",
+          f6d: "/uos-protect keeps one for work nobody else can take. /uos-close gives it no new work. Add 5h to end either by itself.",
+          f7: "Your own pick",
+          f7d: "--candidate MODEL:EFFORT names the model and effort. UOS does not replace it unless you add --or-other.",
+          f8: "Track record",
+          f8d: "outcomes.py report shows how often each model’s first delivery was accepted here, with the usual time and quota.",
+          f9: "Plan for several tasks",
+          f9d: "uos plan (plan.py) orders up to twelve tasks, says which fit in the quota now and names tasks whose file lists overlap.",
+          fg2: "Doing the work",
+          f10: "One task from start to finish",
+          f10d: "uos run start checks the brief, picks a model, starts it, runs your checks and allows one correction. --dry-run shows the model without starting.",
+          f11: "Small edits without a handoff",
+          f11d: "The coordinator may make a small, clear edit itself if a check can prove it. Security, live data and similar work still go to another model.",
+          f12: "Workers you start yourself",
+          f12d: "unit.py start reserves quota and files for them. unit.py finish checks the result and records whether you accept, reject or cancel it.",
+          f13: "Handoff of unfinished work",
+          f13d: "When quota, login or time runs out, another allowed model continues with the same files, at most twice.",
+          f14: "Recovery from errors",
+          f14d: "Network and server errors are tried again. Claude and Codex workers that are silent for ten minutes are stopped and the task moves on. uos run resume continues after a crash.",
+          f15: "Undo and redo",
+          f15d: "uos undo --unit NAME restores the task’s files from before the work. --redo reverses that. If you changed them after the checks, it stops. Files that Git ignores are not covered.",
+          f16: "Separate copies",
+          f16d: "With --copy your files stay untouched until uos run land. uos run combine puts several copies together, runs the checks you name and lists conflicts.",
+          f17: "Queue and overnight work",
+          f17d: "uos queue work runs your list in order, up to four tasks at a time, and starts nothing new after the hour you set. A task can wait for another. /uos-overnight leaves open decisions for the morning.",
+          f18: "One task list",
+          f18d: "uos todo and both panels show, add and finish the tasks of the project’s one Markdown file, or hand them to the coordinator.",
+          f19: "Cloud workers",
+          f19d: "cloud_unit.py hands a task to a provider’s cloud. With Claude and Antigravity you run one command yourself. The change comes back as a patch that you test on your computer. Not yet tried with a real cloud task.",
+          fg3: "Proving the result",
+          f20: "Checks before and after",
+          f20d: "UOS runs your checks itself. It names a check that already passed before the work, common signs of weakened tests and results that are out of date.",
+          f21: "Agreed files only",
+          f21d: "Each task names its files. A change outside them blocks acceptance, and two tasks cannot hold the same file.",
+          f22: "Independent review",
+          f22d: "Work marked high-stakes, or in paths with names such as auth, payments or migrations, needs a passing review by a model of another family. uos review off turns this rule off for a project.",
+          f23: "Limit on repeated failure",
+          f23d: "After repeated rejections a task is parked until you decide, whichever model tried it.",
+          f24: "Project check recipe",
+          f24d: "recipe.py draft suggests how to start the project, use it, prove a change and clean up. Reviewers get a short part of it.",
+          fg4: "Accounts and sharing",
+          f25: "Several accounts",
+          f25d: "UOS finds your logins, keeps their quotas apart and uses another listed account when one is full. You can also switch by hand. Switching was not yet tried with a second real Claude or Gemini account.",
+          f26: "Several projects and computers",
+          f26d: "Once you turn it on, shared_quota.py counts work that your other projects and computers have already reserved. Not yet tried on two real computers.",
+          f27: "Teamwork",
+          f27d: "team_work.py shows who works on which files through a synced folder and refuses a new task on them. A late sync can miss one. Not yet tried on two real computers.",
+          fg5: "More models and cost",
+          f28: "Your own API models",
+          f28d: "connect_ai.py connects models such as DeepSeek, or a local one, through a compatible API after a small trial. The key stays in your environment. uos rename gives the connection a name. Not yet tried with a real provider account.",
+          f29: "API budgets",
+          f29d: "A connection can have a monthly or total budget in dollars or tokens, also shared by several projects. uos budget shows or changes it. New work stops at 95%. A running job can still go over.",
+          f30: "New models and scores",
+          f30d: "/uos-benchmarks looks for new models, their scores and API prices, and imports your own measurements. refresh.py --preview shows the effect first. /uos-add-provider adds a provider.",
+          f31: "What your use is worth",
+          f31d: "The Spend tab and spend.py price your local token use as if you had paid for the API. The Gemini part is an estimate.",
+          f32: "With and without UOS",
+          f32d: "evals/run.py and evals/grade.py compare a model’s decisions with and without UOS, or two models, with time and tokens. It uses your quota.",
+          fg6: "Keeping an eye on it",
+          f33: "Live panel",
+          f33d: "uos opens it in the browser, uos t (panel.py) in the terminal. It shows quota, accounts, each task with its checks and cost, how long the quota lasts at this pace and what happened while it was closed. The browser also has a board.",
+          f34: "Notices",
+          f34d: "The terminal panel can notify you on the computer. uos phone sets up short notices with counts only, through ntfy. Both are off at first. Not yet tried with a real phone.",
+          f35: "Health checks",
+          f35d: "uos doctor finds setup problems and their repair step. session_audit.py checks readiness before unattended work, context size, tracked local files and old reservations. It can run weekly.",
+          fg7: "Memory and safety",
+          f36: "Memory review",
+          f36d: "UOS offers to turn corrections and decisions from your Claude Code, Codex and Antigravity chats into project notes, and finds forgotten work and outdated rules. One “ok” starts it on your Claude quota. uos memory undo takes it back and uos memory auto off stops the offers.",
+          f37: "Continue in a new chat",
+          f37d: "A checkpoint file keeps the state of the work, and a lock allows one coordinator at a time. In long chats the hook suggests a new one.",
+          f38: "Decisions and sources",
+          f38d: "Ask the chat to save a project decision or a useful link. It is read only when needed.",
+          f39: "Action checks",
+          f39d: "orchestration_hook.py asks before common risky commands and keeps common key files closed. Add your own rules in .orchestration/action-gate.json. It can miss some commands.",
+          f40: "Reminders",
+          f40d: "The hook reminds the coordinator of finished tasks that are still open. Two more are optional: corrections that were not saved, and a limit on commits that change only records.",
+          f41: "Limits for private data",
+          f41d: "Work that you mark as restricted goes only to models your project profile allows for it. UOS does not recognise private files by itself.",
+          f42: "Shorter command output",
+          f42d: "An experiment for Claude Code shortens very long Bash output and keeps a local copy with common secrets hidden. Off by default. json_query.py reads only the needed part of a large JSON file.",
+          f43: "Signed updates",
+          f43d: "For copied skills, new versions install between sessions when no work is open. If its start check fails, the old one comes back. Your own notes in .orchestration/skill-local/ stay as they are.",
           everyday: "Everyday commands",
           why: "Preview a medium coding task without starting it.",
           doctor: "Check setup and find repair steps.",
@@ -874,6 +1056,102 @@
           copy: "Kopyala",
           copied: "Kopyalandı",
           select: "Seçildi · elle kopyala",
+          featTag: "Tüm özellikler",
+          featTitle: "UOS’un yapabildiği her şey.",
+          featIntro: "Bir grubu aç. Her ad kendi kılavuzuna gider.",
+          fg1: "Model seçimi",
+          f1: "Her işten önce kota kontrolü",
+          f1d: "UOS beş saatlik ve haftalık kotanı okur. %90’da yeni iş başka modele gider, %95’te o modelde yeni iş başlamaz. Tahminler, biten işlerinle iyileşir.",
+          f2: "Sonuçlara göre seçim",
+          f2d: "İşi hangi modelin alacağını yayımlanmış test puanları ve kalan kota belirler. Yeterli kayıt birikince, projende sürekli başarısız olan model geriye düşer.",
+          f3: "Seçimin nedeni",
+          f3d: "uos why AD bir işin puanını, kalan kotayı ve en çok üç alternatifi gösterir. --role ve --unit-size ile, işe başlamadan bir modelde yer olup olmadığını söyler.",
+          f4: "Kolay ve riskli işler",
+          f4d: "--difficulty easy yeterince iyi bir modeli kabul eder. Yalnızca net ve hassas olmayan işlerde kullan. --high-stakes bağımsız incelemeyi şart koşar. İş yalnızca decision.can_start doğruysa başlar.",
+          f5: "Süresi dolan kotaya öncelik",
+          f5d: "Eşit derecede iyi modeller arasında, haftalık kotası 48 saat içinde yenilenecek olan öne geçer. Bunun için yeterli kotasının kalmış olması gerekir.",
+          f6: "Aboneliği koruma veya kapatma",
+          f6d: "/uos-protect bir aboneliği başkasının yapamayacağı işlere saklar. /uos-close ona yeni iş verilmesini durdurur. 5h eklersen beş saat sonra kendiliğinden biter.",
+          f7: "Modeli kendin seçme",
+          f7d: "--candidate MODEL:EFFORT ile modeli ve çaba düzeyini sen belirlersin. --or-other eklemezsen UOS onu değiştirmez.",
+          f8: "Başarı kaydı",
+          f8d: "outcomes.py report her modelin ilk tesliminin bu projede ne sıklıkla kabul edildiğini, olağan süre ve kotayla birlikte gösterir.",
+          f9: "Birden çok iş için plan",
+          f9d: "uos plan (plan.py) en çok on iki işi sıralar, hangilerinin kotaya şimdi sığdığını ve hangilerinin dosya listelerinin çakıştığını söyler.",
+          fg2: "İşin yapılması",
+          f10: "Bir işi baştan sona yürütme",
+          f10d: "uos run start görev metnini kontrol eder, model seçer, işi başlatır, kontrollerini çalıştırır ve bir düzeltme hakkı verir. --dry-run işe başlamadan modeli gösterir.",
+          f11: "Devretmeden küçük düzeltme",
+          f11d: "Koordinatör, kontrolle kanıtlanabilen küçük ve net bir düzeltmeyi kendisi yapabilir. Güvenlik, canlı veri ve benzeri işler yine başka bir modele gider.",
+          f12: "Kendi başlattığın işler",
+          f12d: "unit.py start onlar için kota ve dosya ayırır. unit.py finish sonucu kontrol eder ve kabul, ret veya iptal kararını kaydeder.",
+          f13: "Yarım işin devri",
+          f13d: "Kota, oturum veya süre biterse izin verdiğin başka bir model aynı dosyalarla devam eder, en çok iki kez.",
+          f14: "Hatalardan toparlanma",
+          f14d: "Ağ ve sunucu hatalarında yeniden dener. On dakika ses vermeyen Claude ve Codex çalışanını durdurup işi devreder. uos run resume çökmeden sonra kaldığı yerden sürdürür.",
+          f15: "Geri alma ve yineleme",
+          f15d: "uos undo --unit AD işin dosyalarını önceki haline döndürür. --redo bunu geri çevirir. Kontrollerden sonra dosyaları değiştirdiysen durur. Git’in yok saydığı dosyaları kapsamaz.",
+          f16: "Ayrı kopyalar",
+          f16d: "--copy ile dosyaların uos run land diyene kadar değişmez. uos run combine birkaç kopyayı birleştirir, verdiğin kontrolleri çalıştırır ve çakışmaları söyler.",
+          f17: "Kuyruk ve gece çalışması",
+          f17d: "uos queue work listendeki işleri sırayla, aynı anda en çok dört tane yapar ve verdiğin saatten sonra yeni iş başlatmaz. Bir iş başka bir işi bekleyebilir. /uos-overnight sana kalan kararları sabaha bırakır.",
+          f18: "Tek yapılacaklar listesi",
+          f18d: "uos todo ve iki panel, projenin tek Markdown dosyasındaki görevleri gösterir, ekler, bitirir veya koordinatöre iletir.",
+          f19: "Bulutta çalışma",
+          f19d: "cloud_unit.py bir işi sağlayıcının bulutuna verir. Claude ve Antigravity’de bir komutu kendin çalıştırırsın. Değişiklik yama olarak gelir ve bilgisayarında sınanır. Gerçek bir bulut göreviyle henüz denenmedi.",
+          fg3: "Sonucun kanıtlanması",
+          f20: "Öncesi ve sonrası kontrol",
+          f20d: "Kontrollerini UOS kendisi çalıştırır. İşten önce de geçen kontrolü, zayıflatılmış testin bilinen işaretlerini ve güncelliğini yitiren sonucu söyler.",
+          f21: "Yalnızca anlaşılan dosyalar",
+          f21d: "Her iş değiştireceği dosyaları bildirir. Bunların dışındaki bir değişiklik kabulü engeller, iki iş aynı dosyayı alamaz.",
+          f22: "Bağımsız inceleme",
+          f22d: "Riskli diye işaretlediğin veya yolunda auth, payments, migrations gibi adlar geçen işin kabulü için başka bir aileden modelin olumlu incelemesi gerekir. uos review off bu kuralı projede kapatır.",
+          f23: "Tekrarlanan hataya sınır",
+          f23d: "Birkaç kez reddedilen iş, hangi model denemiş olursa olsun sen karar verene kadar bekletilir.",
+          f24: "Proje kontrol tarifi",
+          f24d: "recipe.py draft projenin nasıl başlatılacağını, kullanılacağını, bir değişikliğin nasıl kanıtlanacağını ve sonunda nasıl temizlik yapılacağını önerir. İnceleyen model kısa bir bölümünü alır.",
+          fg4: "Hesaplar ve paylaşım",
+          f25: "Birden çok hesap",
+          f25d: "UOS oturumlarını bulur, kotalarını ayrı tutar ve biri dolunca listendeki başka bir hesaba geçer. Elle de değiştirebilirsin. Claude ve Gemini’de geçiş ikinci bir gerçek hesapla henüz denenmedi.",
+          f26: "Birden çok proje ve bilgisayar",
+          f26d: "Açtığında shared_quota.py diğer projelerinin ve bilgisayarlarının ayırdığı kotayı da hesaba katar. İki gerçek bilgisayarla henüz denenmedi.",
+          f27: "Ekip çalışması",
+          f27d: "team_work.py eşitlenen bir klasör üzerinden kimin hangi dosyalarda çalıştığını gösterir ve o dosyalara yeni iş açılmasını reddeder. Geç eşitleme birini kaçırabilir. İki gerçek bilgisayarla henüz denenmedi.",
+          fg5: "Başka modeller ve maliyet",
+          f28: "Kendi API modellerin",
+          f28d: "connect_ai.py DeepSeek gibi veya bilgisayarındaki bir modeli uyumlu bir API ile, küçük bir denemeden sonra bağlar. Anahtar ortam değişkeninde kalır. uos rename bağlantıya ad verir. Gerçek bir sağlayıcı hesabıyla henüz denenmedi.",
+          f29: "API bütçesi",
+          f29d: "Bir bağlantının aylık veya toplam, dolar ya da token bütçesi olabilir. Birkaç proje aynı bütçeyi paylaşabilir. uos budget bütçeyi gösterir ve değiştirir. %95’te yeni iş başlamaz. Çalışan bir iş sınırı yine de aşabilir.",
+          f30: "Yeni modeller ve puanlar",
+          f30d: "/uos-benchmarks yeni modelleri, puanlarını ve API fiyatlarını arar, kendi ölçümlerini de içe aktarır. refresh.py --preview etkisini önceden gösterir. /uos-add-provider yeni sağlayıcı ekler.",
+          f31: "Kullanımının karşılığı",
+          f31d: "Harcama sekmesi ve spend.py, bilgisayarındaki token kullanımının API ile kaça mal olacağını gösterir. Gemini kısmı tahmindir.",
+          f32: "UOS’lu ve UOS’suz karşılaştırma",
+          f32d: "evals/run.py ve evals/grade.py bir modelin UOS’lu ve UOS’suz kararlarını veya iki modeli, süre ve tokenla birlikte karşılaştırır. Kotanı kullanır.",
+          fg6: "İzleme",
+          f33: "Canlı panel",
+          f33d: "uos tarayıcıda, uos t (panel.py) terminalde açar. Kotayı, hesapları, her işin kontrollerini ve maliyetini, kotanın bu hızla ne kadar yeteceğini ve kapalıyken olanları gösterir. Tarayıcıda işleri pano olarak da görebilirsin.",
+          f34: "Bildirimler",
+          f34d: "Terminal paneli bilgisayarında bildirim gösterebilir. uos phone ntfy ile telefonuna yalnızca sayı içeren kısa bildirimler kurar. İkisi de başta kapalıdır. Gerçek bir telefonla henüz denenmedi.",
+          f35: "Sağlık kontrolü",
+          f35d: "uos doctor kurulum sorunlarını ve çözüm adımını bulur. session_audit.py gözetimsiz çalışma öncesi hazırlığı, bağlam boyutunu, Git’e girmiş yerel dosyaları ve eski kota ayırmalarını denetler. Haftalık da çalışabilir.",
+          fg7: "Hafıza ve güvenlik",
+          f36: "Hafıza incelemesi",
+          f36d: "UOS; Claude Code, Codex ve Antigravity sohbetlerindeki düzeltme ve kararları proje notlarına aktarmayı önerir, unutulan işleri ve eskimiş kuralları bulur. Bir “ok” ile Claude kotanda başlar. uos memory undo geri alır, uos memory auto off önerileri kapatır.",
+          f37: "Yeni sohbette devam",
+          f37d: "Bir devir dosyası işin durumunu saklar, bir kilit aynı anda tek koordinatöre izin verir. Uzun sohbetlerde kanca yeni sohbet önerir.",
+          f38: "Kararlar ve kaynaklar",
+          f38d: "Bir proje kararını veya yararlı bir bağlantıyı kaydetmesini sohbette iste. Yalnızca gerektiğinde okunur.",
+          f39: "İşlem kontrolleri",
+          f39d: "orchestration_hook.py yaygın riskli komutlardan önce sorar ve bilinen anahtar dosyalarını kapalı tutar. Kendi kurallarını .orchestration/action-gate.json dosyasına ekleyebilirsin. Bazı komutları kaçırabilir.",
+          f40: "Hatırlatmalar",
+          f40d: "Kanca, bitmiş ama kapatılmamış işleri koordinatöre hatırlatır. İki isteğe bağlı kontrol daha var: kaydedilmemiş düzeltmeler ve yalnızca kayıtları değiştiren commit’lere sınır.",
+          f41: "Özel veriye sınır",
+          f41d: "Kısıtlı diye işaretlediğin iş yalnızca proje profilinin buna izin verdiği modellere gider. UOS özel dosyaları kendiliğinden tanımaz.",
+          f42: "Kısaltılmış komut çıktısı",
+          f42d: "Claude Code için bir deneme özelliği çok uzun Bash çıktısını kısaltır, bilinen gizli bilgileri maskeleyip bir kopyasını bilgisayarında tutar. Başta kapalıdır. json_query.py büyük bir JSON dosyasının yalnızca gereken kısmını okur.",
+          f43: "İmzalı güncelleme",
+          f43d: "Kopyalanan becerilerde yeni sürümler, açık iş yokken oturumlar arasında kurulur. Açılış kontrolü başarısız olursa eski sürüm döner. .orchestration/skill-local/ içindeki kendi notların olduğu gibi kalır.",
           everyday: "Günlük komutlar",
           why: "Orta büyüklükte bir kodlama işini başlatmadan model seçimini gör.",
           doctor: "Kurulumu kontrol et ve çözüm önerilerini gör.",

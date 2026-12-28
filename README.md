@@ -133,26 +133,65 @@ Run these in the **project terminal**. UOS calls a task with a name, a list of f
 
 In **chat**, `/uos-protect claude` saves Claude for work other accounts can’t take. `/uos-close claude` stops all new assignments to Claude. Use `/uos-protect off claude` or `/uos-close off claude` to reverse the matching setting. **Codex** uses `$` in place of `/`. Your chat and workers already running can continue.
 
-<details>
-<summary>Explore without signing in</summary>
+**Explore without signing in.** In a copy of this repository, `python3 -I -B skills/uos-benchmarks/scripts/web_panel.py --demo` shows the panel with sample data. Stop it with <kbd>Ctrl</kbd>+<kbd>C</kbd> and keep the printed link private. You can also [replay a model choice](examples/first-run.md#resolve-lanes-deterministically-offline) or download the [standalone simulator](docs/index.html) and open it in a browser.
 
-If you have a copy of this repository, run this from its top folder to see the panel with sample data. Stop it with <kbd>Ctrl</kbd>+<kbd>C</kbd>. Keep the printed link private. It includes an access token.
-
-```sh
-python3 -I -B skills/uos-benchmarks/scripts/web_panel.py --demo
-```
-
-[Replay a model choice from sample files](examples/first-run.md#resolve-lanes-deterministically-offline) · [Open the standalone simulator file](docs/index.html) in a browser after downloading it.
-
-</details>
+## All features
 
 <details>
-<summary>For scripts and larger projects</summary>
+<summary>List of 43 features, each with a short description and its guide</summary>
 
-- [`unit.py`](skills/uos-benchmarks/references/unit-workflow.md) reserves files and quota for a worker you launch yourself. [`plan.py`](skills/uos-benchmarks/references/planning.md) checks which tasks fit and in what order without reserving anything. [`panel.py`](examples/live-panel.md#terminal-panel) shows progress.
-- [`shared_quota.py`](skills/uos-benchmarks/references/shared-work.md) counts reservations across projects. [`session_audit.py`](examples/autonomous-and-hooks.md#english) checks readiness before unattended work.
-- With [the model selector](skills/uos-benchmarks/references/quota-routing.md#read-the-decision), start only if `decision.can_start` is true. Use `--difficulty easy` only for clear, cheap-to-check, non-sensitive tasks. Exclude authentication, security, live data, migrations and restricted decisions. Use `--high-stakes` for costly mistakes.
-- Preview a [model data import](skills/uos-benchmarks/references/collection.md) with the `refresh.py --preview` option. [Project results](skills/uos-benchmarks/references/quota-routing.md#scores-and-outcomes) can influence later choices.
+| Feature | What it does |
+| --- | --- |
+| **Choosing the model** | |
+| [Quota check before every task](skills/uos-benchmarks/references/quota-routing.md#use-current-readings) | UOS reads your five-hour and weekly quota. At 90% new work goes to another model, at 95% nothing new starts there. Estimates improve with your finished tasks. |
+| [Choice by results](skills/uos-benchmarks/references/quota-routing.md#scores-and-outcomes) | Published test scores and the quota left decide which model gets the task. With enough history, a model that keeps failing in your project moves down. |
+| [Reasons and preview](skills/uos-benchmarks/references/quota-routing.md#read-the-decision) | `uos why NAME` shows the score, the quota left and up to three alternatives of a task. With `--role` and `--unit-size` it tells you before the start whether a model has room. |
+| [Easy and high-stakes work](skills/uos-benchmarks/references/quota-routing.md#read-the-decision) | `--difficulty easy` accepts a model that is good enough. Use it only for clear, non-sensitive work. `--high-stakes` requires an independent review. Workers start only when `decision.can_start` is true. |
+| [Expiring quota first](skills/uos-benchmarks/references/quota-routing.md#read-the-decision) | Among equally good models, the one whose weekly quota restarts within 48 hours goes first if enough is left. |
+| [Protect or close a subscription](skills/uos-protect/SKILL.md) | `/uos-protect` keeps one for work nobody else can take. `/uos-close` gives it no new work. Add `5h` to end either by itself. |
+| [Your own pick](skills/uos-benchmarks/references/run.md) | `--candidate MODEL:EFFORT` names the model and effort. UOS does not replace it unless you add `--or-other`. |
+| [Track record](skills/uos-benchmarks/references/quota-routing.md#scores-and-outcomes) | `outcomes.py report` shows how often each model’s first delivery was accepted here, with the usual time and quota. |
+| [Plan for several tasks](skills/uos-benchmarks/references/planning.md) | `uos plan` (`plan.py`) orders up to twelve tasks, says which fit in the quota now and names tasks whose file lists overlap. |
+| **Doing the work** | |
+| [One task from start to finish](skills/uos-benchmarks/references/run.md) | `uos run start` checks the brief, picks a model, starts it, runs your checks and allows one correction. `--dry-run` shows the model without starting. |
+| [Small edits without a handoff](skills/uos-opus/SKILL.md#the-manager-rule) | The coordinator may make a small, clear edit itself if a check can prove it. Security, live data and similar work still go to another model. |
+| [Workers you start yourself](skills/uos-benchmarks/references/unit-workflow.md) | `unit.py start` reserves quota and files for them. `unit.py finish` checks the result and records whether you accept, reject or cancel it. |
+| [Handoff of unfinished work](skills/uos-benchmarks/references/run.md) | When quota, login or time runs out, another allowed model continues with the same files, at most twice. |
+| [Recovery from errors](skills/uos-benchmarks/references/run.md) | Network and server errors are tried again. Claude and Codex workers that are silent for ten minutes are stopped and the task moves on. `uos run resume` continues after a crash. |
+| [Undo and redo](skills/uos-benchmarks/references/run.md) | `uos undo --unit NAME` restores the task’s files from before the work. `--redo` reverses that. If you changed them after the checks, it stops. Files that Git ignores are not covered. |
+| [Separate copies](skills/uos-benchmarks/references/run.md) | With `--copy` your files stay untouched until `uos run land`. `uos run combine` puts several copies together, runs the checks you name and lists conflicts. |
+| [Queue and overnight work](skills/uos-overnight/SKILL.md) | `uos queue work` runs your list in order, up to four tasks at a time, and starts nothing new after the hour you set. A task can wait for another. `/uos-overnight` leaves open decisions for the morning. |
+| [One task list](skills/uos-benchmarks/references/todo.md) | `uos todo` and both panels show, add and finish the tasks of the project’s one Markdown file, or hand them to the coordinator. |
+| [Cloud workers](skills/uos-benchmarks/references/cloud-units.md) | `cloud_unit.py` hands a task to a provider’s cloud. With Claude and Antigravity you run one command yourself. The change comes back as a patch that you test on your computer. *Not yet tried with a real cloud task.* |
+| **Proving the result** | |
+| [Checks before and after](skills/uos-benchmarks/references/unit-workflow.md) | UOS runs your checks itself. It names a check that already passed before the work, common signs of weakened tests and results that are out of date. |
+| [Agreed files only](skills/uos-benchmarks/references/unit-workflow.md) | Each task names its files. A change outside them blocks acceptance, and two tasks cannot hold the same file. |
+| [Independent review](skills/uos-benchmarks/references/run.md) | Work marked high-stakes, or in paths with names such as `auth`, `payments` or `migrations`, needs a passing review by a model of another family. `uos review off` turns this rule off for a project. |
+| [Limit on repeated failure](skills/uos-opus/references/delegation-and-verification.md) | After repeated rejections a task is parked until you decide, whichever model tried it. |
+| [Project check recipe](skills/uos-benchmarks/scripts/recipe.py) | `recipe.py draft` suggests how to start the project, use it, prove a change and clean up. Reviewers get a short part of it. |
+| **Accounts and sharing** | |
+| [Several accounts](skills/uos-benchmarks/references/accounts.md) | UOS finds your logins, keeps their quotas apart and uses another listed account when one is full. You can also switch by hand. *Switching was not yet tried with a second real Claude or Gemini account.* |
+| [Several projects and computers](skills/uos-benchmarks/references/shared-work.md#one-subscription-several-computers) | Once you turn it on, `shared_quota.py` counts work that your other projects and computers have already reserved. *Not yet tried on two real computers.* |
+| [Teamwork](skills/uos-benchmarks/references/shared-work.md#one-project-several-people) | `team_work.py` shows who works on which files through a synced folder and refuses a new task on them. A late sync can miss one. *Not yet tried on two real computers.* |
+| **More models and cost** | |
+| [Your own API models](skills/uos-benchmarks/references/connect-ai.md) | `connect_ai.py` connects models such as DeepSeek, or a local one, through a compatible API after a small trial. The key stays in your environment. `uos rename` gives the connection a name. *Not yet tried with a real provider account.* |
+| [API budgets](skills/uos-benchmarks/references/connect-ai.md) | A connection can have a monthly or total budget in dollars or tokens, also shared by several projects. `uos budget` shows or changes it. New work stops at 95%. A running job can still go over. |
+| [New models and scores](skills/uos-benchmarks/references/collection.md) | `/uos-benchmarks` looks for new models, their scores and API prices, and imports your own measurements. `refresh.py --preview` shows the effect first. `/uos-add-provider` adds a provider. |
+| [What your use is worth](examples/live-panel.md#spend) | The Spend tab and `spend.py` price your local token use as if you had paid for the API. The Gemini part is an estimate. |
+| [With and without UOS](evals/README.md) | `evals/run.py` and `evals/grade.py` compare a model’s decisions with and without UOS, or two models, with time and tokens. It uses your quota. |
+| **Keeping an eye on it** | |
+| [Live panel](examples/live-panel.md) | `uos` opens it in the browser, `uos t` (`panel.py`) in the terminal. It shows quota, accounts, each task with its checks and cost, how long the quota lasts at this pace and what happened while it was closed. The browser also has a board. |
+| [Notices](skills/uos-benchmarks/references/phone-notice.md) | The terminal panel can notify you on the computer. `uos phone` sets up short notices with counts only, through ntfy. Both are off at first. *Not yet tried with a real phone.* |
+| [Health checks](skills/uos-benchmarks/references/scheduled-check.md) | `uos doctor` finds setup problems and their repair step. `session_audit.py` checks readiness before unattended work, context size, tracked local files and old reservations. It can run weekly. |
+| **Memory and safety** | |
+| [Memory review](skills/uos-memory/SKILL.md) | UOS offers to turn corrections and decisions from your Claude Code, Codex and Antigravity chats into project notes, and finds forgotten work and outdated rules. One “ok” starts it on your Claude quota. `uos memory undo` takes it back and `uos memory auto off` stops the offers. |
+| [Continue in a new chat](examples/autonomous-and-hooks.md#english) | A checkpoint file keeps the state of the work, and a lock allows one coordinator at a time. In long chats the hook suggests a new one. |
+| [Decisions and sources](skills/uos-close/references/records.md) | Ask the chat to save a project decision or a useful link. It is read only when needed. |
+| [Action checks](examples/autonomous-and-hooks.md#english) | `orchestration_hook.py` asks before common risky commands and keeps common key files closed. Add your own rules in `.orchestration/action-gate.json`. It can miss some commands. |
+| [Reminders](examples/autonomous-and-hooks.md#english) | The hook reminds the coordinator of finished tasks that are still open. Two more are optional: corrections that were not saved, and a limit on commits that change only records. |
+| [Limits for private data](skills/uos-opus/references/cli-lanes-and-ledger.md) | Work that you mark as restricted goes only to models your project profile allows for it. UOS does not recognise private files by itself. |
+| [Shorter command output](skills/uos-benchmarks/references/long-output.md) | An experiment for Claude Code shortens very long Bash output and keeps a local copy with common secrets hidden. Off by default. `json_query.py` reads only the needed part of a large JSON file. |
+| [Signed updates](examples/workspace-and-faq.md#updating-installed-skills) | For copied skills, new versions install between sessions when no work is open. If its start check fails, the old one comes back. Your own notes in `.orchestration/skill-local/` stay as they are. |
 
 </details>
 
@@ -170,42 +209,8 @@ This measures file size. Token use depends on what the chat reads. Subscription 
 
 ## Safety
 
-- Approved providers receive the work you send them. Keep secrets out of briefs and check commands. Keep [local files](examples/workspace-and-faq.md#workspace-files) such as test records, usage readings and locks out of Git. Also ignore `.orchestration/runs/`, which holds task instructions and model output.
+- Approved providers receive the work you send them. Keep secrets out of briefs and check commands. Keep [local files](examples/workspace-and-faq.md#workspace-files) such as task instructions, model output, usage readings and locks out of Git. [Lines for your `.gitignore`](examples/workspace-and-faq.md#lines-for-your-gitignore)
 - Worker instructions forbid pushing, publishing, spending and changing live systems. Keep approval prompts and the client’s file and command restrictions on. The Claude plugin includes [hooks](examples/autonomous-and-hooks.md#english) that check actions as you work. The shell installer leaves them off. `orchestration_hook.py` catches common commands and can miss others. [Security policy](SECURITY.md)
-
-<details>
-<summary>Lines for your <code>.gitignore</code></summary>
-
-These files describe one computer. Everything else in `.orchestration/` can be committed. The last two lines are optional.
-
-```gitignore
-.orchestration/provider-state.json
-.orchestration/units.jsonl
-.orchestration/cloud-units.json
-.orchestration/receipts/
-.orchestration/runs/
-.orchestration/work-queue.json
-.orchestration/manager-lock.json
-.orchestration/.*.lock
-.orchestration/manager-claims/
-.orchestration/update-check.json
-.orchestration/session-stamp.json
-.orchestration/pool-limits.json
-.orchestration/closing-times.json
-.orchestration/team-work.json
-.orchestration/ai-connections.json
-.orchestration/ai-spend.json
-.orchestration/scheduled-check.json
-.orchestration/correction-signal.json
-.orchestration/stop-reminders/
-.orchestration/autonomous-*.md
-.orchestration/pending-backups/
-.orchestration/memory-audit/
-.orchestration/codex-pool.json
-.orchestration/accounts.json
-```
-
-</details>
 
 ## Updates
 
