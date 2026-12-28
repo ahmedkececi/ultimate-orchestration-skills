@@ -1359,7 +1359,7 @@
       <a class="brand" href="#top">
         <img class="brand-icon" src="icon.png" width="32" height="32" alt="">
         <span>Ultimate Orchestration Skills</span>
-        <span class="version-pill">v4.6.1</span>
+        <span class="version-pill">v4.7.0</span>
       </a>
 
       <nav class="nav-links" aria-label="Primary">
@@ -1926,6 +1926,7 @@
         { model: "claude-fable-5-2", display: "Fable 5.2", effort: "medium", pool: "claude", family: "claude", index: 53.6, profiles: { coding: 75, reasoning: 79, accuracy: 66, knowledge: 79 }, latency_s: 521, latency_kind: "measured" },
         { model: "claude-opus-5-6", display: "Opus 5.6", effort: "medium", pool: "claude", family: "claude", index: 58.9, profiles: { coding: 94, reasoning: 86, accuracy: 80, knowledge: 86 }, latency_s: 283, latency_kind: "measured" },
         { model: "claude-opus-5-6", display: "Opus 5.6", effort: "high", pool: "claude", family: "claude", index: 61.2, profiles: { coding: 95, reasoning: 90, accuracy: 81, knowledge: 89 }, latency_s: 366, latency_kind: "measured" },
+        { model: "claude-sonnet-5-6", display: "Sonnet 5.6", effort: "medium", pool: "claude", family: "claude", index: 49.1, profiles: { coding: 81, reasoning: 67, accuracy: 73, knowledge: 75 }, latency_s: 206, latency_kind: "measured" },
         { model: "claude-sonnet-5-6", display: "Sonnet 5.6", effort: "high", pool: "claude", family: "claude", index: 54.2, profiles: { coding: 88, reasoning: 75, accuracy: 76, knowledge: 82 }, latency_s: 355, latency_kind: "measured" },
         { model: "claude-haiku-5-5", display: "Haiku 5.5", effort: "high", pool: "claude", family: "claude", index: 26.3, profiles: { coding: 37, reasoning: 34, accuracy: 56, knowledge: 55 }, latency_s: 480, latency_kind: "measured" },
         { model: "gpt-6.3-astra", display: "gpt-6.3-astra", effort: "high", pool: "codex", family: "openai", index: 57.6, profiles: { coding: 86, reasoning: 89, accuracy: 63, knowledge: 88 }, latency_s: 338, latency_kind: "measured" },
@@ -1955,12 +1956,13 @@
           profilePath: "skills/uos-sol/project-profile.example.md",
           coordOverhead: 0.22,
           contextRetainBonus: 0.12,
-          measuredUpfrontPct: 85.7,
-          skillBytes: 10118,
-          refBytes: 60601,
+          measuredUpfrontPct: 87.2,
+          skillBytes: 8916,
+          refBytes: 60592,
           lanes: [
             { model: "claude-opus-5-6", effort: "medium", pool: "claude", runner: "claude -p", roles: ["coding"], restricted_data: true },
             { model: "claude-opus-5-6", effort: "high", pool: "claude", runner: "claude -p", roles: ["coding", "reasoning", "review"], restricted_data: true },
+            { model: "claude-sonnet-5-6", effort: "medium", pool: "claude", runner: "claude -p", roles: ["coding"], restricted_data: true },
             { model: "claude-sonnet-5-6", effort: "high", pool: "claude", runner: "claude -p", roles: ["coding"], restricted_data: true },
             { model: "gpt-6.2-sol", effort: "high", pool: "codex", runner: "codex exec", roles: ["coding", "review"], restricted_data: false },
             { model: "gpt-6.2-sol", effort: "xhigh", pool: "codex", runner: "codex exec", roles: ["reasoning"], restricted_data: false },
@@ -1978,12 +1980,13 @@
           profilePath: "skills/uos-astra/project-profile.example.md",
           coordOverhead: 0.34,
           contextRetainBonus: 0.08,
-          measuredUpfrontPct: 85.6,
-          skillBytes: 10193,
-          refBytes: 60688,
+          measuredUpfrontPct: 87.2,
+          skillBytes: 8946,
+          refBytes: 60679,
           lanes: [
             { model: "claude-opus-5-6", effort: "medium", pool: "claude", runner: "claude -p", roles: ["coding"], restricted_data: true },
             { model: "claude-opus-5-6", effort: "high", pool: "claude", runner: "claude -p", roles: ["coding", "reasoning", "review"], restricted_data: true },
+            { model: "claude-sonnet-5-6", effort: "medium", pool: "claude", runner: "claude -p", roles: ["coding"], restricted_data: true },
             { model: "claude-sonnet-5-6", effort: "high", pool: "claude", runner: "claude -p", roles: ["coding"], restricted_data: true },
             { model: "gpt-6.2-sol", effort: "high", pool: "codex", runner: "codex exec", roles: ["coding", "review"], restricted_data: false },
             { model: "gpt-6.2-sol", effort: "xhigh", pool: "codex", runner: "codex exec", roles: ["reasoning"], restricted_data: false },
@@ -2001,12 +2004,13 @@
           profilePath: "skills/uos-opus/project-profile.example.md",
           coordOverhead: 0.28,
           contextRetainBonus: 0.10,
-          measuredUpfrontPct: 86.7,
-          skillBytes: 9245,
-          refBytes: 60042,
+          measuredUpfrontPct: 87.9,
+          skillBytes: 8301,
+          refBytes: 60033,
           lanes: [
             { model: "gpt-6.2-sol", effort: "high", pool: "codex", runner: "codex exec", roles: ["coding", "review"], restricted_data: false },
             { model: "gpt-6.2-sol", effort: "xhigh", pool: "codex", runner: "codex exec", roles: ["reasoning"], restricted_data: false },
+            { model: "claude-sonnet-5-6", effort: "medium", pool: "claude", runner: "claude -p", roles: ["coding"], restricted_data: true },
             { model: "claude-sonnet-5-6", effort: "high", pool: "claude", runner: "claude -p", roles: ["coding", "review"], restricted_data: true },
             { model: "claude-opus-5-6", effort: "medium", pool: "claude", runner: "claude -p", roles: ["coding", "reasoning", "review"], restricted_data: true },
             { model: "gemini-4-neon", effort: "high", pool: "gemini", runner: "agy", roles: ["knowledge", "accuracy", "review"], restricted_data: false },
@@ -2023,12 +2027,13 @@
           profilePath: "skills/uos-fable/project-profile.example.md",
           coordOverhead: 0.20,
           contextRetainBonus: 0.13,
-          measuredUpfrontPct: 86.2,
-          skillBytes: 9782,
-          refBytes: 60890,
+          measuredUpfrontPct: 87.5,
+          skillBytes: 8726,
+          refBytes: 60881,
           lanes: [
             { model: "gpt-6.2-sol", effort: "high", pool: "codex", runner: "codex exec", roles: ["coding", "review"], restricted_data: false },
             { model: "gpt-6.2-sol", effort: "xhigh", pool: "codex", runner: "codex exec", roles: ["reasoning"], restricted_data: false },
+            { model: "claude-sonnet-5-6", effort: "medium", pool: "claude", runner: "claude -p", roles: ["coding"], restricted_data: true },
             { model: "claude-sonnet-5-6", effort: "high", pool: "claude", runner: "claude -p", roles: ["coding", "review"], restricted_data: true },
             { model: "claude-opus-5-6", effort: "medium", pool: "claude", runner: "claude -p", roles: ["coding", "reasoning", "review"], restricted_data: true },
             { model: "gemini-4-neon", effort: "high", pool: "gemini", runner: "agy", roles: ["knowledge", "accuracy", "review"], restricted_data: false },
@@ -2045,14 +2050,15 @@
           profilePath: "skills/uos-neon/project-profile.example.md",
           coordOverhead: 0.25,
           contextRetainBonus: 0.11,
-          measuredUpfrontPct: 85.9,
-          skillBytes: 10318,
-          refBytes: 62628,
+          measuredUpfrontPct: 87.4,
+          skillBytes: 9006,
+          refBytes: 62619,
           lanes: [
             { model: "gpt-6.2-sol", effort: "high", pool: "codex", runner: "codex exec", roles: ["coding", "review"], restricted_data: false },
             { model: "gpt-6.2-sol", effort: "xhigh", pool: "codex", runner: "codex exec", roles: ["reasoning"], restricted_data: false },
             { model: "claude-opus-5-6", effort: "medium", pool: "claude", runner: "claude -p", roles: ["coding"], restricted_data: true },
             { model: "claude-opus-5-6", effort: "high", pool: "claude", runner: "claude -p", roles: ["coding", "reasoning", "review"], restricted_data: true },
+            { model: "claude-sonnet-5-6", effort: "medium", pool: "claude", runner: "claude -p", roles: ["coding"], restricted_data: true },
             { model: "claude-sonnet-5-6", effort: "high", pool: "claude", runner: "claude -p", roles: ["coding"], restricted_data: true },
             { model: "gemini-4-neon", effort: "high", pool: "gemini", runner: "Native Swarm", roles: ["knowledge", "accuracy", "review"], restricted_data: false },
             { model: "gemini-4-hydrogen", effort: "high", pool: "gemini", runner: "Native Swarm", roles: ["knowledge", "accuracy"], restricted_data: false }

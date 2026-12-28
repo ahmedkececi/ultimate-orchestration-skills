@@ -119,7 +119,7 @@ def short(folder):
 
 def add(workspace, logins):
     """List several logins of one provider in the project. An existing list stays as it is."""
-    from resolve_lanes import WORKSPACE_STATE, _write_json_atomic
+    from resolve_lanes import WORKSPACE_STATE, _write_json_atomic, normalize_state_key
 
     added = []
     for pool in POOLS:
@@ -138,9 +138,12 @@ def add(workspace, logins):
                 if state.get("_pending"):
                     raise ValueError("Finish the open units first. Then add the Codex logins.")
                 _write_json_atomic(path, {"thresholds": {"five_hour": 90, "weekly": 90}, "homes": homes})
-                old = state.pop("codex", None)
-                if old is not None:  # It would count as a limit shared by all accounts, and nothing would refresh it.
-                    if not rows[0]["own"]:
+                old_keys = [key for key in state if normalize_state_key(key) == "codex"]
+                if old_keys:  # They would count as a limit shared by all accounts, and nothing would refresh them.
+                    old = state.get("codex", state[old_keys[0]])
+                    for key in old_keys:
+                        del state[key]
+                    if old is not None and not rows[0]["own"]:
                         state.setdefault("codex-" + rows[0]["name"], old)
                     _write_json_atomic(state_path, state)
         else:

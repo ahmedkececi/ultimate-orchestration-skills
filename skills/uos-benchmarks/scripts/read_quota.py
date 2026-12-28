@@ -150,6 +150,10 @@ def _pct(value):
     return 0.0 if out == 0.0 else out
 
 
+def _reset_warning(window, reset):
+    return f"{window} window reset at {reset}; percentage is unknown until refreshed."
+
+
 def _parse_iso_optional(value):
     if not isinstance(value, str) or not value.strip():
         return None
@@ -522,7 +526,7 @@ def _read_codexbar_codex(cache_paths, now, *, account=None, explicit_cache=False
             reset_iso = format_iso_precise(reset_dt) if reset_dt is not None else None
             expired = bool(reset_dt is not None and reset_dt <= now)
             if expired:
-                warnings.append(f"{slot} window reset at {reset_iso}; percentage is unknown until refreshed.")
+                warnings.append(_reset_warning(slot, reset_iso))
                 pct = None
             windows[slot] = {"pct": pct, "resets_at": reset_iso, "expired": expired}
 
@@ -725,11 +729,9 @@ def read_codex(
         )
     for key, w in windows.items():
         if w["expired"]:
-            when = f"reset at {w['resets_at']}" if w["resets_at"] else "has no reset time and its period ended"
-            warnings.append(
-                f"{key} window {when}, after the last log event; "
-                f"its percentage is unknown until Codex is used again."
-            )
+            warnings.append(_reset_warning(key, w["resets_at"]) if w["resets_at"] else
+                            f"{key} window has no reset time and its period ended after the last log event. "
+                            "Its percentage is unknown until Codex is used again.")
             w["pct"] = None
 
     return {
@@ -899,9 +901,7 @@ def _parse_claude_utilization(utilization, now):
         reset_iso = format_iso_precise(reset_dt) if reset_dt is not None else None
         expired = bool(reset_dt is not None and reset_dt <= now)
         if expired:
-            warnings.append(
-                f"{label} window reset at {reset_iso}; percentage is unknown until refreshed."
-            )
+            warnings.append(_reset_warning(label, reset_iso))
             pct = None
         return {"pct": pct, "resets_at": reset_iso, "expired": expired}
 
@@ -991,6 +991,7 @@ def _read_claude_observation(raw_observation, now):
     if five_pct is None or seven_pct is None:
         return None, "claude observation requires both 5-hour and 7-day percentages (0-100)"
 
+    warnings = []
     extra_windows = {}
     known_obs_keys = {
         "epoch", "observed_at", "timestamp", "five", "seven", "five_hour", "seven_day",
@@ -1009,6 +1010,8 @@ def _read_claude_observation(raw_observation, now):
                 exp = bool(rdt is not None and rdt <= now)
                 extra_pcts.append(p)
                 extra_windows[k] = {"pct": None if exp else p, "resets_at": riso, "expired": exp}
+                if exp:
+                    warnings.append(_reset_warning(k, riso))
 
     # ALL-ZERO REJECTION: an upstream 429 sampler often writes 0/0.
     if max([five_pct, seven_pct, *extra_pcts]) <= 0.0:
@@ -1016,8 +1019,6 @@ def _read_claude_observation(raw_observation, now):
             "claude observation rejected: all-zero utilization is treated as unreadable "
             "(possible upstream HTTP 429), not 0% usage"
         )
-
-    warnings = []
 
     def _extract_obs_reset(keys, nested_keys):
         nested = [payload[k].get("resets_at") for k in nested_keys if isinstance(payload.get(k), dict)]
@@ -1034,10 +1035,10 @@ def _read_claude_observation(raw_observation, now):
     five_exp = bool(five_reset_dt is not None and five_reset_dt <= now)
     seven_exp = bool(seven_reset_dt is not None and seven_reset_dt <= now)
     if five_exp:
-        warnings.append(f"five_hour window reset at {five_reset_iso}; percentage is unknown until refreshed.")
+        warnings.append(_reset_warning("five_hour", five_reset_iso))
         five_pct = None
     if seven_exp:
-        warnings.append(f"weekly window reset at {seven_reset_iso}; percentage is unknown until refreshed.")
+        warnings.append(_reset_warning("weekly", seven_reset_iso))
         seven_pct = None
 
     future = []
@@ -1218,7 +1219,7 @@ def _parse_codexbar_claude_record(record, now, *, swift=False):
         reset_iso = format_iso_precise(reset_dt) if reset_dt is not None else None
         expired = bool(reset_dt is not None and reset_dt <= now)
         if expired:
-            warnings.append(f"{name} window reset at {reset_iso}; percentage is unknown until refreshed.")
+            warnings.append(_reset_warning(name, reset_iso))
             pct = None
         return {"pct": pct, "resets_at": reset_iso, "expired": expired}
 
@@ -1379,10 +1380,11 @@ def read_claude(
 ):
     """Read Claude quota: live OAuth API -> observation -> ~/.claude.json -> CodexBar cache."""
     cred_path = _resolve_claude_credentials_path(credentials_path)
+    explicit_path = credentials_path is not None or bool(os.environ.get("CLAUDE_CONFIG_DIR"))
     # An explicit path or CLAUDE_CONFIG_DIR selects one login, so never replace it with the default one.
     service = None
     if sys.platform == "darwin":
-        if credentials_path is None and not os.environ.get("CLAUDE_CONFIG_DIR"):
+        if not explicit_path:
             service = CLAUDE_KEYCHAIN_SERVICE
         elif named_account:  # Claude Code adds a digest of the folder to the name of its Keychain item.
             digest = hashlib.sha256(str(cred_path.parent).encode("utf-8")).hexdigest()
@@ -1454,11 +1456,11 @@ def read_claude(
             fallback_notes.append(obs_err)
 
     # Fallback 2: ~/.claude.json cachedUsageUtilization
-    if named_account and (credentials_path is not None or os.environ.get("CLAUDE_CONFIG_DIR")):
+    if explicit_path and claude_json_path is None:
         claude_json_path = cred_path.parent / ".claude.json"
     cache_parsed, cache_err = _read_claude_json_cache(claude_json_path, now)
     if cache_parsed is not None:
-        cache_label = "account cache" if named_account else "~/.claude.json cachedUsageUtilization"
+        cache_label = "account cache" if explicit_path or named_account else "~/.claude.json cachedUsageUtilization"
         warnings = [
             f"{live_reason or 'live OAuth unavailable'}; using {cache_label} fallback.",
             *([n for n in fallback_notes[1:]] if len(fallback_notes) > 1 else []),
@@ -1485,8 +1487,8 @@ def read_claude(
     if cache_err:
         fallback_notes.append(cache_err)
 
-    # CodexBar cannot tie a Claude cache to a project alias.
-    if named_account:
+    # Use an explicitly supplied CodexBar cache for a selected login.
+    if (named_account or explicit_path) and codexbar_cache_path is None:
         raise QuotaError("Could not read Claude quota: " + "; ".join(fallback_notes), kind=live_error_kind)
 
     # Fallback 3: CodexBar local cache
@@ -1726,18 +1728,18 @@ def read_antigravity(
         )
     status = fetch_antigravity_status(hub, timeout=timeout, http_opener=http_opener)
     pools = extract_antigravity_pools(status, pool_map=pool_map)
+    warnings = []
+    for pool in pools:
+        reset = _parse_iso_optional(pool["reset_time"])
+        if reset is not None and reset <= now:
+            pool.update(used_pct=None, remaining_fraction=None)
+            label = "five_hour" if pool["pool"] == "gemini" else f"{pool['pool']} five_hour"
+            warnings.append(_reset_warning(label, pool["reset_time"]))
     gemini_pool = next((p for p in pools if p["pool"] == "gemini"), None)
     now_iso = format_iso_precise(now)
 
     five_hour_pct = gemini_pool["used_pct"] if gemini_pool is not None else None
     five_hour_resets_at = gemini_pool["reset_time"] if gemini_pool is not None else None
-    reset_time = _parse_iso_optional(five_hour_resets_at)
-    expired = reset_time is not None and reset_time <= now
-    warnings = []
-    if expired:
-        five_hour_pct = None
-        warnings.append(f"five_hour window reset at {five_hour_resets_at}; percentage is unknown until refreshed.")
-
     return {
         "source": "antigravity",
         "origin": "local_rpc",
@@ -1746,7 +1748,7 @@ def read_antigravity(
         "weekly_pct": None,
         "five_hour_resets_at": five_hour_resets_at,
         "weekly_resets_at": None,
-        "resets_at": five_hour_resets_at if reset_time is not None and not expired else None,
+        "resets_at": five_hour_resets_at if five_hour_pct is not None else None,
         "source_time": now_iso,
         "observed_at": now_iso,
         "pools": pools,
@@ -1766,36 +1768,47 @@ def read_antigravity_usage(home, now):
     try:
         result = subprocess.run(command, env={**os.environ, "HOME": str(home)}, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=AGY_USAGE_TIMEOUT)
+        result.check_returncode()
         groups = json.loads(result.stdout.decode("utf-8"))["command"]["data"]["groups"]
         buckets = {bucket["id"]: bucket for group in groups for bucket in group["buckets"]}
         windows = {}
+        warnings = []
+        resets = []
         for window, name in (("five_hour", "gemini-5h"), ("weekly", "gemini-weekly")):
             bucket = buckets[name]
             left = _finite_number(bucket["remaining_fraction"])
             if left is None or not 0 <= left <= 1:
                 raise ValueError("invalid remaining fraction")
             reset = None if bucket.get("disabled") else _parse_iso_optional(bucket.get("reset_time"))
-            windows[window] = round((1 - left) * 100, 1), format_iso_precise(reset) if reset else None
+            pct = round((1 - left) * 100, 1)
+            reset_iso = format_iso_precise(reset) if reset is not None else None
+            if reset is not None:
+                if reset <= now:
+                    warnings.append(_reset_warning(window, reset_iso))
+                    pct = None
+                else:
+                    resets.append(reset)
+            windows[window] = pct, reset_iso
     except (OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError,
             subprocess.SubprocessError) as err:
         raise QuotaError("Could not read this Gemini login. Run `agy login` with its folder as HOME.",
                          kind="unavailable") from err
     now_iso = format_iso_precise(now)
-    resets = [reset for _, reset in windows.values() if reset]
+    five_pct, five_reset = windows["five_hour"]
     return {
         "source": "antigravity",
         "origin": "agy_usage",
         "provider": "gemini",
         **{f"{window}_pct": pct for window, (pct, _) in windows.items()},
         **{f"{window}_resets_at": reset for window, (_, reset) in windows.items()},
-        "resets_at": min(resets) if resets else None,
+        "resets_at": format_iso_precise(min(resets)) if resets else None,
         "source_time": now_iso,
         "observed_at": now_iso,
-        "pools": [{"pool": "gemini", "models": [], "used_pct": windows["five_hour"][0],
-                   "remaining_fraction": round(1 - windows["five_hour"][0] / 100, 3),
-                   "reset_time": windows["five_hour"][1]}],
+        "pools": [{"pool": "gemini", "models": [], "used_pct": five_pct,
+                   "remaining_fraction": round(1 - five_pct / 100, 3) if five_pct is not None else None,
+                   "reset_time": five_reset}],
         "supported_windows": ["five_hour", "weekly"],
-        "warnings": [],
+        "warnings": warnings,
     }
 
 
@@ -1922,14 +1935,16 @@ def read_manual(
         if dt > now:
             future.append(five_r)
         else:
-            warnings.append(f"--five-hour-resets ({five_r}) is not in the future relative to observed_at.")
+            five_pct = None
+            warnings.append(_reset_warning("five_hour", five_r))
     if weekly_resets is not None:
         dt = parse_iso_utc(weekly_resets, "--weekly-resets")
         week_r = format_iso_precise(dt)
         if dt > now:
             future.append(week_r)
         else:
-            warnings.append(f"--weekly-resets ({week_r}) is not in the future relative to observed_at.")
+            week_pct = None
+            warnings.append(_reset_warning("weekly", week_r))
 
     now_iso = format_iso_precise(now)
     return {
@@ -1983,11 +1998,14 @@ def render_text(reading):
     if source == "antigravity":
         pool_parts = []
         for p in reading.get("pools") or []:
-            rem_pct = p["remaining_fraction"] * 100.0
             reset_str = f" (resets {p['reset_time']})" if p.get("reset_time") else ""
-            pool_parts.append(
-                f"{p['pool']} {p['used_pct']:g}% used ({rem_pct:.1f}% left{reset_str}, {len(p['models'])} models)"
-            )
+            if p["used_pct"] is None:
+                pool_parts.append(f"{p['pool']} unknown{reset_str}")
+            else:
+                rem_pct = p["remaining_fraction"] * 100.0
+                pool_parts.append(
+                    f"{p['pool']} {p['used_pct']:g}% used ({rem_pct:.1f}% left{reset_str}, {len(p['models'])} models)"
+                )
         provider = reading.get("provider", "gemini")
         label = "antigravity" if provider == "gemini" else provider
         return f"{label}: " + " · ".join(pool_parts) + f" · observed {reading['observed_at']}"
@@ -2400,7 +2418,8 @@ def read_all(
     )
     run_one(
         "antigravity",
-        lambda: (read_antigravity_usage(antigravity_home, now) if antigravity_home
+        lambda: (read_antigravity_usage(antigravity_home, now)
+                 if antigravity_home and antigravity_daemon_dir is None
                  else read_gemini_login(now, antigravity_daemon_dir)),
     )
 
@@ -2595,7 +2614,7 @@ def main(argv=None):
     try:
         entries = accounts.load(args.workspace) if args.source != "codex" else {}
         selected = accounts.selections(entries)
-        if "claude" in selected and args.source in ("all", "claude"):
+        if args.claude_credentials is None and "claude" in selected and args.source in ("all", "claude"):
             home = accounts.home_of(args.workspace, entries["claude"])
             if home:
                 args.claude_credentials = home / ".credentials.json"
@@ -2688,7 +2707,7 @@ def main(argv=None):
                 codexbar_cache_path=args.codexbar_cache,
             )
         elif args.source == "antigravity":
-            reading = (read_antigravity_usage(agy_home, now) if agy_home
+            reading = (read_antigravity_usage(agy_home, now) if agy_home and args.antigravity_daemon_dir is None
                        else read_gemini_login(now, args.antigravity_daemon_dir))
         else:
             reading = read_codex(

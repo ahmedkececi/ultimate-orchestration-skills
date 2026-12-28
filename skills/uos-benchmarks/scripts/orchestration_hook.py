@@ -19,7 +19,7 @@ Zero-dependency helper supporting four lifecycle events:
   capped at 9600 UTF-8 bytes.
 - UserPromptSubmit:
   Reads the latest assistant token count from the session transcript tail and emits a 1-line
-  handover reminder only when context crosses configured thresholds (default 250k / 330k).
+  reminder once per session at each configured threshold (default 120k / 250k).
   Optionally flags a possible unsaved correction for the next session.
 - Stop:
   Reminds the manager once per finished unit that still needs closing.
@@ -49,8 +49,8 @@ REJECTS_REL = Path(".orchestration") / "target-rejects.json"
 CHECKPOINT_BUDGET_BYTES = 8 * 1024
 TRANSCRIPT_TAIL_BYTES = 256 * 1024
 MAX_TRANSCRIPT_TAIL_BYTES = 8 * 1024 * 1024
-DEFAULT_CTX_WARN_TOKENS = 250_000
-DEFAULT_CTX_HANDOVER_TOKENS = 330_000
+DEFAULT_CTX_WARN_TOKENS = 120_000
+DEFAULT_CTX_HANDOVER_TOKENS = 250_000
 OPTIONAL_USAGE_TOKEN_KEYS = ("cache_read_input_tokens", "cache_creation_input_tokens")
 TEMPLATE_SUFFIXES = (".example", ".sample", ".template")
 ALLOWED_ENV_SUFFIXES = TEMPLATE_SUFFIXES + (".dist", ".schema")
@@ -116,6 +116,17 @@ PROTECTED_HOOK_SUBSTRINGS = (
 SHELL_SCRIPT_PROGS = frozenset({"python", "python3", "node", "perl", "ruby", "sh", "bash", "zsh"})
 SHELL_READ_ONLY_PROGS = frozenset(
     {
+        "get-content",
+        "get-item",
+        "get-childitem",
+        "test-path",
+        "select-string",
+        "gc",
+        "gci",
+        "sls",
+        "findstr",
+        "type",
+        "dir",
         "cat",
         "head",
         "tail",
@@ -143,10 +154,13 @@ SHELL_READ_ONLY_PROGS = frozenset(
 )
 GIT_WRITE_SUBCOMMANDS = frozenset({"checkout", "restore", "rm", "mv", "clean", "apply", "reset"})
 # Only the last argument of these programs is written.
-SHELL_COPY_PROGS = frozenset({"cp", "install", "ln"})
+SHELL_COPY_PROGS = frozenset({"cp", "install", "ln", "copy", "copy-item"})
 # Settings folders that hold protected files; removing or moving one takes the files with it.
 PROTECTED_HOOK_DIRS = frozenset({".claude", ".codex", ".agents"})
 SHELL_PROGS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
+WINDOWS_SHELLS = {"cmd", "powershell", "pwsh"}
+WINDOWS_COMMANDS = WINDOWS_SHELLS | {"type", "dir", "copy", "move", "del", "erase", "ren",
+                                    "xcopy", "robocopy", "findstr", "gc", "gci", "sls"}
 SHELL_TEXT_PROGS = frozenset({"echo", "printf"})
 # Programs whose first positional argument is a pattern or script rather than a file.
 SHELL_PATTERN_PROGS = {
@@ -320,6 +334,14 @@ class _ShellSegment:
         self.scope = scope
 
 
+def _windows_command(words):
+    if os.name == "nt":
+        return True
+    program = _program_name(words[0]) if words else ""
+    return program in WINDOWS_COMMANDS or re.match(
+        r"^(?:get|set|add|clear|remove|copy|move|rename|new|out|test|select|write|invoke|import|export)-", program)
+
+
 class _ShellLexer:
     """Split shell text into simple commands without executing anything.
 
@@ -440,7 +462,7 @@ class _ShellLexer:
 
         while i < size:
             char = text[i]
-            if char == "\\":
+            if char == "\\" and not _windows_command(segment.words):
                 if i + 1 < size and text[i + 1] != "\n":
                     word = (word or []) + [text[i + 1]]
                 i += 2
@@ -616,14 +638,25 @@ def _shell_commands(command, _depth=0, _scope=()):
     for segment in _split_shell_segments(command, _scope):
         assignments, words, split_string, folder, xargs = _unwrap_command(segment.words)
         cmd = _ShellCommand(assignments, words, segment, folder, xargs)
-        commands.append(cmd)
         scripts = [f"env {split_string}"] if split_string else []
         scope = cmd.scope
-        if cmd.prog == "eval":
+        if cmd.prog in WINDOWS_SHELLS:
+            flags = ("/c", "/k") if cmd.prog == "cmd" else ("-c", "-command")
+            for i, flag in enumerate(cmd.args[:-1]):
+                if flag.lower() in flags:
+                    inner = cmd.args[i + 1:]
+                    if len(inner) == 1:
+                        scripts.append(inner[0].replace("\\", "/"))
+                        cmd.args = []
+                    else:
+                        cmd = _ShellCommand(assignments, inner, segment, folder, xargs)
+                    break
+        elif cmd.prog == "eval":
             scripts.append(" ".join(cmd.args))
         elif cmd.prog in SHELL_PROGS:
             scripts.extend(_shell_scripts(cmd))
             scope = (*scope, next(_ShellLexer._subshells))  # A child shell keeps its own directory.
+        commands.append(cmd)
         if scripts and folder:
             scope = (*scope, next(_ShellLexer._subshells))
             commands.append(_ShellCommand([], ["cd", folder], _ShellSegment(scope)))
@@ -1601,13 +1634,13 @@ def _correction_signal(client, event, payload, workspace):
     return None
 
 
-def build_session_summary(workspace, correction=None, notice=None):
+def build_session_summary(workspace, correction=None, notice=None, backlog=None):
     """Build a lean startup summary wrapped in untrusted data delimiters and capped at 9600 UTF-8 bytes."""
     orch_dir = Path(workspace) / ".orchestration"
     if not orch_dir.is_dir() or orch_dir.is_symlink():
         return None
 
-    parts = [correction] if correction else []
+    parts = [part for part in (correction, backlog) if part]
     state_path = Path(workspace) / WORKSPACE_STATE
     if state_path.is_file() and not state_path.is_symlink():
         try:
@@ -1828,7 +1861,33 @@ def read_transcript_context_tokens(transcript_path):
     return read_transcript_context_status(transcript_path)[0]
 
 
-def build_context_warning(payload, antigravity=False):
+def _new_context_warning(payload, transcript_path, client, handover):
+    import hashlib
+
+    session = payload.get("session_id") or payload.get("conversationId")
+    try:
+        if not isinstance(session, str) or not session.strip() or session == "unknown":
+            session = str(Path(transcript_path).resolve())
+        digest = hashlib.sha256(f"{client}:{session}".encode("utf-8", errors="surrogatepass")).hexdigest()
+        cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache").expanduser()
+        markers = cache / "uos" / "context-warnings"
+        markers.mkdir(mode=0o700, parents=True, exist_ok=True)
+        first = markers / digest
+        if handover:
+            try:
+                first.touch(mode=0o600, exist_ok=False)
+            except FileExistsError:
+                pass
+        marker = first.with_suffix(".handover") if handover else first
+        marker.touch(mode=0o600, exist_ok=False)
+    except FileExistsError:
+        return False
+    except (OSError, RuntimeError, ValueError):
+        pass  # Still warn if the cache cannot be used.
+    return True
+
+
+def build_context_warning(payload, antigravity=False, *, client=None):
     """Return a 1-line context threshold warning when transcript tokens cross limits, else None."""
     transcript_path = payload.get("transcript_path") or payload.get("transcriptPath")
     tokens, uncertainty = read_transcript_context_status(transcript_path, antigravity)
@@ -1841,19 +1900,23 @@ def build_context_warning(payload, antigravity=False):
     handover_at = _env_positive_int("ORCHESTRATION_CTX_HANDOVER_TOKENS", DEFAULT_CTX_HANDOVER_TOKENS)
     if handover_at < warn_at:
         handover_at = warn_at
+    if tokens < warn_at:
+        return None
 
+    handover = tokens >= handover_at
+    if not _new_context_warning(payload, transcript_path, client or ("antigravity" if antigravity else "claude"),
+                                handover):
+        return None
     size_k = round(tokens / 1000)
-    if tokens >= handover_at:
+    if handover:
         return (
             f"[Orchestration Context] ~{size_k}k tokens (>= {handover_at // 1000}k handover threshold): "
             "write .orchestration/orchestration-checkpoint.md, run session_audit.py --strict, and start a fresh session."
         )
-    if tokens >= warn_at:
-        return (
-            f"[Orchestration Context] ~{size_k}k tokens (>= {warn_at // 1000}k breakpoint threshold): "
-            "plan a clean checkpoint + fresh session at the next unit boundary."
-        )
-    return None
+    return (
+        f"[Orchestration Context] ~{size_k}k tokens (>= {warn_at // 1000}k breakpoint threshold): "
+        "Finish the present task, save the checkpoint, and start a fresh session for the next one."
+    )
 
 
 def emit_session_start(client, summary):
@@ -1882,21 +1945,63 @@ def _open_units(log):
             return {}
         row = json.loads(line)
         uid, event = row["id"], row["event"]
-        if row["schema_version"] != 1 or event not in ("started", "finished", "receipt", "result", "closed"):
+        if row["schema_version"] != 1 or event not in ("started", "launched", "review", "finished", "receipt", "result", "closed"):
             return {}
         if event == "started":
             units[uid] = (row, {})
         elif event == "closed":
             units.pop(uid, None)
-        elif uid in units:
+        elif uid in units and event not in ("launched", "review"):
             units[uid] = (units[uid][0], row)
     return units
 
 
+def _can_remind_at_stop(client, payload):
+    return (client != "antigravity" and os.environ.get("ORCHESTRATION_NO_STOP_REMINDER") != "1"
+            and payload and not payload.get("stop_hook_active") and not payload.get("background_tasks"))
+
+
+def _todo_notice(client, event, payload, workspace):
+    try:
+        if event == "stop" and not _can_remind_at_stop(client, payload):
+            return None
+        root = Path(workspace) if workspace else _project_root(_extract_workspace(payload))
+        folder = root / ".orchestration"
+        if folder.is_symlink():
+            return None
+        if event == "session-start":
+            if (folder / "backlog.md").exists() or (folder / "project-profile.md").is_file():
+                import todo
+
+                return todo.startup(root, client, manager=lambda: _manager_session(client, payload))
+        elif (folder / "todo-start.json").is_file() and _manager_session(client, payload):
+            import todo
+
+            return todo.handoff(root, client)
+    except Exception:
+        pass
+    return None
+
+
+def _memory_notice(workspace, quiet, client, payload):
+    """Count new conversation in the background and offer a review when enough is new."""
+    scripts = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "uos-memory", "scripts")
+    if not (Path(workspace) / ".orchestration/project-profile.md").is_file() or not os.path.isdir(scripts):
+        return None
+    sys.path.append(scripts)
+    import memory_due
+    from uos import command_language
+
+    memory_due.count(workspace)
+    if quiet or not Path(scripts, "../SKILL.md").is_file() or not _manager_session(client, payload):
+        return None
+    text = memory_due.notice(workspace, language=command_language())
+    return text and ("In your first answer, tell the user this in their own language, in two short sentences. "
+                     "Start only after the user agrees.\n" + text)
+
+
 def _stop_reminder(client, payload, workspace):
-    if (client == "antigravity" or os.environ.get("ORCHESTRATION_NO_STOP_REMINDER") == "1"
-            or not payload or payload.get("stop_hook_active") or payload.get("background_tasks")
-            or not _manager_session(client, payload)):
+    if not _can_remind_at_stop(client, payload) or not _manager_session(client, payload):
         return None
     root = Path(workspace) if workspace else _project_root(_extract_workspace(payload))
     folder = root / ".orchestration"
@@ -1986,15 +2091,16 @@ def main(argv=None):
     else:
         args = build_parser().parse_args(argv)
         client, event, workspace = args.client, args.event, args.workspace
+    payload = _read_stdin_json()
     if event == "stop":
         try:
-            reason = _stop_reminder(client, _read_stdin_json(), workspace)
-            if reason:
-                print(json.dumps({"decision": "block", "reason": reason}))
+            reminder = _stop_reminder(client, payload, workspace)
         except Exception:
-            pass
+            reminder = None
+        backlog = _todo_notice(client, event, payload, workspace)
+        if reminder or backlog:
+            print(json.dumps({"decision": "block", "reason": "\n\n".join(filter(None, (reminder, backlog)))}))
         return 0
-    payload = _read_stdin_json()
     if event == "pre-tool-use":
         action, reason = evaluate_pre_tool_use(payload, workspace=workspace)
         return emit_pre_tool_use(client, action, reason)
@@ -2007,11 +2113,13 @@ def main(argv=None):
     except Exception:
         correction = None
     if event == "user-prompt-submit":
-        warning = build_context_warning(payload, antigravity=client == "antigravity")
-        if warning and native_prompt:
-            print(json.dumps({"injectSteps": [{"ephemeralMessage": warning}]}))
+        warning = build_context_warning(payload, antigravity=client == "antigravity", client=client)
+        backlog = _todo_notice(client, event, payload, workspace)
+        message = "\n\n".join(filter(None, (warning, backlog)))
+        if message and native_prompt:
+            print(json.dumps({"injectSteps": [{"ephemeralMessage": message}]}))
             return 0
-        return emit_session_start(client, warning)
+        return emit_session_start(client, message)
     workspace = workspace or _project_root(_extract_workspace(payload))
     notice = None
     # Workers do not update the skills and do not talk to the user.
@@ -2028,7 +2136,13 @@ def main(argv=None):
             notice = auto_update.guide_or_none(workspace)
         except Exception:
             pass
-    summary = build_session_summary(workspace, correction, notice)
+        try:
+            if payload.get("source") in (None, "startup", "clear"):
+                notice = _memory_notice(workspace, notice, client, payload) or notice
+        except Exception:
+            pass
+    backlog = _todo_notice(client, event, payload, workspace)
+    summary = build_session_summary(workspace, correction, notice, backlog)
     return emit_session_start(client, summary)
 
 

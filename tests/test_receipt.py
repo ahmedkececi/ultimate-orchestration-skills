@@ -114,6 +114,61 @@ print(sys.argv[1], file=sys.stderr)
         for word in ("start", "neverrecord", "dontrecord", "two words", "ghp_", "do-not-store"):
             self.assertNotIn(word, tail)
 
+    def test_private_keys_are_hidden_in_every_spelling(self):
+        sys.path.insert(0, str(SCRIPT.parent))
+        import receipt
+        for text in ("--private-key=hide-me", "PRIVATE-KEY=hide-me", "private_key: hide-me", "--private-key hide-me"):
+            self.assertNotIn("hide-me", receipt.redact(text))
+
+    def test_checks_that_edit_a_file_cannot_prove_the_untested_content(self):
+        self.write("f.txt", "good\n")
+        verify = command("from pathlib import Path; assert Path('f.txt').read_text() == 'good\\n'")
+        edit = command("from pathlib import Path; Path('f.txt').write_text('bad\\n')")
+        data = self.cli("run", "--base", self.base, "--check", verify, "--check", edit, code=1)
+        self.assertEqual(data["verdict"], "failed")
+        self.assertEqual([check["exit_code"] for check in data["checks"]], [1, 0])
+        self.assertEqual(self.cli("check", code=1)["status"], "failed")
+
+    def test_shell_words_are_refused_before_any_check(self):
+        first = command("open('ran', 'w').close()")
+        for word in ("&&", "||", "|", ";", "&", ">", ">>", "<", "ok;"):
+            with self.subTest(word=word):
+                data = self.cli("run", "--base", self.base, "--check", first,
+                                "--check", f"{OK} {word} false", code=2)
+                self.assertIn("Repeat --check for each command, or use sh -c '...'.", data["error"])
+        self.assertFalse((self.ws / "ran").exists())
+        self.assertFalse(self.path.exists())
+        if os.name != "nt":
+            self.assertEqual(self.prove("--check", "sh -c 'true && true;'")["verdict"], "proven")
+
+    def test_show_prints_only_the_last_fifteen_redacted_lines_of_a_failure(self):
+        self.write("fail.py", "for i in range(20): print('line', i)\nprint('token=hidden')\nexit(1)\n")
+        self.prove("--check", shlex.join([sys.executable, "fail.py"]), code=1)
+        text = self.cli("show", code=1, as_json=False)
+        self.assertEqual(text.splitlines()[-15:], [f"line {i}" for i in range(6, 20)] + ["[REDACTED]"])
+        self.assertNotIn("line 5", text)
+        self.assertNotIn("hidden", text)
+
+    def test_failed_check_cannot_echo_its_credential(self):
+        check = command("import sys; print(sys.argv[-1]); sys.exit(1)", "--token", "private-value")
+        self.prove("--check", check, code=1)
+        self.assertNotIn("private-value", self.cli("show", code=1, as_json=False))
+
+    def test_checks_retry_once_and_can_prove_stable_generated_files(self):
+        build = command("from pathlib import Path; Path('f.txt').write_text('generated')")
+        verify = command("from pathlib import Path; print(Path('f.txt').read_text())")
+        data = self.cli("run", "--base", self.base, "--check", verify, "--check", build)
+        self.assertEqual(data["checks"][0]["output_tail"].strip(), "generated")
+        self.assertEqual(list(data["fingerprints"]), ["f.txt"])
+
+    def test_checks_that_keep_changing_files_fail_even_when_all_pass(self):
+        edit = command("with open('f.txt', 'a') as f: f.write('x')")
+        data = self.prove("--check", edit, code=1)
+        self.assertEqual((self.ws / "f.txt").read_text(), "xx")
+        self.assertEqual([check["exit_code"] for check in data["checks"]], [0, 0])
+        self.assertEqual(self.cli("show", code=1), data)
+        self.assertIn("Files changed again during checks: 'f.txt'", self.cli("show", code=1, as_json=False))
+
     def test_failure_timeout_and_no_checks(self):
         data = self.cli("run", "--base", self.base, code=1)
         self.assertEqual(data["verdict"], "failed")

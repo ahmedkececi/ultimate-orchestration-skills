@@ -150,6 +150,7 @@ class ConnectionTests(unittest.TestCase):
             if self.content is not None:
                 (Path(kwargs["cwd"]) / "uos.txt").write_text(self.content)
         self.starts += 1
+        self.client_command = cmd
         return subprocess.CompletedProcess(cmd, 0, json.dumps(self.response).encode(), b"")
 
     def client(self):
@@ -181,7 +182,7 @@ class ConnectionTests(unittest.TestCase):
             self.cli("run", "--unit", "u1", "--prompt", "go")
             self.cli("run", "--unit", "u1", "--prompt", "go", ok=False)
             self.assertEqual(self.starts, 2)
-            self.assertIn("0.1414", self.cli("show", *POOL))
+            self.assertIn("0.0364", self.cli("show", *POOL))
             self.add(*MONEY[:3], "0.14", *MONEY[4:])
             self.assertIn("budget", self.cli(*TRIAL, "--yes", ok=False).lower())
             self.assertEqual(self.starts, 2)
@@ -201,6 +202,55 @@ class ConnectionTests(unittest.TestCase):
             report = resolve_lanes.resolve_from_paths(workspace=self.ws, candidate=MODEL + ":medium", difficulty="easy")
             self.assertFalse(report["decision"]["can_start"])
             self.assertIn("budget", " ".join(report["candidate"]["reasons"]))
+
+    def test_reserved_worker_stops_at_projected_move_line(self):
+        self.add("--limit", "tokens", "--total-tokens", "40000")
+        with self.client():
+            self.cli(*TRIAL, "--yes")
+            self.profile()
+            for uid in ("first", "second", "third"):
+                report = resolve_lanes.resolve_from_paths(workspace=self.ws, candidate=MODEL + ":medium",
+                                                          difficulty="easy", unit_size="xs", unit=uid)
+                self.assertTrue(report["decision"]["reserved"])
+            self.response["usage"] = dict(input_tokens=32870, output_tokens=0)
+            self.cli("run", "--unit", "first", "--prompt", "go")
+            self.assertIn("33000", self.cli("budget"))
+            self.cli("run", "--unit", "second", "--prompt", "go", ok=False)
+            self.assertEqual(self.starts, 2)
+
+    def test_worker_budget_uses_size_and_caps_claude(self):
+        self.add(*MONEY)
+        with self.client():
+            self.cli(*TRIAL, "--yes")
+            self.assertTrue(self.reserve()["decision"]["reserved"])
+            del self.response["usage"]
+            self.cli("run", "--unit", "u1", "--prompt", "go")
+            flag = self.client_command.index("--max-budget-usd")
+            self.assertEqual(self.client_command[flag + 1], "0.9486")
+            self.assertIn("0.0364", self.cli("show", *POOL))
+
+    def test_budget_raise_keeps_trial_and_reservation(self):
+        self.add(*MONEY)
+        with self.client():
+            self.cli(*TRIAL, "--yes")
+            self.assertTrue(self.reserve()["decision"]["reserved"])
+            self.cli("budget", *POOL, "--set", "2")
+            self.cli("run", "--unit", "u1", "--prompt", "go")
+            self.assertEqual(self.starts, 2)
+
+    def test_spend_at_move_line_is_deprioritized(self):
+        import connect_ai
+        self.add(*MONEY)
+        with self.client():
+            self.cli(*TRIAL, "--yes")
+        self.profile()
+        card = connect_ai.load(self.ws)["lab"]
+        month = datetime.now(timezone.utc).strftime("%Y-%m")
+        connect_ai.charge(self.ws, "lab", card, month)
+        connect_ai.charge(self.ws, "lab", card, month, (89860, 0))
+        report = resolve_lanes.resolve_from_paths(workspace=self.ws, candidate=MODEL + ":medium", difficulty="easy")
+        self.assertTrue(report["candidate"]["deprioritized"])
+        self.assertEqual(report["candidate"]["headroom"], 10.0)
 
     def test_failure_steps_invalidate_approval_and_do_not_echo_the_key(self):
         self.add()
@@ -252,6 +302,9 @@ class ConnectionTests(unittest.TestCase):
         card = connect_ai.load(self.ws)["lab"]
         self.assertIsNone(card["key_env"])
         self.add(*MONEY[:3], "0.14", *MONEY[4:])
+        cards = json.loads(self.cards.read_text())
+        cards["lab"].pop("budget", None)
+        self.cards.write_text(json.dumps(cards))
         card = connect_ai.load(self.ws)["lab"]
         connect_ai.charge(self.ws, "lab", card, "2026-12")
         with self.assertRaisesRegex(ValueError, "budget"):
@@ -287,6 +340,87 @@ class ConnectionTests(unittest.TestCase):
             self.assertEqual(unit.main(["--workspace", str(self.ws), "finish", "--unit", "u1",
                                         "--result", "accepted", "--check", "check"]), 0)
         self.assertEqual(os.environ["LAB_KEY"], KEY)
+
+    def connect(self, pool, *models, url="https://api.gateway.example/v1"):
+        self.cli("add", "--pool", pool, "--runner", "claude", "--key-env", "LAB_KEY", "--base-url", url,
+                 *(part for model in models for part in ("--model", model)), "--limit", "percent")
+
+    def names(self):
+        import connect_ai
+        return connect_ai.display_names(connect_ai.load(self.ws))
+
+    def test_a_connection_is_named_after_its_ai(self):
+        import connect_ai
+        host = "https://host.example"
+        for models, url, name in (
+                (["deepseek-v4.1"], host, "DeepSeek"), (["claude-opus-5-6", "odd"], host, "Claude"),
+                (["vendor/gpt-6.3-astra"], host, "OpenAI"), (["neon"], host, "Gemini"),
+                (["glm-5"], host, "GLM"), (["qwen-4"], host, "Qwen"),
+                (["claude-opus-5-6", "glm-5"], "https://api.router.example/v1", "Router"),
+                (["odd"], "https://api.deepseek.com", "DeepSeek"), (["odd"], "https://eu.api.lab.co.uk/v1", "Lab"),
+                (["odd"], "https://lab.example", "Lab"), (["odd"], "https://intranet", "Intranet"),
+                (["odd"], "https://10.0.0.5:8443/v1", "10.0.0.5"), (["odd"], "http://127.0.0.1:1", "Local"),
+                (["odd"], "http://localhost:1", "Local"), (["odd"], "http://[::1]:1", "Local")):
+            with self.subTest(models=models, url=url):
+                self.assertEqual(connect_ai.ai_name({"models": models, "base_url": url}), name)
+
+    def test_numbers_stay_when_another_connection_goes(self):
+        for pool, model in (("b", "claude-opus-5-6"), ("a", "claude-opus-5-6"), ("c", "deepseek-v4.1")):
+            self.connect(pool, model)
+        self.assertEqual(self.names(), {"b": "Claude-1", "a": "Claude-2", "c": "DeepSeek-1"})
+        self.cli("remove", "--pool", "b")
+        self.connect("d", "claude-opus-5-6")
+        self.connect("a", "claude-sonnet-5-6")  # The same AI keeps its number.
+        self.assertEqual(self.names(), {"a": "Claude-2", "c": "DeepSeek-1", "d": "Claude-3"})
+        self.connect("a", "deepseek-v4.1")
+        self.assertEqual(self.names()["a"], "DeepSeek-2")
+
+    def test_old_cards_are_numbered_in_order_and_only_written_by_a_command(self):
+        for pool in ("b", "a"):
+            self.connect(pool, "claude-opus-5-6")
+        cards = json.loads(self.cards.read_text())
+        for card in cards.values():
+            del card["auto_name"]
+        self.cards.write_text(json.dumps(cards))
+        self.assertEqual(self.names(), {"b": "Claude-1", "a": "Claude-2"})
+        self.assertEqual(json.loads(self.cards.read_text()), cards)
+        self.cli("remove", "--pool", "b")
+        self.assertEqual(self.names(), {"a": "Claude-2"})
+
+    def test_rename_changes_only_the_shown_name(self):
+        import connect_ai
+        self.add(*MONEY)
+        with self.client():
+            self.cli(*TRIAL, "--yes")
+        before, rows = connect_ai.load(self.ws)["lab"], connect_ai.budgets(self.ws)
+        self.assertIn("My name", self.cli("rename", *POOL, "--name", " My name "))
+        card = connect_ai.load(self.ws)["lab"]
+        self.assertEqual((connect_ai.digest(card), card["trials"]), (connect_ai.digest(before), before["trials"]))
+        self.assertTrue(connect_ai.approved(card, MODEL))
+        self.assertEqual(connect_ai.budgets(self.ws), rows)
+        shown = json.JSONDecoder().raw_decode(self.cli("show", *POOL))[0]
+        self.assertEqual((shown["pool"], shown["display_name"]), ("lab", "My name"))
+        self.assertTrue(self.cli("budget").startswith("My name (lab) · "))
+        self.add(*MONEY)  # The same card again keeps the name and the trial.
+        self.assertEqual(self.names(), {"lab": "My name"})
+        self.assertTrue(connect_ai.approved(connect_ai.load(self.ws)["lab"], MODEL))
+        self.assertIn("Local-1", self.cli("rename", *POOL, "--name", ""))
+        self.assertEqual(self.names(), {"lab": "Local-1"})
+
+    def test_a_name_is_short_printable_and_unique(self):
+        self.connect("a", "claude-opus-5-6")
+        self.connect("b", "claude-opus-5-6")
+        before = self.cards.read_text()
+        for name in ("x" * 25, "a\nb", "a\x1b[31m", "a\u202eb", "claude-1", "sk-abc"):
+            with self.subTest(name=name):
+                self.cli("rename", "--pool", "b", "--name", name, ok=False)
+        self.cli("rename", "--pool", "missing", "--name", "x", ok=False)
+        self.assertEqual(self.cards.read_text(), before)
+        self.cli("rename", "--pool", "a", "--name", "ş" * 24)
+        self.cli("rename", "--pool", "b", "--name", "Claude-1", ok=False)  # Pool a can go back to it.
+        self.cli("rename", "--pool", "b", "--name", "DeepSeek-1")
+        self.connect("c", "deepseek-v4.1")
+        self.assertEqual(self.names(), {"a": "ş" * 24, "b": "DeepSeek-1", "c": "DeepSeek-2"})
 
     def installed_trial(self, runner, suffix, endpoint):
         with ThreadingHTTPServer(("127.0.0.1", 0), Server) as server:

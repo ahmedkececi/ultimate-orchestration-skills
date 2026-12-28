@@ -41,6 +41,23 @@ class ManagerLockTests(unittest.TestCase):
         self.ws.mkdir()
         self.lock_path = self.ws / ".orchestration" / "manager-lock.json"
 
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_lock_is_private_on_claim_renewal_and_heartbeat(self):
+        mask = os.umask(0o022)
+        self.addCleanup(os.umask, mask)
+        args = ["--workspace", str(self.ws), "--who", "alpha"]
+        for command in ("claim", "claim", "heartbeat"):
+            if self.lock_path.exists():
+                self.lock_path.chmod(0o644)
+            result = run(command, *args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            lock = json.loads(self.lock_path.read_text())
+            claim = self.lock_path.parent / "manager-claims" / lock["claim_file"]
+            self.assertEqual(claim.read_text().strip(), lock["token"])
+            args = ["--workspace", str(self.ws), "--who", "alpha", "--claim-file", str(claim)]
+            with self.subTest(command=command):
+                self.assertEqual(self.lock_path.stat().st_mode & 0o777, 0o600)
+
     def test_status_unlocked_text_and_json(self):
         res_text = run("status", "--workspace", str(self.ws), "--now", T0)
         self.assertEqual(res_text.returncode, 0, res_text.stderr)

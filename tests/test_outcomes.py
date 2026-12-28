@@ -83,6 +83,14 @@ class OutcomeTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("0/8 · weak", result.stdout)
 
+    def test_record_groups_model_aliases_with_the_canonical_lane(self):
+        self.path.write_text(json.dumps([outcome("old", model="opus-5.6")]), encoding="utf-8")
+        result = self.command("record", "--role", "coding", "--model", "claude-opus-5-6", "--effort", "high",
+                              "--unit", "new", "--size", "s", "--result", "fail")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(result.stdout.splitlines()), 1, result.stdout)
+        self.assertIn("claude-opus-5-6:high · first delivery accepted 1/2", result.stdout)
+
     def test_role_verdict_uses_latest_40_across_sizes(self):
         rows = [outcome("z", result="fail", date="2026-12-18"), outcome("b", size="l", result="fail")]
         rows += [outcome(f"p{i}", size="s" if i % 2 else "l") for i in range(40)]

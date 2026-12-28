@@ -47,10 +47,11 @@ header { padding:28px 0 20px; flex-wrap:wrap }
 #language:hover,.back:hover { background:var(--hover) }
 #alert { color:var(--bad); font-weight:600; position:sticky; top:0; background:var(--page); z-index:1 }
 #alert:not(:empty) { padding:10px 0 }
-nav { gap:2px; padding:4px; width:fit-content; max-width:100%; background:var(--nav); border-radius:14px; flex-wrap:wrap }
-nav button { padding:6px 14px; font-weight:550; color:var(--dim); display:flex; align-items:center; justify-content:center; gap:7px }
-nav button:hover { background:none }
-nav button[aria-current] { background:var(--tab); color:var(--ink); box-shadow:0 1px 3px #0b101a24 }
+nav,.views { gap:2px; padding:4px; width:fit-content; max-width:100%; background:var(--nav); border-radius:14px; flex-wrap:wrap }
+.views { display:flex; margin-top:24px }
+nav button,.views button { padding:6px 14px; font-weight:550; color:var(--dim); display:flex; align-items:center; justify-content:center; gap:7px }
+nav button:hover,.views button:hover { background:none }
+nav button[aria-current],.views button[aria-pressed=true] { background:var(--tab); color:var(--ink); box-shadow:0 1px 3px #0b101a24 }
 nav small { font-size:.82rem; font-weight:500 }
 .summary { margin:36px 0 0; flex-wrap:wrap; justify-content:space-between; gap:8px 20px }
 h1 { margin:0; font-size:clamp(1.45rem,3.4vw,2rem); letter-spacing:-.022em; word-spacing:.04em; line-height:1.2 }
@@ -92,8 +93,28 @@ h2.warn { color:var(--warn) }
 .name > .dot { width:8px; align-self:center }
 .columns { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:0 20px; align-items:start }
 .columns .job { grid-template-columns:1fr; gap:1px }
-.columns .job .status { grid-column:1; padding-left:20px }
+.columns .job > :not(.name) { grid-column:1; padding-left:20px }
+.board { grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:0 14px }
+.board .time { min-width:0 }
+.budget { grid-template-columns:1fr 4fr }
+.copy { user-select:all }
+.line > button { flex:none }
 .empty { padding:10px 14px; color:var(--dim) }
+.todo-form,.todo-row,.todo-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
+.todo-form,.todo-item,.todo-closed { padding:10px 14px }
+.todo-item,.todo-closed { border-top:1px solid var(--rule) }
+.todo-form input { flex:1 1 12ch; min-width:8ch; padding:8px 10px; border:1px solid var(--dim);
+  border-radius:8px; background:var(--page); color:var(--ink); font:inherit }
+.todo-actions button,.todo-form button,.todo-more { padding:6px 10px; background:var(--page) }
+.todo-actions button:hover,.todo-form button:hover,.todo-more:hover { background:var(--hover) }
+.todo-row > :first-child { flex:1 1 12em }
+.todo-meta { display:block }
+.todo-ask { margin-top:10px; padding:10px; background:var(--page); border-radius:10px }
+.todo-ask p { margin:0 0 8px }
+.todo-ask .todo-actions button { background:var(--hover) }
+.todo-closed summary { cursor:pointer; color:var(--dim) }
+.todo-closed .todo-item { padding-inline:0 }
+.todo-feedback:not(:empty),.todo-more { margin:4px 14px 10px }
 .periods { display:grid; grid-template-columns:repeat(3,1fr); gap:14px; margin-top:32px }
 .periods button { padding:16px 20px; border-radius:18px; color:var(--dim); font-size:.87rem }
 .periods [aria-pressed=true] { background:var(--card); box-shadow:var(--lift) }
@@ -126,6 +147,7 @@ h2.warn { color:var(--warn) }
   .titles { display:none }
   .job { grid-template-columns:1fr 1fr }
   .job .meter { grid-column:1/-1 }
+  .board { grid-template-columns:1fr }
 }
 @media (max-width:600px) {
   body { padding:0 14px 40px }
@@ -145,6 +167,7 @@ h2.warn { color:var(--warn) }
   .line,.quota,.job,.money,.empty { padding-inline:11px }
   .quota { grid-template-columns:1fr 1fr; gap:12px 20px; align-items:start; padding-block:15px }
   .quota + .quota::before { inset-inline:11px }
+  .budget { grid-template-columns:1fr }
   .quota > :first-child { grid-column:1/-1; display:flex; align-items:center; gap:10px; flex-wrap:wrap }
   .quota > :first-child .note { margin:0 }
   .periods { gap:4px; margin-top:22px }
@@ -173,10 +196,21 @@ const $ = selector => document.querySelector(selector);
 let lang = location.hash.slice(1) || navigator.language.toLowerCase();
 lang = lang.startsWith("tr") ? "tr" : "en";
 let data, tab = "general", opened = null, period = 30, day = null, problem = "";
-let previousScroll = 0, previousKey;
+let previousScroll = 0, previousKey, copied = "";
+let todoDraft = "", todoAsk = null, todoSending = false, todoFeedback = "";
+// A cookie, because each start has another port and local storage belongs to one port.
+let board = /(?:^|; )uos_view=board(?:;|$)/.test(document.cookie);
 const local = (en, tr) => lang === "tr" ? tr : en;
 const number = (v, digits=0) => v.toLocaleString(lang, {minimumFractionDigits:digits, maximumFractionDigits:digits});
-const usd = v => v == null ? "–" : "$" + number(v, v < 10 ? 2 : 0);
+// 84230 -> 84.2K. The terminal has the same rule. Money has an exact text, which stays below 10,000.
+function short(value, exact) {
+  if (exact != null && value < 10000) return exact;
+  let unit = "";
+  for (const bigger of "KMB") if (value >= 999.95) [value,unit] = [value/1000,bigger];
+  return String(Math.floor(value*10+.5)/10).replace(".", local(".", ",")) + unit;
+}
+const dollars = v => v == null ? "–" : "$" + number(v, v < 10 ? 2 : 0);
+const usd = v => v == null ? "–" : "$" + short(v, dollars(v).slice(1));
 const pct = v => local(number(v) + "%", "%" + number(v));
 const t = (word, values={}) => (data.words[lang][word] || word).replace(/\{(\w+)\}/g, (_, k) => values[k]);
 const label = p => ({claude:"Claude", codex:"Codex", gemini:"Gemini"})[p] || t(p);
@@ -205,6 +239,12 @@ function el(tag, cls="", ...children) {
   }
   return node;
 }
+// The tooltip has the exact number when the text is short.
+function precise(node, text) {
+  if (!node.textContent.includes(text)) node.title = text;
+  return node;
+}
+const money = (tag, cls, v) => precise(el(tag, cls, usd(v)), dollars(v));
 const span = (cls, ...children) => el("span", cls, ...children);
 const div = (cls, ...children) => el("div", cls, ...children);
 function button(key, action, cls, ...children) {
@@ -237,7 +277,17 @@ function track(parts, held=0) {
   return bar;
 }
 
-function windowMeter(group, key, color) {
+const level = value => value >= data.full ? "bad" : value >= 75 ? "warn" : "";
+function budgetRow(budget) {
+  const tokens = budget.unit === "tokens", unit = tokens ? t("unit tokens") : budget.unit;
+  const exact = v => number(v, Number.isInteger(v) ? 0 : 2);
+  const amounts = show => `${show(budget.spent)} / ${show(budget.limit)} ${unit}`;
+  const shown = amounts(v => short(v, tokens ? null : exact(v)));
+  return div("quota budget",span("",span("label",marker(data.colors.other,true),budget.name)),
+    span("",span("caption",t(budget.period),precise(span("amount "+level(budget.pct),`${shown}, ${pct(budget.pct)}`),amounts(exact))),
+      span("meter",track([[budget.pct,data.colors.other]]))));
+}
+function windowMeter(group, key, color, daily) {
   const known = group.filter(a => a.windows[key].pct != null);
   const readings = known.map(a => a.windows[key]);
   const held = sum(group.map(a => a.windows[key].held)) / group.length;
@@ -246,18 +296,18 @@ function windowMeter(group, key, color) {
   const age = Math.max(...readings.map(w=>w.age));
   const parts = color ? [[known.length ? used : 0, color]]
                       : known.map(a=>[a.windows[key].pct/known.length,a.color]);
-  const level = used + held;
-  const cls = level >= data.full ? "bad" : level >= 75 ? "warn" : "";
+  const total = used + held;
   const reset = group.length > 1 ? local("Next reset","İlk yenileme") : local("Reset","Yenileme");
-  const notes = [known.length ? pct(Math.max(0,100-level)) + local(" left"," kaldı") : t("no reading")];
+  const notes = [known.length ? pct(Math.max(0,100-total)) + local(" left"," kaldı") : t("no reading")];
   if (held) notes.push("+" + pct(held) + local(" reserved"," ayrıldı"));
   if (resets.length) notes.push(reset + " " + duration(Math.min(...resets)));
   if (age > data.old) notes.push(t("read", {t:duration(age)}));
   const windowName = key === "weekly" ? local("Week","Hafta") : t("5h");
-  return span("", span("caption", windowName, span("", span("amount " + cls, known.length ? pct(used) : "–"),
+  return span("", span("caption", windowName, span("", span("amount " + level(total), known.length ? pct(used) : "–"),
       known.length ? local(" used"," kullanıldı") : null)),
     span("meter", track(parts, held)),
-    span("note " + (age > data.old ? "warn" : "dim"), notes.join(" · ")));
+    span("note " + (age > data.old ? "warn" : "dim"), notes.join(" · ")),
+    key === "weekly" && daily ? span("note dim", t(daily[0], {p:pct(daily[1])})) : null);
 }
 function quotaRow(p, group, mode) {
   const a = group[0], account = mode === "account", color = account ? a.color : data.colors[p];
@@ -272,12 +322,13 @@ function quotaRow(p, group, mode) {
     if (full) first.append(span("note bad", t("full",{n:full})));
     if (group.length === 1 && a.flag) first.append(span("note warn", t(a.flag)));
   }
-  const cells = ["five_hour","weekly"].map(k=>windowMeter(group,k,mode==="combined" ? null : color));
+  const cells = ["five_hour","weekly"].map(k=>windowMeter(group,k,mode==="combined" ? null : color,account ? a.daily : data.daily[p]));
   return mode === "general" ? button("pool-"+p,()=>go(p),"quota",first,...cells) : div("quota",first,...cells);
 }
 function quota() {
   const groups = Object.entries(data.groups);
-  if (!groups.length) return [section(t("quota"), [empty(data.hints[lang])])];
+  const budgets = data.budgets.map(budgetRow), unread = data.unread.map(word=>div("warn",t(word)));
+  if (!groups.length) return [...unread,section(t("quota"), [empty(data.hints[lang]),...budgets])];
   const general = tab === "general", nodes = [];
   const [headline, ending, dot] = data.advice[lang][tab];
   const summary = div("summary", el("h1","",headline || (general ? t("quota") : label(tab))));
@@ -290,7 +341,7 @@ function quota() {
   if (ending) nodes.push(div("dim",dot ? marker(dot) : null,dot ? " " : null,ending));
   if (general && data.hints[lang]) nodes.push(div("dim",data.hints[lang]));
   if (general && data.away[lang]) nodes.push(div("",data.away[lang]));
-  if (general) nodes.push(section(t("quota"),groups.map(([p,g])=>quotaRow(p,g,"general"))));
+  if (general) nodes.push(...unread,section(t("quota"),[...groups.map(([p,g])=>quotaRow(p,g,"general")),...budgets]));
   else {
     const group = data.groups[tab];
     if (group.length > 1) nodes.push(section(t("all",{p:label(tab)}),[quotaRow(tab,group,"combined")]));
@@ -304,10 +355,11 @@ const phrase = job => job.words.filter(Boolean).map(w=>Array.isArray(w) ? t(w[0]
 function jobRow(job, detail=false) {
   const a = accountOf(job), color = a?.color || data.colors[job.provider] || data.colors.other;
   const running = job.kind === "running", waiting = job.kind === "waiting", bad = job.words.includes("rejected");
-  const mark = running ? marker(color) : waiting ? span("warn","!") : job.kind==="review" ? span("dim","○")
+  const mark = running ? marker(color) : waiting ? span("warn","!") : job.kind==="reserved" ? span("dim","–")
+                     : ["check","review"].includes(job.kind) ? span("dim","○")
                      : bad ? span("bad","×") : span("good","✓");
   const fields = [span("name",mark,span("",job.id))];
-  const place = [job.model, a?.name].filter(Boolean).join(" · ");
+  const place = [job.model, job.connection || a?.name].filter(Boolean).join(" · ");
   if (running) {
     const late = job.expected && job.elapsed > 2*job.expected;
     const timing = [duration(job.elapsed)];
@@ -316,8 +368,8 @@ function jobRow(job, detail=false) {
       span("time " + (late ? "warn" : "dim"),timing.join(" / "),late ? local(" late"," gecikti") : "")));
   } else {
     const text = [phrase(job)];
-    if (detail || tab==="jobs") text.push(place);
-    if (detail && job.elapsed != null) text.push(t("took",{t:duration(job.elapsed)}));
+    text.push(detail || tab==="jobs" ? place : job.connection);
+    if (detail && job.elapsed != null && job.kind!=="reserved") text.push(t("took",{t:duration(job.elapsed)}));
     if (!detail && tab==="jobs" && job.cost) text.push(usd(job.cost.usd));
     fields.push(span(waiting ? "status warn" : "status dim",text.filter(Boolean).join(" · ")));
   }
@@ -326,14 +378,43 @@ function jobRow(job, detail=false) {
     previousScroll = scrollY;
     previousKey = "job-"+job.id;
     opened = job.id;
+    copied = "";
     render();
     window.scrollTo(0,0);
     $(".back").focus({preventScroll:true});
   },"job",...fields);
 }
+function show(next) {
+  board = next;
+  document.cookie = "uos_view="+(board ? "board" : "list")+"; path=/; max-age=31536000; samesite=strict";
+  render();
+}
+function views() {
+  const choice = (key, title, on) => {
+    const node = button("view-"+key,()=>show(key==="board"),"",title);
+    node.setAttribute("aria-pressed",on);
+    return node;
+  };
+  return div("views",choice("list",local("List","Liste"),!board),choice("board",local("Board","Pano"),board));
+}
+function stages() {
+  const columns = [];
+  for (const kind of ["reserved","running","check","review","waiting","done"]) {
+    const found = data.jobs.filter(j=>j.kind===kind);
+    if (found.length) columns.push(section(t(kind),found.map(j=>jobRow(j)),String(found.length),kind==="waiting" ? "warn" : ""));
+  }
+  return div("columns board",...columns);
+}
+const more = count => count > 0 ? [div("line dim",t("more",{n:count}))] : [];
+function queue(most) {
+  const rows = data.queue.slice(0,most).map(({id,after})=>div("line",id,after.length ? span("dim",t("after",{u:after.join(", ")})) : null));
+  return section(t("queue"),[...rows,...more(data.queue.length-most)],String(data.queue.length));
+}
 function jobs() {
-  const nodes = [], columns = [], provider = data.groups[tab];
-  for (const kind of ["running","review","waiting","done"]) {
+  const nodes = [], columns = [], provider = data.groups[tab], staged = tab==="jobs" && board && data.jobs.length;
+  if (tab==="jobs" && data.jobs.length) nodes.push(views());
+  if (staged) nodes.push(stages());
+  for (const kind of staged ? [] : ["running","reserved","check","review","waiting","done"]) {
     if (provider && kind!=="running") continue;
     const found = data.jobs.filter(j=>j.kind===kind && (!provider || j.provider===tab || provider.includes(accountOf(j))));
     if (!found.length && kind!=="running") continue;
@@ -343,12 +424,132 @@ function jobs() {
     if (found.length>shown.length) rows.push(button("more-"+kind,()=>go("jobs"),"line",t("more",{n:found.length-shown.length})));
     (tab==="general" && kind!=="running" ? columns : nodes).push(section(t(provider ? "on these" : kind),rows,String(found.length),kind==="waiting" ? "warn" : ""));
   }
+  if (data.queue.length && !provider) (tab==="general" ? columns : nodes).push(queue(tab==="general" ? 4 : 15));
   if (columns.length) nodes.push(div("columns",...columns));
   if (tab==="jobs") {
     nodes.push(section(t("manager"),data.managers.map(([,holder,expired,auto])=>
       div("line",holder || t("unlocked"),span(expired?"warn":"good",[expired?t("expired"):"",auto?t("autonomous"):""].filter(Boolean).join(" · "))))));
   }
   return nodes;
+}
+function todoChoices() {
+  const {manager,clients} = data.todo;
+  const names = {claude:"Claude",codex:"Codex",agy:"Antigravity"};
+  if (manager==="busy") return [t("todo busy"),[["start",null,t("todo start")]]];
+  const choices = clients.map(client=>["open",client,names[client]]);
+  const ask = ["start",null,t("todo queue")];
+  if (manager==="idle") choices.unshift(ask);
+  else choices.push(ask);
+  return [t(!clients.length ? "todo no client" : manager==="idle" ? "todo idle" : "todo window"),choices];
+}
+function todoRow(row, open) {
+  const key = "todo-"+row.number;
+  const status = t("todo state "+(row.asked ? "asked" : row.state));
+  const author = data.words[lang]["todo by "+row.by] || row.by || t("todo unknown");
+  const meta = [status,row.date || "–",author,row.when].filter(Boolean).join(" · ");
+  const actions = div("todo-actions");
+  const item = div("todo-item",div("todo-row",span("",span("mono",row.number+". "),row.text,
+    span("dim todo-meta",meta)),open ? actions : null));
+  item.key = key;
+  if (!open) return item;
+  for (const action of ["start","done","drop"]) {
+    const control = button(key+"-"+action,()=>{
+      if (action!=="start") return changeTodo({action,number:row.number},key+"-"+action);
+      todoAsk=row.number;
+      render();
+      focusKey(key+"-cancel");
+    },"",t("todo "+action));
+    control.setAttribute("aria-label",t("todo "+action)+" "+row.number);
+    actions.append(control);
+  }
+  if (todoAsk===row.number) {
+    const [message,choices] = todoChoices();
+    const question = div("todo-ask",el("p","",el("strong","",t("todo confirm"))," ",row.text),
+      el("p","",message),div("todo-actions",...choices.map(([action,client,label])=>
+        button(key+"-choose-"+(client || action),()=>changeTodo({action,number:row.number,...(client ? {client} : {})},
+          key+"-start"),"",label)),
+      button(key+"-cancel",closeTodoAsk,"",t("todo cancel"))));
+    question.setAttribute("role","group");
+    question.setAttribute("aria-label",t("todo confirm"));
+    item.append(question);
+  }
+  return item;
+}
+function closeTodoAsk() {
+  const key = "todo-"+todoAsk+"-start";
+  todoAsk=null;
+  render();
+  focusKey(key,"todo-input");
+}
+function todoSection() {
+  const {open,closed,unreadable,limit} = data.todo;
+  const input = el("input");
+  input.key = "todo-input";
+  input.type = "text";
+  input.value = todoDraft;
+  input.autocomplete = "off";
+  input.placeholder = t("todo text");
+  input.setAttribute("aria-label",t("todo text"));
+  input.oninput = event => {todoDraft=event.target.value};
+  const add = el("button","",t("todo add"));
+  add.key = "todo-add";
+  const form = el("form","todo-form",input,add);
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (todoDraft.trim()) changeTodo({action:"add",text:todoDraft},"todo-input");
+  };
+  const feedback = div("dim todo-feedback",todoFeedback);
+  feedback.setAttribute("role","status");
+  const rows = div("",...(tab==="general" ? open.slice(0,limit) : open).map(row=>todoRow(row,true)));
+  if (unreadable || !open.length && !closed.length) rows.append(empty(t(unreadable ? "todo unreadable" : "todo empty")));
+  if (tab==="general" && open.length>limit) rows.append(button("todo-more",()=>go("todo"),"todo-more",t("more",{n:open.length-limit})));
+  const summary = el("summary","",t("todo finished")+" · "+closed.length);
+  summary.key = "todo-finished";
+  const folded = el("details","todo-closed",summary,...closed.map(row=>todoRow(row,false)));
+  folded.hidden = !closed.length;
+  const sectionNode = section(t("todo"),[form,feedback,rows,folded]);
+  sectionNode.key = "todo";
+  return sectionNode;
+}
+async function request(route, options={}) {
+  const controller=new AbortController(), timeout=setTimeout(()=>controller.abort(),6000);
+  try {
+    const response=await fetch(route,{cache:"no-store",signal:controller.signal,redirect:"error",...options});
+    if (!response.headers.get("Content-Type")?.includes("application/json")) return [response,null];
+    const result=await response.json().catch(error=>{
+      if (response.ok) throw error;
+      return null;
+    });
+    return [response,result];
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+async function changeTodo(fields, key) {
+  if (todoSending) return;
+  todoSending=true;
+  const focus = document.activeElement?.key;
+  try {
+    const [response,result] = await request("todo",{method:"POST",body:JSON.stringify(fields),
+      headers:{"Content-Type":"application/json","Accept-Language":lang}});
+    todoFeedback=result?.message || t("todo failed");
+    if (response.ok) {
+      if (fields.action==="add" && todoDraft===fields.text) {
+        todoDraft="";
+        const input=$(".todo-form input");
+        if (input) input.value="";
+      }
+      if (todoAsk===fields.number) todoAsk=null;
+      setTimeout(load,600);
+    }
+  } catch {
+    todoFeedback=t("todo failed");
+  } finally {
+    todoSending=false;
+    const restore = document.activeElement?.key===focus;
+    render();
+    if (restore && document.activeElement?.key!==key && (tab==="todo" || tab==="general")) focusKey(key,"todo-input");
+  }
 }
 function back() {
   opened = null;
@@ -361,16 +562,30 @@ function details() {
   const rows = [div("summary",el("h1","",opened),button("back",back,"back","← ",local("Back","Geri")))];
   if (!job) return [...rows,empty(local("This unit is no longer listed.","Bu iş artık listede yok."))];
   if (job.target) rows.push(div("dim",job.target));
+  if (job.goal) rows.push(div("",span("dim",t("goal")+": "),job.goal));
   const cost = job.cost;
-  const usage = div("line",t("tokens",{n:cost ? number(cost.tokens) : "–"}),
-    span("",t("as api")," ",cost?.shared ? t("about")+" " : "",el("b","",usd(cost?.usd))));
+  const used = show => t("tokens",{n:cost ? show(cost.tokens) : "–"});
+  const usage = div("line",precise(span("",used(v=>short(v))),used(v=>number(v))),
+    span("",t("as api")," ",cost?.shared ? t("about")+" " : "",money("b","",cost?.usd)));
   rows.push(section(t(job.kind),[jobRow(job,true),usage]));
+  if (job.choice[lang].length) rows.push(section(t("choice"),job.choice[lang].map(text=>div("line",text))));
   const files = job.files.map(([file,added,removed])=>div("line",el("code","",file),
     span("mono",span("good",added ? "+"+added : t("new")),Number(removed) ? span("bad"," −"+removed) : null)));
-  rows.push(section(t("files"),files.length ? files : [empty(t("no files"))],String(files.length)));
+  rows.push(section(t("files"),files.length ? [...files,...more(job.count.files-files.length)] : [empty(t("no files"))],
+    String(job.count.files)));
   const checks = job.checks.map(c=>div("line",el("code",c.ok?"good":"bad",c.ok?"✓ ":"× ",c.command),duration(c.seconds)));
   for (const [kind,file,line,ok] of job.flags) checks.push(div("line",span(ok?"good":"warn",ok?"✓ ":"! ",kind),file+":"+line));
+  checks.push(...more(job.count.checks+job.count.flags-checks.length));
   rows.push(section(local("Checks","Kontroller"),checks.length ? checks : [empty(t("no proof"))],t(job.verdict)));
+  const review = job.review, word = verdict => t(verdict==="pass" ? "passed" : "failed");
+  if (review) rows.push(section(t("independent"),[
+    review.by ? div("line",review.by,span("dim",t("verdicts",{s:word(review.scope),q:word(review.quality)}))) :
+      div("line",t(review.state==="required" ? "review due" : review.state)),
+    ...(review.note ? [div("line",review.note)] : [])],review.by ? t(review.state) : ""));
+  if (job.notes.length) rows.push(section(t("notes"),[...job.notes.map(text=>div("line",text)),...more(job.count.notes-job.notes.length)]));
+  if (job.next) rows.push(section(t("next command"),[div("line",el("code","copy",job.next),
+    button("copy",()=>navigator.clipboard?.writeText(job.next).then(()=>{copied=job.next; render()},()=>{}),"dim",
+      copied===job.next ? local("Copied","Kopyalandı") : local("Copy","Kopyala")))]));
   return rows;
 }
 
@@ -381,12 +596,13 @@ function chart(daily) {
   const selected = daily[day] ? day : dates[dates.length-1];
   let caption;
   for (const [date,row] of Object.entries(daily)) {
-    const text = [date,usd(sum(Object.values(row))),...Object.entries(row).map(([p,v])=>label(p)+" "+usd(v))].join(" · ");
+    const describe = show => [date,show(sum(Object.values(row))),...Object.entries(row).map(([p,v])=>label(p)+" "+show(v))].join(" · ");
+    const text = describe(dollars);
     const bar = button("day-"+date,()=>{day=date; render()}, "");
     bar.title = text;
     bar.setAttribute("aria-label",text);
     bar.setAttribute("aria-pressed",date===selected);
-    if (date===selected) caption=text;
+    if (date===selected) caption=describe(usd);
     for (const [provider,value] of Object.entries(row)) {
       if (!value) continue;
       const segment = fill(span(""), data.colors[provider] || data.colors.other);
@@ -397,7 +613,7 @@ function chart(daily) {
   }
   const line = div("",caption);
   line.id = "day";
-  return section(t("by day"),[bars,div("line dim",span("",dates[0]),span("",t("today"))),line],usd(most));
+  return section(t("by day"),[bars,div("line dim",span("",dates[0]),span("",t("today"))),line],money("span","",most));
 }
 function spending() {
   if (!data.spend) return [empty(t("counting long"))];
@@ -405,13 +621,13 @@ function spending() {
   const title = n => n===1 ? t("today") : t("last",{n});
   const tabs = div("periods");
   for (const n of [1,7,30]) {
-    const item = button("period-"+n,()=>{period=n; render()},"",title(n),el("strong","",usd(periods[n].total)));
+    const item = button("period-"+n,()=>{period=n; render()},"",title(n),money("strong","",periods[n].total));
     item.setAttribute("aria-pressed",period===n);
     tabs.append(item);
   }
   const {total,providers,models} = periods[period];
   const rows = providers.map(([p,value])=>div("money",span("label",marker(data.colors[p],true),label(p)),
-    track([[100*value/(providers[0][1]||1),data.colors[p]]]),span("amount",usd(value)),span("dim",pct(100*value/(total||1)))));
+    track([[100*value/(providers[0][1]||1),data.colors[p]]]),money("span","amount",value),span("dim",pct(100*value/(total||1)))));
   const nodes = [tabs,div("dim",local("Estimated API value across local projects. This is not a bill.",
                                               "Yerel projelerin tahmini API karşılığı. Bu bir fatura değildir.")),
     section(title(period),rows.length?rows:[empty(local("No priced usage in local logs.","Yerel kayıtlarda fiyatlı kullanım yok."))],t("as api")),
@@ -424,7 +640,7 @@ function spending() {
     const values = card?.total ? [pct(card.passed*100/card.total),usd(card.usd),duration(card.seconds),card.total] : [];
     const stats = span("stats",...values.map((v,i)=>span("",el("small","mobile",headings[i]," "),v)));
     list.push(div("money"+(cards?" model":""),span("label",marker(data.colors[p]),model),
-      track([[100*value/(models[0][2]||1),data.colors[p]]]),span("amount",usd(value)),stats));
+      track([[100*value/(models[0][2]||1),data.colors[p]]]),money("span","amount",value),stats));
   }
   if (!cards) list.push(empty(t("no cards")));
   nodes.push(section(t("models"),list));
@@ -442,30 +658,36 @@ function patch(parent, children) {
     else if (old.nodeType===Node.TEXT_NODE) {
       if (old.data!==next.data) old.data=next.data;
     } else {
-      for (const name of old.getAttributeNames()) if (!next.hasAttribute(name)) old.removeAttribute(name);
+      for (const name of old.getAttributeNames()) {
+        if (!next.hasAttribute(name) && !(name==="open" && old.nodeName==="DETAILS")) old.removeAttribute(name);
+      }
       for (const {name,value} of next.attributes) {
         if (old.getAttribute(name)===value) continue;
         if (name==="style") old.style.cssText=next.style.cssText;
         else old.setAttribute(name,value);
       }
       old.onclick=next.onclick;
+      old.oninput=next.oninput;
+      old.onsubmit=next.onsubmit;
       patch(old, Array.from(next.childNodes));
     }
   });
   while (parent.childNodes.length>children.length) parent.lastChild.remove();
 }
-function focusKey(key) {
-  const found = Array.from(document.querySelectorAll("button")).find(node=>node.key===key);
+function focusKey(key, fallback) {
+  const nodes = Array.from(document.querySelectorAll("button,input,summary"));
+  const found = nodes.find(node=>node.key===key) || (fallback && nodes.find(node=>node.key===fallback));
   (found || $("nav [aria-current]"))?.focus({preventScroll:true});
 }
 function go(next) {
   tab=next;
   opened=null;
+  todoAsk=null;
   render();
   window.scrollTo(0,0);
   focusKey("tab-"+tab);
 }
-const tabs = () => ["general",...Object.keys(data.groups),"jobs","spend"];
+const tabs = () => ["general",...Object.keys(data.groups),"jobs","spend",...(data.todo.open.length>data.todo.limit ? ["todo"] : [])];
 function render() {
   document.documentElement.lang=lang;
   $("#language").textContent=local("TR","EN");
@@ -482,7 +704,8 @@ function render() {
   const stamp=new Date(data.time).toLocaleTimeString(lang,{hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false});
   $("#status").className=problem ? "bad" : "good";
   $("#status").textContent=(problem ? local("Last update","Son güncelleme") : t("live"))+" "+stamp;
-  const focus=document.activeElement?.key;
+  const active=document.activeElement, focus=active?.key;
+  const selection=focus==="todo-input" ? [active.selectionStart,active.selectionEnd,active.selectionDirection] : null;
   if (!tabs().includes(tab)) tab="general";
   patch($("nav"),tabs().map((p,i)=>{
     const group=data.groups[p];
@@ -491,36 +714,42 @@ function render() {
     if (tab===p) node.setAttribute("aria-current","page");
     return node;
   }));
-  const body = opened!==null ? details() : tab==="spend" ? spending() : [...(tab==="jobs"?[]:quota()),...jobs()];
+  const body = opened!==null ? details() : tab==="spend" ? spending() : tab==="todo" ? [todoSection()]
+    : [...(tab==="jobs" ? [] : quota()),...(tab==="general" ? [todoSection()] : []),...jobs()];
   patch($("main"),body);
-  if (focus && document.activeElement.key!==focus) focusKey(focus);
+  if (focus && document.activeElement.key!==focus) {
+    focusKey(focus,focus.startsWith("todo-") ? "todo-input" : null);
+    if (selection && document.activeElement.key===focus) document.activeElement.setSelectionRange(...selection);
+  }
 }
 $("#language").onclick=()=>{lang=local("tr","en"); render()};
 document.addEventListener("keydown",event=>{
   if (!data || event.altKey || event.metaKey || event.ctrlKey) return;
   const key=event.key, list=tabs();
   if (key==="Escape" && opened!==null) back();
+  else if (key==="Escape" && todoAsk!==null) closeTodoAsk();
+  else if (event.target.closest("input")) return;
   else if (/^[1-9]$/.test(key) && list[key-1]) go(list[key-1]);
   else if (event.target.closest("nav") && ["ArrowLeft","ArrowRight"].includes(key)) {
     event.preventDefault();
     go(list[(list.indexOf(tab)+(key==="ArrowRight"?1:-1)+list.length)%list.length]);
   }
 });
-async function update() {
-  const controller=new AbortController(), timeout=setTimeout(()=>controller.abort(),6000);
+async function load() {
   try {
-    const response=await fetch("data",{cache:"no-store",signal:controller.signal,redirect:"error"});
+    const [response,next]=await request("data");
     if (response.ok) {
-      data=await response.json();
+      data=next;
       problem="";
     } else problem=response.status===503 ? "invalid" : "offline";
   } catch {
     problem="offline";
-  } finally {
-    clearTimeout(timeout);
-    setTimeout(update,5000);
   }
   render();
+}
+async function update() {
+  await load();
+  setTimeout(update,5000);
 }
 render();
 update();

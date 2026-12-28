@@ -212,6 +212,50 @@ class BriefLintTests(unittest.TestCase):
             )
 
 
+class BriefSizeTests(unittest.TestCase):
+    def test_size_controls_missing_field_severity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            brief = Path(tmp) / "brief.md"
+            brief.write_text("Target: none\n" + CONTRACT_TAIL, encoding="utf-8")
+            for size in (None, "xs", "s", "m", "l", "xl"):
+                with self.subTest(size=size):
+                    args = ("--unit-size", size) if size else ()
+                    res = run_cli(brief, "--runner", "codex", "--format", "json", *args, workspace=tmp)
+                    self.assertEqual(res.returncode, int(size in ("l", "xl")), res.stderr)
+                    data = json.loads(res.stdout)
+                    if size in ("l", "xl"):
+                        self.assertEqual(len(data["errors"]), 3)
+                        for label in ("Done when", "Not included", "Check"):
+                            self.assertRegex("\n".join(data["errors"]), rf"{label}: [^`\n]+")
+                    else:
+                        self.assertEqual(data["errors"], [])
+                    if size == "m":
+                        self.assertEqual(len(data["warnings"]), 1)
+                        self.assertIn("Done when:", data["warnings"][0])
+                    else:
+                        self.assertEqual(data["warnings"], [])
+
+    def test_size_fields_accept_turkish_and_require_content_outside_examples(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            brief = Path(tmp) / "brief.md"
+            fields = "- **Bitti ölçütü:** Eski kayıt açılır.\nKapsam dışı: Yeni biçim.\nKontrol: Eski kayıtla dene.\n"
+            for prefix, missing in ((fields, False), (f"```md\n{fields}```\n", True),
+                                    ("**Done when:**\nNot included: \nCheck:\n", True)):
+                with self.subTest(prefix=prefix):
+                    brief.write_text(prefix + CONTRACT_TAIL, encoding="utf-8")
+                    res = run_cli(brief, "--runner", "codex", "--unit-size", "xl", "--format", "json", workspace=tmp)
+                    self.assertEqual(res.returncode, int(missing), res.stderr)
+                    self.assertEqual(len(json.loads(res.stdout)["errors"]), 3 if missing else 0)
+
+    def test_size_fields_accept_text_below_the_label(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            brief = Path(tmp) / "brief.md"
+            brief.write_text("Done when:\n- Old records open.\n\nNot included: New formats.\n"
+                             "Check:\n1. Open a saved record.\n" + CONTRACT_TAIL, encoding="utf-8")
+            res = run_cli(brief, "--runner", "codex", "--unit-size", "l", workspace=tmp)
+            self.assertEqual(res.returncode, 0, res.stderr)
+
+
 class BriefInputTests(unittest.TestCase):
     def test_non_utf8_brief_is_reported(self):
         with tempfile.TemporaryDirectory() as tmp:

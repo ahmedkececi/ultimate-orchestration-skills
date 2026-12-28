@@ -62,6 +62,10 @@ def sample_check(model="grok-4.1", effort="high", check_date="2026-11-21", sourc
     }
 
 
+def sample_price(model="grok-4.1", url="https://docs.x.ai/docs/models"):
+    return dict(model=model, date="2026-11-21", url=url, unavailable="No public price")
+
+
 def sample_measurement(
     model="m1",
     effort="high",
@@ -491,6 +495,7 @@ class CliIntegrationTests(unittest.TestCase):
             self.assertIn("needs a release or model page from its provider", bad.stderr)
 
             obs["models"][0]["url"] = "https://www.openai.com/index/gpt-7/"
+            obs["prices"] = [sample_price("gpt-7-test", obs["models"][0]["url"])]
             obs_path.write_text(json.dumps(obs), encoding="utf-8")
             good = run_script(
                 "refresh.py",
@@ -521,6 +526,7 @@ class CliIntegrationTests(unittest.TestCase):
                     }
                 ],
                 "benchmark_checks": [sample_check(model="grok-4.1")],
+                "prices": [sample_price()],
                 "measurements": [],
             }
             obs_path = ws / "obs.json"
@@ -652,6 +658,7 @@ class CliIntegrationTests(unittest.TestCase):
 
             obs = {
                 "benchmark_checks": [sample_check(model="grok-4.1", sources=["https://artificialanalysis.ai/leaderboards/models"])],
+                "prices": [sample_price()],
                 "measurements": [sample_measurement(model="grok-4.1", value=52.5)],
             }
             obs_path = ws / "obs.json"
@@ -725,6 +732,7 @@ class CliIntegrationTests(unittest.TestCase):
                     self.assertIn("needs a release or model page from its provider", bad.stderr)
 
                     obs["models"][0]["url"] = official
+                    obs["prices"] = [sample_price("alias-test-model", official)]
                     obs_path.write_text(json.dumps(obs), encoding="utf-8")
                     good = run_script(
                         "refresh.py",

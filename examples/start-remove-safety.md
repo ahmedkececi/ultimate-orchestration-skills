@@ -32,9 +32,8 @@ for this client. Keep only the review role. Omit restricted_data.
 Use pool claude for Claude Code, codex for Codex or gemini for Antigravity.
 python3 -I -B "$scripts/read_quota.py" --source "$client" --write
 Stop if the reading is missing or stale. Never guess usage.
-python3 -I -B "$scripts/unit.py" start --unit first-read --role review --unit-size xs --owns "$base/skills" "$base/skill-backups"
-Only after "Can start: yes", check that the installed skill file is nonempty.
-python3 -I -B "$scripts/unit.py" finish --unit first-read --result accepted --check "test -s $base/skills/uos-benchmarks/SKILL.md"
+python3 -I -B "$scripts/resolve_lanes.py" --role review --unit-size xs
+python3 -I -B "$scripts/receipt.py" run --unit first-read --base HEAD --owned "$base/skills" "$base/skill-backups" --check "test -s $base/skills/uos-benchmarks/SKILL.md"
 python3 -I -B "$scripts/receipt.py" show --unit first-read
 Show the results and the receipt path.
 ```
@@ -42,7 +41,7 @@ Show the results and the receipt path.
 1. Look for a clean tree, then `Installed` lines and `Done!`. Start a new chat later to load the skills.
 2. Approve only a model you can use. Expect usage and `read_quota: updated`. Claude may contact its usage service. Codex reads local logs. Antigravity can ask the local client.
 3. If signed out, sign in yourself in that client and resume where you stopped. Never paste credentials. If quota is missing, open the client's usage view and retry the reading. If at the limit, wait for a reset.
-4. Start prints the selected model and `Reservation: first-read`. Finish prints `first-read accepted`. Look for `first-read proven` and zero flags. Proof is in `.orchestration/receipts/first-read.json`. If you see `burn pending`, refresh quota and repeat only finish. The result stands.
+4. The resolver previews the lane. Look for `first-read proven` and zero flags. The local file check writes `.orchestration/receipts/first-read.json` without recording a model result.
 
 ### 2. Read links safely
 
@@ -132,9 +131,8 @@ tek bir model, efor ve çalıştırıcı bırak. Sadece review rolünü tut. res
 pool değeri Claude Code için claude, Codex için codex, Antigravity için gemini olsun.
 python3 -I -B "$scripts/read_quota.py" --source "$client" --write
 Ölçüm eksik veya eskiyse dur. Kullanımı tahmin etme.
-python3 -I -B "$scripts/unit.py" start --unit first-read --role review --unit-size xs --owns "$base/skills" "$base/skill-backups"
-Yalnızca "Can start: yes" çıkarsa kurulan skill dosyasının boş olmadığını kontrol et.
-python3 -I -B "$scripts/unit.py" finish --unit first-read --result accepted --check "test -s $base/skills/uos-benchmarks/SKILL.md"
+python3 -I -B "$scripts/resolve_lanes.py" --role review --unit-size xs
+python3 -I -B "$scripts/receipt.py" run --unit first-read --base HEAD --owned "$base/skills" "$base/skill-backups" --check "test -s $base/skills/uos-benchmarks/SKILL.md"
 python3 -I -B "$scripts/receipt.py" show --unit first-read
 Sonuçları ve kanıt dosyasının yolunu göster.
 ```
@@ -142,7 +140,7 @@ Sonuçları ve kanıt dosyasının yolunu göster.
 1. Önce çalışma ağacının temiz olduğunu, sonra `Installed` satırlarını ve `Done!` mesajını görmelisin. Skill’leri yüklemek için daha sonra yeni bir sohbet aç.
 2. Yalnızca kullanabildiğin bir modeli onayla. Kullanım oranını ve `read_quota: updated` mesajını görmelisin. Claude kullanım servisine bağlanabilir. Codex yerel günlükleri okur. Antigravity yerel istemciye sorabilir.
 3. Oturum kapalıysa ilgili istemcide kendin giriş yap ve kaldığın yerden devam et. Giriş bilgilerini sohbete yapıştırma. Kota görünmüyorsa istemcide kullanım ekranını aç ve ölçümü tekrarla. Sınıra ulaştıysan kotanın yenilenmesini bekle.
-4. Başlangıçta seçilen modeli ve `Reservation: first-read` satırını görürsün. Kapanışta `first-read accepted` çıkar. `first-read proven` ve sıfır uyarı bekle. Kanıt `.orchestration/receipts/first-read.json` dosyasında. `burn pending` görürsen kotayı yenile ve yalnızca finish adımını tekrarla. Sonuç geçerlidir.
+4. Çözümleyici şeridi önizler. `first-read proven` ve sıfır uyarı bekle. Yerel dosya kontrolü, model sonucu kaydetmeden `.orchestration/receipts/first-read.json` dosyasını yazar.
 
 ### 2. Bağlantıları güvenle oku
 

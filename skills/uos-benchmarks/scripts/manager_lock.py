@@ -16,7 +16,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from state_lock import serialized_write  # noqa: E402
 from resolve_lanes import (  # noqa: E402
-    _write_json_atomic,
     format_iso_precise,
     format_iso_utc,
     parse_iso_utc,
@@ -130,6 +129,13 @@ def _check_workspace(workspace):
 def _check_no_symlink(lock_path):
     if lock_path.is_symlink() or lock_path.parent.is_symlink():
         raise LockError(f"Refusing to access manager lock through symlink: {lock_path}")
+
+
+def _write_json_atomic(path, payload):
+    from shared_quota import write_file
+
+    _check_no_symlink(path)
+    write_file(path, payload)  # The private store sets mode 0600 before replacing the file.
 
 
 def _load_lock(lock_path):

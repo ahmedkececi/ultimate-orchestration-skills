@@ -19,9 +19,10 @@ _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 
-from test_resolve_lanes import SCRIPTS_DIR, authorized_lane, profile_text, resolve_lanes  # noqa: E402
+from test_resolve_lanes import SCRIPTS_DIR, authorized_lane, profile_text, resolve_lanes, run_script  # noqa: E402
 
 import codex_pool  # noqa: E402
+import shared_quota  # noqa: E402
 
 SCRIPT = SCRIPTS_DIR / "codex_pool.py"
 FIVE_RESET = "2099-01-01T05:00:00Z"
@@ -414,6 +415,73 @@ class CodexPoolTests(unittest.TestCase):
                                   res.stderr)
                     self.assertNotIn("fake codex stderr", res.stderr)
                 self.assertFalse((home / codex_pool.BUSY_FILENAME).exists())
+
+    def _sharing(self, name="desk", *args):
+        path = self.root / name / "shared.json"
+        env = patch.dict(os.environ, ORCHESTRATION_SHARED_QUOTA=str(path))
+        env.start()
+        self.addCleanup(env.stop)
+        result = run_script("shared_quota.py", *(args or ("enable",)))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return path
+
+    def test_other_project_counts_for_selection_and_launch(self):
+        self._sharing()
+        self._setup_pool([{"name": "work", "quota": (80, 10)}])
+        shared_quota.reserve(self.root / "other", "codex-work", "job", 7, 2)
+        with self.subTest(command="select"):
+            selected = self._run("select", "--json")
+            self.assertEqual(json.loads(selected.stdout).get("five_hour_reserved_pct"), 7)
+        with self.subTest(command="run"):
+            proc = self._run("run", "--unit-size", "m", "--", *WORKER_ARGS)
+            self.assertEqual(proc.returncode, 5, proc.stderr)
+            self.assertIn("94% >= 90%", proc.stderr)
+            self.assertEqual(proc.stdout, "")
+
+    def test_corrupt_shared_store_blocks_selection_and_launch(self):
+        self._setup_pool([{"name": "work", "quota": (30, 10)}])
+        self._sharing().write_text("{")
+        for args in (("select",), ("run", "--", *WORKER_ARGS)):
+            with self.subTest(command=args[0]):
+                proc = self._run(*args)
+                self.assertEqual(proc.returncode, 5, proc.stderr)
+                self.assertIn("shared quota", proc.stderr.lower())
+                self.assertEqual(proc.stdout, "")
+
+    def test_newer_linked_reading_blocks_selection(self):
+        self._setup_pool([{"name": "work", "quota": (30, 10)}])
+        folder = self.root / "sync"
+        folder.mkdir()
+        self._sharing("laptop", "link", "--folder", str(folder))
+        now = datetime.now(timezone.utc)
+        reading = {"five_hour_pct": 96, "observed_at": now.isoformat(), "five_hour_resets_at": FIVE_RESET}
+        shared_quota.share_readings(self.ws, {"codex-work": reading}, now)
+        self._sharing("desk", "link", "--folder", str(folder))
+        path = self.root / "homes/work/quota.json"
+        local = json.loads(path.read_bytes())
+        local["source_time"] = (now - timedelta(minutes=1)).isoformat()
+        path.write_text(json.dumps(local))
+        proc = self._run("select")
+        self.assertEqual(proc.returncode, 5, proc.stderr)
+        self.assertIn("96% >= 90%", proc.stderr)
+
+    def test_shared_worker_start_and_finish(self):
+        path = self._sharing()
+        self._setup_pool([{"name": "work", "quota": (82, 10)}])
+        self._reserve_work_unit()
+        cmd = [sys.executable, "-I", "-B", str(SCRIPT), "--workspace", str(self.ws), "--bin", self.fake_bin,
+               "--today", TODAY, "run", "--unit", "trial", "--", *WORKER_ARGS, "--wait-stdin"]
+        with subprocess.Popen(cmd, env=self._env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as proc:
+            proc.stdout.readline()
+            running, = json.loads(path.read_bytes())["reservations"].values()
+            _, err = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 0, err)
+        done, = json.loads(path.read_bytes())["reservations"].values()
+        self.assertEqual((running["status"], done["status"]), ("started", "finished"))
+        finish = json.loads(self.state_file.read_bytes())["_pending"]["trial"]["finished_at"]
+        self.assertEqual(datetime.fromisoformat(done["expires"]) - shared_quota.FINISHED_TTL,
+                         resolve_lanes.parse_iso_utc(finish))
 
     def test_run_rechecks_pending_cost_under_home_lock(self):
         self._setup_pool([{"name": "work", "quota": (82, 10)}])

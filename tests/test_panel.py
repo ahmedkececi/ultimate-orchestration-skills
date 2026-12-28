@@ -36,6 +36,11 @@ def write(folder, name, data):
     (folder / name).write_text(json.dumps(data), encoding="utf-8")
 
 
+def connection(model="deepseek-v4.1", **fields):
+    return {"runner": "claude", "base_url": "https://host.example", "key_env": "LAB_KEY", "models": [model],
+            "limit": "percent", "data_class": "publishable", "trials": {}, **fields}
+
+
 def tree(root):
     return {path.relative_to(root): hashlib.sha256(path.read_bytes()).digest() if path.is_file() else None
             for path in root.rglob("*")}
@@ -157,6 +162,163 @@ class PanelTests(unittest.TestCase):
                 for word in (*words, "editing", "界", "demo:high"):
                     self.assertIn(word, frame)
 
+    def reserve(self, uid, **fields):
+        unit.append_event(self.ws / unit.LOG, uid, "started", time="2026-12-20T11:53:00Z", target="api",
+                          lane={"model": "demo", "effort": "high", "pool": "claude", "runner": "claude"}, account="claude",
+                          role="coding", base="a" * 40, owned=["src"], reservation_only=True, **fields)
+
+    def test_a_reserved_unit_does_not_look_like_a_running_one(self):
+        self.reserve("held")
+        self.reserve("begun")
+        unit.append_event(self.ws / unit.LOG, "begun", "launched", time=READ)
+        self.reserve("connected")
+        self.reserve("lapsed")
+        waiting = {key: value for key, value in attempt("claude").items() if key != "started_at"}
+        write(self.state, "provider-state.json", {
+            "_pending": {"connected": attempt("claude"), "unlogged": waiting}, "_finished_units": {"lapsed": "expired"}})
+        frame = self.panel.frame(NOW, 100)
+        self.assertIn("Reserved\n", frame)
+        running, rest = frame.split("Running\n")[1].split("Reserved\n")
+        reserved, rest = rest.split("Waiting\n")
+        self.assertRegex(running, r"begun .*  3m")  # Since the launch.
+        self.assertRegex(running, r"connected .*  11m")
+        for uid in ("held", "unlogged"):
+            self.assertIn(uid + "  demo:high", reserved)
+            self.assertEqual(frame.count(uid), 1)
+        self.assertIn("lapsed  expired", rest)
+        self.assertIn("Ayrılanlar", panel.Panel([self.ws], lang="tr").frame(NOW, 100))
+
+    def test_a_worker_end_in_the_quota_state_counts_as_finished(self):
+        self.reserve("ended")
+        unit.append_event(self.ws / unit.LOG, "ended", "launched", time="2026-12-20T11:54:00Z")
+        write(self.state, "provider-state.json", {"_pending": {"ended": dict(attempt("claude"), finished_at=READ)}})
+        found = panel.read_units(self.ws, *panel.read_work(self.ws)[1:], NOW)
+        self.assertEqual((found["running"], found["waiting"]), ([], [("ended", ["no result"])]))
+        self.assertEqual(found["units"]["ended"]["finished_at"], READ)
+
+    def test_a_finished_unit_says_that_its_review_is_due(self):
+        lane = {"model": "claude-opus-5-6", "effort": "high", "pool": "claude", "runner": "claude"}
+        for uid, quality in (("risky", None), ("reviewed", "pass"), ("refused", "fail")):
+            self.reserve(uid, high_stakes=True)
+            unit.append_event(self.ws / unit.LOG, uid, "finished", time=READ)
+            if quality:
+                unit.append_event(self.ws / unit.LOG, uid, "review", lane=lane, review={
+                    "model": "other", "effort": None, "family": "codex", "scope": "pass", "quality": quality,
+                    "fingerprints": {"src": None}})
+        frame = self.panel.frame(NOW, 80)
+        self.assertIn("risky  no result  review due", frame)
+        self.assertIn("refused  no result  review due", frame)
+        self.assertIn("reviewed  no result", frame)
+        self.assertNotIn("reviewed  no result  review due", frame)
+
+    def test_a_changed_sensitive_file_makes_the_review_due_without_touching_git(self):
+        def git(*args):
+            return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=self.ws,
+                                  capture_output=True, text=True, check=True).stdout.strip()
+
+        git("init", "-q")
+        for name in ("src/auth", "docs"):
+            (self.ws / name).mkdir(parents=True)
+            (self.ws / name / "a.py").write_text("old", encoding="utf-8")
+        git("add", "src", "docs")
+        git("commit", "-qm", "base")
+        base = git("rev-parse", "HEAD")
+        for uid, folder in (("login", "src"), ("text", "docs")):
+            self.reserve(uid)
+            unit.append_event(self.ws / unit.LOG, uid, "finished", time=READ, base=base, owned=[folder])
+        for name in ("src/auth", "docs"):
+            (self.ws / name / "a.py").write_text("new", encoding="utf-8")
+        os.utime(self.ws / "docs" / "a.py", (1, 1))
+        before = tree(self.ws)
+        frame = self.panel.frame(NOW, 80)
+        self.assertIn("login  no result  review due", frame)
+        self.assertRegex(frame, r"text  no result *\n")
+        self.assertEqual(tree(self.ws), before)
+        self.assertNotIn("GIT_ALLOW_PROTOCOL", os.environ)
+
+    def test_a_base_from_the_log_never_becomes_a_git_option(self):
+        self.reserve("odd", high_stakes=True)
+        unit.append_event(self.ws / unit.LOG, "odd", "finished", time=READ, base="--output=stolen")
+        with patch.object(receipt, "git", side_effect=AssertionError):
+            self.assertIn("odd  no result  review due", self.panel.frame(NOW, 80))
+
+    def test_budgets_and_queue_appear_only_when_they_exist(self):
+        self.assertNotIn("Queue", self.panel.frame(NOW, 80))
+        self.log_unit("first", "accepted")
+        write(self.state, "work-queue.json", {"units": [
+            {"unit": "first"}, {"unit": "second", "after": ["first"]}, {"unit": "third", "after": ["second"]}, 7]})
+        rows = [{"pool": "lab", "name": "lab", "spent": 27.0, "limit": 50.0, "unit": "USD", "pct": 54.0, "period": "total"}]
+        with patch.object(panel.unit.connect_ai, "budgets", return_value=rows), \
+                patch.object(panel.unit.connect_ai, "load", return_value={"lab": {"auto_name": "lab"}}):
+            frame = self.panel.frame(NOW, 80)
+        self.assertIn("[#####.....] 27 / 50 USD, 54%  total", frame)
+        self.assertRegex(frame, r"Queue\nsecond *\nthird  after second\nDone today")
+        for name in ("work-queue.json", "ai-connections.json"):
+            (self.state / name).write_text("{", encoding="utf-8")
+        frame = self.panel.frame(NOW, 80)
+        self.assertIn("API budgets  unreadable", frame)
+        self.assertIn("Queue\nunreadable", frame)
+        self.assertNotIn("Invalid state", frame)
+
+    def test_large_numbers_are_short(self):
+        for value, text in ((0, "0"), (999, "999"), (1000, "1K"), (84230, "84.2K"), (999949, "999.9K"), (999950, "1M"),
+                            (1640000, "1.6M"), (2000000, "2M"), (999950000, "1B"), (1250000000, "1.3B")):
+            with self.subTest(value=value):
+                self.assertEqual(panel.short(value), text)
+                self.assertEqual(panel.short(value, "tr"), text.replace(".", ","))
+        self.assertEqual([panel.short(value, exact="as it is") for value in (9999.99, 10000, 12500.0)],
+                         ["as it is", "10K", "12.5K"])
+
+    def test_connections_have_the_name_of_their_ai(self):
+        write(self.state, "ai-connections.json", {
+            "lab": connection(), "spare": connection("claude-opus-5-6", name="Night shift"),
+            "words": connection(limit="tokens", total_tokens=2000000, budget="words")})
+        budgets = self.shared.with_name("api-budgets.json")
+        budgets.parent.mkdir(mode=0o700)
+        budgets.write_text(json.dumps({"limits": {"words": {"kind": "total_tokens", "amount": 2000000}},
+                                       "total": {"words": "1640000"}}), encoding="utf-8")
+        budgets.chmod(0o600)
+        write(self.state, "provider-state.json", {
+            "lab": {"observed_at": READ, "five_hour_pct": 40}, "spare": {"observed_at": READ, "five_hour_pct": 10},
+            "_pending": {"u1": attempt("lab")}})
+        before = tree(self.root)
+        for lang, amount in (("en", "1.6M / 2M tokens, 82%"), ("tr", "1,6M / 2M tokens, 82%")):
+            frame = panel.Panel([self.ws], lang=lang).frame(NOW, 100)
+            for part in ("DeepSeek-1  5", "Night shift  5", "DeepSeek-2  [", amount, "u1  demo:high (DeepSeek-1)"):
+                self.assertIn(part, frame)
+            self.assertNotIn("lab", frame)
+        self.assertEqual(tree(self.root), before)
+
+    def test_ended_units_show_their_connection(self):
+        write(self.state, "ai-connections.json", {"api-lab": connection(name="Night shift for all shop")})
+        for uid, result in (("u1", None), ("u2", "rejected")):
+            unit.append_event(self.ws / unit.LOG, uid, "started", time=READ, target="api", account="api-lab",
+                              lane={"model": "demo", "effort": "high", "pool": "api-lab", "runner": "claude"},
+                              role="coding", base="a" * 40, owned=["src"])
+            unit.append_event(self.ws / unit.LOG, uid, "finished", time=READ)
+            if result:
+                unit.append_event(self.ws / unit.LOG, uid, "result", time=READ, result=result)
+        write(self.state, "provider-state.json", {"_pending": {"u3": {**attempt("api-lab"), "finished_at": READ}}})
+        frame = self.panel.frame(NOW, 80)
+        for uid, word in (("u1", "no result"), ("u2", "rejected"), ("u3", "no result")):
+            self.assertIn(f"{uid} (Night shift for all shop)  {word}", frame)
+
+    def test_goal_comes_from_a_brief_inside_the_project(self):
+        self.reserve("u1", brief="brief.md")
+        outside = self.root / "outside.md"
+        outside.write_text("Goal: private", encoding="utf-8")
+        item = unit.load_units(self.ws / unit.LOG)["u1"]
+        self.assertEqual(panel.brief_goal(self.ws, item), "")
+        (self.ws / "brief.md").write_text("```\nGoal: example\n```\n**Goal:** Faster search\n", encoding="utf-8")
+        self.assertEqual(panel.brief_goal(self.ws, item), "Faster search")
+        for name in ("../outside.md", str(outside)):
+            self.assertEqual(panel.brief_goal(self.ws, dict(item, brief=name)), "")
+        kept = self.state / "runs" / "u1" / "brief.md"
+        kept.parent.mkdir(parents=True)
+        kept.write_text("Amaç: Hızlı arama", encoding="utf-8")
+        self.assertEqual(panel.brief_goal(self.ws, dict(item, brief=None)), "Hızlı arama")
+        self.assertEqual(panel.brief_goal(self.ws, dict(item, goal="Saved at the start")), "Saved at the start")
+
     def test_torn_log_and_broken_receipt_are_not_repaired(self):
         self.log_unit("saved", "accepted")
         self.proof("saved")
@@ -276,6 +438,8 @@ class PanelTests(unittest.TestCase):
             "coding demo:high  accepted 1  rejected 1",
             "Manager",
             "day  since 2026-12-20 11:57 UTC  autonomous",
+            "To do",
+            "No items.",
         ])
 
     def test_historical_alias_matches_pending_model(self):
@@ -427,6 +591,23 @@ class PanelTests(unittest.TestCase):
             self.assertIn("Yönetici", result.stdout)
             self.assertNotIn("\x1b", result.stdout)
         self.assertEqual(tree(self.root), before)
+
+    def test_todo_once_lists_and_keeps_an_unreadable_backlog_in_its_section(self):
+        import todo
+
+        self.assertIn("No items.", self.panel.frame(NOW, 80))
+        todo.add(self.ws, "Write the plan", when="after lunch", by="manager")
+        todo.add(self.ws, "Check the plan")
+        todo.set_state(self.ws, 2, "done")
+        before = tree(self.root)
+        frame = panel.Panel([self.ws], lang="tr").frame(NOW, 80)
+        for value in ("Yapılacaklar", "1", "Write the plan", "after lunch", "yönetici", "Check the plan"):
+            self.assertIn(value, frame)
+        self.assertEqual(tree(self.root), before)
+        (self.ws / todo.DEFAULT).write_bytes(b"\xff")
+        frame = self.panel.frame(NOW, 80)
+        self.assertEqual(frame.count("The to-do list cannot be read."), 1)
+        self.assertIn("Manager", frame)
 
 
 if __name__ == "__main__":

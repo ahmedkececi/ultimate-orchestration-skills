@@ -4,8 +4,10 @@ import argparse
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from graphlib import TopologicalSorter
+from itertools import combinations
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
+import posixpath
 import re
 import sys
 
@@ -13,7 +15,9 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from catalogs import _configure_stdio
+import connect_ai
 import resolve_lanes as r
+import shared_quota
 
 
 NODE_LIMIT = 128
@@ -53,7 +57,7 @@ def validate(data):
     units = {}
     assumed = {}
     for item in data["units"]:
-        check_keys(item, DEFAULTS.keys() | {"id", "restricted", "lane", "deadline"})
+        check_keys(item, DEFAULTS.keys() | {"id", "restricted", "lane", "deadline", "files"})
         uid = r._validate_unit_id(item.get("id"))
         if uid in units:
             raise ValueError(f"Duplicate id {uid}")
@@ -81,6 +85,15 @@ def validate(data):
             u["fixed"] = r.lane_key(model, effort, "")[:2]
         if "deadline" in u:
             u["deadline"] = timestamp(u["deadline"], f"{uid}.deadline")
+        if "files" in u:
+            files = u["files"]
+            if not isinstance(files, list) or any(not isinstance(p, str) or not p.strip() or "\0" in p for p in files):
+                raise ValueError(f"Invalid {uid}.files")
+            paths = [PurePosixPath(posixpath.normpath(p.replace("\\", "/"))) for p in files]
+            if any(path.is_absolute() or path.parts[:1] == ("..",) or PureWindowsPath(p).drive
+                   for p, path in zip(files, paths)):
+                raise ValueError(f"{uid}.files must use paths inside the project")
+            u["files"] = tuple(dict.fromkeys(paths))
         after = u["after"]
         if (not isinstance(after, list) or not all(isinstance(x, str) for x in after)
                 or len(set(after)) != len(after)):
@@ -117,19 +130,27 @@ def load_inputs(workspace, now):
             if key(row) not in known:
                 history.append(row)
                 known.add(key(row))
-    candidates = r.merge_candidates(history, r.parse_workspace_observations(text))
+    _, candidates = r.routing_measurements(history, text, now)
     return dict(candidates=[c for c in candidates if key(c) in (lanes or {})],
-                authorized_lanes=lanes or {}, pool_limits=r.read_limits(workspace, now),
+                workspace=workspace, authorized_lanes=lanes or {}, pool_limits=r.read_limits(workspace, now),
+                connections=connect_ai.load(workspace),
                 selected_accounts=r.accounts.selections(r.accounts.load(workspace)),
                 outcomes=r.summarize(r.load_outcomes(workspace), r.canonical_model_id))
 
 
-def add_burn(used, row):
+def add_burn(used, row, connections):
     result = dict(used)
     for scope, windows in row["reservation_budgets"].items():
         for window, budget in windows.items():
             k = scope, window
             result[k] = round(result.get(k, 0) + budget["remaining"], 4)
+    card = connections.get(row["pool"])
+    if card and connect_ai.budget_kind(card):
+        amount = connect_ai.estimate(card, row["model"], row["unit_size"])
+        for pool, other in connections.items():
+            if pool == row["pool"] or "budget" in card and other.get("budget") == card["budget"]:
+                k = pool, "api_budget"
+                result[k] = result.get(k, 0) + amount
     return tuple(sorted(result.items()))
 
 
@@ -144,15 +165,21 @@ class Choice:
 
 
 class Snapshot:
-    def __init__(self, raw, now, inputs):
+    def __init__(self, raw, now, inputs, *, workspace=None, sharing=None, initial=None):
         self.now = now
         self.inputs = inputs
-        self.states, _ = r.parse_provider_state(raw, now, r.DEFAULT_STALE_MINUTES,
-                                                selected_accounts=inputs.get("selected_accounts"))
+        self.raw, self.states, _, _, reserved = r.routing_quota(
+            raw, now, r.DEFAULT_STALE_MINUTES, inputs.get("selected_accounts"), shared_workspace=sharing,
+        )
+        self.workspace = workspace
+        self.connections = inputs.get("connections", {})
+        if self.connections:
+            connect_ai.prepare(workspace, self.connections, inputs["candidates"], self.states,
+                               inputs["authorized_lanes"], None, now)
         pending = r.parse_pending(raw)
         self.taken = pending.keys() | r._finished_units(raw).keys()
-        _, reserved = r._reconcile_reservations(pending, self.states, now)
-        self.initial = tuple(sorted(((p, w), v) for p, windows in reserved.items() for w, v in windows.items()))
+        self.initial = initial if initial is not None else tuple(sorted(
+            ((p, w), v) for p, windows in reserved.items() for w, v in windows.items()))
         self.calibration = r.parse_calibration(raw)
         self.cache = {}
         self.below = {}
@@ -164,7 +191,7 @@ class Snapshot:
             for (pool, window), value in used:
                 reservations.setdefault(pool, {})[window] = value
             result = r.resolve_lanes(**self.inputs, provider_states=self.states, state_loaded=True,
-                                     calibration=self.calibration, reservations=reservations,
+                                     calibration=self.calibration, reservations=reservations, now=self.now,
                                      role=role, unit_size=size, restricted_data=restricted, author_family=author)
             self.cache[k] = result
         return self.cache[k]
@@ -207,7 +234,7 @@ class Snapshot:
         for row in ready:
             below = row["tier"] != "equivalent" or key(row) in self.below[role, restricted]
             review = "independent" if below else u["review"]
-            work = add_burn(used, row)
+            work = add_burn(used, row, self.connections)
             reviewers = [None]
             if review != "none":
                 family = row["family"]
@@ -220,7 +247,7 @@ class Snapshot:
             if not reviewers:
                 blocked = blocked or ("operator needed", f"No {review} reviewer can take this data and fit the quota.")
             for reviewer in reviewers:
-                total = add_burn(work, reviewer) if reviewer else work
+                total = add_burn(work, reviewer, self.connections) if reviewer else work
                 times = [x["latency_s"] for x in (row, reviewer) if x]
                 seconds = sum(times) if None not in times else float("inf")
                 if "deadline" in u and elapsed + seconds > (u["deadline"] - self.now).total_seconds():
@@ -285,7 +312,8 @@ def search(units, snapshot):
                       feasible=required.issubset(best))
 
 
-def resets(raw, snapshot):
+def resets(snapshot):
+    raw = snapshot.raw
     times = {}
     for pool, state in snapshot.states.items():
         for window, observation in state["observations"].items():
@@ -305,7 +333,8 @@ def resets(raw, snapshot):
             for w in r.QUOTA_WINDOWS:
                 if (r.normalize_state_key(pool), w) in cleared:
                     updated[pool][w + "_pct"] = 0
-        yield when, cleared, Snapshot(updated, snapshot.now, snapshot.inputs)
+        yield when, cleared, Snapshot(updated, snapshot.now, snapshot.inputs, workspace=snapshot.workspace,
+                                      initial=snapshot.initial)
 
 
 def after_reset(future, u, used, elapsed):
@@ -359,13 +388,40 @@ def conflict(units, snapshot, initial, best, future, rows):
     return "No required unit has to wait for quota."
 
 
-def plan(data, raw, now, **inputs):
+def file_conflicts(units, order):
+    prior = {}
+    for uid in order:
+        prior[uid] = set(units[uid]["after"]).union(*(prior[dep] for dep in units[uid]["after"]))
+    for a, b in combinations(order, 2):
+        if a in prior[b]:
+            continue
+        paths = set()
+        for left in units[a].get("files", ()):
+            for right in units[b].get("files", ()):
+                if left == right or left in right.parents:
+                    paths.add(right)
+                elif right in left.parents:
+                    paths.add(left)
+        for path in sorted(paths):
+            yield dict(units=[a, b], path=path.as_posix())
+
+
+def plan(data, raw, now, *, workspace=None, **inputs):
     units, assumed = validate(data)
-    snapshot = Snapshot(raw, now, inputs)
+    if workspace is None:
+        snapshot = Snapshot(raw, now, inputs)
+    else:
+        with shared_quota.transaction(workspace) as sharing:
+            snapshot = Snapshot(raw, now, inputs, workspace=workspace, sharing=workspace if sharing else None)
     best, summary = search(units, snapshot)
     used = best[next(reversed(best))].used if best else snapshot.initial
     elapsed = sum(choice.seconds for choice in best.values())
-    future = list(resets(raw, snapshot))
+    future = list(resets(snapshot))
+    overlaps = list(file_conflicts(units, best))
+    serial_after = {}
+    for entry in overlaps:
+        first, second = entry["units"]
+        serial_after.setdefault(second, {})[first] = None
     initial = {}
     rows = []
     for uid, u in units.items():
@@ -399,9 +455,12 @@ def plan(data, raw, now, **inputs):
                          review=choice.review if choice else review,
                          review_lane=name(choice.reviewer) if choice else None,
                          review_pool=choice.reviewer["pool"] if choice and choice.reviewer else None,
-                         projected=projected.projected(choice.used if choice else used)))
+                         projected=projected.projected(choice.used if choice else used),
+                         **({"serial_after": list(serial_after[uid])} if uid in serial_after else {})))
+    unchecked = ", ".join(uid for uid, u in units.items() if "files" not in u)
     return {**summary, "assumed": assumed, "order": list(best), "units": rows,
-            "conflict": conflict(units, snapshot, initial, best, future, rows)}
+            "conflict": conflict(units, snapshot, initial, best, future, rows), "file_conflicts": overlaps,
+            **({"file_conflict_note": f"File conflicts were not checked for {unchecked}."} if unchecked else {})}
 
 
 def markdown(report):
@@ -419,7 +478,13 @@ def markdown(report):
             lines.append(f"- {x['lane']} ({x['pool']}, score {x['score']}), {x['review']} review ({reviews})")
         for pool, windows in u["projected"].items():
             lines.append(pool + " " + ", ".join(f"{w[:-4]} {v}%" for w, v in windows.items()))
-    return "\n".join(lines + ["", report["conflict"]])
+    lines += ["", report["conflict"]]
+    for entry in report["file_conflicts"]:
+        first, second = entry["units"]
+        lines.append(f"{first} and {second} overlap at {entry['path']}. Run {second} after {first}.")
+    if "file_conflict_note" in report:
+        lines.append(report["file_conflict_note"])
+    return "\n".join(lines)
 
 
 def main(argv=None):

@@ -19,6 +19,11 @@ Open a unit, run its checks on completion, and watch live state in a second term
 scripts=skills/uos-benchmarks/scripts
 python3 -I -B "$scripts/unit.py" start --unit api-1 --role coding --unit-size s \
   --target api --owns src/api tests/test_api.py --brief .orchestration/brief.md
+```
+
+Close the unit only after the worker delivers and you accept the work.
+
+```sh
 python3 -I -B "$scripts/unit.py" finish --unit api-1 --result accepted \
   --check "python3 -B -m unittest tests.test_api"
 python3 -I -B "$scripts/panel.py" --workspace . --once --width 80
@@ -85,7 +90,7 @@ All scripts live in `skills/uos-benchmarks/scripts/` (or your installed `uos-ben
 | `plan.py --workspace . --units FILE` | Order approved units against a read-only quota snapshot before starting anything | [Planning](skills/uos-benchmarks/references/planning.md) |
 | `/uos-panel` · `uos` · `uos t` | Open the panel from the chat (`!uos` in Codex), or from your terminal in the browser (`uos`) or in place (`uos t`) | [Open the panel](examples/live-panel.md#open-it) |
 | `panel.py --workspace . [--interval 5] [--once]` | Live tabs for quota, each account, units and spend in a second terminal, with optional notifications | [Live panel](examples/live-panel.md) |
-| `web_panel.py --workspace . [--demo]` | Open the read-only panel in a local browser. Use `--demo` for invented data | [Browser panel](examples/live-panel.md#browser-panel) |
+| `web_panel.py --workspace . [--demo]` | Open the panel in a local browser. Use `--demo` for invented data | [Browser panel](examples/live-panel.md#browser-panel) |
 | `logins.py --workspace . [--add]` | Find every Claude, Codex and Gemini login on this computer with its quota, and list them in the project | [Quota routing](skills/uos-benchmarks/references/quota-routing.md#route-a-named-codex-account) |
 | `spend.py --workspace . [--days 30]` | Add up the tokens in local Claude, Codex and Gemini logs and price them as API calls | [Spend](examples/live-panel.md#spend) |
 | `read_quota.py --source all --write` | Refresh Codex logs, Claude OAuth/cache and Antigravity RPC, or `--source manual` for one pool | [Quota routing](skills/uos-benchmarks/references/quota-routing.md) |
@@ -123,7 +128,7 @@ All scripts live in `skills/uos-benchmarks/scripts/` (or your installed `uos-ben
 
 File size, token use and subscription quota are three different things (file bytes are not tokens):
 
-- **File size (measured, 2026-12-27):** Upfront skill text load is **85.6–86.7% fewer bytes** at session start across the five coordinator presets. Method: UTF-8 byte count of `SKILL.md` versus `SKILL.md` plus on-demand `references/*.md` in `skills/uos-{astra,fable,neon,opus,sol}/`, checked by [`tests/test_matrix.py`](tests/test_matrix.py) and matched in [`docs/index.html`](docs/index.html).
+- **File size (measured, 2026-12-27):** Upfront skill text load is **87.2–87.9% fewer bytes** at session start across the five coordinator presets. Method: UTF-8 byte count of `SKILL.md` versus `SKILL.md` plus on-demand `references/*.md` in `skills/uos-{astra,fable,neon,opus,sol}/`, checked by [`tests/test_matrix.py`](tests/test_matrix.py) and matched in [`docs/index.html`](docs/index.html).
 - **Decisions (measured, 2026-12-27):** On 28 written situations, Sol made the expected choice in 80 of 84 answers with UOS and 72 of 84 without, Astra in 81 and 71. The gain is in the cases that depend on UOS rules. In the other 19 there was none, and UOS added about 19,000 input tokens per decision ([method and limits](evals/README.md#result-of-27-december-2026)).
 - **Token use (not measured here):** This repository does not hold a measured percentage of session token savings. Any token numbers shown in the [interactive simulator](https://ahmedkececi.github.io/ultimate-orchestration-skills/) are modeled estimates that depend on task mix and effort.
 - **Subscription quota (not measured here):** Rolling five-hour and weekly limits depend on subscription tier and model weight, not raw token counts. This repository does not hold a measured percentage of quota savings; cold-start burn rates in `resolve_lanes.py` and runway figures in the simulator are estimates until calibrated with your own runs.

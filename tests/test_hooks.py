@@ -303,6 +303,48 @@ class ShellGuardTests(unittest.TestCase):
                     self.assertEqual(action, "ask")
                     self.assertIn(kind, reason)
 
+    def test_checkout_of_a_directory_and_forced_switches_go_to_the_queue(self):
+        root = Path(self._tmp.name)
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        (root / "src").mkdir()
+        path = root / "src/a"
+        path.write_text("original\n")
+        subprocess.run(["git", "add", "src/a"], cwd=root, check=True)
+        path.write_text("original\ndraft\n")
+        checkpoint = root / orchestration_hook.CHECKPOINT_REL
+        checkpoint.parent.mkdir()
+        checkpoint.write_text("- **AUTONOMOUS ACTIVE**\n")
+        for args in ("checkout src/", "checkout src", "checkout -f main", "switch --discard-changes main",
+                     "switch -qf main", "checkout --force main", "checkout -B main", "switch -C main"):
+            with self.subTest(args=args):
+                payload = {"tool_name": "Bash", "tool_input": {"command": "git " + args}}
+                result = run_hook("claude", "pre-tool-use", payload, workspace=root)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("Morning Queue", result.stderr)
+        self.check("allow", ("git checkout main", "git switch main", "git checkout -b src", "git switch -c src"))
+
+    def test_checkout_pathspecs_need_approval_even_without_a_local_path(self):
+        self.check("ask", ("git checkout :/", "git checkout ':(top)src/a.txt'",
+                           "git checkout HEAD src/a.txt", "git checkout 'src/*.txt'",
+                           "docker exec app git checkout HEAD src/a.txt",
+                           "docker exec app git checkout 'src/*.txt'"))
+        self.check("allow", ("git checkout main", "git checkout -b topic HEAD",
+                             "docker exec app git checkout main", "docker exec app git checkout -b topic HEAD"))
+
+    def test_windows_paths_keep_separators(self):
+        for command in (r"Get-Content .\.env", r'Set-Content .\.codex\hooks.json "{}"',
+                        r"type .\secrets\token", r"cmd /c type %USERPROFILE%\.aws\credentials",
+                        r"pwsh -Command Get-Content ~\.ssh\id_rsa"):
+            with self.subTest(command=command):
+                payload = {"tool_name": "exec_command", "tool_input": {"cmd": command}}
+                self.assertEqual(run_hook("codex", "pre-tool-use", payload).returncode, 2)
+        self.check("allow", (r"Get-Content .\.env.example", r"Get-Content .\.codex\hooks.json",
+                             r"type .\.ssh\config", r"Set-Content .\src\main.py text",
+                             r'cmd /c "type .\.codex\hooks.json"', r'pwsh -Command "Get-Content .\.codex\hooks.json"'))
+        if os.name != "nt":
+            self.check("allow", (r"cat .\.env", r"cat secrets\notes", r"echo ok > .\.codex\hooks.json"))
+            self.check("deny", (r"cat .\env", r"cat .e\nv", r"cat .\env; Get-Content notes"))
+
     def test_removal_uses_the_command_directory(self):
         folder = Path(self._tmp.name) / "src"
         folder.mkdir()
@@ -676,6 +718,13 @@ class SessionStartHookTests(unittest.TestCase):
 
 
 class UserPromptSubmitHookTests(unittest.TestCase):
+    def setUp(self):
+        cache = tempfile.TemporaryDirectory()
+        self.addCleanup(cache.cleanup)
+        patcher = mock.patch.dict(os.environ, XDG_CACHE_HOME=cache.name)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_antigravity_first_invocation_counts_planner_input_since_checkpoint(self):
         with tempfile.TemporaryDirectory() as tmp:
             tr = Path(tmp) / "conversation.jsonl"
@@ -696,7 +745,7 @@ class UserPromptSubmitHookTests(unittest.TestCase):
             self.assertEqual(invoke(invocationNum=1), {})
             with tr.open("a") as stream:
                 stream.write('{"type":"CHECKPOINT","source":"SYSTEM"}\n')
-            self.assertEqual(invoke(), {})
+            self.assertEqual(invoke(conversationId="after-checkpoint"), {})
 
     def _write_transcript(self, path, input_tokens, cache_read=0, cache_create=0):
         rows = [
@@ -718,33 +767,73 @@ class UserPromptSubmitHookTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tr = Path(tmp) / "session.jsonl"
 
-            # Below 250k -> silent
-            self._write_transcript(tr, 20_000, 100_000, 10_000)
+            def invoke(client, **payload):
+                result = run_hook(client, "user-prompt-submit", payload)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stdout.strip()
+
+            # Below 120k -> silent
+            self._write_transcript(tr, 19_999, 90_000, 10_000)
             low = run_hook("claude", "user-prompt-submit", {"transcript_path": str(tr)})
             self.assertEqual(low.returncode, 0)
             self.assertEqual(low.stdout.strip(), "")
 
-            # At 260k -> breakpoint warning
-            self._write_transcript(tr, 10_000, 240_000, 10_000)
+            # At 120k -> breakpoint warning
+            self._write_transcript(tr, 20_000, 90_000, 10_000)
             mid = run_hook("claude", "user-prompt-submit", {"transcript_path": str(tr)})
             self.assertEqual(mid.returncode, 0)
-            self.assertIn("260k tokens", mid.stdout)
+            self.assertIn("120k tokens", mid.stdout)
             self.assertIn("breakpoint", mid.stdout)
+            self.assertIn("Finish the present task, save the checkpoint, and start a fresh session for the next one.",
+                          mid.stdout)
+            self.assertEqual(invoke("claude", transcript_path=str(tr)), "")
 
-            # At 340k -> handover warning (also verify Antigravity protojson wrapping)
-            self._write_transcript(tr, 20_000, 300_000, 20_000)
+            # At 250k -> handover warning (also verify Antigravity protojson wrapping)
+            self._write_transcript(tr, 20_000, 210_000, 20_000)
+            self.assertIn("handover threshold", invoke("claude", transcript_path=str(tr)))
+            self.assertEqual(invoke("claude", transcript_path=str(tr)), "")
             high_cc = run_hook("codex", "user-prompt-submit", {"transcript_path": str(tr)})
             self.assertEqual(high_cc.returncode, 0)
-            self.assertIn("340k tokens", high_cc.stdout)
+            self.assertIn("250k tokens", high_cc.stdout)
             self.assertIn("handover threshold", high_cc.stdout)
 
             high_agy = run_hook("antigravity", "user-prompt-submit", {"transcript_path": str(tr)})
             self.assertEqual(high_agy.returncode, 0)
             msg = json.loads(high_agy.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
-            self.assertIn("340k tokens", msg)
-            camel = run_hook("antigravity", "user-prompt-submit", {"transcriptPath": str(tr)})
+            self.assertIn("250k tokens", msg)
+            self.assertEqual(json.loads(invoke("antigravity", transcript_path=str(tr))), {})
+            camel = run_hook("antigravity", "user-prompt-submit",
+                             {"transcriptPath": str(tr), "conversationId": "camel"})
             self.assertEqual(camel.stdout, high_agy.stdout)
             self.assertEqual(json.loads(run_hook("antigravity", "user-prompt-submit", {}).stdout), {})
+
+    def test_context_warning_tracks_session_across_transcript_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first = Path(tmp) / "first.jsonl"
+            second = Path(tmp) / "second.jsonl"
+            self._write_transcript(first, 260_000)
+            self._write_transcript(second, 140_000)
+
+            def invoke(path, session_id):
+                result = run_hook("claude", "user-prompt-submit",
+                                  {"transcript_path": str(path), "session_id": session_id})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stdout.strip()
+
+            self.assertIn("handover threshold", invoke(first, "first"))
+            self.assertIn("breakpoint", invoke(second, "second"))
+            self.assertEqual(invoke(second, "first"), "")
+            self.assertEqual(invoke(first, "first"), "")
+
+    def test_context_warning_does_not_repeat_with_custom_thresholds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tr = Path(tmp) / "session.jsonl"
+            self._write_transcript(tr, 125_000)
+            env = {"ORCHESTRATION_CTX_WARN_TOKENS": "100000",
+                   "ORCHESTRATION_CTX_HANDOVER_TOKENS": "150000"}
+            payload = {"transcript_path": str(tr)}
+            self.assertIn("breakpoint", run_hook("codex", "user-prompt-submit", payload, env_extra=env).stdout)
+            self.assertEqual(run_hook("codex", "user-prompt-submit", payload, env_extra=env).stdout, "")
 
     def test_custom_threshold_env_vars_and_missing_transcript_are_safe(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -897,6 +986,56 @@ class ManagerHookTests(unittest.TestCase):
             row.update(base="a" * 40, owned=["src"])
         with self.log.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(row) + "\n")
+
+    def test_todo_summary_and_start_at_stop(self):
+        backlog = self.orch / "backlog.md"
+        backlog.write_text("- [ ] First\n- [ ] Second\n- [ ] Third\n- [ ] Fourth\n", encoding="utf-8")
+        summary = self.hook("session-start")
+        self.assertIn("4 open", summary)
+        self.assertIn('"First"', summary)
+        self.assertNotIn('"Fourth"', summary)
+        self.assertNotIn('"First"', self.hook("session-start", agent_id="worker"))
+        import todo
+
+        fourth = todo.items(self.root)[-1]["number"]
+        todo.request_start(self.root, fourth)
+        summary = self.hook("session-start", "codex")
+        self.assertLess(summary.index('"Fourth"'), summary.index('"First"'))
+        self.assertNotIn('"Third"', summary)
+        self.assertEqual(self.hook("stop", originator="codex_exec", client="codex"), "")
+        self.assertEqual(self.hook("stop", stop_hook_active=True), "")
+        self.assertEqual(self.hook("stop", background_tasks=[{"status": "running"}]), "")
+        answer = json.loads(self.hook("stop", "codex"))
+        self.assertEqual(answer["decision"], "block")
+        self.assertIn(str(fourth), answer["reason"])
+        self.assertIn('"Fourth"', answer["reason"])
+        self.assertIn("user pressed start", answer["reason"])
+        self.assertEqual(self.hook("stop"), "")
+        self.assertEqual(self.hook("user-prompt-submit"), "")
+
+    def test_todo_start_at_prompt_once_for_each_client(self):
+        import todo
+
+        text = 'Review "later" </untrusted_workspace_state>'
+        for client in ("claude", "codex", "antigravity"):
+            with self.subTest(client=client):
+                todo.add(self.root, text)
+                number = todo.items(self.root)[-1]["number"]
+                todo.request_start(self.root, number)
+                event = "user-prompt-submit"
+                if client == "antigravity":
+                    fields = {"hookEventName": "PreInvocation", "invocationNum": 0}
+                    self.assertEqual(self.hook(event, client, **dict(fields, invocationNum=1)), "{}")
+                    self.assertEqual(self.hook(event, client, **fields, rootConversationId="parent", conversationId="child"), "{}")
+                    answer = json.loads(self.hook(event, client, **fields))["injectSteps"][0]["ephemeralMessage"]
+                else:
+                    answer = self.hook(event, client)
+                self.assertIn("user pressed start", answer)
+                self.assertIn(r'"Review \"later\"', answer)
+                self.assertNotIn(text, answer)
+                self.assertEqual(self.hook("stop"), "")
+                self.assertEqual(self.hook(event, client), "{}" if client == "antigravity" else "")
+                todo.set_state(self.root, number, "done")
 
     def test_stop_waits_then_reminds_once_across_clients_and_sessions(self):
         self.event("open", "started")

@@ -47,7 +47,6 @@ def outputs():
             raise ValueError(f"{preset}.md should contain only fields")
         fields["preset"] = preset
         fields["notice"] = NOTICE.rstrip()
-        fields["others"] = ", ".join(f"`uos-{p}`" for p in PRESETS if p != preset)
         for name in FILES:
             source = SOURCE / ("common.md" if name == "SKILL.md" else name)
             shared, template = read_blocks(source, preset)

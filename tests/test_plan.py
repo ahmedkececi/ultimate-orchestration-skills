@@ -2,18 +2,23 @@
 
 import itertools
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills/uos-benchmarks/scripts"
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import plan
+import connect_ai
 import resolve_lanes as r
+import shared_quota
 
 
 NOW = "2026-12-26T16:00:00Z"
@@ -83,6 +88,40 @@ class PlanningTests(unittest.TestCase):
         (self.ws / r.WORKSPACE_PROFILE).write_text("No lanes")
         report = plan.plan(request(unit("A")), state(), T, **plan.load_inputs(self.ws, T))
         self.assertEqual(report["units"][0]["status"], "operator needed")
+
+    def test_connection_permissions_and_cumulative_budget(self):
+        from test_resolve_lanes import authorized_lane, profile_text
+        model = SOL.split(":")[0]
+        lane = authorized_lane(model, "high", "codex", roles=["coding", "review"], restricted_data=True)
+        (self.ws / r.WORKSPACE_PROFILE).write_text(profile_text(lane))
+        card = dict(runner="codex", base_url="http://localhost", key_env=None, models=[model],
+                    limit="tokens", total_tokens=10000, budget="team", data_class="publishable", trials={})
+        path = self.ws / connect_ai.CARDS
+        with patch.dict(os.environ, ORCHESTRATION_SHARED_QUOTA=str(self.ws / "private/quota.json")):
+            connect_ai.register_budget(self.ws, card, None)
+            path.write_text(json.dumps({"codex": card}))
+            self.inputs = plan.load_inputs(self.ws, T)
+            with self.subTest("trial"):
+                self.assertFalse(self.run_plan(state(), unit("A", size="xs"))["feasible"])
+            card["trials"][model] = dict(date="2026-12-26", passed=True, digest=connect_ai.digest(card))
+            path.write_text(json.dumps({"codex": card}))
+            self.inputs = plan.load_inputs(self.ws, T)
+            a = unit("A", size="xs")
+            self.assertTrue(self.run_plan(state(), a)["feasible"])
+            for work in ((unit("A", restricted=True, size="xs"),), (unit("A"),),
+                         (a, unit("B", size="xs"), unit("C", size="xs")), (dict(a, review="normal"),)):
+                with self.subTest(work=work):
+                    self.assertFalse(self.run_plan(state(), *work)["feasible"])
+            reviewer = authorized_lane("claude-opus-5-6", "medium", "claude", roles=["review"])
+            other = dict(card, models=[reviewer["model"]], runner="claude", trials={})
+            other["trials"][reviewer["model"]] = dict(date="2026-12-26", passed=True, digest=connect_ai.digest(other))
+            (self.ws / r.WORKSPACE_PROFILE).write_text(profile_text(lane, reviewer))
+            path.write_text(json.dumps({"codex": card, "claude": other}))
+            self.inputs = plan.load_inputs(self.ws, T)
+            self.assertFalse(self.run_plan(state(), dict(a, review="independent"))["feasible"])
+            connect_ai.set_budget(self.ws, "codex", card, "12000")
+            self.assertTrue(self.run_plan(state(), dict(a, review="independent"))["feasible"])
+            self.assertEqual(connect_ai.budgets(self.ws)[0]["spent"], 0)
 
     def test_review_uses_quota_and_data_permission(self):
         a = unit("A", lane=OPUS, restricted=True, review="independent")
@@ -196,6 +235,59 @@ class PlanningTests(unittest.TestCase):
         before = snapshot()
         self.assertFalse(json.loads(self.cli(path, 3))["feasible"])
         self.assertEqual(snapshot(), before)
+
+    def test_other_project_reservations_match_the_start(self):
+        raw = state((56.25, 10, 10))
+        self.path.write_text(json.dumps(raw))
+        unit_path = self.ws / "units.json"
+        unit_path.write_text(json.dumps(request(unit("A", lane=OPUS))))
+        shared = self.ws / "shared" / "quota.json"
+        with patch.dict(os.environ, ORCHESTRATION_SHARED_QUOTA=str(shared)):
+            without = self.run_plan(raw, unit("A", lane=OPUS))["units"][0]["projected"]["claude"]["five_hour_pct"]
+            enabled = subprocess.run([sys.executable, "-I", "-B", str(SCRIPTS / "shared_quota.py"), "enable"],
+                                     text=True, capture_output=True)
+            self.assertEqual(enabled.returncode, 0, enabled.stderr)
+            other = self.ws / "other"
+            other.mkdir()
+            shared_quota.reserve(other, "claude", "active", 32, 0, T)
+            before = shared.read_bytes()
+            expected = r.resolve_from_paths(workspace=self.ws, now=T, candidate=OPUS, unit_size="m")
+            self.assertEqual(expected["candidate"]["projected_five_hour_pct"], round(without + 32, 2))
+            self.assertFalse(expected["decision"]["can_start"])
+            report = json.loads(self.cli(unit_path, 3))
+            self.assertFalse(report["feasible"])
+            self.assertEqual(shared.read_bytes(), before)
+
+    def test_future_measurements_do_not_change_the_plan(self):
+        raw = state()
+        self.path.write_text(json.dumps(raw))
+        models = [OPUS, SOL]
+        rows = [dict(model=model, effort=effort, metric="coding", cohort="test", unit="points",
+                     date="2026-12-27", source="test", url="https://example.com", value=value)
+                for (model, effort), value in zip((lane.split(":") for lane in models), (99, 98))]
+        text = r.BUNDLED_MEASUREMENTS.read_text().split(r.WORKSPACE_DELIMITER)[0]
+        (self.ws / r.WORKSPACE_MEASUREMENTS).write_text(
+            text + r.WORKSPACE_DELIMITER + "\n<!-- observations:start -->\n```json\n" +
+            json.dumps(dict(measurements=rows)) + "\n```\n<!-- observations:end -->\n")
+        self.inputs = plan.load_inputs(self.ws, T)
+        expected = r.resolve_from_paths(workspace=self.ws, now=T, candidate=OPUS, unit_size="m")
+        actual = self.run_plan(raw, unit("A", lane=OPUS))["units"][0]
+        self.assertEqual(actual["score"], expected["candidate"]["score"])
+        self.assertNotEqual(actual["score"], 99)
+
+    def test_overlapping_files_are_reported_in_serial_order(self):
+        a = unit("A", lane=OPUS, files=["./src/", "readme.md"])
+        b = unit("B", lane=OPUS, files=["src/main.py"], priority=3)
+        c = unit("C", lane=OPUS, files=["src/main.py"], after=["B", "A"])
+        d = unit("D", lane=OPUS, files=["src-other/main.py"])
+        e = unit("E", lane=OPUS)
+        report = self.run_plan(state(), a, b, c, d, e)
+        self.assertEqual(report["file_conflicts"], [{"units": ["B", "A"], "path": "src/main.py"}])
+        self.assertLess(report["order"].index("B"), report["order"].index("A"))
+        self.assertEqual(report["units"][0]["serial_after"], ["B"])
+        rendered = plan.markdown(report)
+        self.assertIn("B and A overlap at src/main.py", rendered)
+        self.assertEqual(rendered.count("File conflicts were not checked for E."), 1)
 
     def test_pool_limits_and_stale_state(self):
         path = self.path.parent / "pool-limits.json"

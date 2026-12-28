@@ -71,9 +71,11 @@ Append a sanitized routing note to `.orchestration/orchestration-ledger.md` with
 
 ## Backlog template (`.orchestration/backlog.md`)
 
-Maintain a **single source of truth** for project tasks. If the repository already has its own task tracker (for example `docs/TODO.md`, `ROADMAP.md`, or `docs/backlog.md`), point `Task backlog` in `.orchestration/project-profile.md` to that file instead of creating `.orchestration/backlog.md`. Otherwise initialize `.orchestration/backlog.md` from this template and commit it with the repository.
+Set `Task backlog` in `.orchestration/project-profile.md` to the project's sole task file. `todo.py` uses that file or creates `.orchestration/backlog.md` on first add. It reads the table below and Markdown checkboxes.
 
-Context budget & lossless archiving: keep `.orchestration/orchestration-checkpoint.md <= 8 KB` (`<= 80` lines), the task backlog `<= 26 KB` (`<= 160` lines), any separate verification queue `<= 10 KB` (`<= 60` lines), and total startup reads `<= 45 KB` (verify with `python3 -I -B <skills>/uos-benchmarks/scripts/session_audit.py --workspace . --strict`). When closed `[x]` items accumulate, move them **verbatim** (never summarize away commit SHAs or evidence) into `.orchestration/archive/<YYYY-MM-DD>-closed.md`.
+Use `todo.py add "text"` with `--by manager` when you record it and `--when "condition"` if known. Use `list` for numbers (`--all` includes closed items), `edit N "text"` to revise, `done N` on acceptance, and `drop N` to park. `todo.py start N` asks the manager to take it. Add `--window` to open a manager if needed and `--client claude|codex|agy` to choose it.
+
+Keep the checkpoint within 8 KB / 80 lines, backlog 26 KB / 160 lines, verification queue 10 KB / 60 lines, and startup reads 45 KB. Check with `session_audit.py --strict`. Move old closed items verbatim to `.orchestration/archive/<YYYY-MM-DD>-closed.md`.
 
 ```markdown
 # Project Orchestration Backlog

@@ -92,11 +92,11 @@ def save(path, uid, row):
         write_atomic(path, json.dumps(rows, indent=2) + "\n")
 
 
-def open_unit(ws, uid, runner):
+def open_unit(ws, uid, runner, events=("started",)):
     path = safe_output(ws, unit.LOG)
     with state_lock(path):
         item = unit.load_units(path).get(uid)
-    if not item or item["event"] != "started":
+    if not item or item["event"] not in events:
         raise Refused("Use an open unit from unit.py start.")
     lane = item["lane"]
     if lane["pool"] != POOLS[runner] or "connection" in lane:
@@ -104,7 +104,8 @@ def open_unit(ws, uid, runner):
     state = safe_output(ws, lanes.WORKSPACE_STATE)
     with state_lock(state):
         snap, skipped = unit.burn_snapshot(state, uid, datetime.now(timezone.utc))
-    if skipped or snap.get("started_at") or snap.get("finished_at") or snap["pool"] != item["account"]:
+    if (skipped or (snap.get("started_at") and "launched_at" not in item)
+            or snap.get("finished_at") or snap["pool"] != item["account"]):
         raise Refused("Use a live, unused reservation.")
     return item, snap
 
@@ -160,8 +161,10 @@ def launch(ws, path, args, prior):
         if runner != "codex" or not args.again:
             raise Refused("Use --again only if another submission is needed.")
     item, snap = open_unit(ws, uid, runner)
-    if codex_pool._authorization_reasons(ws, uid, snap):
-        raise Refused("Check the current profile lane, role and restricted data permission.")
+    try:
+        lanes.require_reserved_start(ws, uid, snap)
+    except ValueError as error:
+        raise Refused(str(error)) from error
     require_clean(ws, item)
     repo, remote, branch = source(ws, item, args.branch)
     env = login(ws, item["account"])
@@ -203,6 +206,7 @@ def launch(ws, path, args, prior):
     row.update(state="submitted", task=task)
     save(path, uid, row)
     print(f"Submitted {clean(uid)}: {clean(task)}")
+    return True
 
 
 def status(ws, row):
@@ -283,7 +287,7 @@ def check_patch(ws, patch, owned):
 def fetch(ws, path, uid, row):
     if row["state"] == "applied":
         raise Refused("Already applied.")
-    item, _ = open_unit(ws, uid, row["runner"])
+    item, _ = open_unit(ws, uid, row["runner"], ("started", "launched"))
     require_clean(ws, item)
     if status(ws, row) != "ready":
         raise Refused("Result is not ready. Check status and fetch any remote branch first.")
@@ -291,7 +295,8 @@ def fetch(ws, path, uid, row):
         _, patch = run(ws, "codex", "cloud", "diff", row["task"], env=login(ws, row["account"]))
     else:
         head = tip(ws, row["ref"])
-        base = git(ws, "merge-base", item["base"], head).strip().decode()
+        upstream = tip(ws, row.get("source", row["remote"] + "/" + row["branch"]))
+        base = git(ws, "merge-base", upstream, head).strip().decode()
         patch = git(ws, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color",
                     "--ignore-submodules=none", "--src-prefix=a/", "--dst-prefix=b/", base, head, "--")
     check_patch(ws, patch, item["owned"])
@@ -314,6 +319,7 @@ def dispatch(ws, args):
             raise Refused("Unknown cloud unit.")
         show(ws, {uid: rows[uid]} if uid else rows, args.json)
         return
+    began = False
     with state_lock(path.with_name("unit-" + uid)):
         row = records(path).get(uid)
         if args.command == "forget":
@@ -325,17 +331,21 @@ def dispatch(ws, args):
         if Path(os.fsdecode(git(ws, "rev-parse", "--show-toplevel")).rstrip("\n")).resolve() != ws:
             raise Refused("Use the Git repository root.")
         if args.command in ("submit", "command"):
-            launch(ws, path, args, row)
+            began = launch(ws, path, args, row)
         elif not row:
             raise Refused("Unknown cloud unit.")
         elif args.command == "attach":
             if row["state"] != "waiting":
                 raise Refused("Unit is not waiting for a branch.")
             remote, _ = tracking(ws, args.ref)
-            save(path, uid, dict(row, state="submitted", ref=args.ref, remote=remote))
+            save(path, uid, dict(row, state="submitted", ref=args.ref, remote=remote,
+                                 source=row["remote"] + "/" + row["branch"]))
+            began = True
             print(shlex.join(["git", "fetch", clean(remote)]))
         else:
             fetch(ws, path, uid, row)
+        if began:
+            unit.save_launch(ws, uid, {"runner": records(path)[uid]["runner"]}, submitted=True)
 
 
 def main(argv=None):

@@ -39,6 +39,7 @@ git fetch origin
 ```
 
 For either route, run `cloud_unit.py status` (optional `--json`). Branch status sees only fetched refs.
+For a result branch, the patch starts at its last common commit with the recorded remote branch.
 When ready, run `cloud_unit.py fetch --unit api-1`. It checks and applies a text patch up to 5 MiB
 without committing. Keep local state out of the patch. Send renames as deletes and additions.
 Review the changes before running local checks and writing the receipt.
@@ -82,6 +83,7 @@ terminalinde çalıştır. Sonuç gönderilince `attach --unit api-1 --ref origi
 ve `git fetch origin` çalıştır. `status` yalnızca yereldeki uzak dal kayıtlarını görür.
 
 `cloud_unit.py status` ile izle. Hazır olunca `cloud_unit.py fetch --unit api-1` çalıştır.
+Sonuç dalı için yama, kaydedilen uzak dalla son ortak commit'ten başlar.
 En fazla 5 MiB metin yamasını denetler ve commit etmeden uygular. Yerel durumu yamaya ekleme.
 Ad değişikliklerini silme ve ekleme olarak gönder. Değişiklikleri incele.
 Kontrolleri yerelde çalıştırıp makbuzu yazmak için yukarıdaki `unit.py finish` örneğini kullan.

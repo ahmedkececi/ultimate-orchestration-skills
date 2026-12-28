@@ -11,8 +11,11 @@ Pass a JSON object with the applicable arrays. Use the listed fields. Measuremen
 | `models` | `model`, `provider`, `released` (ISO date or null), `url` (official release or model documentation) and optional `family` (verified model family) |
 | `measurements` | `model`, `effort`, `metric`, `cohort`, `unit`, `source`, `date` (ISO date), `value` (number), `url` (direct result or documented export source) |
 | `benchmark_checks` | `model`, `effort`, `date` (ISO lookup date), `checked` (all metric IDs in the checklist), `sources` (URLs actually inspected, or an empty array when none could be read) |
+| `prices` | `model`, `date` (ISO lookup date), HTTPS `url`, `input`, `output`, optional `cache_read`, `cache_write`, `cache_write_1h` and `long` as in [api-prices.json](api-prices.json). Use USD per million tokens. If the maker publishes no API price, give `unavailable` with a reason in place of rates. |
 
-Identifiers use letters, numbers, hyphens, periods, underscores, slashes, colons or plus signs. Use a canonical model ID, a stable source identifier and a cohort identifier that encodes the benchmark version and harness or scoring method. Give a data mirror the primary source's identity or omit it. Use `unspecified` for an unreported effort and keep that receipt separate from explicitly measured efforts. Supported units are `points`, `percent`, `elo`, `seconds`, `usd` and `tokens`. These are representative field names and the syntax below reads a real export a user supplies.
+Spend tries exact model IDs first. Its fallbacks strip known date, preview, latest and effort tags or use the ID after the last slash.
+
+Identifiers use letters, numbers, hyphens, periods, underscores, slashes, colons or plus signs. Use exact model IDs, stable sources and cohorts that identify the benchmark version and harness or scoring method. Give mirrors the primary source's ID or omit them. Keep unreported efforts as `unspecified`, separate from measured efforts. Units are `points`, `percent`, `elo`, `seconds`, `usd` and `tokens`.
 
 ```sh
 python3 -I scripts/refresh.py --workspace /path/to/project --input /path/to/observations.json --preview
@@ -33,7 +36,7 @@ For speed use `seconds-per-task` (or `s-per-task` / `latency-seconds`) with `uni
 - For a named update, include one exact `models` record and use `--model EXACT_ID`. Named lookups have no release-date cutoff. The helper rejects observations for other IDs, even if a source page lists related variants.
 - For catalog mode, consult the [catalog workflow](catalog-workflow.md). Present the verified list and wait for the user's choices. Add one `--select` argument per chosen ID. Import benchmark checks and observations only for those choices.
 - For a provider registration with selected models, use `--provider-entry provider.json` and repeat `--model EXACT_ID` for every chosen ID. Preview before registering. Writing the result requires the provider to be registered in the workspace. Report any unverified efforts or tests.
-- For a deliberate offline or custom import, leave out both scope flags and submit the user-approved observations directly. This does not mark catalog coverage as checked.
+- For an offline or custom import, omit the scope flags and submit approved observations. Prices are optional. Send prices alone for models with existing results. Offline imports leave catalog coverage as it was.
 
 
 ## Full benchmark checklist
@@ -42,6 +45,6 @@ The newest edition in [profile-rubric.json](profile-rubric.json) points to the [
 
 Start from the exact model and effort page and the [Artificial Analysis evaluation methodology](https://artificialanalysis.ai/methodology/intelligence-benchmarking). Use a benchmark owner's result only when it documents the same test edition and identifies the evaluated model and effort. Keep separate harnesses or cohorts in separate observations.
 
-Record one complete checklist for every known model and effort variant except `low` in a live refresh. Use `unspecified` when no known effort is documented. Include only URLs actually read in `sources`, and keep the direct evidence links in the numeric measurement rows. An empty `measurements` array is valid when the checklist was attempted and no score was verified. The Markdown matrix renders every test column with a literal `-` wherever no matching verified observation exists. A real zero remains a numeric result.
+In a live refresh, record one full checklist per known effort except `low`. Use `unspecified` if no effort is documented. List only sources read and link evidence from each numeric row. An empty `measurements` array is valid after checking every test. The matrix shows `-` for missing results and preserves zeroes. In the same visit, read each selected model's API price on the maker's price or model page, never from memory or a reseller. Include one price row with each live import.
 
 Report the aggregate index, time, cost or workload profiles separately when sourced. Leaving a profile unknown does not remove the raw test results. A similar benchmark or an overall index cannot substitute for a missing test score. If a test was unavailable now, retain any earlier verified measurements for the same variant and mark the reason for the gap in the refresh summary.

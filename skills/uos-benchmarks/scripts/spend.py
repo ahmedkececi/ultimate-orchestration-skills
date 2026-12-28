@@ -16,37 +16,59 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from urllib.parse import unquote
 
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import accounts
-from catalogs import _configure_stdio
+from catalogs import (MEASUREMENTS, PRICE_FILE, _configure_stdio, merge_prices, price_state,
+                      read_json, safe_output, stored_prices)
 import codex_pool
 import shared_quota
+from state_lock import state_lock
 
 
 PRICES = Path(__file__).resolve().parents[1] / "references" / "api-prices.json"
 PROVIDERS = ("claude", "codex", "gemini")
+GEMINI_FOLDERS = ("antigravity-cli", "antigravity")
 DAYS = 30
 CACHE_VERSION = 1
 SEARCH_PRICE = 0.01  # Anthropic web search, USD per request.
-SUFFIX = re.compile(r"-(?:\d{8}|\d{4}-\d{2}-\d{2}|latest|preview|low|medium|high|xhigh|max)")
+SUFFIX = re.compile(r"-(?:\d{8}|\d{4}-\d{2}-\d{2}|latest|preview|low|medium|high|xhigh|max)$")
 
 
-def load_prices(path=PRICES):
-    return json.loads(path.read_text(encoding="utf-8"))["models"]
+def load_prices(path=PRICES, *, workspaces=()):
+    data = read_json(path)
+    sources = data.get("maker_sources", {})
+    prices = {model: {"date": data.get("checked", ""), "url": sources.get(model.split("-")[0]), **row}
+              for model, row in data["models"].items()}
+    for ws in dict.fromkeys(workspaces):
+        try:
+            local = safe_output(ws, PRICE_FILE)
+            if local.exists() or local.with_suffix(".pending").exists():
+                with state_lock(ws / MEASUREMENTS):
+                    prices = merge_prices(prices, stored_prices(price_state(local)))
+        except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+            print(f"Could not read {ws / PRICE_FILE}. Using shipped prices for this project.", file=sys.stderr)
+    return prices
+
+
+def model_names(model):
+    name = re.sub(r"\[.*?\]$", "", model.lower())
+    prefix, slash, bare = name.rpartition("/")
+    names = [bare]
+    while match := SUFFIX.search(names[-1]):
+        names.append(names[-1][:match.start()])
+    return tuple(prefix + slash + item for item in names) + tuple(names) if slash else tuple(names)
 
 
 def price_of(prices, model):
-    name = re.sub(r"\[.*?\]$", "", model.lower()).rpartition("/")[2]
-    while name not in prices:
-        shorter = SUFFIX.sub("", name) if SUFFIX.search(name) else name
-        if shorter == name:
-            return None, name
-        name = shorter
-    return prices[name], name
+    names = model_names(model)
+    name = next((name for name in names if name in prices), names[-1])
+    row = prices.get(name)
+    return (None if row is None or "unavailable" in row else row), name
 
 
 def cost(price, tokens):
@@ -54,8 +76,10 @@ def cost(price, tokens):
     fresh, output, read, write, hour = tokens
     if "long" in price and fresh + read + write + hour > price["long"]["over"]:
         price = price["long"]
-    return (fresh * price["input"] + output * price["output"] + read * price["cache_read"]
-            + write * price["cache_write"] + hour * price.get("cache_write_1h", price["cache_write"])) / 1e6
+    rate = price["input"]
+    cache_write = price.get("cache_write", rate)
+    return (fresh * rate + output * price["output"] + read * price.get("cache_read", rate)
+            + write * cache_write + hour * price.get("cache_write_1h", cache_write)) / 1e6
 
 
 def _count(value):
@@ -152,8 +176,8 @@ def read_codex(path):
     return rows, about
 
 
-def _fields(blob, path=(), depth=0):
-    """The numbers and short texts of a protobuf message. Google does not document the format."""
+def _fields(blob, path=(), depth=0, text_paths=()):
+    """Read numbers, short ASCII texts, and UTF-8 text at the requested paths."""
     at = 0
 
     def number():
@@ -180,9 +204,12 @@ def _fields(blob, path=(), depth=0):
             if len(part) < size:
                 raise ValueError
             at += size
+            if key in text_paths:
+                found.setdefault(key, part.decode("utf-8", errors="replace"))
+                continue
             if depth < 3:
                 try:
-                    for name, value in _fields(part, key, depth + 1).items():
+                    for name, value in _fields(part, key, depth + 1, text_paths).items():
                         found.setdefault(name, value)
                 except (ValueError, IndexError):
                     pass
@@ -195,12 +222,25 @@ def _fields(blob, path=(), depth=0):
     return found
 
 
+@contextmanager
+def open_gemini(path):
+    # Immutable reads create no lock or journal file beside the database.
+    base = sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
+    try:
+        yield base
+    finally:
+        base.close()
+
+
+def gemini_folders(blob):
+    for found in re.finditer(rb"file://([\w/.%:-]+)", blob or b""):
+        yield unquote(found[1].decode("ascii"))
+
+
 def read_gemini(path):
     """Counts stand per reply, times stand per step. Replies are spread over the steps."""
     rows, about = {}, {}
-    # immutable: no lock and no journal file beside a database that agy may be writing.
-    base = sqlite3.connect(path.resolve().as_uri() + "?immutable=1", uri=True)
-    try:
+    with open_gemini(path) as base:
         times = []
         for (blob,) in base.execute("SELECT metadata FROM steps ORDER BY idx"):
             try:
@@ -211,13 +251,10 @@ def read_gemini(path):
                 times.append(stamp)
         replies = base.execute("SELECT idx, data FROM gen_metadata ORDER BY idx").fetchall()
         for (blob,) in base.execute("SELECT data FROM trajectory_metadata_blob"):
-            found = re.search(rb"file://([\w/.%:-]+)", blob or b"")
-            if found:
-                from urllib.parse import unquote
-                about["cwd"] = unquote(found[1].decode("ascii"))
+            folder = next(gemini_folders(blob), None)
+            if folder:
+                about["cwd"] = folder
                 break
-    finally:
-        base.close()
     if not times:
         times = [path.stat().st_mtime]
     about["start"] = times[0]
@@ -247,7 +284,8 @@ def _codex_files(home):
 
 
 def _gemini_files(home):
-    return (home / ".gemini" / "antigravity-cli" / "conversations").glob("*.db")
+    for folder in GEMINI_FOLDERS:
+        yield from (home / ".gemini" / folder / "conversations").glob("*.db")
 
 
 FILES = {"claude": _claude_files, "codex": _codex_files, "gemini": _gemini_files}
@@ -317,7 +355,7 @@ def _read(job):
 def scan(workspaces, days=DAYS, now=None, prices=None):
     """Price every reply of the last days. Files that did not change come from the cache."""
     now = now or datetime.now().astimezone()
-    prices = load_prices() if prices is None else prices
+    prices = load_prices(workspaces=workspaces) if prices is None else prices
     first = datetime.combine(now.date() - timedelta(days=days - 1), datetime.min.time()).astimezone().timestamp()
     cache, seen, owners, jobs = load_cache(), {}, {}, []
     for (provider, folder), account in logins(workspaces).items():
@@ -360,6 +398,7 @@ def _report(files, first, now, days, prices, unread):
                 best[key] = row, best[key][1] if key in best else name
     entries, unpriced = defaultdict(lambda: [0.0, 0]), Counter()
     sessions = defaultdict(lambda: defaultdict(lambda: [0.0, 0]))
+    gemini_sessions = {}
     for (stamp, model, tokens, factor, extra), name in best.values():
         if not sum(tokens):
             continue
@@ -368,6 +407,8 @@ def _report(files, first, now, days, prices, unread):
             unpriced[model or "unknown"] += sum(tokens)
             continue
         usd = cost(price, tokens) * factor + extra
+        if files[name][2] == "gemini":
+            name = gemini_sessions.setdefault(Path(name).stem, name)
         _, _, provider, account = files[name]
         day = datetime.fromtimestamp(stamp).date().isoformat()
         for total in (entries[day, provider, account, clean], sessions[name][clean]):
@@ -430,19 +471,27 @@ def unit_costs(report, ws, units, now):
 
     Units of the same model that ran at the same time share their sessions, so their numbers are shares.
     """
+    from resolve_lanes import canonical_model_id
+
     spans = {}
     for uid, item in units.items():
-        _, model = price_of({}, item["lane"]["model"])
+        models = tuple(canonical_model_id(name).lower() for name in model_names(item["lane"]["model"]))
         start = _time(item["started_at"])
         end = _time(item["finished_at"]) if item.get("finished_at") else now.timestamp()
-        spans[uid] = model, start, end
+        spans[uid] = models, start, end
     found, known = {}, {}
     for session in report["sessions"]:
         if not session["start"] or not session["cwd"]:
             continue
+        names = {canonical_model_id(name).lower(): name for name in session["models"]}
+        assigned = defaultdict(list)
+        for uid, (models, start, end) in spans.items():
+            if start <= session["start"] <= end:
+                name = next((names[model] for model in models if model in names), None)
+                if name is not None:
+                    assigned[name].append(uid)
         for name, (usd, tokens) in session["models"].items():
-            owners = [uid for uid, (model, start, end) in spans.items()
-                      if same_model(model, name) and start <= session["start"] <= end]
+            owners = assigned[name]
             if not owners or not _belongs(session["cwd"], ws, known):
                 continue
             for uid in owners:
@@ -451,12 +500,6 @@ def unit_costs(report, ws, units, now):
                 entry["tokens"] += tokens // len(owners)
                 entry["shared"] |= len(owners) > 1
     return found
-
-
-def same_model(left, right):
-    from resolve_lanes import canonical_model_id
-
-    return canonical_model_id(left).lower() == canonical_model_id(right).lower()
 
 
 def scorecard(rows, units, costs):

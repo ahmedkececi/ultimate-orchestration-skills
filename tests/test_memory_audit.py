@@ -79,6 +79,9 @@ class MemoryAuditTests(unittest.TestCase):
         self.assertIn("avenoxai/avenoxbeyin", text)
         self.assertIn("MIT", text)
 
+    def test_skill_fits_review_budget(self):
+        self.assertLessEqual(len(SKILL_MD.read_bytes()), 7 * 1024)
+
     def test_list_projects_skips_empty_and_symlinked_dirs(self):
         now = datetime.now(timezone.utc)
         with tempfile.TemporaryDirectory() as tmp:
@@ -451,6 +454,34 @@ class MemoryAuditTests(unittest.TestCase):
     def _close_extraction(self, summary):
         closed = run_cli("--close", str(summary))
         self.assertEqual(closed.returncode, 0, closed.stderr)
+
+    def test_bounded_review_closes_only_the_oldest_portion(self):
+        root, project, out_dir, transcript = self._cursor_fixture()
+        write_jsonl(transcript, [
+            make_msg("2026-12-20T12:00:00Z", "user", "First correction " + "x" * 45),
+            make_msg("2026-12-20T12:02:00Z", "assistant", "Third reply " + "x" * 45),
+        ])
+        other = transcript.with_name("other.jsonl")
+        write_jsonl(other, [make_msg("2026-12-20T12:01:00Z", "user", "Second correction " + "x" * 45)])
+        os.utime(transcript, (other.stat().st_mtime + 30,) * 2)
+        for expected, remaining in (("First correction", 2), ("Second correction", 1), ("Third reply", 0)):
+            run = self._extract(project, out_dir, root, "--max-chars", "130",
+                                *(('--since', '2026-12-19') if expected == "First correction" else ()))
+            summary = Path(run["summary_path"])
+            self.addCleanup(lambda path=summary: run_cli("--clean", str(path)) if path.exists() else None)
+            self.assertLessEqual(run["chars"], 130)
+            self.assertEqual(run["remaining_messages"], remaining)
+            self.assertIn(expected, summary.read_text(encoding="utf-8"))
+            self._close_extraction(summary)
+        run = self._extract(project, out_dir, root, "--max-chars", "130")
+        self.assertEqual(run["sessions"], 0)
+        self.assertEqual(run_cli("--clean", run["summary_path"]).returncode, 0)
+
+    def test_skill_accepts_one_ok_with_a_clear_apply_boundary(self):
+        text = SKILL_MD.read_text(encoding="utf-8")
+        self.assertLessEqual(len(text.encode("utf-8")), 7135)
+        for instruction in ("ask status", "--max-chars", "backup", "seal", "for you to decide", "--by manager"):
+            self.assertIn(instruction, text.lower())
 
     def test_only_human_sessions_support_a_rule(self):
         root, project, out_dir, transcript = self._cursor_fixture()

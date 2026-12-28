@@ -237,6 +237,32 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(action_gate.decide("send_email", {})[0], "ask")
         self.assertEqual(self.decide("terraform apply")[0], "ask")
 
+    def test_turning_off_review_always_needs_operator_approval(self):
+        os.environ["ORCHESTRATION_ALLOW_ACTIONS"] = "review-off"
+        for text in ("uos review off", "uos.cmd --lang en --workspace project review off",
+                     "python3 -I -B scripts/unit.py finish --unit u1 --result accepted --review-waived 'checked locally'",
+                     "python unit.py --workspace project finish --review-waived=checked",
+                     "python unit.py finish --review-w checked",
+                     "python3 -I -B scripts/unit.py --workspace project review-mode off",
+                     "python3 unit.py review-mode off --workspace project", "python uos.py review off",
+                     "python3 unit.py review-mode --workspace project off", "uos review --workspace project off"):
+            with self.subTest(text=text):
+                self.assertEqual(self.decide(text)[0], "ask")
+        for text in ("uos review on", "uos review", "python3 unit.py review-mode status",
+                     "python3 unit.py finish --unit u1 --result accepted --check test",
+                     "echo uos review off", "python3 other.py review-mode off"):
+            with self.subTest(text=text):
+                self.assertEqual(self.decide(text)[0], "allow")
+
+    def test_unattended_worker_cannot_waive_review(self):
+        os.environ["ORCHESTRATION_ALLOW_ACTIONS"] = "review-off"
+        command = "python3 unit.py --work project finish --unit u1 --result accepted --review-waived checked"
+        payload = {"tool_name": "Bash", "tool_input": {"command": command}}
+        path = self.root / orchestration_hook.CHECKPOINT_REL
+        path.parent.mkdir()
+        path.write_text("AUTONOMOUS ACTIVE\n")
+        self.assertEqual(orchestration_hook.evaluate_pre_tool_use(payload, self.root)[0], "deny")
+
     def test_file_removal_checks_local_files(self):
         (self.root / "important.txt").touch()
         (self.root / "docs").mkdir()
@@ -263,6 +289,18 @@ class DecisionTests(unittest.TestCase):
             self.assertEqual(self.decide(text)[0], "ask")
         for text in ("git checkout main", "git checkout -b notes", "git checkout -b missing.md"):
             self.assertEqual(self.decide(text)[0], "allow")
+
+    def test_checkout_prefers_a_branch_only_for_an_ambiguous_name(self):
+        (self.root / "topic").mkdir()
+        with mock.patch("subprocess.run") as git:
+            git.return_value.returncode = 0
+            self.assertEqual(self.decide("git checkout topic")[0], "allow")
+            self.assertEqual(git.call_count, 1)
+            for args in ("checkout -- topic", "checkout topic/", "checkout HEAD topic", "checkout -f topic"):
+                self.assertEqual(self.decide("git " + args)[0], "ask")
+            for args in ("switch topic", "checkout missing", "checkout -b topic"):
+                self.assertEqual(self.decide("git " + args)[0], "allow")
+            self.assertEqual(git.call_count, 1)
 
     def test_removal_arguments_expand_like_in_a_shell(self):
         (self.root / "b [1]").mkdir()

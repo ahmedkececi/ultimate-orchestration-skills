@@ -27,6 +27,7 @@ SCRIPT = SCRIPTS_DIR / "read_quota.py"
 NOW = "2026-11-23T14:00:00Z"
 FIVE_RESET = 1795453698  # 2026-11-23T17:08:18Z, after NOW
 WEEK_RESET = 1795635272  # 2026-11-25T19:34:32Z, after NOW
+RESET_WARNING = f"five_hour window reset at {NOW}; percentage is unknown until refreshed."
 
 
 def event(timestamp, *, limit_id="codex", primary=(300, 2.0, FIVE_RESET), secondary=(10080, 90.0, WEEK_RESET)):
@@ -126,6 +127,25 @@ class ReadQuotaTests(unittest.TestCase):
         self.assertEqual(reading["weekly_pct"], 90.0)
         self.assertEqual(reading["resets_at"], "2026-11-25T19:34:32Z")
         self.assertTrue(reading["warnings"])
+
+    def test_reset_warning_matches_other_sources(self):
+        reset = int(resolve_lanes.parse_iso_utc(NOW).timestamp())
+        write_log(self.home, "a.jsonl", [event("2026-11-23T13:00:00Z", primary=(300, 88, reset))])
+        self.assertIn(RESET_WARNING, self.read_json_output()["warnings"])
+
+    def test_expired_manual_windows_are_unknown_on_write(self):
+        self.state.write_text("{}")
+        result = run("--source", "manual", "--provider", "codex", "--five-hour", "20", "--weekly", "98",
+                     "--five-hour-resets", NOW, "--weekly-resets", NOW, "--now", NOW,
+                     "--workspace", str(self.ws), "--write", "--format", "json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        reading = json.loads(result.stdout)
+        state = json.loads(self.state.read_text())["codex"]
+        for entry in (reading, state):
+            self.assertIsNone(entry["five_hour_pct"])
+            self.assertIsNone(entry["weekly_pct"])
+            self.assertIsNone(entry["resets_at"])
+        self.assertEqual(reading["warnings"], [RESET_WARNING, RESET_WARNING.replace("five_hour", "weekly")])
 
     def test_default_output_is_one_line(self):
         write_log(self.home, "a.jsonl", [event("2026-11-23T12:09:25Z")])
@@ -690,6 +710,49 @@ class ClaudeQuotaTests(unittest.TestCase):
         resp.__exit__.return_value = False
         return resp
 
+    def test_explicit_login_only_uses_its_cache_or_an_explicit_cache(self):
+        work = self.root / "work"
+        work.mkdir()
+
+        def cache(path, pct):
+            path.write_text(json.dumps({"cachedUsageUtilization": {
+                "fetchedAtMs": self.now_ts * 1000, "utilization": {"five_hour": {"utilization": pct}},
+            }}))
+
+        cache(self.claude_json, 15)
+        self.codexbar_cache.write_text(json.dumps({"providers": {"claude": {
+            "updatedAt": NOW, "primaryWindow": {"usedPercent": 18},
+        }}}))
+        with patch.dict(os.environ, HOME=str(self.root), USERPROFILE=str(self.root), CLAUDE_CONFIG_DIR=""), \
+                patch.object(read_quota, "_read_claude_keychain_block", return_value={}), \
+                patch.object(read_quota, "_codexbar_claude_paths", return_value=[self.codexbar_cache]):
+            self.assertEqual(read_quota.read_claude(self.now_dt)["five_hour_pct"], 15)
+            for env, options in (({"CLAUDE_CONFIG_DIR": str(work)}, {}),
+                                 ({}, {"credentials_path": work / ".credentials.json"})):
+                with self.subTest(env=env, options=options), patch.dict(os.environ, env):
+                    with self.assertRaises(read_quota.QuotaError):
+                        read_quota.read_claude(self.now_dt, **options)
+                    cache(work / ".claude.json", 42)
+                    self.assertEqual(read_quota.read_claude(self.now_dt, **options)["five_hour_pct"], 42)
+                    explicit = read_quota.read_claude(self.now_dt, named_account=True,
+                                                      claude_json_path=self.claude_json, **options)
+                    self.assertEqual(explicit["five_hour_pct"], 15)
+                    (work / ".claude.json").unlink()
+                    explicit = read_quota.read_claude(self.now_dt, named_account=True,
+                                                      codexbar_cache_path=self.codexbar_cache, **options)
+                    self.assertEqual(explicit["five_hour_pct"], 18)
+            self.claude_json.unlink()
+            self.assertEqual(read_quota.read_claude(self.now_dt)["five_hour_pct"], 18)
+
+    def test_expired_observation_extra_window_uses_same_warning(self):
+        observation = json.dumps({"epoch": self.now_ts, "five": 23, "seven": 11,
+            "seven_day_opus": {"utilization": 98, "resets_at": NOW},
+        })
+        parsed, error = read_quota._read_claude_observation(observation, self.now_dt)
+        self.assertIsNone(error)
+        self.assertIsNone(parsed["extra_windows"]["seven_day_opus"]["pct"])
+        self.assertIn(RESET_WARNING.replace("five_hour", "seven_day_opus"), parsed["warnings"])
+
     def test_claude_oauth_live_success_extra_windows_no_token_leak_and_write_permissions(self):
         self._write_creds()
         live_payload = {
@@ -1040,6 +1103,84 @@ class ClaudeQuotaTests(unittest.TestCase):
         self.assertEqual(data["five_hour_pct"], 42.0)
         self.assertEqual(data["weekly_pct"], 61.0)
         self.assertEqual(data["extra_windows"]["seven_day_opus"]["pct"], 7.5)
+
+
+class AccountReaderTests(unittest.TestCase):
+    def test_agy_usage_discards_expired_windows(self):
+        future = "2026-11-28T00:00:00Z"
+        for left, five_reset, week_reset in ((0.02, NOW, future), (0.8, NOW, NOW), (0.8, future, NOW)):
+            with self.subTest(left=left, five=five_reset, week=week_reset):
+                result = self.agy_usage(left, five_reset, week_reset)
+                with patch.object(read_quota, "find_agy", return_value="agy"), \
+                        patch.object(read_quota.subprocess, "run", return_value=result):
+                    reading = read_quota.read_antigravity_usage(Path("."), resolve_lanes.parse_iso_utc(NOW))
+                state = read_quota.apply_reading({}, reading)["gemini"]
+                expected = (None if five_reset == NOW else 20, None if week_reset == NOW else 30)
+                for entry in (reading, state):
+                    self.assertEqual((entry["five_hour_pct"], entry["weekly_pct"]), expected)
+                    self.assertEqual(entry["resets_at"], future if future in (five_reset, week_reset) else None)
+                for pct, warning in zip(expected, (RESET_WARNING, RESET_WARNING.replace("five_hour", "weekly"))):
+                    if pct is None:
+                        self.assertIn(warning, reading["warnings"])
+                if five_reset == NOW:
+                    self.assertIsNone(reading["pools"][0]["used_pct"])
+                    self.assertIn("unknown", read_quota.render_text(reading))
+
+    def agy_usage(self, left, five_reset, week_reset, returncode=0):
+        buckets = [{"id": name, "remaining_fraction": fraction, "reset_time": reset}
+                   for name, fraction, reset in (("gemini-5h", left, five_reset), ("gemini-weekly", 0.7, week_reset))]
+        body = {"command": {"data": {"groups": [{"buckets": buckets}]}}}
+        return subprocess.CompletedProcess(["agy"], returncode, json.dumps(body).encode())
+
+    def test_failed_agy_usage_does_not_supply_quota(self):
+        result = self.agy_usage(0.8, NOW, NOW, returncode=1)
+        with patch.object(read_quota, "find_agy", return_value="agy"), \
+                patch.object(read_quota.subprocess, "run", return_value=result):
+            with self.assertRaises(read_quota.QuotaError):
+                read_quota.read_antigravity_usage(Path("."), resolve_lanes.parse_iso_utc(NOW))
+
+    def test_expired_rpc_window_is_unknown_in_pool_output(self):
+        pool = {"pool": "gemini", "used_pct": 98, "remaining_fraction": 0.02, "reset_time": NOW, "models": []}
+        with patch.object(read_quota, "find_antigravity_hub", return_value={}), \
+                patch.object(read_quota, "fetch_antigravity_status"), \
+                patch.object(read_quota, "extract_antigravity_pools", return_value=[pool]):
+            reading = read_quota.read_antigravity(Path("."), resolve_lanes.parse_iso_utc(NOW))
+        self.assertIsNone(reading["five_hour_pct"])
+        self.assertEqual(reading["warnings"], [RESET_WARNING])
+        self.assertIsNone(reading["pools"][0]["used_pct"])
+        self.assertIn("unknown", read_quota.render_text(reading))
+
+    def test_cli_paths_take_precedence_over_listed_homes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            ws = Path(folder)
+            config = ws / ".orchestration" / "accounts.json"
+            config.parent.mkdir()
+            config.write_text(json.dumps({"version": 1, "accounts": {
+                "claude": {"name": "work", "home": "work"}, "gemini": {"name": "private", "home": "private"},
+            }}))
+            creds = ws / "override" / ".credentials.json"
+            daemon = ws / "daemon"
+            sources = (
+                ("claude", "--claude-credentials", creds),
+                ("antigravity", "--antigravity-daemon-dir", daemon),
+            )
+            for provider, flag, path in sources:
+                for source in (provider, "all"):
+                    with self.subTest(source=source, flag=flag), \
+                            patch.object(read_quota, "read_claude", return_value={"provider": "claude", "warnings": []}) as claude, \
+                            patch.object(read_quota, "read_gemini_login", return_value={"provider": "gemini", "warnings": []}) as gemini, \
+                            patch.object(read_quota, "read_antigravity_usage", return_value={"provider": "gemini", "warnings": []}), \
+                            patch.object(sys, "stdout", io.StringIO()):
+                        args = ["--source", source, flag, str(path), "--workspace", str(ws),
+                                "--format", "json", "--now", NOW]
+                        if source == "all":
+                            args += ["--codex-home", str(ws / "empty")]
+                        code = read_quota.main(args)
+                        self.assertEqual(code, 0)
+                        if provider == "claude":
+                            self.assertEqual(claude.call_args.kwargs["credentials_path"], str(path))
+                        else:
+                            gemini.assert_called_once_with(resolve_lanes.parse_iso_utc(NOW), str(path))
 
 
 class AntigravityAndAllSourceTests(unittest.TestCase):

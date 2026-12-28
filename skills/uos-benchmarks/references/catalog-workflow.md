@@ -30,7 +30,7 @@ When an apparent alias from one source resolves to a canonical release listed el
 python3 -I scripts/catalogs.py verify --workspace /path/to/project --input scan.json
 ```
 
-The helper checks each registered provider, source, reference version and observed ID. It returns only verified models with dates strictly after their reference date and reports incomplete coverage separately. Show these models to the user and wait for a selection. After selection, collect `benchmark_checks` and any found `measurements` for the selected IDs only. Pass each chosen ID as a separate `--select` argument with `--catalog-report`. Model rows come from the verified report. The helper rejects an empty selection when the report contains candidates, IDs outside the verified list, and observations for unselected models. The program checks structure, date order and source coverage against the submitted evidence. Live lookups and confirmation of what each source says are the agent's responsibility.
+The helper checks registered providers, sources, references and observed IDs. It returns verified models strictly newer than their reference and reports coverage gaps. Show the list and wait for a choice. For each selected ID, collect `benchmark_checks`, verified `measurements` and one `prices` row. Read the API price on the maker's price or model page in the same visit, never from memory or a reseller. Pass each choice as `--select` with `--catalog-report`, which supplies the model rows. A report with candidates needs a selection. The helper checks scope, dates, format and source coverage. Read the live sources and confirm the submitted facts.
 
 ## Check routing before saving
 

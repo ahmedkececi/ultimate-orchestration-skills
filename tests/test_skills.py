@@ -1069,8 +1069,12 @@ class SkillIntegrityTests(unittest.TestCase):
                 self.assertIn("--source manual", text)
                 self.assertNotIn("read_quota.py --write", text)
 
-        opus_size = len((SKILLS_DIR / "uos-opus" / "SKILL.md").read_bytes())
-        self.assertLess(opus_size, 9250, f"uos-opus/SKILL.md is {opus_size} bytes (limit < 9250)")
+            with self.subTest(preset=preset, check="size"):
+                size = len((SKILLS_DIR / preset / "SKILL.md").read_bytes())
+                self.assertLess(size, 9250, f"{preset}/SKILL.md is {size} bytes (limit < 9250)")
+
+        overnight_size = len((SKILLS_DIR / "uos-overnight" / "SKILL.md").read_bytes())
+        self.assertLess(overnight_size, 10250, f"uos-overnight/SKILL.md is {overnight_size} bytes (limit < 10250)")
 
     def test_failover_ladders_and_scores_no_stale_comparisons(self):
         resolver_sentence = (

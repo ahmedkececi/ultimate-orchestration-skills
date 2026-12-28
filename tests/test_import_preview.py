@@ -2,10 +2,12 @@
 
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
@@ -13,6 +15,8 @@ if _TESTS_DIR not in sys.path:
 
 from test_resolve_lanes import authorized_lane, fresh_state, profile_text  # noqa: E402
 from test_updater import refresh, resolve_lanes, run_script, sample_measurement  # noqa: E402
+import connect_ai  # noqa: E402
+import shared_quota  # noqa: E402
 
 
 def score(model="gpt-6.2-sol", **options):
@@ -73,6 +77,87 @@ class ImportPreviewTests(unittest.TestCase):
         self.assertEqual(refresh.read_previous(self.output)[1]["measurements"], [score()])
         again = self.command(rows=[score()])
         self.assertEqual(again.returncode, 0, again.stderr)
+
+    def test_named_accounts_protect_the_last_start(self):
+        state = self.ws / resolve_lanes.WORKSPACE_STATE
+        now = datetime.now(timezone.utc).isoformat()
+        state.write_text(json.dumps({"claude:work": fresh_state(now, five_hour_pct=10, weekly_pct=10),
+                                     "gemini:private": fresh_state(now, five_hour_pct=10, weekly_pct=90)}))
+        state.with_name("accounts.json").write_text(json.dumps({"version": 1, "accounts": {
+            "claude": {"name": "work"}, "gemini": {"name": "private"},
+        }}))
+        before = self.files()
+        rows = [score("gemini-4-neon")]
+        preview = self.command("--preview", rows=rows)
+        result = self.command(rows=rows)
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertIn("startable 1 -> 0", preview.stdout.splitlines()[0])
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertEqual(self.files(), before)
+
+    def test_preview_uses_connection_card_and_budget(self):
+        model = "lab-model"
+        self.profile.write_text(profile_text(dict(authorized_lane(model, "high", "lab"), runner="codex")))
+        card = dict(runner="codex", base_url="http://127.0.0.1:9876", key_env=None, models=[model],
+                    limit="money", monthly_usd=1, input_usd=10, output_usd=20,
+                    data_class="publishable", trials={})
+        card["trials"][model] = dict(passed=True, date="2026-11-21", digest=connect_ai.digest(card))
+        (self.ws / ".orchestration/ai-connections.json").write_text(json.dumps({"lab": card}))
+        data = refresh.normalize({"models": [
+            {"model": model, "provider": "lab", "released": "2026-11-20", "url": "https://example.invalid"},
+        ], "measurements": [score(model)]})
+        self.output.write_text(refresh.render(refresh.BASELINE.read_text(), data, None))
+        ledger = self.ws / ".orchestration/ai-spend.json"
+        before = self.files()
+        preview = self.command("--preview", rows=[score(model, value=80)])
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertIn("startable 1 -> 1", preview.stdout.splitlines()[0])
+        self.assertEqual(self.files(), before)
+        saved = self.command(rows=[score(model, value=80)])
+        self.assertEqual(saved.returncode, 0, saved.stderr)
+        report = resolve_lanes.resolve_from_paths(workspace=self.ws, unit_size="m")
+        self.assertEqual(sum(resolve_lanes.dispatch_ok(row) for row in report["ranked"]), 1)
+        ledger.write_text(json.dumps({datetime.now(timezone.utc).strftime("%Y-%m"): {"lab": "1"}}))
+        preview = self.command("--preview", rows=[score(model, value=85)])
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertIn("startable 0 -> 0", preview.stdout)
+
+    def test_preview_counts_its_shared_reservation_once(self):
+        self.profile.write_text(profile_text(authorized_lane("claude-opus-5-6", "medium", "claude")))
+        now = datetime.now(timezone.utc)
+        state = self.ws / resolve_lanes.WORKSPACE_STATE
+        state.write_text(json.dumps({"claude": fresh_state(now.isoformat(), five_hour_pct=72, weekly_pct=10)}))
+        store = self.ws / "private" / "shared.json"
+        with patch.dict(os.environ, ORCHESTRATION_SHARED_QUOTA=str(store)):
+            enabled = run_script("shared_quota.py", "enable")
+            self.assertEqual(enabled.returncode, 0, enabled.stderr)
+            reserved = resolve_lanes.resolve_from_paths(workspace=self.ws, unit="u1", unit_size="m")
+            self.assertTrue(reserved["decision"]["reserved"])
+            before = self.files(), store.read_bytes()
+            rows = [score("claude-opus-5-6", effort="medium")]
+            preview = self.command("--preview", rows=rows)
+            self.assertEqual(preview.returncode, 0, preview.stderr)
+            self.assertIn("startable 1 -> 1", preview.stdout.splitlines()[0])
+            self.assertEqual((self.files(), store.read_bytes()), before)
+            saved = self.command(rows=rows)
+            self.assertEqual(saved.returncode, 0, saved.stderr)
+            report = resolve_lanes.resolve_from_paths(workspace=self.ws, unit_size="m")
+            self.assertEqual(sum(resolve_lanes.dispatch_ok(row) for row in report["ranked"]), 1)
+            other = self.ws / "other"
+            other.mkdir()
+            shared_quota.reserve(other, "claude", "u2", 8.4, 2, now)
+            preview = self.command("--preview", rows=rows)
+            self.assertEqual(preview.returncode, 0, preview.stderr)
+            self.assertIn("startable 0 -> 0", preview.stdout)
+
+    def test_preview_with_prices_does_not_create_a_lock(self):
+        path = self.ws / refresh.PRICE_FILE
+        path.write_text(json.dumps({"checked": "2026-11-20", "unit": refresh.PRICE_UNIT,
+                                    "sources": ["https://example.com/prices"], "models": {}}))
+        before = self.files()
+        preview = self.command("--preview", rows=[score()])
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertEqual(self.files(), before)
 
     def test_last_known_quota_still_detects_loss_after_an_hour(self):
         path = self.ws / resolve_lanes.WORKSPACE_STATE

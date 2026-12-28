@@ -5,7 +5,10 @@ import io
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import signal
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -35,13 +38,16 @@ class DashboardTests(unittest.TestCase):
 
     def setUp(self):
         self.setUp_panel()
-        self.pools = {"claude": reading(42, 20), "codex-kisisel": reading(78, 55), "codex-is1": reading(97, 60),
-                      "codex-is2": reading(35, 40, week="2026-12-21T06:00:00Z"), "codex-is3": reading(20, 22),
+        env = patch.dict(os.environ, XDG_CONFIG_HOME=str(self.root / "config"))  # No real phone gets a notice.
+        env.start()
+        self.addCleanup(env.stop)
+        self.pools = {"claude": reading(42, 20), "codex-private": reading(78, 55), "codex-pc1": reading(97, 60),
+                      "codex-pc2": reading(35, 40, week="2026-12-21T06:00:00Z"), "codex-pc3": reading(20, 22),
                       "gemini": reading(12, 27)}
         base.write(self.state, "provider-state.json", self.pools)
         base.write(self.state, "codex-pool.json", {"thresholds": {"five_hour": 90, "weekly": 90}, "homes": [
             {"name": name, "path": str(self.root / name), "tier": tier, "expires": None}
-            for name, tier in (("kisisel", "personal"), ("is1", "business"), ("is2", "business"), ("is3", "business"))]})
+            for name, tier in (("private", "personal"), ("pc1", "business"), ("pc2", "business"), ("pc3", "business"))]})
 
     def screen(self, lang="en", **options):
         screen = dashboard.Dashboard([self.ws], lang, "", True)
@@ -61,21 +67,21 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("All good. 5 of 6 accounts have room.", text)
         self.assertRegex(text, r"Codex .* 58% .* 44%")  # (78 + 97 + 35 + 20) / 4
         self.assertIn("4 accounts together · 1 full".replace("·", "-"), text)
-        self.assertNotIn("is3", text)
-        self.assertIn("is2: 60% of the weekly quota is lost in 18h 00m. The manager uses it first.", text)
+        self.assertNotIn("pc3", text)
+        self.assertIn("pc2: 60% of the weekly quota is lost in 18h 00m. The manager uses it first.", text)
 
     def test_provider_tab_lists_each_account_with_its_own_color(self):
         screen = self.screen()
         screen.press("3", NOW)
         text = self.text(screen)
-        for name in ("kisisel", "is1", "is2", "is3"):
+        for name in ("private", "pc1", "pc2", "pc3"):
             self.assertIn(name, text)
-        self.assertRegex(text, r"is1 .*full")
-        self.assertRegex(text, r"is2 .*next")
-        self.assertIn("is1 opens in 3h 00m. Next: is2.", text)
+        self.assertRegex(text, r"pc1 .*full")
+        self.assertRegex(text, r"pc2 .*next")
+        self.assertIn("pc1 opens in 3h 00m. Next: pc2.", text)
         colors = [account["color"] for account in screen.data["groups"]["codex"]]
         self.assertEqual(len(set(colors)), 4)
-        self.pools["codex-is1"] = reading(1, 60)
+        self.pools["codex-pc1"] = reading(1, 60)
         base.write(self.state, "provider-state.json", self.pools)
         screen.update(NOW)
         self.assertEqual([account["color"] for account in screen.data["groups"]["codex"]], colors)
@@ -83,13 +89,13 @@ class DashboardTests(unittest.TestCase):
     def test_an_account_with_a_running_unit_is_in_use(self):
         unit.append_event(self.ws / unit.LOG, "u1", "started", time="2026-12-20T11:49:00Z", target="api",
                           lane={"model": "gpt-6.3-astra", "effort": "high", "pool": "codex", "runner": "codex"},
-                          account="codex-is3", role="coding", base="a" * 40, owned=["src"])
+                          account="codex-pc3", role="coding", base="a" * 40, owned=["src"])
         screen = self.screen()
-        self.assertIn("now * is3", self.text(screen))
+        self.assertIn("now * pc3", self.text(screen))
         screen.press("3", NOW)
         text = self.text(screen)
-        self.assertRegex(text, r"is3 .*in use")
-        self.assertRegex(text, r"u1 +Astra 6.3 - is3 .*11m")
+        self.assertRegex(text, r"pc3 .*in use")
+        self.assertRegex(text, r"u1 +Astra 6.3 - pc3 .*11m")
 
     def test_old_and_missing_readings(self):
         self.pools["gemini"] = {"status": "up"}
@@ -104,13 +110,13 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual((found["pct"], found["reset"]), (0.0, None))
 
     def test_pace_needs_ten_minutes_and_ends_before_the_window(self):
-        for name in ("codex-is1", "codex-is2", "codex-is3"):
+        for name in ("codex-pc1", "codex-pc2", "codex-pc3"):
             del self.pools[name]
-        self.pools["codex-kisisel"] = reading(40, 5, at="2026-12-20T11:27:00Z")
+        self.pools["codex-private"] = reading(40, 5, at="2026-12-20T11:27:00Z")
         base.write(self.state, "provider-state.json", self.pools)
         screen = self.screen()
         self.assertNotIn("At this pace", self.text(screen))
-        self.pools["codex-kisisel"] = reading(70, 6)
+        self.pools["codex-private"] = reading(70, 6)
         base.write(self.state, "provider-state.json", self.pools)
         screen.update(NOW)
         self.assertIn("At this pace Codex lasts 30m.", self.text(screen))
@@ -131,12 +137,258 @@ class DashboardTests(unittest.TestCase):
         screen.press("esc", NOW)
         self.assertIn("Done today", self.text(screen))
 
+    def reserve(self, uid, **fields):
+        unit.append_event(self.ws / unit.LOG, uid, "started", time="2026-12-20T11:49:00Z", target="api",
+                          lane={"model": "gpt-6.3-astra", "effort": "high", "pool": "codex", "runner": "codex"},
+                          account="codex-pc3", role="coding", base="a" * 40, owned=["src"], reservation_only=True, **fields)
+
+    def test_each_stage_has_its_own_place(self):
+        base.write(self.state, "target-rejects.json", {"db": {"status": "PARKED", "events": [], "rejects": [
+            {"type": "scope", "date": "2026-12-20", "unit": "old", "reason": "Two ways to migrate"}]}})
+        self.reserve("held")
+        screen = self.screen()
+        self.assertNotIn("in use", self.text(screen))
+        screen.go("jobs")
+        text = self.text(screen)
+        self.assertIn("Nothing here now.", text)
+        self.assertRegex(text, r"Reserved -+ 1 [\s\S]*held +start not confirmed")
+        self.reserve("begun")
+        unit.append_event(self.ws / unit.LOG, "begun", "launched", time=base.READ)
+        self.log_unit("finished")
+        self.reserve("risky", high_stakes=True)
+        unit.append_event(self.ws / unit.LOG, "risky", "finished", time=base.READ)
+        self.log_unit("good", "accepted")
+        screen.update(NOW)
+        self.assertEqual([(item["kind"], item["id"]) for item in screen.data["jobs"]], [
+            ("running", "begun"), ("reserved", "held"), ("check", "finished"), ("review", "risky"), ("waiting", "db"),
+            ("done", "good")])
+        self.assertEqual((NOW - screen.data["jobs"][0]["start"]).total_seconds(), 180)
+        self.text(screen)
+        screen.pick = [target[1][1] for target in screen.targets].index("db")
+        screen.press("enter", NOW)
+        self.assertIn("Two ways to migrate", self.text(screen))
+
+    def test_unit_page_explains_the_unit_and_cuts_long_lists(self):
+        choice = {"chosen": {"model": "gpt-6.3-astra", "effort": "high", "pool": "codex", "score": 88, "headroom": 61.0,
+                             "reason_codes": ["expires_soon"]},
+                  "others": [{"model": "demo", "effort": "low", "pool": "claude", "score": 80, "headroom": 9.0,
+                              "reason_codes": ["deprioritized"]}]}
+        self.reserve("u1", choice=choice, brief="brief.md", notes=[f"note {n}" for n in range(17)])
+        (self.ws / "brief.md").write_text("Goal: Faster search", encoding="utf-8")
+        unit.append_event(self.ws / unit.LOG, "u1", "finished", time=base.READ)
+        unit.append_event(self.ws / unit.LOG, "u1", "review", time=base.READ, review={
+            "model": "claude-opus-5-6", "effort": "high", "family": "claude", "scope": "pass", "quality": "fail",
+            "fingerprints": {}, "note": "Test the empty case"})
+        before = base.tree(self.ws)
+        for lang, words in (("en", ("Goal: Faster search", "Score 88, 61% quota left.", "Equal in quality",
+                                    "Not chosen: demo:low (claude).", "claude-opus-5-6:high  scope passed, quality failed",
+                                    "2 more", "Next command")),
+                            ("tr", ("Faster search", "Puan 88", "Kalite", "2 tane daha", "Sonraki komut"))):
+            screen = self.screen(lang)
+            screen.ascii = False
+            screen.go("jobs")
+            self.text(screen)
+            files = [(f"src/{n}.py", "1", "0") for n in range(17)]
+            with patch.object(dashboard, "job_details", return_value=(files, None)):
+                screen.press("enter", NOW)
+            text = self.text(screen, height=90)
+            for word in (*words, "Test the empty case", "src/14.py", "note 14", "git diff " + "a" * 40):
+                self.assertIn(word, text)
+            for word in ("src/15.py", "note 15"):
+                self.assertNotIn(word, text)
+        self.assertEqual(base.tree(self.ws), before)
+        self.assertEqual(dashboard.choice_lines({"chosen": 7}, "en"), [])
+
+    def test_accepted_without_review_does_not_say_review_due(self):
+        for state, fields in (("waived", {"review_waived": "checked"}), ("not-reviewed", {"review_mode": "off"})):
+            with self.subTest(state=state):
+                (self.ws / unit.LOG).unlink(missing_ok=True)
+                self.reserve("u1", high_stakes=True)
+                unit.append_event(self.ws / unit.LOG, "u1", "result", time=base.READ, result="accepted", **fields)
+                screen = self.screen()
+                screen.go("jobs")
+                self.text(screen)
+                with patch.object(unit, "unit_changes", return_value=({}, {})):
+                    screen.press("enter", NOW)
+                text = self.text(screen)
+                self.assertIn(screen.t(state), text)
+                self.assertNotIn("review due", text)
+
+    def test_weekly_quota_per_day(self):
+        text = self.text(self.screen())
+        self.assertIn("18% a day until the reset", text)  # (90 - 20) / 4 days
+        self.assertIn("about", text)
+        screen = self.screen()
+        groups = screen.data["groups"]
+        self.assertEqual(dashboard.daily(groups["claude"], NOW), ("per day", 17.5))
+        soon = [account for account in groups["codex"] if account["name"] == "pc2"]
+        self.assertEqual(dashboard.daily(soon, NOW), ("per rest", 50))  # Not 67% a day for the last 18 hours.
+        self.assertEqual(dashboard.daily(groups["codex"], NOW), ("per group", (8.75 + 7.5 + 50 + 17) / 4))
+        soon[0]["flag"] = "closed"
+        self.assertIsNone(dashboard.daily(soon, NOW))
+        self.assertIsNone(dashboard.daily(groups["claude"], NOW + timedelta(days=5)))
+        groups["claude"][0]["windows"]["weekly"]["age"] = dashboard.OLD + 1
+        self.assertIsNone(dashboard.daily(groups["claude"], NOW))
+
+    def test_budgets_and_queue(self):
+        self.assertNotIn("Queue", self.text(self.screen()))
+        rows = [{"pool": "lab", "name": "lab", "spent": 27.0, "limit": 50.0, "unit": "USD", "pct": 54.0, "period": "total"},
+                {"pool": "words", "name": "words", "spent": 23000, "limit": 25000, "unit": "tokens", "pct": 92.0,
+                 "period": "2026-12"}]
+        base.write(self.state, "work-queue.json", {"units": [{"unit": f"next-{n}", "after": ["x"]} for n in range(6)]})
+        with patch.object(unit.connect_ai, "budgets", return_value=rows), \
+                patch.object(unit.connect_ai, "load", return_value={"lab": {"auto_name": "lab"}, "words": {"auto_name": "words"}}):
+            screen, turkish = self.screen(), self.screen("tr")
+        text = self.text(screen)
+        for part in ("27 / 50 USD, 54%  in total", "23K / 25K tokens, 92%", "next-3  after x", "2 more"):
+            self.assertIn(part, text)
+        self.assertIn("27 / 50 USD, %54", self.text(turkish))
+        self.assertNotIn("next-4", text)
+        self.assertEqual([row[-2][1] for row in screen.budget_rows(20)],
+                         [dashboard.COLORS["white"], dashboard.COLORS["red"]])
+        self.text(screen, 60)
+        for name in ("work-queue.json", "ai-connections.json"):
+            (self.state / name).write_text("{", encoding="utf-8")
+        text = self.text(self.screen())
+        self.assertIn("The API budgets cannot be read.", text)
+        self.assertIn("The queue cannot be read.", text)
+
+    def test_large_amounts_are_short(self):
+        for lang, tokens, money in (("en", "1.6M / 2M", "9,999.50 / 12.5K USD"), ("tr", "1,6M / 2M", "9.999,50 / 12,5K USD")):
+            screen = self.screen(lang)
+            row = {"label": "lab", "pct": 82.0, "period": "total"}
+            screen.data["budgets"] = [{**row, "spent": 1640000, "limit": 2000000, "unit": "tokens"},
+                                      {**row, "spent": 9999.5, "limit": 12500.0, "unit": "USD"}]
+            text = self.text(screen)
+            self.assertIn(tokens, text)
+            self.assertIn(money, text)
+        self.assertEqual([self.screen().usd(value) for value in (1.4, 1003, 9999, 12500)], ["$1.40", "$1,003", "$9,999", "$12.5K"])
+
+    def test_connections_have_the_name_of_their_ai(self):
+        base.write(self.state, "ai-connections.json", {
+            "lab": base.connection(name="Night shift for all shop"), "spare": base.connection("claude-opus-5-6")})
+        base.write(self.state, "provider-state.json", {**self.pools, "spare": reading(30, 10)})
+        for uid, pool, finish in (("u1", "lab", None), ("u2", "spare", None), ("u3", "lab", base.READ)):
+            path, lane = self.ws / unit.LOG, {"model": "demo", "effort": "high", "pool": pool, "runner": "claude"}
+            unit.append_event(path, uid, "started", time="2026-12-20T11:49:00Z", target="api", lane=lane, account=pool,
+                              role="coding", base="a" * 40, owned=["src"], choice={"chosen": {}, "others": [
+                                  {"model": "demo", "effort": "low", "pool": "spare", "reason_codes": ["deprioritized"]}]})
+            if finish:
+                unit.append_event(path, uid, "finished", time=finish)
+        before = base.tree(self.ws)
+        screen = self.screen()
+        self.assertEqual([account["name"] for account in screen.data["groups"]["other"]], ["Claude-1"])
+        text = self.text(screen, 110)
+        self.assertRegex(text, r"u1 +demo - Night shift for all shop ")
+        self.assertRegex(text, r"u2 +demo - Claude-1 ")
+        screen.go("jobs")
+        self.assertRegex(self.text(screen, 110), r"u3 .*demo - Night shift for all shop")
+        screen.pick = [target[1][1] for target in screen.targets].index("u3")
+        screen.press("enter", NOW)
+        text = self.text(screen, 110)
+        self.assertIn("demo - Night shift for all shop", text)
+        self.assertIn("Not chosen: demo:low (Claude-1).", text)
+        self.assertEqual(base.tree(self.ws), before)
+        (self.state / "ai-connections.json").write_text("{", encoding="utf-8")
+        self.assertIn("spare", [account["name"] for account in self.screen().data["groups"]["other"]])
+
+    def test_a_connection_name_does_not_hide_the_model_or_the_state(self):
+        base.write(self.state, "ai-connections.json", {"lab": base.connection(name="Night shift for all shop")})
+        lane = {"model": "claude-opus-5-6", "effort": "high", "pool": "lab", "runner": "claude"}
+        for uid in ("checkout-page", "ended", "risky"):
+            unit.append_event(self.ws / unit.LOG, uid, "started", time="2026-12-20T11:49:00Z", target="api", lane=lane,
+                              account="lab", role="coding", base="a" * 40, owned=["src"], high_stakes=uid == "risky")
+            if uid != "checkout-page":
+                unit.append_event(self.ws / unit.LOG, uid, "finished", time=base.READ)
+        screen = self.screen()
+        screen.costs = {self.ws: {"ended": {"usd": 1.4, "tokens": 1200, "shared": False}}}
+        text = self.text(screen, 80)
+        for uid in ("checkout-page", "ended", "risky"):
+            self.assertRegex(text, uid + r" .*Night shift")
+        screen.go("jobs")
+        text = self.text(screen, 80)
+        for row in (r"checkout-page +Opus 5.6 - Night shift", r"ended .*waiting for the result.*Opus 5.6  \$1.40 - Night",
+                    r"risky .*review due  Opus 5.6 - Night"):
+            self.assertRegex(text, row)
+        screen.pick = [target[1][1] for target in screen.targets].index("risky")
+        screen.press("enter", NOW)
+        text = self.text(screen, 60)
+        for part in ("Opus 5.6 - Night shift for all shop", "review due", "took"):
+            self.assertIn(part, text)
+
+    def test_a_connection_is_not_a_codex_seat(self):
+        base.write(self.state, "ai-connections.json", {"codex-gateway": base.connection(name="Office gateway")})
+        base.write(self.state, "provider-state.json", {**self.pools, "codex-gateway": reading(30, 10)})
+        base.write(self.ws, dashboard.LIMITS_FILE, {"codex": {"mode": "close", "until": None}})
+        unit.append_event(self.ws / unit.LOG, "u1", "started", time="2026-12-20T11:49:00Z", target="api",
+                          lane={"model": "demo", "effort": "high", "pool": "codex-gateway", "runner": "codex"},
+                          account="codex-gateway", role="coding", base="a" * 40, owned=["src"])
+        screen = self.screen()
+        groups = screen.data["groups"]
+        self.assertEqual({account["name"] for account in groups["codex"]}, {"pc1", "pc2", "pc3", "private"})
+        self.assertEqual([(account["name"], account["flag"]) for account in groups["other"]], [("Office gateway", "")])
+        self.assertEqual([(item["provider"], item["connection"]) for item in screen.data["jobs"]], [("other", "Office gateway")])
+        frame = panel.Panel([self.ws]).frame(NOW, 100)
+        self.assertNotRegex(frame, r"Office gateway.*closed")
+        self.assertRegex(frame, r"codex-pc1.*closed")
+
+    def test_a_long_connection_name_fits_in_the_budget_row(self):
+        screen = self.screen()
+        screen.data["budgets"] = [{"label": "Night shift for all shop", "spent": 27, "limit": 50, "unit": "USD", "pct": 54,
+                                   "period": "total"}]
+        for columns in (60, 88):
+            self.assertIn("Night shift for all shop ", self.text(screen, columns))
+
+    def test_a_notice_for_each_unit_here_and_one_count_on_the_phone(self):
+        screen = self.screen()
+        screen.settings["notify"] = True
+
+        def notices():
+            with patch.object(notify, "send") as send, patch.object(notify, "phone") as phone:
+                screen.update(NOW)
+            return [call.args for call in send.call_args_list], [call.args for call in phone.call_args_list]
+
+        self.log_unit("private-name", "rejected")
+        self.assertEqual(notices(), ([("UOS · alpha", "private-name is done: rejected")], [("UOS", "1 done")]))
+        self.log_unit("u3", "accepted")
+        self.log_unit("u4", "accepted")
+        base.write(self.state, "target-rejects.json", {"db": {"status": "PARKED", "rejects": [], "events": []}})
+        self.assertEqual(notices(), ([("UOS · alpha", "db is waiting for you"), ("UOS · alpha", "u3 is done: accepted  stale"),
+                                      ("UOS · alpha", "u4 is done: accepted  stale")],
+                                     [("UOS", "2 done, 1 waiting for you")]))
+        self.log_unit("u5")
+        self.assertEqual(notices(), ([("UOS · alpha", "u5 is done: To be checked")], [("UOS", "1 done")]))
+        unit.append_event(self.ws / unit.LOG, "u5", "note", high_stakes=True)  # Another list, but no news.
+        self.assertEqual(notices(), ([], []))
+        unit.append_event(self.ws / unit.LOG, "u5", "result", time=base.READ, result="rejected")
+        self.assertEqual(notices(), ([("UOS · alpha", "u5 is done: rejected")], []))  # The phone has counted it.
+
+    @unittest.skipIf(os.name == "nt", "the command is for a POSIX shell")
+    def test_the_next_command_can_be_copied_from_the_screen(self):
+        words = ["git", "diff", "a" * 40, "--", "src/ölçüm.py", "src/it's " + "ğ" * 90 + "/x.py", "docs"]
+        self.reserve("u1")
+        screen = self.screen()
+        screen.go("jobs")
+        self.text(screen)
+        screen.press("enter", NOW)
+        screen.opened[3]["next"] = shlex.join(words)
+        for columns in (40, 60, 88, 130):
+            for color in ("", "256"):
+                screen.color = color
+                rows = [re.sub(r"\x1b\[[0-9;]*[mK]", "", row) for row in screen.paint(NOW, columns, 90)]
+                copied = rows[next(i for i, row in enumerate(rows) if "Next command" in row) + 1:-2]
+                for row in copied:
+                    self.assertLessEqual(dashboard.width_of(row), columns)
+                command = "\n".join(copied).replace("git diff", "printf '%s\\n' git diff", 1)
+                done = subprocess.run(["sh", "-c", command], capture_output=True, check=True)
+                self.assertEqual(done.stdout.decode().splitlines(), words, (columns, color))
+
     def test_spend_tab(self):
         screen = self.screen()
         screen.go("spend")
         self.assertIn("Adding up the logs", self.text(screen))
         screen.report = {"today": "2026-12-20", "days": 30, "unpriced": {"odd": 5}, "unread": 0, "sessions": [], "entries": [
-            ["2026-12-20", "claude", "", "claude-opus-5-6", 3.0, 10], ["2026-12-15", "codex", "is1", "gpt-6.3-astra", 1000.0, 10]]}
+            ["2026-12-20", "claude", "", "claude-opus-5-6", 3.0, 10], ["2026-12-15", "codex", "pc1", "gpt-6.3-astra", 1000.0, 10]]}
         text = self.text(screen)
         for part in ("Today $3.00", "Last 7 days $1,003", "Opus 5.6", "Astra 6.3", "Without a price, left out: odd"):
             self.assertIn(part, text)
@@ -160,7 +412,7 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue(self.text(screen, 80, 16).isascii() or screen.lang == "tr")
 
     def test_long_names_are_not_cut_without_a_mark(self):
-        for uid, seat in (("payment-provider-test", "codex-kisisel"), ("u2", "codex-is2")):
+        for uid, seat in (("payment-provider-test", "codex-private"), ("u2", "codex-pc2")):
             unit.append_event(self.ws / unit.LOG, uid, "started", time="2026-12-20T11:49:00Z", target="api",
                               lane={"model": "gpt-6.3-astra", "effort": "high", "pool": "codex", "runner": "codex"},
                               account=seat, role="coding", base="a" * 40, owned=["src"])
@@ -168,10 +420,10 @@ class DashboardTests(unittest.TestCase):
         for columns in (88, 70):
             text = self.text(screen, columns)
             self.assertIn("payment-provider-test", text)
-            self.assertRegex(text, r"payment-provider-test +(Astra 6.3 - )?kisisel ")
+            self.assertRegex(text, r"payment-provider-test +(Astra 6.3 - )?private ")
             self.assertNotIn("~", text)
         text = self.text(screen, 60)
-        self.assertRegex(text, r"payment-provi.*~ +kisisel|payment-provider-test +kisisel")
+        self.assertRegex(text, r"payment-provi.*~ +private|payment-provider-test +private")
 
     def test_words_exist_in_both_languages(self):
         self.assertEqual(dashboard.EN.keys(), dashboard.TR.keys())
@@ -195,7 +447,7 @@ class DashboardTests(unittest.TestCase):
             self.log_unit("u3", "accepted")
             self.log_unit("u4", "accepted")
             screen.update(NOW)
-            send.assert_called_with("UOS", "2 done")
+            send.assert_called_with("UOS · alpha", "u4 is done: accepted  stale")
         self.assertTrue(dashboard.load_settings()["notify"])
         with patch.object(notify, "send", return_value=False):
             other = self.screen()
@@ -245,8 +497,8 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(base.tree(self.ws), before)
 
     def test_refresh_reads_every_listed_account(self):
-        with patch.object(unit, "refresh_quota", side_effect=lambda ws, key: key != "codex-is1") as read:
-            self.assertEqual(dashboard.refresh([self.ws]), ["codex-is1"])
+        with patch.object(unit, "refresh_quota", side_effect=lambda ws, key: key != "codex-pc1") as read:
+            self.assertEqual(dashboard.refresh([self.ws]), ["codex-pc1"])
         self.assertEqual({call.args[1] for call in read.call_args_list}, set(self.pools))
 
     def test_colors_for_terminals_without_true_color(self):
@@ -268,6 +520,43 @@ class DashboardTests(unittest.TestCase):
         with patch("sys.stdin"), patch("os.name", "posix"), patch("os.read", return_value=b"\x1b"), \
                 patch("select.select", side_effect=[([1], [], []), ([], [], [])]):
             self.assertEqual(dashboard.read_key(0), "esc")
+
+    def test_todo_keys_add_and_confirm_only_the_selected_item(self):
+        import todo
+
+        todo.add(self.ws, "First")
+        todo.add(self.ws, "Second")
+        screen = self.screen()
+        self.assertIn("To do", self.text(screen))
+        screen.press("t", NOW)
+        self.text(screen, 60)
+        screen.press("down", NOW)
+        screen.press("enter", NOW)
+        self.assertIn("Start this now?", self.text(screen, 60))
+        screen.press("n", NOW)
+        self.assertEqual(todo.items(self.ws)[1]["state"], "ready")
+        with patch("todo.installed_clients", return_value=[]):
+            screen.press("enter", NOW)
+            screen.press("y", NOW)
+        self.assertEqual(todo.items(self.ws)[1]["state"], "in_progress")
+        self.assertIn("asked for", self.text(screen))
+        screen.press("d", NOW)
+        self.text(screen)
+        screen.press("x", NOW)
+        self.assertIn("Drop this item?", self.text(screen))
+        screen.press("y", NOW)
+        screen.press("a", NOW)
+        for key in ("q", "ğ", "x", "\x7f", "enter"):
+            screen.press(key, NOW)
+        self.assertEqual([(r["text"], r["state"]) for r in todo.items(self.ws)],
+                         [("First", "parked"), ("Second", "done"), ("qğ", "ready")])
+        screen.press("esc", NOW)
+        self.assertEqual(screen.tab, "general")
+
+    def test_a_turkish_letter_is_one_key(self):
+        with patch("sys.stdin"), patch("os.name", "posix"), patch("select.select", return_value=([1], [], [])), \
+                patch("os.read", side_effect=[b"\xc4", b"\x9f"]):
+            self.assertEqual(dashboard.read_key(0), "ğ")
 
     def test_terminal_cleanup(self):
         old = signal.getsignal(signal.SIGTERM)

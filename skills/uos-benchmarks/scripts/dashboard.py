@@ -28,13 +28,16 @@ import logins
 from markdown_blocks import strip_fenced_code_blocks
 import manager_lock
 import notify
+import pace
 import panel
 from pool_limits import LIMITS_FILE
 import receipt
 import resolve_lanes as lanes
 import shared_quota
 import spend
+import todo
 import unit
+import why
 
 
 WINDOWS = lanes.QUOTA_WINDOWS
@@ -43,6 +46,8 @@ FULL = 90
 SPEND_EVERY = 300
 QUOTA_EVERY = 600  # Before a reading counts as old.
 AWAY = 600
+LONG = 15  # Rows of a list on the page of a unit.
+KINDS = ("running", "reserved", "check", "review", "waiting", "done")
 MIN_WIDTH, MAX_WIDTH = 60, 110
 BROKEN = (OSError, ValueError, TypeError, LookupError, AttributeError, RecursionError, OverflowError,
           manager_lock.LockError, PoolError)
@@ -66,7 +71,8 @@ SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 EN = {
     "general": "General", "jobs": "Units", "spend": "Spend", "other": "Other", "main": "main", "live": "live",
     "refreshing": "reading quota", "quota": "Quota", "5h": "5 hours", "week": "week", "running": "Running",
-    "review": "In review", "waiting": "Waiting for you", "done": "Done today", "nothing": "Nothing here now.",
+    "reserved": "Reserved", "check": "To be checked", "review": "Review due",
+    "waiting": "Waiting for you", "done": "Done today", "nothing": "Nothing here now.",
     "together": "{n} accounts together", "now": "now", "full": "{n} full", "resets": "resets in {t}",
     "read": "read {t} ago", "no reading": "no reading", "in use": "in use", "next": "next", "is full": "full",
     "all": "{p} · all together", "accounts": "Accounts", "count": "{n} accounts", "on these": "Running on these accounts",
@@ -96,11 +102,28 @@ EN = {
     "no logins": "No Claude, Codex or Gemini login found on this computer. Sign in to one of them. The panel looks again.",
     "not set up": "This project is not set up yet. Start the manager, for example with /uos-opus. It asks which accounts to use.",
     "no units": "No units yet. They appear here when the manager gives work to other models.",
+    "not started": "start not confirmed", "per day": "{p} a day until the reset", "per rest": "{p} until the reset",
+    "per group": "about {p} a day together", "total": "in total", "unit tokens": "tokens",
+    "no budgets": "The API budgets cannot be read.", "no queue": "The queue cannot be read.", "queue": "Queue",
+    "after": "after {u}", "goal": "Goal", "choice": "Model choice", "score": "Score {n}", "headroom": "{n}% quota left",
+    "not chosen": "Not chosen: {m}. {r}", "independent": "Review", "verdicts": "scope {s}, quality {q}", "passed": "passed",
+    "not-reviewed": "not reviewed",
+    "waived": "waived", "required": "required", "same-family": "same model family", "unknown-family": "unknown model family",
+    "notes": "Notes", "next command": "Next command",
+    "todo": "To do", "todo add": "Add", "todo text": "New item", "todo start": "Start", "todo done": "Done",
+    "todo drop": "Drop", "todo finished": "Finished", "todo confirm": "Start this now?",
+    "todo confirm drop": "Drop this item?", "todo yes": "y", "todo no": "n",
+    "todo busy": "The manager will take this when the current work ends.",
+    "todo idle": "If the manager is idle, it will see this at the next message. You can also open a new terminal window.",
+    "todo window": "Open a new terminal window, or ask an idle manager to take this at the next message.",
+    "todo no client": "No Claude, Codex or Antigravity is installed. An idle manager can see the request at the next message.",
+    "todo queue": "Ask the manager", "todo cancel": "Cancel", "todo unknown": "Unknown",
 }
 TR = {
     "general": "Genel", "jobs": "İşler", "spend": "Harcama", "other": "Diğer", "main": "ana", "live": "canlı",
     "refreshing": "kota okunuyor", "quota": "Kota", "5h": "5 saat", "week": "hafta", "running": "Çalışıyor",
-    "review": "İncelemede", "waiting": "Seni bekliyor", "done": "Bugün bitti", "nothing": "Şu an bir şey yok.",
+    "reserved": "Ayrıldı", "check": "Kontrol edilecek", "review": "İnceleme bekliyor",
+    "waiting": "Seni bekliyor", "done": "Bugün bitti", "nothing": "Şu an bir şey yok.",
     "together": "{n} hesap birlikte", "now": "şu an", "full": "{n} hesap dolu", "resets": "{t} sonra sıfırlanır",
     "read": "{t} önce okundu", "no reading": "ölçüm yok", "in use": "kullanılıyor", "next": "sırada", "is full": "dolu",
     "all": "{p} · hepsi birlikte", "accounts": "Hesaplar", "count": "{n} hesap", "on these": "Bu hesaplarda çalışan",
@@ -131,6 +154,22 @@ TR = {
     "no logins": "Bu bilgisayarda Claude, Codex veya Gemini girişi bulunamadı. Birinde oturum aç, panel yeniden bakar.",
     "not set up": "Bu proje henüz kurulmadı. Yöneticiyi başlat, örneğin /uos-opus ile. Hangi hesapları kullanacağını sorar.",
     "no units": "Henüz iş yok. Yönetici başka modellere iş verdikçe burada görünür.",
+    "not started": "başlangıç onaylanmadı", "per day": "sıfırlanana kadar günde {p}", "per rest": "sıfırlanana kadar {p}",
+    "per group": "birlikte günde yaklaşık {p}", "total": "toplam", "unit tokens": "token",
+    "no budgets": "API bütçeleri okunamadı.", "no queue": "Sıra okunamadı.", "queue": "Sıradakiler",
+    "after": "önce {u}", "goal": "Amaç", "choice": "Model seçimi", "score": "Puan {n}", "headroom": "kalan kota %{n}",
+    "not chosen": "Seçilmedi: {m}. {r}", "independent": "İnceleme", "verdicts": "kapsam {s}, kalite {q}", "passed": "geçti",
+    "not-reviewed": "incelenmedi",
+    "waived": "vazgeçildi", "required": "gerekli", "same-family": "aynı model ailesi", "unknown-family": "bilinmeyen model ailesi",
+    "notes": "Notlar", "next command": "Sonraki komut",
+    "todo": "Yapılacaklar", "todo add": "Ekle", "todo text": "Yeni görev", "todo start": "Başlat", "todo done": "Bitir",
+    "todo drop": "Bırak", "todo finished": "Kapananlar", "todo confirm": "Şimdi başlatılsın mı?",
+    "todo confirm drop": "Bu görev bırakılsın mı?", "todo yes": "e", "todo no": "h",
+    "todo busy": "Yönetici mevcut iş bitince bu görevi alacak.",
+    "todo idle": "Yönetici boşta ise görevi sonraki mesajda görecek. Yeni bir terminal penceresi de açabilirsin.",
+    "todo window": "Yeni bir terminal penceresi açabilir veya boştaki yöneticiden görevi sonraki mesajda almasını isteyebilirsin.",
+    "todo no client": "Claude, Codex veya Antigravity kurulu değil. Boştaki yönetici isteği sonraki mesajda görebilir.",
+    "todo queue": "Yöneticiden iste", "todo cancel": "Vazgeç", "todo unknown": "Bilinmiyor",
 }
 
 
@@ -176,6 +215,25 @@ class Row(list):
     def put(self, other):
         self.extend(other)
         return self
+
+
+class Exact(Row):
+    """A line to copy. It is not cut, filled or changed to ASCII."""
+
+
+def shell_lines(command, width):
+    """A command on lines that a POSIX shell joins again. A long word becomes several quoted parts."""
+    lines, line, room = [], "", max(20, width) - 2
+    for word in shlex.split(command):
+        if line and width_of(line + shlex.quote(word)) > room:
+            lines.append(line + "\\")
+            line = ""
+        while width_of(shlex.quote(word)) > room:
+            size = next(n for n in range(min(len(word), room), 0, -1) if width_of(shlex.quote(word[:n])) <= room)
+            lines.append(shlex.quote(word[:size]) + "\\")
+            word = word[size:]
+        line += shlex.quote(word) + " "
+    return [*lines, line.rstrip()]
 
 
 def bar(value, width, shades, held=0):
@@ -271,23 +329,24 @@ def read_window(entry, window, now):
 
 def account_keys(ws, pools):
     """(provider, state key, name, chosen) of every account this project lists."""
+    names = panel.connection_names(ws)
     everyone = accounts.load_all(ws)
     selected = accounts.selections(accounts.load(ws))
-    seats = sorted(key for key in pools if lanes._is_codex_account(key))
+    seats = sorted(key for key in pools if lanes._is_codex_account(key) and key not in names)
     for pool in accounts.POOLS:
         if pool in everyone:
             for i, entry in enumerate(everyone[pool]):
                 yield pool, f"{pool}:{entry['name']}", entry["name"], i == 0
         elif pool in pools:
-            yield pool, pool, "", True
+            yield pool, pool, names.get(pool, ""), True
     for key in seats:
         yield "codex", key, key[len("codex-"):], False
     if "codex" in pools and not seats:
-        yield "codex", "codex", "", True
+        yield "codex", "codex", names.get("codex", ""), True
     for key in sorted(pools):
         if (key not in (*accounts.POOLS, "codex") and key not in seats and not accounts.named(key.split("/", 1)[0])
                 and "/" not in key and lanes.active_scope(key, selected)):
-            yield "other", key, key, True
+            yield "other", key, names.get(key, key), True
 
 
 def collect(workspaces, now, unlisted=()):
@@ -295,6 +354,7 @@ def collect(workspaces, now, unlisted=()):
     shared = panel.read_shared()
     work = {ws: panel.read_work(ws) for ws in workspaces}
     found, jobs, managers = {}, [], []
+    budgets, queue, unread, projects, tasks = {}, [], [], {}, {}
     everything = panel.reserved_totals(work, now) if shared is None else None
     for ws, (pools, pending, finished) in work.items():
         folder = ws / ".orchestration"
@@ -308,24 +368,35 @@ def collect(workspaces, now, unlisted=()):
         others = panel.other_reservations(ws, shared, pools, now)
         totals = everything if shared is None else panel.reserved_totals({ws: work[ws]}, now)
         units = panel.read_units(ws, pending, finished, now)
+        names = panel.connection_names(ws)
+        projects[ws] = {"units": units["units"], "outcomes": units["outcomes"], "pending": pending, "names": names}
         times = panel.timings(folder) if units["running"] or units["units"] else {}
         busy = set()
-        for uid, snap, target in units["running"]:
-            item = units["units"].get(uid)
-            account = (item or {}).get("account") or snap.get("account") or snap.get("pool") or ""
-            busy.add(account)
-            jobs.append(job(ws, "running", uid, [], item, snap, target, account, times))
+        for kind in ("running", "reserved"):
+            for uid, snap, target in units[kind]:
+                item = units["units"].get(uid)
+                account = (item or {}).get("account") or snap.get("account") or snap.get("pool") or ""
+                if kind == "running":
+                    busy.add(account)
+                words = [] if kind == "running" else ["not started"]
+                jobs.append(job(ws, kind, uid, words, item, snap, target, account, times, names))
         for kind in ("waiting", "done"):
             for name, words in units[kind]:
                 item = units["units"].get(name)
                 place = kind if kind == "done" else "waiting" if item is None and words[0] in (
-                    "operator", "PARKED", "LOCKED") else "review"
+                    "operator", "PARKED", "LOCKED") else "review" if "review due" in words else "check"
                 jobs.append(job(ws, place, name, words, item, (item or {}).get("lane") or pending.get(name, {}),
-                                (item or {}).get("target", ""), (item or {}).get("account", ""), times))
+                                (item or {}).get("target", ""), (item or {}).get("account", ""), times, names))
         checkpoint = strip_fenced_code_blocks(panel.read_text(folder / "orchestration-checkpoint.md"))
         for label, text in panel.checkpoint_waits(checkpoint):
             jobs.append(job(ws, "waiting" if label == "operator" else "review", text or label, [label], None, {}, "", "", {}))
+        rows, queued = panel.read_budgets(ws, now), panel.read_queue(ws, units["units"])
+        unread += [word for word, value in (("no budgets", rows), ("no queue", queued)) if value is None]
+        for row in rows or ():
+            budgets.setdefault(row["name"] if row["shared"] else (ws, row["name"]), row)
+        queue += [{"id": uid, "after": after} for uid, after in queued or ()]
         lock = manager_lock.get_status(ws, now=now)
+        tasks[ws] = dict(panel.read_todo(ws), active=lock["active"])
         managers.append((ws.name, lock["lock"] and lock["lock"]["holder"], bool(lock["expired"]),
                          bool(re.search(r"^\s*[-*]\s*\*\*AUTONOMOUS ACTIVE\*\*", checkpoint, re.M))))
         for place, (provider, key, name, chosen) in enumerate(keys):
@@ -351,10 +422,10 @@ def collect(workspaces, now, unlisted=()):
             windows = {window: {**read_window(entry, window, now), "held": 0} for window in WINDOWS}
             found[provider, key] = {"provider": provider, "key": key, "name": name, "seat": False, "rank": place,
                                     "windows": windows, "used": False, "flag": "", "unlisted": True}
-    jobs.sort(key=lambda item: ("running", "review", "waiting", "done").index(item["kind"]))
+    jobs.sort(key=lambda item: KINDS.index(item["kind"]))
     return {"groups": group_accounts(found, now), "jobs": jobs, "managers": managers,
-            "projects": {ws: {"units": unit.load_units(ws / unit.LOG), "outcomes": panel.load_outcomes(ws)}
-                         for ws in workspaces}}
+            "budgets": list(budgets.values()), "queue": queue, "unread": sorted(set(unread)),
+            "projects": projects, "todo": tasks}
 
 
 def group_accounts(found, now):
@@ -376,6 +447,24 @@ def group_accounts(found, now):
     return {p: groups[p] for p in NAMES if groups.get(p)}
 
 
+def daily(group, now):
+    """What an account, or a group on average, can use per day of its weekly quota: (word, percent) or None."""
+    shares, word = [], "per group"
+    for account in group:
+        week, closed = account["windows"]["weekly"], account["flag"] in ("down", "closed")
+        if week["pct"] is None or not week["reset"] or week["age"] > OLD:
+            continue
+        used = min(100, week["pct"] + week["held"])
+        found = pace.daily_share(used, week["reset"], now)
+        if not found or closed and len(group) == 1:
+            continue
+        # On the last day no more than the rest is left.
+        shares.append(0 if closed else min(found[0], max(0, pace.WEEKLY_MOVE_PCT - used)))
+        if len(group) == 1:
+            word = "per day" if (week["reset"] - now).total_seconds() >= 86400 else "per rest"
+    return (word, sum(shares) / len(shares)) if shares else None
+
+
 def newest(account):
     return max((w["stamp"].timestamp() for w in account["windows"].values() if w["stamp"]), default=0)
 
@@ -388,13 +477,14 @@ def order(account, now):
     return account["rank"], not ends_soon(week["reset"] and week["reset"].isoformat(), now), max((w["pct"] or 0) + w["held"] for w in account["windows"].values()), account["name"]
 
 
-def job(ws, kind, uid, words, item, lane, target, account, times):
+def job(ws, kind, uid, words, item, lane, target, account, times, names={}):
     model, effort = lane.get("model"), lane.get("effort")
     pool = lane.get("pool") or ""
-    provider = next((p for p in ("claude", "codex", "gemini") if pool.startswith(p)), "other")
-    start = lanes._quota_time((item or {}).get("started_at") or lane.get("started_at") or lane.get("created_at"))
+    provider = next((p for p in ("claude", "codex", "gemini") if pool.startswith(p) and pool not in names), "other")
+    start = lanes._quota_time(lane.get("started_at") or (item or {}).get("launched_at") or (item or {}).get("started_at")
+                              or lane.get("created_at"))
     return {"ws": ws, "kind": kind, "id": uid, "words": words, "item": item, "target": target if target != uid else "",
-            "model": model, "provider": provider, "account": account, "start": start,
+            "model": model, "provider": provider, "account": account, "connection": names.get(pool, ""), "start": start,
             "end": lanes._quota_time((item or {}).get("finished_at")),
             "expected": times.get(panel.model_effort(model, effort)) if model and effort else None}
 
@@ -423,6 +513,48 @@ def job_details(item, *, git_env=None):
     except (OSError, ValueError, KeyError, TypeError):
         pass
     return files, proof
+
+
+def job_facts(item, project):
+    """The goal, choice, review, notes and next command of a unit, from local files."""
+    ws, data = item["ws"], item["item"] or {}
+    notes = data.get("notes") or []
+    notes = [*(notes if isinstance(notes, list) else [notes]), data.get("no_receipt"), data.get("review_waived")]
+    try:
+        for target, entry in panel.read_object(ws / ".orchestration" / "target-rejects.json").items():
+            notes += [row["reason"] for row in entry.get("rejects", ()) if item["id"] == (row["unit"] if data else target)]
+    except BROKEN:
+        pass
+    facts = {"goal": "", "choice": data.get("choice"), "review": None, "notes": [str(note) for note in notes if note],
+             "next": ""}
+    if not data:
+        return facts
+    facts["goal"] = panel.brief_goal(ws, data)
+    found = panel.unit_status(ws, data, project["pending"].get(item["id"], {}), project["units"]) or {}
+    if found.get("next", "").isprintable():  # What is copied is what is seen.
+        facts["next"] = found.get("next", "")
+    state, review = found.get("review_state", "unavailable"), data.get("review") or {}
+    if state in ("unavailable", "not-required"):
+        state = "required" if "review due" in item["words"] else ""
+    if state or review:
+        facts["review"] = {"state": state, "by": ":".join(filter(None, (review.get("model"), review.get("effort")))),
+                           "scope": review.get("scope"), "quality": review.get("quality"), "note": review.get("note") or ""}
+    return facts
+
+
+def choice_lines(choice, lang, names={}):
+    """Why this model does the work. An odd entry in the log gives no lines."""
+    words = TR if lang == "tr" else EN
+    try:
+        chosen = (choice or {}).get("chosen") or {}
+        parts = [words[key].format(n=f"{chosen[key]:g}") for key in ("score", "headroom") if chosen.get(key) is not None]
+        lines = [", ".join(parts) + "."] if parts else []
+        lines += [why.reason(code, lang) for code in chosen.get("reason_codes", ())]
+        others = [{**other, "pool": names.get(other.get("pool"), other.get("pool"))} for other in (choice or {}).get("others", ())[:3]]
+        return lines + [words["not chosen"].format(m=why.lane_name(other), r=" ".join(
+            why.reason(code, lang) for code in other["reason_codes"])) for other in others]
+    except (ValueError, TypeError, LookupError, AttributeError):
+        return []
 
 
 def refresh(workspaces):
@@ -485,6 +617,8 @@ class Dashboard:
         self.processes = {}
         self.next_spend = self.next_quota = 0.0
         self.unlisted = []
+        self.todo_input = self.todo_confirm = None
+        self.todo_back = "general"
 
     # Words and numbers
 
@@ -500,7 +634,7 @@ class Dashboard:
         return text.translate(str.maketrans(",.", ".,")) if self.lang == "tr" else text
 
     def usd(self, value):
-        return "$" + self.number(value, 0 if value >= 10 else 2)
+        return "$" + panel.short(value, self.lang, self.number(value, 0 if value >= 10 else 2))
 
     def time(self, seconds):
         seconds = max(0, int(seconds))
@@ -539,19 +673,22 @@ class Dashboard:
             self.open(self.detail)
 
     def news(self, now):
-        jobs = {(str(item["ws"]), item["kind"], item["id"]): item for item in self.data["jobs"]
-                if item["kind"] in ("waiting", "done")}
+        jobs = {(str(item["ws"]), "finished" if "no result" in item["words"] else item["kind"], item["id"]): item
+                for item in self.data["jobs"] if item["kind"] in ("waiting", "done") or "no result" in item["words"]}
         if self.known is None:
             self.away = self.while_away(now)
         elif self.settings["notify"]:
-            fresh = [item for key, item in jobs.items() if key not in self.known]
-            if len(fresh) == 1:
-                item = fresh[0]
-                key = "note done" if item["kind"] == "done" else "note wait"
-                notify.send(f"UOS · {item['ws'].name}", self.t(key, u=item["id"], r=self.phrase(item)))
-            elif fresh:
-                notify.send("UOS", self.counts(sum(i["kind"] == "done" for i in fresh),
-                                               sum(i["kind"] == "waiting" for i in fresh)))
+            done = waiting = 0
+            for (ws, stage, uid), item in jobs.items():
+                if (ws, stage, uid) in self.known:
+                    continue
+                key = "note wait" if stage == "waiting" else "note done"
+                text = self.phrase(item) if stage == "done" else self.t(item["kind"])
+                notify.send(f"UOS · {item['ws'].name}", self.t(key, u=uid, r=text))
+                waiting += stage == "waiting"
+                done += stage != "waiting" and (ws, "finished", uid) not in self.known  # A result is no second unit.
+            if done or waiting:
+                notify.phone("UOS", self.counts(done, waiting))  # Without names.
         self.known = set(jobs)
 
     def counts(self, done, waiting):
@@ -638,26 +775,34 @@ class Dashboard:
     # Keys
 
     def tabs(self):
-        return ["general", *(self.data["groups"] if self.data else ()), "jobs", "spend"]
+        return ["general", *(self.data["groups"] if self.data else ()), "jobs", "spend", "todo"]
 
     def go(self, tab):
         if tab != self.tab or self.detail:
+            if tab == "todo" and self.tab != "todo":
+                self.todo_back = self.tab
             self.tab, self.detail, self.opened = tab, None, None
             self.pick = self.offset = 0
+            self.todo_input = self.todo_confirm = None
 
     def open(self, key):
         item = next((item for item in self.data["jobs"] if job_key(item) == key), None)
         if item is None:
             self.detail = self.opened = None
         else:
-            self.detail, self.opened = key, (item, *job_details(item))
+            self.detail = key
+            self.opened = item, *job_details(item), job_facts(item, self.data["projects"][item["ws"]])
 
     def press(self, key, now):
         self.message = ""
         self.away = ""
         tabs = self.tabs()
         periods = dict(zip(self.t("periods").split(), (1, 7, spend.DAYS)))
-        if key.isdigit() and 1 <= int(key) <= len(tabs):
+        if self.tab == "todo" and self.todo_key(key):
+            return
+        if key == "t":
+            self.go("todo")
+        elif key.isascii() and key.isdigit() and 1 <= int(key) <= len(tabs):
             self.go(tabs[int(key) - 1])
         elif key in ("left", "right", "\t"):
             at = tabs.index(self.tab) if self.tab in tabs else 0
@@ -672,6 +817,8 @@ class Dashboard:
             kind, value = self.targets[min(self.pick, len(self.targets) - 1)]
             if kind == "tab":
                 self.go(value)
+            elif kind == "todo":
+                self.go("todo")
             else:
                 self.pick = self.offset = 0
                 self.open(value)
@@ -691,6 +838,69 @@ class Dashboard:
             self.remember(now)
         elif self.tab == "spend" and key in periods:
             self.days = periods[key]
+
+    def todo_key(self, key):
+        selected = self.targets[min(self.pick, len(self.targets) - 1)][1] if self.targets else None
+        if self.todo_input is not None:
+            ws, line = self.todo_input
+            if key == "esc":
+                self.todo_input = None
+            elif key == "enter":
+                self.todo_input = None
+                if not self.todo_change(ws, "add", line):
+                    self.todo_input = (ws, line)
+            elif key in ("\x7f", "\b"):
+                self.todo_input = ws, line[:-1]
+            elif len(key) == 1 and key.isprintable() and len(line) < 300:
+                self.todo_input = ws, line + key
+        elif self.todo_confirm:
+            ws, action, row = self.todo_confirm
+            if key.lower() in ("y", self.t("todo yes")):
+                self.todo_confirm = None
+                self.todo_change(ws, action, row["number"])
+            elif key.lower() in ("esc", "n", self.t("todo no")):
+                self.todo_confirm = None
+        elif key == "esc":
+            self.go(self.todo_back)
+        elif key == "a":
+            self.todo_input = (selected[0] if selected else self.workspaces[0]), ""
+        elif key in ("enter", "d", "x"):
+            if selected:
+                ws, row = selected
+                if key == "d":
+                    self.todo_change(ws, "done", row["number"])
+                else:
+                    self.todo_confirm = ws, "start" if key == "enter" else "drop", row
+        else:
+            return False
+        return True
+
+    def todo_change(self, ws, action, value):
+        active = self.data["todo"][ws]["active"]
+        result = False
+        try:
+            if action == "add":
+                row = todo.add(ws, value)
+                key = "Added item {0}." if row["added"] else "Item {0} is already open."
+                value = row["number"]
+            elif action == "start":
+                active = manager_lock.get_status(ws)["active"]
+                client = None if active else next(iter(todo.installed_clients(self.data["todo"][ws]["last"])), None)
+                todo.request_start(ws, value, window=client)
+                key = "Opened a manager for item {0}." if client else "Asked for, waiting for the manager."
+            else:
+                todo.set_state(ws, value, "done" if action == "done" else "parked", open_only=True)
+                key = "Updated item {0}."
+            self.message = panel.todo_word(key, self.lang).format(value)
+            result = True
+        except todo.TodoError as exc:
+            key, *values = exc.args
+            self.message = panel.todo_word(key, self.lang).format(*values)
+        except BROKEN:
+            self.message = panel.todo_word("The backlog could not be updated.", self.lang)
+        self.data["todo"][ws] = dict(panel.read_todo(ws), active=active)
+        self.targets = []
+        return result
 
     # Drawing. A body line is (row, target). Lines with a target can be picked.
 
@@ -733,8 +943,17 @@ class Dashboard:
         """The keys that work here. The least needed ones go first on a narrow screen."""
         if self.detail:
             words = [("esc", self.t("k back"), 0)]
+        elif self.tab == "todo":
+            if self.todo_input is not None:
+                words = [("enter", self.t("todo add"), 0), ("esc", self.t("todo cancel"), 0)]
+            elif self.todo_confirm:
+                words = [("esc", self.t("todo cancel"), 0)]
+            else:
+                words = [("↑↓", self.t("k pick"), 1), ("enter", self.t("todo start"), 0),
+                         ("d", self.t("todo done"), 0), ("x", self.t("todo drop"), 0),
+                         ("a", self.t("todo add"), 0), ("esc", self.t("k back"), 0)]
         else:
-            words = [(f"1–{len(self.tabs())}", self.t("k tab"), 0)]
+            words = [(f"1–{len(self.tabs())}", self.t("k tab"), 0), ("t", self.t("todo"), 0)]
             if self.targets:
                 words += [("↑↓", self.t("k pick"), 3), ("enter", self.t("k open"), 1)]
             if self.tab == "spend":
@@ -742,7 +961,8 @@ class Dashboard:
             else:
                 state = self.t("on" if self.settings["notify"] else "off")
                 words += [("r", self.t("k read"), 2), ("n", f"{self.t('k notes')}: {state}", 4)]
-        words.append(("q", self.t("k quit"), 0))
+        if self.todo_input is None:
+            words.append(("q", self.t("k quit"), 0))
         while True:
             row = Row()
             for key, word, _ in words:
@@ -835,6 +1055,27 @@ class Dashboard:
             return self.t("reading" if "quota" in self.processes else "no logins")
         return self.t("not set up") if any(a.get("unlisted") for g in groups.values() for a in g) else ""
 
+    def share(self, group, now, at):
+        """The line about the weekly quota per day, below the weekly bar if there is room."""
+        found = daily(group, now)
+        text = self.t(found[0], p=self.pct(found[1])) if found else ""
+        return [Row().add(" " * min(at, self.width - 4 - width_of(text))).add(text, "dim")] if found else []
+
+    def budget_rows(self, size):
+        rows, inner = [], self.width - 4
+        first = min(26, max([12, *(width_of(budget["label"]) + 2 for budget in self.data["budgets"])]))
+        for budget in self.data["budgets"]:
+            spent, limit = (panel.short(budget[key], self.lang, None if budget["unit"] == "tokens" else self.number(
+                budget[key], 0 if budget[key] == int(budget[key]) else 2)) for key in ("spent", "limit"))
+            kind = self.t("unit tokens") if budget["unit"] == "tokens" else budget["unit"]
+            text = f"{spent} / {limit} {kind}, {self.pct(budget['pct'])}"
+            row = Row().add("◆ ", mix(*SHADES["other"], 0.4)).add(budget["label"], "white", None, True).to(first).add(" ")
+            row.put(bar(budget["pct"], max(4, min(size, inner - first - 3 - width_of(text))), SHADES["other"]))
+            row.add("  ").add(text, self.value(budget["pct"])[1], None, True)
+            period = "  " + self.t(budget["period"])
+            rows.append(row.add(period, "dim") if row.width + width_of(period) <= inner else row)
+        return rows
+
     def general(self, now):
         inner = self.width - 4
         size = (inner - 29) // 2
@@ -850,16 +1091,45 @@ class Dashboard:
                 row.add("    " if i == 0 else "")
             if len(lines) > 1:
                 lines.append(Row())
-            lines += [(row, ("tab", provider)), Row().add(" " * 13).put(self.about(group, now))]
+            below, share = Row().add(" " * 13).put(self.about(group, now)), self.share(group, now, 13 + size + 10)
+            if share and below.width + 2 <= width_of(share[0][0][0]):  # Both fit on one line.
+                share = [below.to(width_of(share[0][0][0])).put(share[0][1:])]
+            else:
+                share.insert(0, below)
+            lines += [(row, ("tab", provider)), *share]
         body = [(line, None) for row in self.advice(now) for line in wrap(row, self.width)]
         if self.away:
             body.append((Row().add(" " + self.away, "white", bold=True), None))
         if self.hint():
             body += [(line, None) for line in wrap(Row().add(" " + self.hint(), "dim"), self.width)]
+        body += [(Row().add(" " + self.t(word), "yellow"), None) for word in self.data["unread"]]
         body.append((Row(), None))
-        if len(lines) > 1:
-            body += self.box(self.t("quota"), lines)
-        return body + self.job_boxes(now, short=True)
+        lines, budgets = lines if len(lines) > 1 else [], self.budget_rows(size)
+        if lines or budgets:
+            body += self.box(self.t("quota"), lines + ([Row()] if lines and budgets else []) + budgets)
+        return body + self.todo_page(now, short=True) + self.job_boxes(now, short=True)
+
+    def todo_page(self, now, short=False):
+        body = []
+        for ws, tasks in self.data["todo"].items():
+            opened, closed = tasks["open"], tasks["closed"]
+            lines = []
+            for row in opened[:todo.PREVIEW] if short else opened:
+                wrapped = wrap(Row().add(panel.todo_line(row, self.lang)), self.width - 4)
+                lines.append((wrapped[0], ("task", (ws, row))) if not short else wrapped[0])
+                if not short:
+                    lines.extend(wrapped[1:])
+            if short and (len(opened) > todo.PREVIEW or closed):
+                n = max(0, len(opened) - todo.PREVIEW) + len(closed)
+                lines.append((Row().add(self.t("more", n=n), "dim"), ("todo", None)))
+            elif closed:
+                lines.append(Row().add(self.t("todo finished"), "dim", bold=True))
+                lines.extend(Row().add(panel.todo_line(row, self.lang), "dim") for row in closed)
+            if not lines:
+                word = "The to-do list cannot be read." if tasks["unreadable"] else "No items."
+                lines.append(Row().add(panel.todo_word(word, self.lang), "dim"))
+            body += self.box(self.t("todo"), lines, ws.name if len(self.workspaces) > 1 else "")
+        return body
 
     def about(self, group, now):
         """The line below a bar. Parts that do not fit are left out whole, the least needed first."""
@@ -955,7 +1225,7 @@ class Dashboard:
                 row.add(self.t("in use"), color)
             elif account.get("next"):
                 row.add(self.t("next"))
-            lines.append(row)
+            lines += [row, *self.share([account], now, first + step)]
         ages = [age_of(a) for a in group if a["known"]]
         right = self.t("read", t=self.time(max(ages))) if ages and max(ages) > OLD else ""
         body += self.box(self.t("accounts"), lines, right)
@@ -981,11 +1251,15 @@ class Dashboard:
 
     def place(self, item, short=False):
         """Model and account of a running unit, or only the account."""
-        account = self.account_of(item)
+        name = item["connection"] or (self.account_of(item) or {}).get("name")
         words = [pretty_model(item["model"])] if item["model"] else []
-        if account and account["name"]:
-            words = [account["name"]] if short else [*words, account["name"]]
+        if name:
+            words = [name] if short else [*words, name]
         return " · ".join(words) or "?"
+
+    def lane(self, item):
+        """The model of a unit, with the name of its API connection."""
+        return " · ".join(filter(None, (pretty_model(item["model"]), item["connection"])))
 
     def columns(self):
         """Widths of the name and the place, equal for all running units. The bar gets the rest."""
@@ -993,8 +1267,10 @@ class Dashboard:
         room = self.width - 4 - 20 - 8
         names = max((width_of(item["id"]) for item in jobs), default=0) + 4
         for short in (False, True):
-            places = max((width_of(self.place(item, short)) for item in jobs), default=0) + 2
-            if names + places <= room:
+            wide = [(width_of(self.place(item, short)) + 2, max(0, width_of(item["connection"]) - 12)) for item in jobs]
+            places = max((size for size, _ in wide), default=0)
+            if names + max((size - cut for size, cut in wide), default=0) <= room:  # A connection name can be cut to 12.
+                places = min(places, room - names)
                 break
         else:
             places = min(places, room // 2)
@@ -1025,7 +1301,7 @@ class Dashboard:
 
     def job_boxes(self, now, short=False):
         body = []
-        for kind in ("running", "review", "waiting", "done"):
+        for kind in KINDS:
             jobs = [item for item in self.data["jobs"] if item["kind"] == kind]
             if not jobs:
                 if kind == "running":
@@ -1039,11 +1315,12 @@ class Dashboard:
                     continue
                 bad = "rejected" in item["words"]
                 mark, color = {"done": ("✗ ", "red") if bad else ("✓ ", "green"), "waiting": ("! ", "yellow"),
-                               "review": ("○ ", "dim")}[kind]
+                               "reserved": ("– ", "dim")}.get(kind, ("○ ", "dim"))
                 detail = self.phrase(item)
-                row = Row().add(mark, color, None, True)
+                row, name, size = Row().add(mark, color, None, True), item["connection"], width_of(item["id"])
+                room = self.width - 8 - width_of(detail)
                 row.put(Row().add(item["id"], "white" if kind == "waiting" else "text")
-                        .to(min(max(24, width_of(item["id"])), self.width - 8 - width_of(detail))))
+                        .to(min(max(24, size), max(size, room - width_of(name) - 2 * bool(name)), room)))
                 row.add("  " + detail, "yellow" if kind == "waiting" else "dim")
                 if not short:
                     cost = self.costs.get(item["ws"], {}).get(item["id"])
@@ -1053,11 +1330,29 @@ class Dashboard:
                     for text, shade in extra:
                         if row.width + width_of(text) <= self.width - 4:
                             row.add(text, shade)
+                if name:  # It gets the room that is left.
+                    name = Row().add("  " if short else " · ", "dim").add(name, "dim")
+                    row.put(name.to(min(name.width, self.width - 4 - row.width)))
                 lines.append((row, ("job", job_key(item))))
             if len(lines) < len(jobs):
                 lines.append(Row().add("  " + self.t("more", n=len(jobs) - len(lines)), "dim"))
             body += self.box(self.t(kind), lines, str(len(jobs)), "yellow" if kind == "waiting" else "white")
+        queue = self.data["queue"]
+        if queue:
+            lines = [Row().add(row["id"]).add("  " + self.t("after", u=", ".join(row["after"])) if row["after"] else "", "dim")
+                     for row in queue]
+            body += self.box(self.t("queue"), self.cut(lines, 4 if short else LONG), str(len(queue)))
         return body
+
+    def cut(self, rows, most=LONG):
+        return rows[:most] + ([Row().add("  " + self.t("more", n=len(rows) - most), "dim")] if len(rows) > most else [])
+
+    def text_box(self, title, texts, right=""):
+        """A box of whole sentences, or nothing without a text."""
+        inner = self.width - 4
+        rows = [line for text in texts[:LONG] for line in wrap(Row().add(text), inner, 0)]
+        rows += self.cut(texts)[LONG:]
+        return self.box(self.t(title), rows, right) if texts else []
 
     def jobs(self, now):
         body = self.job_boxes(now)
@@ -1071,36 +1366,36 @@ class Dashboard:
         return body + self.box(self.t("manager"), lines)
 
     def job_page(self, now):
-        item, files, proof = self.opened
+        item, files, proof, facts = self.opened
         body = [(Row().add(" ").add(item["id"], "white", bold=True).add("  " + item["target"]), None), (Row(), None)]
         lines = [self.running(item, now)[0]] if item["kind"] == "running" else []
         if not lines:
             row = Row()
             if item["model"]:
-                row.add(pretty_model(item["model"]) + "  ", "white")
+                row.add(self.lane(item) + "  ", "white")
             row.add(self.phrase(item), "red" if "rejected" in item["words"] else "text")
             if item["start"] and item["end"]:
                 row.add("  " + self.t("took", t=self.time((item["end"] - item["start"]).total_seconds())), "dim")
-            lines = [row]
+            lines = wrap(row, self.width - 4, 0)
         cost = self.costs.get(item["ws"], {}).get(item["id"])
         if cost:
-            tokens = cost["tokens"]
-            count = f"{self.number(tokens / 1e6, 1)}M" if tokens >= 1e6 else self.number(tokens)
             row = Row().add(self.t("so far" if item["kind"] == "running" else "used"), "dim").add("  ")
-            row.add(self.t("tokens", n=count)).add(f"  {self.t('as api')} ", "dim")
+            row.add(self.t("tokens", n=panel.short(cost["tokens"], self.lang))).add(f"  {self.t('as api')} ", "dim")
             row.add(f"{self.t('about')} " if cost["shared"] else "", "dim").add(self.usd(cost["usd"]), "white", bold=True)
             lines.append(row)
         kinds = {"waiting": "yellow"}
         body += self.box(self.t(item["kind"]), lines, color=kinds.get(item["kind"], "white"))
         if not item["item"]:
-            return body
+            return body + self.text_box("notes", facts["notes"])
+        if facts["goal"]:
+            goal = Row().add(f" {self.t('goal')}: ", "dim").add(facts["goal"])
+            body[1:1] = [(line, None) for line in wrap(goal, self.width)]
+        body += self.text_box("choice", choice_lines(facts["choice"], self.lang, self.data["projects"][item["ws"]]["names"]))
         lines = []
-        for name, added, removed in files[:15]:
+        for name, added, removed in files:
             row = Row().add(name).to(max(20, self.width - 22)).add("  ")
             lines.append(row.add(f"+{added} " if added else self.t("new"), "green").add(f"−{removed}" if removed not in ("", "0") else "", "red"))
-        if len(files) > 15:
-            lines.append(Row().add(self.t("more", n=len(files) - 15), "dim"))
-        body += self.box(self.t("files"), lines or [Row().add(self.t("no files"), "dim")], str(len(files) or ""))
+        body += self.box(self.t("files"), self.cut(lines) or [Row().add(self.t("no files"), "dim")], str(len(files) or ""))
         lines = []
         for check in (proof or {}).get("checks", []):
             good = check["exit_code"] == 0 and not check["timed_out"]
@@ -1110,8 +1405,23 @@ class Dashboard:
         for flag in (proof or {}).get("flags", []):
             lines.append(Row().add("✓ " if "reason" in flag else "! ", "green" if "reason" in flag else "yellow")
                          .add(f"{flag['kind']} {flag['file']}:{flag['line']}"))
-        return body + self.box(self.t("evidence"), lines or [Row().add(self.t("no proof"), "dim")],
-                               self.t(proof["verdict"].replace("-", " ")) if proof else "")
+        body += self.box(self.t("evidence"), self.cut(lines) or [Row().add(self.t("no proof"), "dim")],
+                         self.t(proof["verdict"].replace("-", " ")) if proof else "")
+        review = facts["review"]
+        if review:
+            words = [review["by"]] if review["by"] else []
+            if words:
+                words.append(self.t("verdicts", **{key[0]: self.t("passed" if review[key] == "pass" else "failed")
+                                                   for key in ("scope", "quality")}))
+            texts = [text for text in ("  ".join(words), review["note"]) if text]
+            state = self.t(review["state"])
+            fallback = self.t("review due") if review["state"] == "required" else state
+            body += self.text_box("independent", texts or [fallback], state if texts else "")
+        body += self.text_box("notes", facts["notes"])
+        if facts["next"]:  # Without a frame, so that it can be copied.
+            body.append((Row().add(" " + self.t("next command"), "dim"), None))
+            body += [(Exact().add(line, "white"), None) for line in shell_lines(facts["next"], self.screen_width)]
+        return body
 
     def spending(self, now):
         report, inner = self.report, self.width - 4
@@ -1216,6 +1526,7 @@ class Dashboard:
     def lines(self, now, columns, height):
         """The visible rows, all with the same width."""
         self.width = max(MIN_WIDTH, min(MAX_WIDTH, columns))
+        self.screen_width = min(columns, self.width)
         if self.data and self.tab not in self.tabs():
             self.go("general")
         if self.data is None:
@@ -1223,12 +1534,21 @@ class Dashboard:
         elif self.opened:
             body = self.job_page(now)
         else:
-            page = {"general": self.general, "jobs": self.jobs, "spend": self.spending}.get(self.tab, self.provider)
+            page = {"general": self.general, "jobs": self.jobs, "spend": self.spending,
+                    "todo": self.todo_page}.get(self.tab, self.provider)
             body = page(now)
         note = self.message or (self.t("invalid") if self.broken and self.data else "")
         head = self.head(now)
         if note:
             head[-1] = Row().add(" " + note, "yellow")
+        if self.todo_input is not None:
+            ws, line = self.todo_input
+            label = self.t("todo text") + (" · " + ws.name if len(self.workspaces) > 1 else "")
+            head.append(Row().add(" " + label + " › ").add(line[-max(1, self.screen_width - width_of(label) - 5):]))
+        if self.todo_confirm:
+            _, action, row = self.todo_confirm
+            key = "todo confirm" if action == "start" else "todo confirm drop"
+            head.append(Row().add(f" {self.t(key)} ({self.t('todo yes')}/{self.t('todo no')})  {row['number']} {row['text']}"))
         picks = [i for i, (_, target) in enumerate(body) if target]
         self.targets = [body[i][1] for i in picks]
         self.pick = max(0, min(self.pick, len(picks) - 1))
@@ -1249,7 +1569,7 @@ class Dashboard:
         foot = self.keys(self.width - len(place) - 1).to(self.width - len(place) - 1).add(place, "dim")
         rows = [(row, False) for row in head] + [(row, target == "picked") for row, target in visible]
         rows += [(Row(), False), (foot, False)]
-        return [(row.to(min(columns, self.width)).to(columns), picked) for row, picked in rows]
+        return [(row if isinstance(row, Exact) else row.to(self.screen_width).to(columns), picked) for row, picked in rows]
 
     def paint(self, now, columns, height):
         """The screen as text with terminal colors."""
@@ -1257,7 +1577,7 @@ class Dashboard:
         for row, picked in self.lines(now, columns, height):
             text, last = "", None
             for part, color, back, bold in row:
-                if self.ascii:
+                if self.ascii and not isinstance(row, Exact):
                     part = part.translate(ASCII)
                     part = part if part.isascii() else panel.Panel.clean(self, part)
                 if self.color:
@@ -1267,7 +1587,8 @@ class Dashboard:
                     last = style
                 else:
                     text += part
-            rows.append(text + "\033[0m" if self.color else text.rstrip())
+            # A line to copy keeps its color open, so that live() fills the rest without spaces.
+            rows.append(text + "\033[0m" if self.color and not isinstance(row, Exact) else text.rstrip())
         return rows
 
     def code(self, layer, color):
@@ -1327,7 +1648,14 @@ def read_key(timeout):
         fd = sys.stdin.fileno()
         if not select.select([sys.stdin], [], [], timeout)[0]:
             return None
-        key = (os.read(fd, 1) or b"q").decode("ascii", "ignore")
+        raw = os.read(fd, 1) or b"q"
+        if 0xc2 <= raw[0] <= 0xf4:
+            size = 2 if raw[0] < 0xe0 else 3 if raw[0] < 0xf0 else 4
+            for _ in range(size - 1):
+                if not select.select([sys.stdin], [], [], 0.03)[0]:
+                    break
+                raw += os.read(fd, 1)
+        key = raw.decode("utf-8", "ignore")
         if key == "\x1b" and select.select([sys.stdin], [], [], 0.03)[0]:
             rest = os.read(fd, 8)
             return ESCAPES.get(rest[1:2]) if rest[:1] in (b"[", b"O") else None
@@ -1369,7 +1697,7 @@ def live(workspaces, args):
                       end="", flush=True)
                 last = frame
             key = read_key(0.2)
-            if key in ("q", "Q", "\x03"):
+            if key == "\x03" or (key in ("q", "Q") and screen.todo_input is None):
                 break
             if key and screen.data:
                 screen.press(key, now)

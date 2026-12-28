@@ -20,6 +20,7 @@ _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
+import shared_quota  # noqa: E402
 from state_lock import file_mutex as _file_mutex  # noqa: E402
 from pool_limits import read_limits  # noqa: E402
 from read_quota import _auth_json_account_id, QuotaError, apply_reading, is_pid_alive  # noqa: E402
@@ -27,6 +28,7 @@ from resolve_lanes import (  # noqa: E402
     CODEX_SEAT_ID,
     DEFAULT_STALE_MINUTES,
     FIVE_HOUR_MOVE_PCT,
+    PENDING_KEY,
     WEEKLY_MOVE_PCT,
     WINDOW_MARGINS,
     WORKSPACE_PROFILE,
@@ -51,6 +53,7 @@ from resolve_lanes import (  # noqa: E402
     parse_iso_utc,
     parse_pending,
     parse_provider_state,
+    routing_quota,
     state_lock,
 )
 
@@ -479,12 +482,12 @@ def _is_stored_account(raw, home_key, account):
 
 
 def evaluate_seat(workspace, thresholds, home, quota, codex_args=(), *,
-                  launch=False, probe=False, unit=None, unit_size=None, now=None, additional=False):
+                  launch=False, probe=False, unit=None, unit_size=None, now=None, additional=False, sharing=None):
     """Judge a seat from the state the resolver would see after recording its current reading.
 
     Returns (reasons, matched unit ID, effective home quota). Account, shared pool and model limits,
     outages, freshness and reservations all come from the resolver's own functions, so the launcher
-    cannot start work that the gate rejects. Nothing is written.
+    cannot start work that the gate rejects. The project state is unchanged.
     """
     eval_now = now if now is not None else datetime.now(timezone.utc)
     home_key = _account_key(home)
@@ -505,7 +508,16 @@ def evaluate_seat(workspace, thresholds, home, quota, codex_args=(), *,
         if reading is None and not probe and not _is_stored_account(raw, home_key, None):
             return [f"{home_key} has no reading that confirms its account"], None, quota
         raw = _state_with_reading(raw, home_key, reading, strict=not probe)
-        states, _ = parse_provider_state(raw, eval_now, DEFAULT_STALE_MINUTES)
+        check = shared_quota.transaction(workspace) if sharing is None and not probe else nullcontext(sharing)
+        with check as enabled:
+            if enabled:
+                # Reconcile local reservations after matching the launching unit.
+                _, states, _, _, other = routing_quota(
+                    {**raw, PENDING_KEY: {}}, eval_now, DEFAULT_STALE_MINUTES, None, shared_workspace=workspace,
+                )
+            else:
+                states, _ = parse_provider_state(raw, eval_now, DEFAULT_STALE_MINUTES)
+                other = None
     except QuotaError as err:
         return [str(err)], None, quota  # read_quota.py --write would refuse this reading too.
     except (OSError, ValueError, OverflowError, RecursionError) as err:
@@ -532,17 +544,12 @@ def evaluate_seat(workspace, thresholds, home, quota, codex_args=(), *,
     if not launch:
         # Other units' reservations count for the choice of a seat as they do for its launch.
         reasons, _ = projected_quota_reasons(
-            workspace, thresholds, home_key, raw, states, (), state_exists=stored is not None, now=eval_now)
-        if not reasons:
-            _, outstanding = _reconcile_reservations(parse_pending(raw), states, eval_now)
-            effective.update({
-                f"{window}_reserved_pct": round(outstanding.get(home_key, {}).get(window, 0.0), 2)
-                for window, _, _ in QUOTA_LIMITS
-            })
+            workspace, thresholds, home_key, raw, states, (), state_exists=stored is not None, now=eval_now,
+            other=other, effective=effective)
         return reasons, None, effective
     reasons, own_unit_id = projected_quota_reasons(
         workspace, thresholds, home_key, raw, states, codex_args,
-        unit=unit, unit_size=unit_size, state_exists=stored is not None, now=eval_now, additional=additional,
+        unit=unit, unit_size=unit_size, state_exists=stored is not None, now=eval_now, additional=additional, other=other,
     )
     return reasons, own_unit_id, effective
 
@@ -648,7 +655,7 @@ def _authorization_reasons(workspace, unit_id, snapshot):
 
 
 def projected_quota_reasons(workspace, thresholds, home_key, raw, states, codex_args, *,
-                            unit=None, unit_size=None, state_exists=True, now, additional=False):
+                            unit=None, unit_size=None, state_exists=True, now, additional=False, other=None, effective=None):
     """Check the next unit's burn against current quota and other active reservations.
 
     additional means a unit without a reservation, so no existing reservation is taken for it.
@@ -742,6 +749,11 @@ def projected_quota_reasons(workspace, thresholds, home_key, raw, states, codex_
         # Credit usage seen since the last gate to the other units. The launching unit has not
         # started, so it is charged its full estimate once.
         _, outstanding = _reconcile_reservations(all_pending, states, now, cancelled_unit=own_unit_id)
+        if other:
+            for scope, windows in other.items():
+                for window, amount in windows.items():
+                    totals = outstanding[scope]
+                    totals[window] = totals.get(window, 0) + amount
         costs = {}
         if cost_args is not None:
             effort, size, safety_margin = cost_args
@@ -765,6 +777,11 @@ def projected_quota_reasons(workspace, thresholds, home_key, raw, states, codex_
             projected = round(percentage + outstanding.get(scope, {}).get(window, 0.0) + cost, 2)
             if projected >= threshold:
                 reasons.append(f"{prefix}projected {label} at/above threshold ({projected:g}% >= {threshold:g}%)")
+    if not reasons and effective is not None:
+        effective.update({
+            f"{window}_reserved_pct": round(outstanding.get(home_key, {}).get(window, 0.0), 2)
+            for window, _, _ in QUOTA_LIMITS
+        })
     return reasons, own_unit_id
 
 
@@ -779,6 +796,10 @@ def _change_unit(workspace, unit_id, change):
     if not isinstance(snapshot, dict):
         raise PoolError(f"pending unit '{unit_id}' not found")
     change(snapshot)
+    if snapshot.get("finished_at"):
+        shared_quota.update(workspace, unit_id, "finished", snapshot["finished_at"])
+    elif snapshot.get("started_at"):
+        shared_quota.update(workspace, unit_id, "started", snapshot["started_at"])
     _write_json_atomic(Path(workspace) / WORKSPACE_STATE, raw)
 
 
@@ -992,10 +1013,11 @@ def run_with_candidates(
             own_unit_id, fresh_quota = None, quota
             measured = (quota.get("reading") or {}).get("account")
             try:
-                with state_lock(state_path) if state_path.is_file() else nullcontext():
+                project_lock = state_lock(state_path) if state_path.is_file() else nullcontext()
+                with project_lock, shared_quota.transaction(workspace) if not probe else nullcontext() as sharing:
                     new_reasons, own_unit_id, fresh_quota = evaluate_seat(
                         workspace, thresholds, seat, quota,
-                        codex_args, launch=True, probe=probe, unit=unit, unit_size=unit_size,
+                        codex_args, launch=True, probe=probe, unit=unit, unit_size=unit_size, sharing=sharing,
                     )
                     # Read the login last: it can change while this process waits for the lock.
                     login = _auth_json_account_id(seat["path"])

@@ -318,7 +318,7 @@ def with_readings(workspace, state, now, data, project, peers):
             continue
         own = data["link"]["readings"].get(account, {}).get(window)
         best = []
-        if (own and source == stamp(own["source_time"]) and stamp(own["observed_at"]) <= now
+        if (own and source <= stamp(own["source_time"]) and stamp(own["observed_at"]) <= now < stamp(own["resets_at"])
                 and own["pct"] > (local["pct"] or 0) and not resolve_lanes._window_reset(local, own)):
             best.append(own)
         for pc in peers:
@@ -377,7 +377,7 @@ def _store(workspace=None, *, create=False):
                 with os.fdopen(fd, encoding="utf-8") as handle:
                     data = json.load(handle, object_pairs_hook=_unique)
                 _validate(data)
-            except (AttributeError, TypeError, RecursionError, OverflowError) as error:
+            except (AttributeError, TypeError, ValueError, RecursionError, OverflowError) as error:
                 raise ValueError("Invalid shared quota file.") from error
             if workspace is not None:
                 project = _digest(str(Path(workspace).resolve()) + data["salt"])[:16]
@@ -537,10 +537,15 @@ def update(workspace, unit_id, status, now=None):
         _save(path, data, now)
 
 
-def release(workspace, unit_id):
-    """Release a cancelled unit."""
+def release(workspace, unit_id, *, cancelled=False):
+    """Keep finished work through local cleanup unless it was explicitly cancelled."""
     with _store(workspace) as (path, data, project):
-        if data is not None and data["reservations"].pop(_reservation_id(project, unit_id), None):
+        if data is None:
+            return
+        rid = _reservation_id(project, unit_id)
+        item = data["reservations"].get(rid)
+        if item and (cancelled or item["status"] != "finished"):
+            del data["reservations"][rid]
             _save(path, data)
 
 

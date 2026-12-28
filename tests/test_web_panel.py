@@ -1,8 +1,11 @@
-"""The local browser panel serves only snapshots."""
+"""The local browser panel serves snapshots and accepts to-do changes."""
 
 from http.client import HTTPConnection
 import json
 from pathlib import Path
+import re
+import shutil
+import subprocess
 import sys
 import threading
 import unittest
@@ -12,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import test_panel as base  # noqa: E402
 import dashboard
+import todo
 import web_panel
 
 
@@ -21,27 +25,121 @@ class WebPanelTests(unittest.TestCase):
     proof = base.PanelTests.proof
 
     def serve(self, demo=True):
-        server = web_panel.Server(0)
+        reader = web_panel.Reader(self.ws, demo)
+        server = web_panel.Server(0, reader)
         self.addCleanup(server.server_close)
-        server.publish(web_panel.Reader(self.ws, demo).snapshot(base.NOW))
+        server.publish(reader.snapshot(base.NOW))
         thread = threading.Thread(target=server.serve_forever, args=(0.02,))
         thread.start()
         self.addCleanup(thread.join)
         self.addCleanup(server.shutdown)
         self.server = server
         self.path = server.path
+        self.reader = reader
 
-    def request(self, path, method="GET", hosts=()):
+    def request(self, path, method="GET", hosts=(), headers=(), body=b""):
         connection = HTTPConnection(*self.server.server_address, timeout=3)
         try:
             connection.putrequest(method, path, skip_host=bool(hosts))
             for host in hosts:
                 connection.putheader("Host", host)
-            connection.endheaders()
+            for name, value in headers:
+                connection.putheader(name, value)
+            connection.endheaders(body)
             response = connection.getresponse()
             return response.status, response.headers, response.read().decode()
         finally:
             connection.close()
+
+    def post(self, body, *, path="todo", hosts=(), origin=None, media="application/json", headers=()):
+        if isinstance(body, dict):
+            body = json.dumps(body).encode()
+        origin = f"http://127.0.0.1:{self.server.server_port}" if origin is None else origin
+        fields = [("Content-Length", str(len(body))), ("Content-Type", media), *headers]
+        if origin:
+            fields.append(("Origin", origin))
+        return self.request(self.path + path, "POST", hosts, fields, body)
+
+    def test_todo_rejects_other_origins_and_unexpected_requests(self):
+        self.serve(False)
+        before = base.tree(self.root)
+        good = {"action": "add", "text": "Write the outline"}
+        for body, options in (
+                (good, {"path": "todo?other"}), (good, {"hosts": ("outside.invalid",)}),
+                (good, {"origin": ""}), (good, {"origin": "null"}),
+                (good, {"origin": f"http://localhost:{self.server.server_port}"}),
+                (good, {"headers": (("Origin", f"http://127.0.0.1:{self.server.server_port}"),)}),
+                (good, {"media": "text/plain"}), (good, {"headers": (("Content-Length", "0"),)}),
+                (b"x" * 2049, {}), (b"{", {}), (b"[]", {}),
+                (b'{"action":"open","action":"add","text":"Duplicate"}', {}),
+                (dict(good, project=str(self.ws)), {}), ({"action": "drop", "number": True}, {}),
+                ({"action": "start", "number": "1"}, {}), ({"action": "open", "number": 1, "client": "/bin/sh"}, {}),
+                ({"action": "add", "text": "x" * 301}, {}), ({"action": "add", "text": "two\nlines"}, {})):
+            with self.subTest(body=body, options=options):
+                status, headers, reply = self.post(body, **options)
+                self.assertGreaterEqual(status, 400)
+                self.assertEqual(headers.get_content_type(), "application/json")
+                message = json.loads(reply)["message"]
+                self.assertEqual(len(message.splitlines()), 1)
+                self.assertNotIn(str(self.ws), message)
+                self.assertNotIn(self.path, message)
+        self.assertEqual(self.request(self.path + "todo")[0], 404)
+        self.assertEqual(base.tree(self.root), before)
+
+    def test_todo_edits_only_the_page_project_and_shows_handoff(self):
+        self.serve(False)
+        other = self.root / "second"
+        other.mkdir()
+        todo.add(other, "Leave this project alone")
+        self.reader.screen.workspaces.append(other)
+        before = base.tree(other)
+        base.panel.manager_lock.claim_lock(self.ws, who="test", now=base.NOW)
+        for text in ("   <b>Write this</b>   ", "Second", "Third"):
+            self.assertEqual(self.post({"action": "add", "text": text})[0], 200)
+        self.assertEqual(self.post({"action": "drop", "number": 3})[0], 200)
+        self.assertEqual(self.post({"action": "done", "number": 2})[0], 200)
+        data = self.reader.snapshot(base.NOW)["todo"]
+        self.assertEqual(data["manager"], "busy")
+        self.assertEqual([(r["number"], r["text"]) for r in data["open"]], [(1, "<b>Write this</b>")])
+        self.assertEqual([r["number"] for r in data["closed"]], [2, 3])
+        self.assertEqual(self.post({"action": "start", "number": 1})[0], 200)
+        self.assertTrue(self.reader.snapshot(base.NOW)["todo"]["open"][0]["asked"])
+        self.assertIn("item 1", todo.handoff(self.ws, "codex"))
+        row, = self.reader.snapshot(base.NOW)["todo"]["open"]
+        self.assertFalse(row["asked"])
+        self.assertEqual(row["state"], "in_progress")
+        self.assertEqual(base.tree(other), before)
+        (self.ws / todo.DEFAULT).write_bytes(b"\xff")
+        self.assertTrue(self.reader.snapshot(base.NOW)["todo"]["unreadable"])
+
+    def test_todo_windows_are_fixed_and_limited(self):
+        self.serve(False)
+        todo.add(self.ws, "Literal `text` and $(text)")
+        todo.startup(self.ws, "codex", manager=lambda: True)
+        action = {"action": "open", "number": 1, "client": "codex"}
+        with patch("shutil.which", side_effect=lambda name: name if name in ("claude", "codex") else None), \
+                patch("uos.window", return_value=True) as window:
+            self.assertEqual(self.reader.snapshot(base.NOW)["todo"]["clients"], ["codex", "claude"])
+            self.assertGreaterEqual(self.post(dict(action, client="agy"))[0], 400)
+            self.assertEqual(self.post(action)[0], 200)
+            self.assertGreaterEqual(self.post(action)[0], 400)
+            window.assert_called_once()
+            command, ws = window.call_args.args
+            self.assertEqual((command[0], ws), ("codex", self.ws))
+            self.assertIn("item 1", command[-1])
+            self.assertNotIn("Literal", command[-1])
+
+    def test_demo_todo_changes_only_memory(self):
+        before = base.tree(self.root)
+        with patch.object(todo, "panel_list", side_effect=AssertionError), patch("uos.window", side_effect=AssertionError):
+            self.serve()
+            self.assertTrue(self.reader.snapshot(base.NOW)["todo"]["open"])
+            self.assertEqual(self.post({"action": "add", "text": "Sample only"})[0], 200)
+            rows = self.reader.snapshot(base.NOW)["todo"]["open"]
+            number = next(r["number"] for r in rows if r["text"] == "Sample only")
+            self.assertEqual(self.post({"action": "start", "number": number})[0], 200)
+            self.assertTrue(self.reader.snapshot(base.NOW)["todo"]["open"][-1]["asked"])
+        self.assertEqual(base.tree(self.root), before)
 
     def test_loopback_and_token_on_both_routes(self):
         self.serve()
@@ -112,7 +210,7 @@ class WebPanelTests(unittest.TestCase):
     def test_browser_opens_once_unless_disabled(self):
         for extra in ([], ["--no-open"]):
             with patch.object(web_panel.webbrowser, "open") as browser, patch("builtins.print") as output, \
-                    patch.object(web_panel.time, "sleep", side_effect=KeyboardInterrupt):
+                    patch.object(web_panel.Server, "pause", side_effect=KeyboardInterrupt):
                 web_panel.main(["--demo", "--workspace", str(self.ws), "--port", "0", *extra])
             url = output.call_args.args[0]
             self.assertRegex(url, r"^http://127\.0\.0\.1:\d+/[\w-]{40,}/$")
@@ -139,6 +237,130 @@ class WebPanelTests(unittest.TestCase):
         self.assertEqual(data["spend"]["periods"][1]["total"], 2)
         self.assertNotIn("output_tail", json.dumps(data))
 
+    def test_details_are_cut_and_the_facts_of_an_ended_unit_are_kept(self):
+        self.log_unit("open")
+        self.log_unit("ended", "accepted")
+        base.unit.append_event(self.ws / base.unit.LOG, "open", "note", time=base.READ, notes=[f"<b>{n}" for n in range(17)],
+                               choice={"chosen": {"score": 88, "headroom": 61, "reason_codes": ["expires_soon"]}})
+        reader = web_panel.Reader(self.ws, False)
+        with patch.object(dashboard, "job_facts", wraps=dashboard.job_facts) as facts, \
+                patch.object(dashboard, "job_details", return_value=([("a", "1", "0")] * 40, None)):
+            for _ in range(2):
+                data = reader.snapshot(base.NOW)
+            self.assertEqual([call.args[0]["id"] for call in facts.call_args_list], ["open", "ended", "open"])
+            with patch.object(web_panel, "RECHECK", -1):
+                reader.snapshot(base.NOW)
+            self.assertEqual(facts.call_args.args[0]["id"], "ended")
+        job = next(job for job in data["jobs"] if job["id"] == "open")
+        self.assertEqual((job["kind"], len(job["files"]), job["count"]["files"]), ("check", 15, 40))
+        self.assertEqual((len(job["notes"]), job["count"]["notes"], job["notes"][0]), (15, 17, "<b>0"))
+        self.assertEqual(job["choice"]["en"][0], "Score 88, 61% quota left.")
+        self.assertIn("Kalite", job["choice"]["tr"][1])
+        self.assertIn("git diff", job["next"])
+
+    def test_stages_budgets_queue_and_daily_share_are_sent(self):
+        empty = web_panel.Reader(self.ws, False).snapshot(base.NOW)
+        self.assertEqual((empty["budgets"], empty["queue"], empty["unread"], empty["daily"]), ([], [], [], {}))
+        base.write(self.state, "work-queue.json", {"units": [{"unit": "later", "after": ["now"]}]})
+        base.write(self.state, "provider-state.json", {"claude": {
+            "observed_at": base.READ, "weekly_pct": 20, "weekly_resets_at": "2026-12-24T12:00:00Z"}})
+        row = {"pool": "lab", "name": "lab", "spent": 27.0, "limit": 50.0, "unit": "USD", "pct": 54.0, "period": "total"}
+        with patch.object(base.unit.connect_ai, "budgets", return_value=[row]), \
+                patch.object(base.unit.connect_ai, "load",
+                             return_value={"lab": {"auto_name": "lab", "budget": "lab", "key_env": "LAB_KEY"}}):
+            data = web_panel.Reader(self.ws, False).snapshot(base.NOW)
+        self.assertEqual(data["queue"], [{"id": "later", "after": ["now"]}])
+        self.assertEqual(data["budgets"], [{key: value for key, value in row.items() if key != "pool"}])
+        self.assertEqual(data["daily"]["claude"], ("per day", 17.5))
+        self.assertNotIn("LAB_KEY", json.dumps(data))
+        demo = web_panel.Reader(None, True).snapshot(base.NOW)
+        self.assertEqual({job["kind"] for job in demo["jobs"]}, set(dashboard.KINDS))
+
+    def test_connections_have_the_name_of_their_ai(self):
+        name = "<b>Night</b>"
+        base.write(self.state, "ai-connections.json", {"lab": base.connection(name=name), "spare": base.connection()})
+        base.write(self.state, "provider-state.json", {"spare": {"observed_at": base.READ, "five_hour_pct": 40}})
+        for uid, pool in (("u1", "lab"), ("u2", "spare")):
+            base.unit.append_event(self.ws / base.unit.LOG, uid, "started", time=base.READ, target="api", account=pool,
+                                   lane={"model": "demo", "effort": "high", "pool": pool, "runner": "claude"},
+                                   role="coding", base="a" * 40, owned=["src"])
+        before = base.tree(self.root)
+        data = web_panel.Reader(self.ws, False).snapshot(base.NOW)
+        self.assertEqual({job["id"]: job["connection"] for job in data["jobs"]}, {"u1": name, "u2": "DeepSeek-2"})
+        self.assertEqual([account["name"] for account in data["groups"]["other"]], ["DeepSeek-2"])
+        self.assertEqual(base.tree(self.root), before)
+        demo = web_panel.Reader(None, True).snapshot(base.NOW)
+        self.assertLessEqual({"Claude-1", "DeepSeek-1"}, {row["name"] for row in demo["budgets"]})
+        self.assertIn("DeepSeek-1", [job["connection"] for job in demo["jobs"]])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_the_page_shortens_numbers_like_the_terminal(self):
+        page = Path(web_panel.__file__).with_suffix(".html").read_text(encoding="utf-8")
+        rule = re.search(r"^function short\(.*?^}$", page, re.M | re.S)[0]
+        values = [0, 999, 1000, 84230, 84250, 999949, 999950, 1640000, 2000000, 999950000, 1250000000]
+        for lang in ("en", "tr"):
+            script = (f"const local = (en, tr) => {json.dumps(lang)} === 'tr' ? tr : en;\n{rule}\n"
+                      f"console.log(JSON.stringify([...{values}.map(v => short(v)), short(9999.5, 'exact'), short(12500, 'exact')]))")
+            done = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+            self.assertEqual(json.loads(done.stdout), [*(base.panel.short(value, lang) for value in values), "exact",
+                                                       base.panel.short(12500, lang)])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_a_waiting_row_shows_its_connection(self):
+        page = Path(web_panel.__file__).with_suffix(".html").read_text(encoding="utf-8")
+        code = "\n".join(re.search(rule, page, re.M | re.S)[0] for rule in (
+            r"^const accountOf = .*?;$", r"^const phrase = .*?;$", r"^function jobRow\(.*?^}$"))
+        script = """
+            const data = {groups:{}, colors:{other:""}}, t = word => word, marker = () => "";
+            const span = (cls, ...children) => children.join(""), button = (key, action, cls, ...children) => children.join("");
+            const job = {id:"u1", kind:"check", words:["no result"], model:"Opus 5.6", connection:"Night shift"};
+            let tab = "general";
+            const general = jobRow(job);
+            tab = "jobs";
+            console.log(JSON.stringify([general, jobRow(job)]));"""
+        done = subprocess.run(["node", "-e", code + script], capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(done.stdout), ["○u1no result · Night shift", "○u1no result · Opus 5.6 · Night shift"])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_review_due_only_for_required_reviews(self):
+        page = Path(web_panel.__file__).with_suffix(".html").read_text(encoding="utf-8")
+        code = page[page.index("  const review = job.review"):page.index("  if (job.notes.length)")]
+        for state in ("required", "waived", "not-reviewed"):
+            script = f'const job={{review:{{state:"{state}"}}}}, rows=[], t=x=>x, div=Array, section=Array;\n'
+            done = subprocess.run(["node", "-e", script + code + "console.log(JSON.stringify(rows))"],
+                                  capture_output=True, text=True, check=True)
+            self.assertEqual("review due" in done.stdout, state == "required")
+
+    def test_page_remembers_the_view_and_loads_nothing_from_outside(self):
+        page = web_panel.Path(web_panel.__file__).with_suffix(".html").read_text(encoding="utf-8")
+        self.assertIn("uos_view", page)
+        self.assertNotIn("localStorage", page)  # It would forget the choice with each new port.
+        self.assertEqual(page.count("fetch("), 1)
+        self.assertNotRegex(page, r"@import|url\(|<link|<img|<iframe|eval\(|new Function")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_todo_page_offers_start_choices_in_order(self):
+        page = Path(web_panel.__file__).with_suffix(".html").read_text(encoding="utf-8")
+        rule = re.search(r"^function todoChoices\(.*?^}$", page, re.M | re.S)
+        self.assertIsNotNone(rule)
+        script = """
+            const data = {demo:false, todo:{clients:["agy","codex"]}};
+            const t = key => key;
+            console.log(JSON.stringify(["busy","idle","none"].map(manager => {
+              data.todo.manager = manager;
+              const [message, actions] = todoChoices();
+              return [message, actions.map(([action, client]) => [action, client])];
+            })));
+            """
+        done = subprocess.run(["node", "-e", rule[0] + script], capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(done.stdout), [
+            ["todo busy", [["start", None]]],
+            ["todo idle", [["start", None], ["open", "agy"], ["open", "codex"]]],
+            ["todo window", [["open", "agy"], ["open", "codex"], ["start", None]]],
+        ])
+        self.assertIn("todoDraft", page)
+        self.assertNotRegex(page, r"\b(?:confirm|prompt)\(")
+
     def test_empty_then_broken_state(self):
         reader = web_panel.Reader(self.ws, False)
         data = reader.snapshot(base.NOW)
@@ -146,3 +368,34 @@ class WebPanelTests(unittest.TestCase):
         self.assertEqual(data["groups"], {})
         (self.state / "provider-state.json").write_text("{", encoding="utf-8")
         self.assertIsNone(reader.snapshot(base.NOW))
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_page_keeps_the_error_status_when_json_cannot_be_read(self):
+        page = Path(web_panel.__file__).with_suffix(".html").read_text(encoding="utf-8")
+        code = "\n".join(re.search(r"^async function " + name + r"\(.*?^}$", page, re.M | re.S)[0]
+                         for name in ("request", "load", "update"))
+        script = """
+            const render = () => {}, setTimeout = () => 0;
+            let data = {project:"Last project"}, problem = "", response;
+            const fetch = async () => response;
+            const reply = (status, body) => ({
+              status, ok:status<400, headers:{get:()=>"application/json; charset=utf-8"},
+              json:async()=>JSON.parse(body)
+            });
+            (async () => {
+              const seen = [];
+              for (const [status,body] of [[503,""],[503,"{"],[200,"{"]]) {
+                response = reply(status,body);
+                await update();
+                seen.push([problem,data.project]);
+              }
+              response = reply(400,'{"message":"Item 1 is closed."}');
+              const [,result] = await request("todo",{method:"POST"});
+              console.log(JSON.stringify([seen,result]));
+            })();
+            """
+        done = subprocess.run(["node", "-e", code + script], capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(done.stdout), [
+            [["invalid", "Last project"], ["invalid", "Last project"], ["offline", "Last project"]],
+            {"message": "Item 1 is closed."},
+        ])

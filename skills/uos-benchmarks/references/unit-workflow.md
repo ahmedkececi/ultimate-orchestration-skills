@@ -13,6 +13,8 @@ Start checks the brief, target and paths before reserving quota. The target defa
 For a locked target, record approval with `reject_tracker.py approve` and date it in the brief.
 Use `--candidate MODEL:EFFORT` to select a lane. Add `--account codex-NAME` for a named Codex home.
 Use a new ID for each attempt. Repeating a start shows the saved answer.
+Start counts files that already have changes. Outside the owned paths, finish skips those files
+only if their contents and modes stay the same. Restoring a file or deleting a draft counts as a change.
 Run the printed profile template once. Start does not launch a worker.
 To let the computer sleep, use a [cloud worker](cloud-units.md) in place of the printed runner.
 
@@ -22,8 +24,13 @@ python3 -I -B "$scripts/unit.py" finish --unit api-1 --result accepted \
 ```
 
 Repeat `--check` for more commands. Each runs without a shell for up to `--timeout SECONDS` (default 300).
+Checks reject separate words like `&&`, `||`, `|`, `;`, `&`, `>`, `>>` and `<`, and words ending in `;`.
+They cannot catch every shell expression. For shell syntax, use `--check "sh -c 'cd frontend && make test'"`.
+For a failed check, finish and `receipt.py show` print up to 15 lines from the end of its output.
+Known credential patterns are hidden. Other secrets may still appear.
 Finish lists other units' files under `other_units` and skips them in stale checks.
 This covers recorded units that overlapped in time or started from the same commit or an ancestor.
+Only an overlapping unit can account for a further edit to a file that was already changed at start.
 Unowned changes and failed checks block acceptance. Review flags before retrying with `--accept-flag ID --reason "..."`.
 For work with no changed files, use `--no-receipt "read-only review"` instead.
 For rejection use `--result rejected --reject-type env|impl|scope --reason "..."`.

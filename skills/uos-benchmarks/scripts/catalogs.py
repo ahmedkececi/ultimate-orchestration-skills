@@ -20,6 +20,10 @@ from state_lock import state_lock  # noqa: E402
 
 BUILTIN = Path(__file__).resolve().parents[1] / "references" / "provider-catalogs.json"
 REGISTRY = Path(".orchestration/provider-catalogs.json")
+PRICE_FILE = Path(".orchestration/api-prices.json")
+MEASUREMENTS = PRICE_FILE.with_name("model-measurements.md")
+PRICE_UNIT = "USD per million tokens"
+RATE_FIELDS = ("input", "output", "cache_read", "cache_write", "cache_write_1h")
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,127}")
 CLIENT_NAME = re.compile(r"(?=.{1,128}\Z)[A-Za-z0-9][A-Za-z0-9._:/+-]*(?: [A-Za-z0-9._:/+-]+)*")
 SLUG = re.compile(r"(?=.{1,128}\Z)[a-z0-9]+(?:-[a-z0-9]+)*")
@@ -170,6 +174,73 @@ def rows(value, context):
     if not isinstance(value, list):
         raise ValueError(f"{context} must be a list.")
     return value
+
+
+def validate_rates(row, required, optional):
+    if (not isinstance(row, dict) or not required <= row.keys() <= required | optional
+            or any(type(v) not in (int, float) or not 0 <= v <= sys.float_info.max
+                   or (k in required and v == 0) for k, v in row.items() if k != "long")):
+        raise ValueError("Use finite positive input and output prices and optional nonnegative cache prices.")
+
+
+def price_rows(value):
+    prices = {}
+    for row in rows(value, "prices"):
+        if not isinstance(row, dict):
+            raise ValueError("Each price must be an object.")
+        model = identifier(row.get("model"), "price model ID").lower()
+        if model in prices or not valid_date(row.get("date")) or not valid_url(row.get("url")):
+            raise ValueError(f"{model} needs one price with an ISO date and HTTPS source.")
+        rates = {k: v for k, v in row.items() if k not in ("model", "date", "url")}
+        if "unavailable" in rates:
+            reason = rates["unavailable"]
+            if len(rates) != 1 or not isinstance(reason, str) or not reason.strip() or not reason.isprintable():
+                raise ValueError(f"{model} needs a short reason in unavailable in place of prices.")
+        else:
+            required, cache = set(RATE_FIELDS[:2]), set(RATE_FIELDS[2:])
+            validate_rates(rates, required, cache | {"long"})
+            if "long" in rates:
+                validate_rates(rates["long"], required | {"over"}, cache)
+                if type(rates["long"]["over"]) is not int:
+                    raise ValueError("The long price threshold must be a positive token count.")
+        prices[model] = {k: v for k, v in row.items() if k != "model"}
+    return prices
+
+
+def price_state(path, *, repair=False):
+    pending = safe_output(path.parent.parent, PRICE_FILE.with_suffix(".pending"))
+    raw = path.read_text(encoding="utf-8-sig") if path.exists() else None
+    if pending.exists():
+        marker, before = read_json(pending)
+        output = path.with_name(MEASUREMENTS.name)
+        if not output.exists() or marker not in output.read_text(encoding="utf-8-sig"):
+            raw = before
+            if repair:
+                if raw is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    write_atomic(path, raw)
+        if repair:
+            pending.unlink()
+    return raw
+
+
+def stored_prices(raw):
+    if raw is None:
+        return {}
+    data = json.loads(raw)
+    fields(data, "checked unit sources models", "Project price list")
+    if data["unit"] != PRICE_UNIT or not valid_date(data["checked"]) or not isinstance(data["models"], dict):
+        raise ValueError("Invalid project price list.")
+    https_urls(data["sources"], "Price sources")
+    if any(not isinstance(row, dict) or "model" in row for row in data["models"].values()):
+        raise ValueError("Invalid project price row.")
+    return price_rows([dict(row, model=model) for model, row in data["models"].items()])
+
+
+def merge_prices(prices, incoming):
+    return {**prices, **{model: row for model, row in incoming.items()
+                         if row["date"] >= prices.get(model, {}).get("date", "")}}
 
 
 def identifier(value, context, pattern=IDENTIFIER):

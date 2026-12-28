@@ -4,7 +4,7 @@ import argparse
 from collections import defaultdict
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
-from itertools import combinations
+from itertools import combinations, groupby
 import json
 import math
 import os
@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import accounts
 from markdown_blocks import without_examples
 from outcomes import MIN_UNITS, by_class, class_stats, load_outcomes, summarize, verdicts
+from pace import WEEKLY_MOVE_PCT
 from pool_limits import read_limits
 from refresh import normalize
 from state_lock import serialized_write, state_lock
@@ -38,7 +39,6 @@ AUTHOR_FAMILIES = ("claude", "openai", "google", "deepseek")
 EQUIVALENCE_POINTS = 3.0
 DIFFICULTIES = ("easy", "normal", "hard")
 EASY_FLOOR = 75.0  # From this score on, a lane is good enough for easy work.
-WEEKLY_MOVE_PCT = 90.0
 WEEKLY_STOP_PCT = 95.0
 FIVE_HOUR_MOVE_PCT = 90.0
 FIVE_HOUR_STOP_PCT = 95.0
@@ -2409,7 +2409,14 @@ def _release_shared(path, unit_id):
     if path.parts[-2:] == WORKSPACE_STATE.parts:
         import shared_quota
 
-        shared_quota.release(path.parent.parent, unit_id)
+        shared_quota.release(path.parent.parent, unit_id, cancelled=True)
+
+
+def _finish_shared(path, unit_id, finished_at):
+    if path.parts[-2:] == WORKSPACE_STATE.parts:
+        import shared_quota
+
+        shared_quota.update(path.parent.parent, unit_id, "finished", finished_at)
 
 
 @serialized_write(lambda state_path, **kwargs: state_path)
@@ -2916,11 +2923,10 @@ def record_burn(
             updated_state[PENDING_KEY] = remaining_pending
         else:
             updated_state.pop(PENDING_KEY, None)
+        _finish_shared(s_path, unit_id, recorded_finish)
 
     if observation_written or pending_changed or valid_deltas:
         _write_json_atomic(s_path, updated_state)
-        if pending_cleared:
-            _release_shared(s_path, unit_id)
 
     updated_est = estimate_burn(pool, clean_model, norm_effort, norm_size, calibration=cal, now=eval_now)
     summary = {
@@ -3489,6 +3495,55 @@ def _project_window(quota_estimates, window, reservations):
     return max(projected, default=(None, None, None, None))
 
 
+def _short_wait(quota_estimates, reservations, now):
+    """Wait only when each blocking constraint is a five-hour window that will clear in time."""
+    if any(state["stale"] or state["quota_unknown"] or state["status"] == "down"
+           for state, _ in quota_estimates):
+        return None
+    weekly, *_ = _project_window(quota_estimates, "weekly", reservations)
+    if weekly is not None and weekly >= WEEKLY_MOVE_PCT:
+        return None
+    wait = 0
+    for state, estimate in quota_estimates:
+        five, *_ = _project_window([(state, estimate)], "five_hour", reservations)
+        if five is None or five < FIVE_HOUR_MOVE_PCT:
+            continue
+        obs = state["observations"]["five_hour"]
+        reset = _quota_time(obs["resets_at"])
+        if reset is None or not 0 < (reset - now).total_seconds() <= 600:
+            return None
+        if round(five - obs["pct"], 2) >= FIVE_HOUR_MOVE_PCT:
+            return None
+        wait = max(wait, math.ceil((reset - now).total_seconds()))
+    return wait or None
+
+
+def _prefer_expiring(eligible, provider_states, reservations, now, group):
+    def expires(row):
+        scope = row["account"] or row["pool"]
+        obs = provider_states[scope]["observations"].get("weekly")
+        if not obs or obs["pct"] + reservations.get(scope, {}).get("weekly", 0) > WEEKLY_MOVE_PCT - 15:
+            return False
+        reset = _quota_time(obs["resets_at"])
+        return reset is not None and 0 < (reset - now).total_seconds() <= 48 * 3600
+
+    prior = eligible[:]
+    start = 0
+    for band, rows in groupby(prior, group):
+        rows = list(rows)
+        if band is not None and len(rows) > 1:
+            ordered = sorted(enumerate(rows), key=lambda entry: not expires(entry[1]))
+            for index, (old, row) in enumerate(ordered, start):
+                if index - start < old:
+                    row["reason_codes"] = ["expires_soon"]
+                    row["reason"] = "This pool has weekly quota to use before it resets."
+                eligible[index] = row
+        start += len(rows)
+    if eligible != prior:
+        return [{field: row[field] for field in ("model", "effort", "pool", "account")} for row in prior]
+    return None
+
+
 def resolve_lanes(
     candidates,
     provider_states,
@@ -3524,6 +3579,9 @@ def resolve_lanes(
     warnings = list(state_warnings or [])
     eligible = []
     excluded = []
+    short_waits = {}
+    eval_now = _evaluation_time(now)
+    no_new_burn = {"five_hour_pct": 0.0, "weekly_pct": 0.0, **dict.fromkeys(WINDOW_MARGINS.values(), 1.0)}
     reservations = reservations or {}
     limits = pool_limits or {}
     outcomes = outcomes or {}
@@ -3622,8 +3680,12 @@ def resolve_lanes(
             exclusion_reasons.append(NOT_ALLOWLISTED)
         if limits.get(pool) == "close":
             exclusion_reasons.append(POOL_CLOSED)
+        permitted = not exclusion_reasons
 
         pstate = provider_states.get(pool) if pool == "codex" or not lane_account else None
+        if card:
+            planned = reservations.get(pool, {}).get("api_budget", 0)
+            pstate = connect_ai.budget_projection(card, model_name, norm_unit_size, pstate, planned)
         primary_state = pstate if lane_account is None else provider_states.get(lane_account)
         model_state_key = normalize_state_key(cand["model"])
         if lane_account and pool != "codex":
@@ -3668,6 +3730,13 @@ def resolve_lanes(
             "quota_unknown": quota_unknown,
         }
 
+        quota_estimates = [(st, (shared_est if st is pstate else est) or no_new_burn) for st, _ in constraints]
+        if permitted and not stale and not quota_unknown and any(
+            st["observations"].get("five_hour", {}).get("resets_at") for st, _ in constraints
+        ):
+            wait = _short_wait(quota_estimates, reservations, eval_now)
+            if wait is not None:
+                short_waits[key] = wait
         if exclusion_reasons:
             excluded.append(
                 {
@@ -3705,8 +3774,6 @@ def resolve_lanes(
             any(reservations.get(st["scope"], {}).values()) for st, _ in constraints
         )
         if norm_unit_size is not None or has_reservations:
-            no_new_burn = {"five_hour_pct": 0.0, "weekly_pct": 0.0, **dict.fromkeys(WINDOW_MARGINS.values(), 1.0)}
-            quota_estimates = [(st, (shared_est if st is pstate else est) or no_new_burn) for st, _ in constraints]
             for st, estimate in quota_estimates:
                 reservation_budgets[st["scope"]] = {
                     window: {
@@ -3963,10 +4030,12 @@ def resolve_lanes(
         if not item["protected"] and item["score"] is not None and not item["deprioritized"]
         and not item["stale"] and not item["quota_unknown"] and not _locally_weak(item)
     ]
+
+    def has_alternative(item):
+        return any(independent(other) or not independent(item) for other in alternatives)
+
     for item in eligible:
-        item["protection_applies"] = item["protected"] and any(
-            independent(other) or not independent(item) for other in alternatives
-        )
+        item["protection_applies"] = item["protected"] and has_alternative(item)
         if item["protection_applies"]:
             item["flags"].append("protected")
             item["state_reasons"].append(f"pool '{item['pool']}' is protected and another lane can take this work")
@@ -3985,6 +4054,15 @@ def resolve_lanes(
     eligible.sort(key=lambda item: (item["protection_applies"], item["local_demotion"]))
     if difficulty == "easy" and role != "review" and easy_floor is not None and easy_bounds:
         _learn_easy_order(eligible, easy_floor, manager_pool, easy_bounds)
+
+    def expiry_group(item):
+        if item["tier"] != "equivalent" or not dispatch_ok(item, authorized=authorized_lanes is not None):
+            return None
+        easy = difficulty == "easy" and role != "review" and easy_floor is not None
+        return (item["cross_family"], item["protected"], item["local_demotion"],
+                (item["score"] >= easy_floor, _easy_group(item, manager_pool)) if easy else None)
+
+    order_without_expiry = _prefer_expiring(eligible, provider_states, reservations, eval_now, expiry_group)
     for rank, item in enumerate(eligible, start=1):
         item["rank"] = rank
         del item["_comparable_latency"]
@@ -4055,6 +4133,7 @@ def resolve_lanes(
 
     recommended = top_lane if authorized_lanes is not None else None
     author = recommended if candidate is None else candidate_report
+    reviewer = None
     if high_stakes and role != "review" and author and author["family"]:
         # The same request as a review: every option that decides which lanes can start goes along.
         reviewers = resolve_lanes(
@@ -4063,11 +4142,29 @@ def resolve_lanes(
             state_loaded=state_loaded, account=account, reservations=reservations, pool_limits=pool_limits,
             selected_accounts=selected_accounts, connections=connections,
             outcomes=outcomes, unit_size=norm_unit_size, safety_margin=norm_safety_margin, calibration=calibration,
+            now=now,
         )["ranked"]
-        if author["family"] == "unknown" or not any(
-            row["cross_family"] and dispatch_ok(row, authorized=authorized_lanes is not None) for row in reviewers
-        ):
+        if author["family"] != "unknown":
+            reviewer = next((row for row in reviewers
+                             if row["cross_family"] and dispatch_ok(row, authorized=authorized_lanes is not None)), None)
+        if reviewer is None:
             warnings.append(f"No independent reviewer lane could start now for work by model family '{author['family']}'.")
+
+    wait_lane = None
+    if short_waits and authorized_lanes is not None:
+        considered = [item for item in eligible + excluded
+                      if item["score"] is not None and (not strict_review or item["cross_family"])
+                      and EXCLUSION_CODES.keys().isdisjoint(item.get("reasons", ()))
+                      and not (limits.get(item["pool"]) == "protect" and has_alternative(item))]
+        if candidate_report:
+            considered = [item for item in considered if candidate_report["found"] and
+                          lane_key(item["model"], item["effort"], item["pool"]) ==
+                          lane_key(candidate_report["model"], candidate_report["effort"], candidate_report["pool"])]
+        best = max(considered, key=lambda item: item["score"], default=None)
+        if best and ("rank" not in best or not dispatch_ok(best)):
+            wait = short_waits.get(lane_key(best["model"], best["effort"], best["pool"]))
+            if wait is not None:
+                wait_lane = best, wait
 
     return {
         "top_score": top_score,
@@ -4082,6 +4179,9 @@ def resolve_lanes(
         ) if recommended else [],
         "sources_disagree": score_meta["sources_disagree"],
         "candidate": candidate_report,
+        "wait_lane": wait_lane,
+        "review_lane": reviewer,
+        **({"order_without_expiry": order_without_expiry} if order_without_expiry else {}),
         "ranked": eligible,
         "excluded": excluded,
         "suggestions": suggestions,
@@ -4140,13 +4240,20 @@ def _fmt_decision(decision):
                 text += f" · {field} `{_md_cell(lane[field])}`"
         return text
 
-    return (
+    line = (
         f"- **Decision:** {'requested lane' if decision['requested'] else 'lane'} {name(decision['selected'])} · "
         f"can_start: {'true' if decision['can_start'] else 'false'} · "
         f"reserved: {'true' if decision['reserved'] else 'false'} · reasons: {', '.join(decision['reason_codes'])} · "
         f"best scored {name(decision['best_scored'])} · next startable {name(decision['next_startable'])} · "
         f"verification: {decision['required_verification']}"
     )
+    if decision.get("reason"):
+        line += " · " + decision["reason"]
+    if "wait_seconds" in decision:
+        line += f" · {name(decision['wait_lane'])} may start after a {decision['wait_seconds']}-second wait."
+    if decision.get("review_lane"):
+        line += f" · Review lane {name(decision['review_lane'])}."
+    return line
 
 
 def render_markdown(report):
@@ -4895,6 +5002,9 @@ def build_decision(result, pending_unit, *, role, difficulty, high_stakes, easy_
         codes.append("advisory_only" if advisory else "independence_required" if strict_review else "no_lane")
     if candidate and candidate["dispatch_ok"] and candidate["score"] is None:
         codes = ["easy_trial"]
+    expiry_reason = row.get("reason") if row and not replay and candidate is None else None
+    if expiry_reason:
+        codes += row["reason_codes"]
     codes = codes or ["ready"]
     if difficulty == "easy" and role != "review":
         if easy_floor is None:
@@ -4903,7 +5013,7 @@ def build_decision(result, pending_unit, *, role, difficulty, high_stakes, easy_
             codes.append("good_enough" if row["score"] >= easy_floor else "below_easy_floor")
 
     usable = [item for item in result["ranked"] if item["cross_family"] or not strict_review]
-    return {
+    decision = {
         "selected": selected,
         "requested": candidate is not None,
         "can_start": not replay and (candidate["dispatch_ok"] if candidate else dispatch_ok(result["recommended"])),
@@ -4922,6 +5032,16 @@ def build_decision(result, pending_unit, *, role, difficulty, high_stakes, easy_
             else "normal"
         ),
     }
+    if expiry_reason:
+        decision["reason"] = expiry_reason
+    if not replay and result.get("wait_lane"):
+        waiting, seconds = result["wait_lane"]
+        decision.update(wait_lane=lane(waiting), wait_seconds=seconds)
+    if high_stakes and role != "review" and not replay:
+        decision["review_lane"] = lane(result.get("review_lane"))
+        if decision["review_lane"] is None:
+            decision["warning_codes"] = ["no_review_capacity"]
+    return decision
 
 
 def _attempt_weight(snapshot):
@@ -5257,6 +5377,7 @@ def mark_unit_finished(state_path, *, unit, finished_at=None, now=None):
         stored_id = next(uid for uid in reversed(raw_pending) if uid.strip() == unit_id)
         raw_pending[stored_id]["finished_at"] = recorded_finish
         _write_json_atomic(path, raw_state)
+    _finish_shared(path, unit_id, recorded_finish)
     return {"mode": "finish_unit", "unit": unit_id, "finished_at": recorded_finish}
 
 
@@ -5313,8 +5434,13 @@ def cancel_unit(state_path, *, unit, now=None, unstarted=False):
     if unit_id not in pending:
         cancelled = _finished_units(raw_state).get(unit_id) == "cancelled"
         return {"mode": "cancel_unit", "unit": unit_id, "cancelled": cancelled, "reused": cancelled}
-    if unstarted and any(pending[unit_id].get(field) for field in ("started_at", "finished_at")):
-        raise ValueError(f"Unit '{unit_id}' was started. Cancel it without --unstarted.")
+    if unstarted:
+        started = _was_started(pending[unit_id])
+        if not started and path.parts[-2:] == WORKSPACE_STATE.parts:
+            from unit import LOG, load_units
+            started = "launched_at" in load_units(path.parent.parent / LOG).get(unit_id, {})
+        if started:
+            raise ValueError(f"Unit '{unit_id}' was started. Cancel it without --unstarted.")
     eval_now = _evaluation_time(now)
     states, _ = parse_provider_state(raw_state, eval_now, DEFAULT_STALE_MINUTES)
     pending, _ = _reconcile_reservations(pending, states, eval_now, cancelled_unit=unit_id)
@@ -5356,6 +5482,60 @@ def grade_evidence(lane, cohort, now, rows, sources_disagree):
     return {"grade": "strong" if points >= 3 else "fair" if points > 0 else "weak", "reasons": reasons}
 
 
+def routing_quota(raw, now, stale_minutes, selected, *, shared_workspace=None, writing=False, exclude_unit=None):
+    """Resolve readings and outstanding reservations inside the caller's shared transaction."""
+    import shared_quota
+
+    routed = shared_quota.routing_state(shared_workspace, raw, now) if shared_workspace is not None else raw
+    states, warnings = parse_provider_state(routed, now, stale_minutes, selected_accounts=selected)
+    pending, reservations = _reconcile_reservations(parse_pending(raw), states, now, cancelled_unit=exclude_unit)
+    if shared_workspace is not None:
+        if writing:
+            shared_quota.reconcile(shared_workspace, pending)
+        for pool, state in states.items():
+            if not (POOL_ID.fullmatch(pool) or _is_codex_account(pool) or accounts.named(pool)) or pool == "unknown":
+                continue
+            for window, observation in state["observations"].items():
+                amount = shared_quota.others(shared_workspace, pool, now, source_time=observation["source_time"])[window]
+                if amount:
+                    totals = reservations[pool]
+                    totals[window] = totals.get(window, 0) + amount
+                    reason = f"another project reserved {amount:g}% ({pool}, {window})"
+                    state.setdefault("shared_reasons", []).append(reason)
+                    warnings.append(reason)
+    return routed, states, warnings, pending, reservations
+
+
+def routing_measurements(historical, text, now, warnings=None):
+    observations = parse_workspace_observations(text, as_of=now.date().isoformat(), warnings=warnings)
+    return observations, merge_candidates(historical, observations)
+
+
+def require_reserved_start(ws, uid, snap):
+    """Recheck the reserved lane, replacing its own hold with the current size estimate."""
+    now = datetime.now(timezone.utc)
+    if not snap or _was_started(snap) or _expired_pending(snap, now):
+        raise ValueError("Use a fresh unit reservation.")
+    request = snap.get("request", {})
+    account = snap["pool"] if _is_codex_account(snap["pool"]) else None
+    pool = snap.get("route_pool") or ("codex" if account else snap["pool"].partition(":")[0])
+    options = {key: request[key] for key in ("role", "difficulty", "high_stakes", "restricted_data",
+               "author_family", "allowed_providers", "cohort", "safety_margin") if key in request}
+    if accounts.named(snap["pool"]):
+        if not accounts.find(ws, snap["pool"]):
+            raise ValueError("The reserved account is no longer configured.")
+        options["selected_accounts"] = {**accounts.selections(accounts.load(ws)), pool: snap["pool"]}
+    report = resolve_from_paths(workspace=ws, now=now, candidate=f"{snap['model']}:{snap['effort']}",
+                                candidate_pool=pool, account=account, unit_size=snap["unit_size"],
+                                exclude_unit=uid, **options)
+    lane = report["candidate"]
+    if not report["decision"]["can_start"]:
+        raise ValueError("Cannot start: " + ", ".join(lane["reasons"] or report["decision"]["reason_codes"]))
+    if ((lane["account"] or lane["pool"]) != snap["pool"] or lane.get("connection") != snap.get("connection")
+            or (not request.get("candidate") and lane["score"] is None)):
+        raise ValueError("Lane changed. Check the profile and reserve a new unit.")
+
+
 def resolve_from_paths(
     *,
     workspace=Path("."),
@@ -5380,6 +5560,7 @@ def resolve_from_paths(
     high_stakes=False,
     manager_pool=None,
     selected_accounts=None,
+    exclude_unit=None,
 ):
     """Load files from disk and return the structured lane resolution report dict."""
     _validate_stale_minutes(stale_minutes)
@@ -5390,6 +5571,8 @@ def resolve_from_paths(
         raise ValueError("unit requires unit_size.")
     if unit_id is not None and selected_accounts is not None:
         raise ValueError("selected_accounts is for a preview and cannot reserve a unit.")
+    if unit_id is not None and exclude_unit is not None:
+        raise ValueError("Cannot exclude reservations when reserving a unit.")
     ws = Path(workspace)
     if not ws.exists() or not ws.is_dir():
         raise ValueError(f"Workspace directory does not exist: {ws}")
@@ -5476,34 +5659,18 @@ def resolve_from_paths(
                 raw_state = json.loads(resolved_state_path.read_text(encoding="utf-8-sig"))
             except (json.JSONDecodeError, RecursionError) as err:
                 raise ValueError(f"Invalid JSON in {resolved_state_path}: {err}") from err
-            provider_states, state_warnings = parse_provider_state(
-                shared_quota.routing_state(ws, raw_state, eval_now) if sharing else raw_state,
-                eval_now, stale_minutes, selected_accounts=selected,
+            _, provider_states, state_warnings, pending, reservations = routing_quota(
+                raw_state, eval_now, stale_minutes, selected, shared_workspace=ws if sharing else None, writing=writing,
+                exclude_unit=exclude_unit,
             )
             calibration = parse_calibration(raw_state)
-            pending, reservations = _reconcile_reservations(parse_pending(raw_state), provider_states, eval_now)
-            if sharing:
-                if writing:
-                    shared_quota.reconcile(ws, pending)
-                for pool, state in provider_states.items():
-                    if not (POOL_ID.fullmatch(pool) or _is_codex_account(pool) or accounts.named(pool)) or pool == "unknown":
-                        continue
-                    for window, observation in state["observations"].items():
-                        amount = shared_quota.others(ws, pool, eval_now, source_time=observation["source_time"])[window]
-                        if amount:
-                            totals = reservations[pool]
-                            totals[window] = totals.get(window, 0) + amount
-                            reason = f"another project reserved {amount:g}% ({pool}, {window})"
-                            state.setdefault("shared_reasons", []).append(reason)
-                            state_warnings.append(reason)
             state_loaded = True
         else:
             state_warnings.append(
                 "No provider-state.json found. Availability is unverified and quota headroom is unknown."
             )
 
-        workspace_obs = parse_workspace_observations(meas_text, as_of=eval_now.date().isoformat(), warnings=state_warnings)
-        candidates = merge_candidates(historical, workspace_obs)
+        workspace_obs, candidates = routing_measurements(historical, meas_text, eval_now, state_warnings)
         if connections:
             connect_ai.prepare(ws, connections, candidates, provider_states, authorized_lanes, candidate, eval_now)
         easy_learning = routing.pop("easy_learning")
@@ -5609,6 +5776,7 @@ def resolve_from_paths(
         "dispatch_ok": dispatch_ok(result["recommended"]),
         "candidate": result["candidate"],
         "pending_unit": pending_unit,
+        **({"order_without_expiry": result["order_without_expiry"]} if "order_without_expiry" in result else {}),
         "ranked": result["ranked"],
         "excluded": result["excluded"],
     }

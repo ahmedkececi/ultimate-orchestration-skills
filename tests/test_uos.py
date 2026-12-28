@@ -110,6 +110,68 @@ class CommandTests(unittest.TestCase):
         with patch.dict(os.environ, {"SSH_CONNECTION": "x"}), patch.object(uos, "WINDOWS", False):
             self.assertFalse(uos.window(["true"], self.root))
 
+    def test_subcommands_use_the_project_and_pass_through_arguments_and_exit_code(self):
+        project = self.root / "shop"
+        project.mkdir()
+        (project / ".git").mkdir()
+        inner = project / "src"
+        inner.mkdir()
+        routes = {"run": ("run.py",), "undo": ("run.py", "undo"),
+                  "queue": ("work_queue.py",), "budget": ("connect_ai.py", "budget"),
+                  "plan": ("plan.py",), "status": ("unit.py", "list"),
+                  "doctor": ("doctor.py",), "why": ("why.py",)}
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        for name, *_ in routes.values():
+            (scripts / name).touch()
+        with patch.object(uos, "HERE", scripts), patch.object(Path, "cwd", return_value=inner), \
+                patch.object(uos, "command", side_effect=AssertionError), \
+                patch.object(uos.socket, "create_server", side_effect=AssertionError), \
+                patch.object(uos.subprocess, "run", return_value=subprocess.CompletedProcess([], 4)) as run:
+            for name, (script, *prefix) in routes.items():
+                with self.subTest(name=name):
+                    self.assertEqual(uos.main([name, "--child-option", "two words"]), 4)
+                    run.assert_called_with([sys.executable, "-I", "-B", str(scripts / script),
+                                            *prefix, "--child-option", "two words"], cwd=project)
+            self.assertEqual(uos.main(["--workspace", str(inner), "--lang", "tr", "doctor", "--all"]), 4)
+            run.assert_called_with([sys.executable, "-I", "-B", str(scripts / "doctor.py"),
+                                    "--lang", "tr", "--all"], cwd=inner)
+
+    def test_missing_sibling_reports_one_sentence(self):
+        with patch.object(uos, "HERE", self.root), patch.object(uos, "language", return_value="en"), \
+                patch.object(uos, "command", side_effect=AssertionError), patch("builtins.print") as output:
+            self.assertEqual(uos.main(["run"]), 1)
+        output.assert_called_once()
+        self.assertEqual(output.call_args.args[0], "UOS could not find run.py.")
+
+    def test_todo_lists_by_default_and_adds_a_single_line(self):
+        with patch.object(uos, "command", side_effect=AssertionError):
+            for args, expected in (([], "Görev yok."), (["Write the outline"], "1 numaralı görev eklendi."),
+                                   ([], "1 [açık] Write the outline"), (["done", "1"], "1 numaralı görev güncellendi."),
+                                   (["--lang", "en"], "No items.")):
+                result = subprocess.run([sys.executable, "-I", "-B", str(uos.HERE / "uos.py"), "--workspace",
+                                         str(self.root), "--lang", "tr", "todo", *args],
+                                        capture_output=True, encoding="utf-8")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(result.stdout.startswith(expected), result.stdout)
+
+    def test_review_and_phone_short_commands(self):
+        routes = ((["review"], "unit.py", "review-mode", "status"),
+                  (["review", "on"], "unit.py", "review-mode", "on"),
+                  (["review", "off"], "unit.py", "review-mode", "off"),
+                  (["rename", "lab", "My name"], "connect_ai.py", "rename", "--pool", "lab", "--name", "My name"),
+                  (["rename", "lab", ""], "connect_ai.py", "rename", "--pool", "lab", "--name", ""),
+                  (["rename", "--pool", "lab", "--name", "x"], "connect_ai.py", "rename", "--pool", "lab", "--name", "x"),
+                  (["phone"], "notify.py", "phone"),
+                  (["phone", "--url", "https://ntfy.sh/example"], "notify.py", "phone", "--url", "https://ntfy.sh/example"),
+                  (["phone", "--test"], "notify.py", "phone", "--test"),
+                  (["phone", "--off"], "notify.py", "phone", "--off"))
+        with patch.object(uos.subprocess, "run", return_value=subprocess.CompletedProcess([], 4)) as run:
+            for args, script, *child_args in routes:
+                with self.subTest(args=args):
+                    self.assertEqual(uos.main(["--workspace", str(self.root), *args]), 4)
+                    run.assert_called_with([sys.executable, "-I", "-B", str(uos.HERE / script), *child_args], cwd=self.root)
+
 
 class BackgroundTests(unittest.TestCase):
     def test_the_panel_outlives_its_command_and_stops_without_a_page(self):

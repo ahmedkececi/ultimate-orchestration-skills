@@ -69,7 +69,25 @@ class SharedTests(Workspace):
                 resolve_lanes.cancel_unit(self.state, unit=uid)
             else:
                 resolve_lanes.record_burn(self.state, unit=uid, after_5h=24, after_weekly=32)
-            self.assertFalse(self.read(self.shared)["reservations"])
+            self.assertEqual([r["status"] for r in self.read(self.shared)["reservations"].values()],
+                             [] if uid == "cancel" else ["finished"])
+
+    def test_shared_finish_uses_the_saved_boundary_before_and_after_burn(self):
+        self.enable()
+        other = self.project("two", 80)
+        now = datetime.now(timezone.utc)
+        finish = now + timedelta(minutes=1)
+        later = finish + timedelta(seconds=30)
+        resolve_lanes.resolve_from_paths(workspace=self.ws, unit_size="m", unit="job", now=now)
+        resolve_lanes.mark_unit_finished(self.state, unit="job", finished_at=finish.isoformat(), now=later)
+        with self.subTest(reading="after finish"):
+            self.assertEqual(shared_quota.others(other, "codex", later, source_time=later)["units"], 0)
+        resolve_lanes.record_burn(self.state, unit="job", after_5h=24, after_weekly=32, now=later)
+        with self.subTest(reading="before finish"):
+            report = resolve_lanes.resolve_from_paths(workspace=other, unit_size="m", now=later)
+            self.assertFalse(report["decision"]["can_start"])
+        row, = self.read(self.shared)["reservations"].values()
+        self.assertEqual(datetime.fromisoformat(row["expires"]), finish + shared_quota.FINISHED_TTL)
 
     def test_external_projection_and_unreadable_store(self):
         self.enable()
@@ -113,7 +131,7 @@ class SharedTests(Workspace):
         self.assertFalse(self.read(self.shared)["reservations"])
 
 
-class UnitTests(Workspace):
+class UnitWorkspace(Workspace):
     def setUp(self):
         super().setUp()
         # Reuse the checkout's committed tree as a detached base in a private work directory.
@@ -133,6 +151,151 @@ class UnitTests(Workspace):
             code = unit.main(["--workspace", str(self.ws), *args])
         self.assertEqual(code == 0, ok, out.getvalue())
         return out.getvalue()
+
+
+class UnitTests(UnitWorkspace):
+    def test_start_explains_missing_first_commit(self):
+        empty = self.project("empty")
+        subprocess.run(["git", "init", "-q"], cwd=empty, check=True)
+        self.assertIn("git commit", self.cli(*START, "--workspace", str(empty), ok=False))
+
+    def test_start_explains_missing_profile(self):
+        (self.ws / resolve_lanes.WORKSPACE_PROFILE).unlink()
+        self.assertIn("$uos-sol", self.cli(*START, ok=False))
+
+    def test_ownership_matches_both_unicode_forms(self):
+        import receipt
+        self.assertTrue(receipt.owns("güneş/file", ["gu\u0308nes\u0327"]))
+        self.assertTrue(receipt.owns("gu\u0308nes\u0327/file", ["güneş"]))
+        self.cli(*START, "--owns", "gu\u0308nes\u0327")
+        second = [*START[:2], "u2", *START[3:], "--owns", "güneş/file"]
+        self.assertIn("conflict", self.cli(*second, ok=False))
+        (self.ws / "güneş").mkdir()
+        (self.ws / "güneş/file").write_text("new")
+        self.cli(*FINISH, "accepted", "--check", CHECK)
+
+    def test_finish_refuses_shell_words_before_recording_finish(self):
+        self.cli(*START)
+        text = self.cli(*FINISH, "accepted", "--check", CHECK, "--check", "true && false", ok=False)
+        self.assertIn("Repeat --check", text)
+        self.assertEqual(text.strip(), "Repeat --check for each command, or use sh -c '...'.")
+        self.assertFalse(self.path.exists())
+        self.assertEqual(len(self.log.read_text().splitlines()), 1)
+
+    def test_finish_shows_redacted_failure_tail(self):
+        self.cli(*START)
+        (self.ws / "fail.py").write_text("for i in range(20): print('line', i)\nprint('token=hidden')\nexit(1)")
+        check = shlex.join([sys.executable, "fail.py"])
+        text = self.cli(*FINISH, "accepted", "--check", check, ok=False)
+        self.assertIn("line 6\nline 7", text)
+        self.assertIn("line 19\n[REDACTED]", text)
+        self.assertNotIn("line 5", text)
+        self.assertNotIn("hidden", text)
+
+    def test_proof_ignores_only_unchanged_files_outside_ownership(self):
+        (self.ws / "README.md").write_text("draft")
+        (self.ws / "LICENSE").unlink()
+        (self.ws / "notes").write_text("mine")
+        (self.ws / "owned").write_text("started")
+        answer = self.cli(*START, "--owns", "owned")
+        proof = [sys.executable, "-I", "-B", str(SCRIPTS_DIR / "receipt.py"), "run", "--unit", "u1",
+                 "--base", self.base, "--owned", "owned", "--check", CHECK]
+        result = subprocess.run(proof, cwd=self.ws, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Already changed: 4", answer)
+        self.cli(*FINISH, "accepted")
+        self.assertEqual(list(self.read(self.path)["fingerprints"]), ["owned"])
+
+    def test_proof_matches_the_units_unicode_paths(self):
+        import receipt
+        (self.ws / "notes").write_text("mine")
+        self.cli(*START, "--owns", "gu\u0308nes\u0327")
+        with redirect_stdout(io.StringIO()):
+            code = receipt.main(["--workspace", str(self.ws), "run", "--unit", "u1", "--base", self.base,
+                                 "--owned", "güneş", "--check", CHECK])
+        self.assertEqual(code, 0)
+        self.cli(*FINISH, "accepted")
+
+    def test_a_nested_repository_does_not_stop_the_start(self):
+        nested = self.ws / "vendor/tool"
+        nested.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(nested)], check=True)
+        (nested / "file").write_text("mine")
+        (self.ws / "owned").write_text("started")
+        self.cli(*START, "--owns", "owned")
+        # It cannot be compared, so it still needs a decision.
+        self.assertIn("vendor/tool", self.cli(*FINISH, "accepted", "--check", CHECK, ok=False))
+
+    def test_deleted_file_replaced_by_a_directory_before_start(self):
+        path = self.ws / "LICENSE"
+        path.unlink()
+        path.mkdir()
+        (path / "draft").write_text("mine")
+        self.cli(*START, "--owns", "src")
+        self.cli(*FINISH, "accepted", "--no-receipt", "read only")
+
+    def test_restoring_a_dirty_file_and_removing_a_draft_count(self):
+        path = self.ws / "LICENSE"
+        original = path.read_bytes()
+        path.unlink()
+        (self.ws / "notes").write_text("mine")
+        self.cli(*START, "--owns", "src")
+        path.write_bytes(original)
+        (self.ws / "notes").unlink()
+        self.cli(*FINISH, "accepted", "--check", CHECK, ok=False)
+        self.assertEqual(self.read(self.path)["outside_owned"], ["LICENSE", "notes"])
+
+    def test_staged_file_uses_the_git_blob_and_many_drafts_take_no_extra_git_calls(self):
+        import receipt
+        import unit
+        (self.ws / "large").write_bytes(b"x" * 1024 * 1024)
+        receipt.git(self.ws, "add", "--", "large")
+        for i in range(1000):
+            (self.ws / f"draft-{i}").write_text("draft")
+        with patch.object(receipt, "fingerprint", wraps=receipt.fingerprint) as read, \
+                patch.object(receipt, "git", wraps=receipt.git) as git:
+            self.cli(*START, "--owns", "src")
+            item = unit.load_units(self.log)["u1"]
+            self.assertEqual(unit.unit_changes(self.ws, item)[0], {})
+            self.assertLess(git.call_count, 15)
+            self.assertNotIn("large", [call.args[1] for call in read.call_args_list])
+
+    def test_dirty_sensitive_file_changed_again_is_reported(self):
+        draft = self.ws / "auth.py"
+        draft.write_text("mine")
+        (self.ws / "notes").write_text("keep")
+        self.cli(*START, "--owns", "src")
+        draft.write_text("edit")
+        self.cli(*FINISH, "accepted", "--check", CHECK, ok=False)
+        self.assertEqual(self.read(self.path)["outside_owned"], ["auth.py"])
+        self.assertIn("Sensitive file: 'auth.py'", self.cli("show", "u1"))
+
+    def test_staged_delete_with_an_untracked_replacement_is_still_checked(self):
+        import receipt
+        receipt.git(self.ws, "update-index", "--force-remove", "--", "LICENSE")
+        self.cli(*START, "--owns", "src")
+        (self.ws / "LICENSE").write_text("changed")
+        self.cli(*FINISH, "accepted", "--check", CHECK, ok=False)
+        self.assertEqual(self.read(self.path)["outside_owned"], ["LICENSE"])
+
+    def test_mode_changes_on_dirty_files_count(self):
+        if os.name == "nt":
+            return
+        path = self.ws / "LICENSE"
+        path.chmod(path.stat().st_mode ^ 0o111)
+        draft = self.ws / "notes"
+        draft.write_text("mine")
+        self.cli(*START, "--owns", "src")
+        draft.chmod(draft.stat().st_mode ^ 0o111)
+        self.cli(*FINISH, "accepted", "--check", CHECK, ok=False)
+        self.assertEqual(self.read(self.path)["outside_owned"], ["notes"])
+
+    def test_launch_marks_shared_reservation_started(self):
+        self.enable()
+        self.cli(*START)
+        self.cli("launched", "--unit", "u1")
+        row, = self.read(self.shared)["reservations"].values()
+        self.assertEqual(row["status"], "started")
 
     def test_start_replay_identity_and_path_components(self):
         args = [*START, "--owns", "lib/src", "main", "--candidate", MODEL + ":high"]
@@ -186,8 +349,9 @@ class UnitTests(Workspace):
         reject_tracker.set_lock_status(self.ws, target="U1", status="PARKED")
         self.cli(*START, ok=False)
         brief = self.ws / ".orchestration/brief.md"
-        brief.write_text("Target: review\nPrivate material\nSTATUS:\nRESULT:\nEVIDENCE:\nNOT DONE:\n")
+        brief.write_text("Target: review\nGoal: Faster search\nPrivate material\nSTATUS:\nRESULT:\nEVIDENCE:\nNOT DONE:\n")
         self.cli(*START, "--brief", str(brief))
+        self.assertEqual(json.loads((self.ws / ".orchestration/units.jsonl").read_text().splitlines()[0])["goal"], "Faster search")
         self.cli(*FINISH, "accepted", "--no-receipt", "read only")
         self.assertIn("read only", self.cli("show", "u1"))
         self.assertNotIn("Private material", self.log.read_text())
@@ -217,6 +381,8 @@ class UnitTests(Workspace):
             self.assertEqual(probe.call_count, 1)
         self.assertIn("already complete", self.cli(*args))
         self.assertEqual(len(self.read(self.ws / ".orchestration/lane-outcomes.json")), 1)
+        row, = self.read(self.ws / ".orchestration/lane-outcomes.json")
+        self.assertEqual(row.get("size"), "m")
 
     def expire(self, uid):
         state = self.read(self.state)
@@ -305,6 +471,43 @@ class UnitTests(Workspace):
     def test_accept_in_reverse_order(self):
         self.accept_pair(("u2", "u1"))
 
+    def start_during_sibling_edit(self):
+        self.cli(*START, "--owns", "a.txt")
+        (self.ws / "a.txt").write_text("first")
+        self.cli(*START[:2], "u2", *START[3:], "--owns", "b.txt")
+        (self.ws / "a.txt").write_text("second")
+        (self.ws / "b.txt").write_text("done")
+
+    def test_dirty_file_still_belongs_to_open_sibling(self):
+        self.start_during_sibling_edit()
+        self.cli("finish", "--unit", "u2", "--result", "accepted", "--check", CHECK)
+        data = self.read(self.path.with_name("u2.json"))
+        self.assertEqual(data["other_units"], {"a.txt": "u1"})
+        self.assertEqual(data["outside_owned"], [])
+
+    def test_dirty_file_still_belongs_to_accepted_sibling_in_both_proofs(self):
+        import receipt
+        self.start_during_sibling_edit()
+        self.cli(*FINISH, "accepted", "--check", CHECK)
+        with redirect_stdout(io.StringIO()):
+            code = receipt.main(["--workspace", str(self.ws), "run", "--unit", "u2", "--base", self.base,
+                                 "--owned", "b.txt", "--check", CHECK])
+        self.assertEqual(code, 0)
+        data = self.read(self.path.with_name("u2.json"))
+        self.assertEqual(data["other_units"], {"a.txt": "u1"})
+        self.assertEqual(data["outside_owned"], [])
+        self.cli("finish", "--unit", "u2", "--result", "accepted")
+
+    def test_restoring_an_earlier_owners_proof_still_counts(self):
+        self.cli(*START, "--owns", "a.txt")
+        (self.ws / "a.txt").write_text("first")
+        self.cli(*FINISH, "accepted", "--check", CHECK)
+        (self.ws / "a.txt").write_text("draft")
+        self.cli(*START[:2], "u2", *START[3:], "--owns", "b.txt")
+        (self.ws / "a.txt").write_text("first")
+        self.cli("finish", "--unit", "u2", "--result", "accepted", "--check", CHECK, ok=False)
+        self.assertEqual(self.read(self.path.with_name("u2.json"))["outside_owned"], ["a.txt"])
+
     def test_unowned_change_blocks_both_units(self):
         self.start_pair()
         (self.ws / "c.txt").write_text("unowned")
@@ -312,6 +515,26 @@ class UnitTests(Workspace):
             with self.subTest(uid=uid):
                 self.cli("finish", "--unit", uid, "--result", "accepted", "--check", CHECK, ok=False)
                 self.assertEqual(self.read(self.path.with_name(uid + ".json"))["outside_owned"], ["c.txt"])
+
+    def test_closed_units_only_cover_files_still_matching_accepted_proof(self):
+        self.cli(*START[:2], "a", *START[3:], "--owns", "payments")
+        self.cli("finish", "--unit", "a", "--result", "cancelled")
+        self.cli(*START[:2], "b", *START[3:], "--owns", "rejected")
+        self.cli("finish", "--unit", "b", "--result", "rejected", "--reject-type", "env", "--reason", "offline")
+        self.cli(*START[:2], "c", *START[3:], "--owns", "pkg")
+        (self.ws / "pkg").mkdir()
+        for name in ("same", "changed"):
+            (self.ws / "pkg" / name).write_text("first")
+        self.cli("finish", "--unit", "c", "--result", "accepted", "--check", CHECK)
+        self.cli(*START, "--owns", "docs")
+        (self.ws / "payments").mkdir()
+        outside = ["payments/charge.py", "pkg/changed", "pkg/new", "rejected"]
+        for name in [*outside, "docs/new.txt"]:
+            (self.ws / name).write_text("second")
+        self.cli(*FINISH, "accepted", "--check", CHECK, ok=False)
+        data = self.read(self.path)
+        self.assertEqual(data["outside_owned"], outside)
+        self.assertEqual(data["other_units"], {"pkg/same": "c"})
 
     def test_review_ignores_changes_in_another_units_directory(self):
         self.cli(*START, "--owns", "review.snap")
@@ -342,6 +565,11 @@ class UnitTests(Workspace):
                 unit.append_event(self.log, uid, "result", result="accepted")
             (self.ws / uid).write_text("new")
         self.cli(*START, "--owns", "a.txt")
+        # A unit opened before start recorded dirty files still checks every change.
+        rows = list(map(json.loads, self.log.read_text().splitlines()))
+        rows[-1].pop("initial")
+        rows[-1].pop("dirty_count")
+        self.log.write_text("".join(json.dumps(row) + "\n" for row in rows))
         git = receipt.git
 
         def history(ws, *args):
@@ -352,8 +580,8 @@ class UnitTests(Workspace):
         with patch.object(receipt, "git", side_effect=history):
             self.cli(*FINISH, "accepted", "--check", CHECK, ok=False)
         data = self.read(self.path)
-        self.assertEqual(data["outside_owned"], ["unrelated"])
-        self.assertEqual(data["other_units"], {"earlier": "earlier", "running": "running"})
+        self.assertEqual(data["outside_owned"], ["earlier", "unrelated"])
+        self.assertEqual(data["other_units"], {"running": "running"})
 
     def test_finish_timeout_and_next_command(self):
         import receipt
@@ -412,7 +640,7 @@ class UnitTests(Workspace):
         data = self.read(self.path)
         self.assertEqual((data["base"], data["owned"], data["verdict"]), (self.base, ["new.txt"], "proven"))
         self.assertNotIn("private check", self.log.read_text())
-        self.assertFalse(self.read(self.shared)["reservations"])
+        self.assertEqual([r["status"] for r in self.read(self.shared)["reservations"].values()], ["finished"])
         self.assertIn("do not redo", self.cli("resume"))
         with patch("receipt.commit", side_effect=ValueError("Unknown Git base")):
             self.assertIn("stale", self.cli("resume"))
@@ -456,7 +684,7 @@ class UnitTests(Workspace):
         self.cli(*START[:2], "u2", *START[3:])
         self.cli("finish", "--unit", "u2", "--result", "cancelled")
         self.assertNotIn("u2", self.read(self.state).get("_pending", {}))
-        self.assertFalse(self.read(self.shared)["reservations"])
+        self.assertEqual([r["status"] for r in self.read(self.shared)["reservations"].values()], ["finished"])
 
     def test_concurrent_append_and_cut_tail(self):
         cmd = [sys.executable, "-I", "-B", str(SCRIPTS_DIR / "unit.py")]
@@ -470,10 +698,10 @@ class UnitTests(Workspace):
         before = self.log.read_bytes()
         summary = self.cli("resume")
         self.assertIn("warning", summary.lower())
-        self.assertEqual(summary.count("running"), 2)
+        self.assertEqual(summary.count("reserved"), 2)
         self.assertEqual(self.log.read_bytes(), before)
         self.cli(*START)
-        self.assertEqual(self.cli("list").count("running"), 3)
+        self.assertEqual(self.cli("list").count("reserved"), 3)
 
     def test_cut_json_before_trailing_newline(self):
         self.cli(*START)

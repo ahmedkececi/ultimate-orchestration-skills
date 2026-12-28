@@ -211,6 +211,35 @@ def _expand(workspace, directory, arg):
             yield name if os.path.isabs(arg) else os.path.relpath(name, base)
 
 
+def _checkout_paths(options, workspace, directory):
+    if any(a.split("=", 1)[0] == "--pathspec-from-file" for a in options):
+        return True
+    if any(a.startswith("--orphan") or re.match(r"^-[^-]*b", a) for a in options):
+        return False
+    names = [arg for prev, arg in zip(options, options[1:])
+             if prev != "--conflict" and (arg == "-" or not arg.startswith("-"))]
+    if len(names) > 1 or any(name == "." or name.startswith(":") or any(c in name for c in "*?[")
+                             for name in names):
+        return True
+    if not names or workspace is None:
+        return False
+    root = Path(workspace) / directory
+    # Only one bare name can also be a branch. Git prefers the revision in that case.
+    name = names[0]
+    if not os.path.lexists(root / name):
+        return False
+    if name.startswith(("/", "./", "../")) or name.endswith(("/", ".")):
+        return True
+    import subprocess
+
+    try:
+        return subprocess.run(["git", "rev-parse", "--verify", "--quiet", "--end-of-options", name],
+                              cwd=root, capture_output=True, timeout=1,
+                              env={**os.environ, "GIT_ALLOW_PROTOCOL": ""}).returncode != 0
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+
+
 def _deletion(program, args, workspace, directory, xargs):
     if program == "find":
         if "-delete" in args:
@@ -251,13 +280,14 @@ def _deletion(program, args, workspace, directory, xargs):
             staged = "--staged" in options or "S" in flags
             if not staged or "--worktree" in options or "W" in flags:
                 return "git restore"
-        if args[0] == "checkout" and ("." in options or args[end + 1:]):
-            return "git checkout paths"
-        # Without "--" a name can be a branch or a file. An existing file is the likely reading.
-        if args[0] == "checkout" and workspace is not None and any(
-                os.path.isfile(os.path.join(workspace, directory, name))
-                for name in args[1:] if not name.startswith("-")):
-            return "git checkout paths"
+        if args[0] in ("checkout", "switch"):
+            if any(a.split("=", 1)[0] in ("--force", "--discard-changes", "--force-create")
+                   or re.match(r"^-[^-bcBC]*[fBC]", a)
+                   for a in options):
+                return "forced git " + args[0]
+            if args[0] == "checkout" and (args[end + 1:] or
+                                          end == len(args) and _checkout_paths(options, workspace, directory)):
+                return "git checkout paths"
         if args[0] == "clean" and "n" not in flags and ("f" in flags or "--force" in options):
             return "git clean -f"
         if args[0] == "reset" and "--hard" in options:
@@ -338,6 +368,19 @@ def _inline_code(args, flags):
 def classify(program, args, *, workspace=".", directory="", xargs=False, stdin=()):
     """Return (class, reason) pairs for the hook's cmd.prog and cmd.args."""
     args = tuple(args)
+    script, script_args = program, args
+    if program in ("python", "python3"):
+        words = _skip_options(args, ("-W", "-X"))
+        if words:
+            script, script_args = PureWindowsPath(words[0]).name, words[1:]
+    if script in ("uos", "uos.py", "unit.py"):
+        command = "review-mode" if script == "unit.py" else "review"
+        words = _skip_options(script_args, ("--workspace", "--lang"))
+        if script == "unit.py" and "finish" in script_args and any(
+                arg.startswith("--rev") and "--review-waived".startswith(arg.partition("=")[0]) for arg in script_args):
+            return [("review-off", "waive independent review")]
+        if words[:1] == (command,) and _skip_options(words[1:], ("--workspace",))[:1] == ("off",):
+            return [("review-off", "turn off independent review")]
     options = args[:args.index("--")] if "--" in args else args
     if any(a in ("--help", "--dry-run", "--dry-run=true", "--dry-run=client", "--dry-run=server")
            for a in options):
@@ -458,6 +501,6 @@ def decide(program, args, rules=None, **context):
     for kind, reason in hits:
         if rules.get("error"):
             return "ask", f"{kind} ({reason}). {rules['error']}"
-        if kind not in allowed:
+        if kind == "review-off" or kind not in allowed:
             return "ask", f"{kind} ({reason}) requires approval"
     return "allow", None

@@ -114,6 +114,25 @@ class ExampleProfileTests(unittest.TestCase):
 
 
 class BrowserSimulatorTests(unittest.TestCase):
+    def test_simulator_lanes_match_the_bundled_profiles(self):
+        page = (ROOT / "docs/index.html").read_text(encoding="utf-8")
+        catalog = page.split("const BUNDLED_CANDIDATES = [", 1)[1].split("];", 1)[0]
+        candidates = set(re.findall(r'model: "([^"]+)", display: "[^"]+", effort: "([^"]+)", pool: "([^"]+)"',
+                                    catalog))
+        defaults = json.loads((ROOT / "skills/uos-benchmarks/references/default-lanes.json").read_text(
+            encoding="utf-8"))["lanes"]
+        self.assertLessEqual({(lanes.canonical_model_id(row["model"]), row["effort"], row["pool"])
+                              for row in defaults}, candidates)
+
+        for name in EXAMPLE_FAMILIES:
+            with self.subTest(preset=name):
+                profile = example_profile(name).read_text(encoding="utf-8")
+                expected = json.loads(re.search(r"```json\s*(\[.*?\])\s*```", profile, re.S).group(1))
+                for row in expected:
+                    row.setdefault("restricted_data", False)
+                actual = re.search(rf'id: "{name}",.*?lanes: (\[\n.*?\n\s*\])', page, re.S).group(1)
+                self.assertEqual(json.loads(re.sub(r'(\w+): ', r'"\1": ', actual)), expected)
+
     def test_measured_context_figures_match_the_skill_files(self):
         page = (ROOT / "docs/index.html").read_text(encoding="utf-8")
         for name in EXAMPLE_FAMILIES:

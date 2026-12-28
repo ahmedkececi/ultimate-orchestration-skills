@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -20,17 +21,26 @@ from urllib.parse import urlsplit
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import resolve_lanes as lanes
-from catalogs import _configure_stdio, safe_output, workspace_path
+import shared_quota
+from benchmarks import price_text
+from catalogs import PRICE_UNIT, RATE_FIELDS, _configure_stdio, official_url, registry, safe_output, valid_url, workspace_path
 from pool_limits import read_limits
 from state_lock import state_lock
 
 
 CARDS = ".orchestration/ai-connections.json"
 LEDGER = ".orchestration/ai-spend.json"
-PRICES = ("monthly_usd", "input_usd", "output_usd")
+BUDGETS = dict(monthly_usd="money", total_usd="money", monthly_tokens="tokens", total_tokens="tokens")
+PRICES = ("input_usd", "output_usd", "cache_read_usd", "cache_write_usd")
 ESTIMATE = (10000, 2000)
+MOVE = Decimal(str(lanes.WEEKLY_MOVE_PCT)) / 100
+STOP = Decimal(str(lanes.WEEKLY_STOP_PCT)) / 100
 SECRET = re.compile(r"(?i)(?:^|[./_-])(?:sk[-_]|gh[pousr]_|github_pat_|xox[baprs]-|AIza|AKIA|bearer[-_]|(?:hf|gsk)_[a-z0-9]{16})"
                     r"|[a-z0-9]{32}")
+NAMES = ("auto_name", "name")  # Only shown. No trial or budget depends on them.
+API_HOSTS = {"openai": "api.openai.com", "anthropic": "api.anthropic.com",
+             "google": "generativelanguage.googleapis.com", "deepseek": "api.deepseek.com"}
+AI_NAMES = dict(claude="Claude", openai="OpenAI", google="Gemini", deepseek="DeepSeek", zhipu="GLM", alibaba="Qwen")
 TRIAL_PROMPT = "Create uos.txt in the current directory containing only OK and a newline. Then stop."
 
 
@@ -47,20 +57,79 @@ def pool_id(value):
     return lanes.normalize_pool(value)
 
 
+def budget_name(value):
+    if not lanes.POOL_ID.fullmatch(value) or SECRET.search(value):
+        raise ValueError("Use a budget name without credentials.")
+    return value.lower()
+
+
+def amount_ok(amount, kind):
+    return (type(amount) in ((int,) if BUDGETS[kind] == "tokens" else (int, float))
+            and math.isfinite(amount) and amount > 0)
+
+
+def validate_prices(prices):
+    if (not {"input_usd", "output_usd"} <= prices.keys() or prices.keys() - set(PRICES)
+            or any(type(v) not in (int, float) or not math.isfinite(v) or v < 0
+                   or (k in PRICES[:2] and v == 0) for k, v in prices.items())):
+        raise ValueError("Use positive input and output prices and optional cache prices in USD.")
+
+
+def is_local(host):
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host == "localhost"
+
+
 def validate(card):
     fields = {"runner", "base_url", "key_env", "models", "limit", "data_class", "trials"}
-    if card["limit"] == "money":
-        fields.update(PRICES)
-        if any(type(card.get(k)) not in (int, float) or not math.isfinite(card[k]) or card[k] <= 0 for k in PRICES):
-            raise ValueError("Money needs a positive monthly budget and both prices in USD.")
-    if (set(card) != fields or card["runner"] not in ("claude", "codex")
-            or card["limit"] not in ("percent", "money", "local")
-            or card["data_class"] not in ("publishable", "restricted")):
-        raise ValueError("Check the runner, limit and data class.")
     models = card["models"]
     if (not isinstance(models, list) or not models or len(set(models)) != len(models)
             or any(not lanes.LANE_ID.fullmatch(m) or SECRET.search(m) for m in models)):
         raise ValueError("Use distinct model IDs without credentials.")
+    limit = card["limit"]
+    if limit in BUDGETS.values():
+        kinds = card.keys() & BUDGETS.keys()
+        if len(kinds) != 1:
+            raise ValueError("Use one positive monthly or total budget.")
+        kind = next(iter(kinds))
+        if BUDGETS[kind] != limit or not amount_ok(card[kind], kind):
+            raise ValueError("Use a positive budget that matches the limit unit.")
+        fields.add(kind)
+        if "budget" in card:
+            fields.add("budget")
+            if budget_name(card["budget"]) != card["budget"]:
+                raise ValueError("Use the lowercase budget name.")
+        elif kind != "monthly_usd":
+            raise ValueError("Supply a budget name.")
+    if limit == "money":
+        prices = {k: card[k] for k in PRICES if k in card}
+        overrides = card.get("model_prices", {})
+        if overrides.keys() - set(models):
+            raise ValueError("Set prices only for models on the card.")
+        if prices or set(models) - overrides.keys():
+            validate_prices(prices)
+        for price in overrides.values():
+            validate_prices(price)
+        fields.update(prices)
+        if "model_prices" in card:
+            fields.add("model_prices")
+        if "listed_prices" in card:
+            sources = card["listed_prices"]
+            if sources.keys() - overrides.keys() or not all(valid_url(url) for url in sources.values()):
+                raise ValueError("Check the listed price sources.")
+            fields.add("listed_prices")
+    fields.update(card.keys() & set(NAMES))
+    if "auto_name" in card and not re.fullmatch(r"[\w.:-]+-[1-9][0-9]*", card["auto_name"]):
+        raise ValueError("Check the automatic name.")
+    shown = card.get("name", "-")
+    if not 0 < len(shown) <= 24 or not shown.isprintable() or SECRET.search(shown):
+        raise ValueError("Use a name of at most 24 printable characters without credentials.")
+    if (set(card) != fields or card["runner"] not in ("claude", "codex")
+            or limit not in ("percent", "money", "tokens", "local")
+            or card["data_class"] not in ("publishable", "restricted")):
+        raise ValueError("Check the runner, limit and data class.")
     name = card["key_env"]
     if name is not None and (not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", name)
                              or SECRET.search(name) or name in ("PATH", "HOME", "TMPDIR")):
@@ -76,14 +145,12 @@ def validate(card):
             raise ValueError
     except ValueError:
         raise ValueError("Check the server address and port.") from None
-    try:
-        local = ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        local = host == "localhost"
-    if not local and (parsed.scheme != "https" or not name or card["limit"] == "local"):
-        raise ValueError("Remote pools need HTTPS, a key variable and a money or percent limit.")
-    if name and os.getenv(name) and any(os.environ[name] in value for value in [url, name, *models]):
+    if not is_local(host) and (parsed.scheme != "https" or not name or card["limit"] == "local"):
+        raise ValueError("Remote pools need HTTPS, a key variable and a limit.")
+    if name and os.getenv(name) and any(os.environ[name] in value for value in [url, name, shown, *models]):
         raise ValueError("Remove credentials from the card.")
+    if name and os.getenv(name) and os.environ[name].lower() in card.get("budget", ""):
+        raise ValueError("Remove credentials from the budget name.")
     for model, trial in card["trials"].items():
         if (not lanes.LANE_ID.fullmatch(model) or SECRET.search(model) or set(trial) != {"passed", "date", "digest"}
                 or type(trial["passed"]) is not bool or not re.fullmatch(r"[a-f0-9]{64}", trial["digest"])
@@ -107,8 +174,57 @@ def load(ws):
 
 
 def digest(card):
-    config = {k: v for k, v in card.items() if k != "trials"}
+    config = {k: v for k, v in card.items() if k not in ("trials", "listed_prices", *NAMES)}
     return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+
+
+def ai_name(card):
+    """The AI of a connection by its models, or by its server if they are unknown or of several makers."""
+    families = {lanes._infer_model_family(model) for model in card["models"]} - {"unknown"}
+    if len(families) == 1:
+        word = families.pop()
+    else:
+        host = urlsplit(card["base_url"]).hostname
+        parts = host.split(".")
+        if is_local(host):
+            return "Local"
+        if ":" in host or parts[-1].isdigit():
+            return host
+        if len(parts) > 2 and parts[-2] in ("ac", "co", "com", "net", "org"):  # As in example.co.uk.
+            parts.pop()
+        word = parts[-2:][0] or host
+    return AI_NAMES.get(lanes.normalize_family(word), word.capitalize())
+
+
+def add_names(cards):
+    """Give each card without an automatic name the next number of its AI."""
+    for card in cards.values():
+        if "auto_name" not in card:
+            ai = ai_name(card)
+            used = [other["auto_name"].rpartition("-") for other in cards.values() if "auto_name" in other]
+            number = 1 + max((int(last) for name, _, last in used if name == ai), default=0)
+            taken = {other["name"].casefold() for other in cards.values() if "name" in other}
+            while f"{ai}-{number}".casefold() in taken:
+                number += 1
+            card["auto_name"] = f"{ai}-{number}"
+    return cards
+
+
+def display_names(cards):
+    """The shown name of each pool. The cards stay as they are."""
+    return {pool: card.get("name", card["auto_name"])
+            for pool, card in add_names({pool: dict(card) for pool, card in cards.items()}).items()}
+
+
+def rename(cards, pool, name):
+    card = cards[pool]
+    card.pop("name", None)
+    if name:
+        card["name"] = name
+        validate(card)
+        if name.casefold() in {other.get(field, "").casefold() for key, other in cards.items() if key != pool
+                               for field in NAMES}:
+            raise ValueError("Another connection has this name.")
 
 
 def approved(card, model):
@@ -131,38 +247,162 @@ def without_keys(ws, lane, checks):
         os.environ.update(hidden)
 
 
-def cost(card, usage):
-    inputs, outputs = usage
-    return (Decimal(str(card["input_usd"])) * inputs + Decimal(str(card["output_usd"])) * outputs) / 1000000
+def prices_for(card, model):
+    return card.get("model_prices", {}).get(model, card)
 
 
-def spent(ledger, pool, month):
-    if not isinstance(ledger.get(month, {}), dict):
+def cost(card, usage, model=None):
+    if card["limit"] == "tokens":
+        return Decimal(sum(usage))
+    prices = prices_for(card, model)
+    inputs, outputs, *cached = usage
+    rates = (prices["input_usd"], prices["output_usd"],
+             prices.get("cache_read_usd", prices["input_usd"]), prices.get("cache_write_usd", prices["input_usd"]))
+    return sum(Decimal(str(rate)) * n for rate, n in zip(rates, (inputs, outputs, *cached))) / 1000000
+
+
+def estimate(card, model, size=None):
+    mult = lanes.UNIT_SIZE_MULTIPLIERS[size or "m"] if "budget" in card else 1
+    return cost(card, tuple(round(n * mult) for n in ESTIMATE), model)
+
+
+def budget_kind(card):
+    return next((k for k in BUDGETS if k in card), None)
+
+
+def budget_path(ws, card, *, create=False):
+    if "budget" not in card:
+        return safe_output(ws, LEDGER)
+    path = shared_quota._path().with_name("api-budgets.json")
+    if path.is_symlink() or path.parent.is_symlink():
+        raise ValueError("The private budget cannot use a symlink.")
+    if create:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.parent.exists() and os.name != "nt" and stat.S_IMODE(path.parent.stat().st_mode) != 0o700:
+        raise ValueError("Keep the budget in a private directory with mode 0700.")
+    shared_quota._exists(path)
+    return path
+
+
+def balance(ledger, pool, card, month):
+    kind = budget_kind(card)
+    name = card.get("budget", pool)
+    period = "total" if kind.startswith("total_") else month
+    entry = ledger.get("limits", {}).get(name, {} if "budget" in card else dict(kind=kind, amount=card[kind]))
+    if entry.get("kind") != kind or not amount_ok(entry.get("amount"), kind):
+        raise ValueError("Check the budget unit, period and amount.")
+    if not isinstance(ledger.get(period, {}), dict):
         raise ValueError("Check the spending ledger.")
-    value = ledger.get(month, {}).get(pool, "0")
+    value = ledger.get(period, {}).get(name, "0")
     if not isinstance(value, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value):
         raise ValueError("Check the spending ledger.")
-    return Decimal(value)
+    return name, period, Decimal(value), Decimal(str(entry["amount"]))
 
 
-def fits(card, used):
-    return used + cost(card, ESTIMATE) <= Decimal(str(card["monthly_usd"]))
+def save_budget(path, card, ledger):
+    if "budget" in card:
+        shared_quota.write_file(path, ledger)
+    else:
+        lanes._write_json_atomic(path, ledger)
 
 
-def charge(ws, pool, card, month, usage=None):
-    """Charge the estimate first. A crash or missing usage leaves it in place."""
-    path = safe_output(ws, LEDGER)
+def register_budget(ws, card, old):
+    path = budget_path(ws, card, create=True)
+    kind, name = budget_kind(card), card["budget"]
     with state_lock(path):
         ledger = read(path)
-        total = spent(ledger, pool, month)
+        limits = ledger.setdefault("limits", {})
+        current = limits.get(name)
+        if current is not None:
+            balance(ledger, name, card, datetime.now(timezone.utc).strftime("%Y-%m"))
+            if not old or old.get("budget") != name or old.get(kind) == card[kind]:
+                return
+        limits[name] = dict(kind=kind, amount=card[kind])
+        save_budget(path, card, ledger)
+
+
+def set_budget(ws, pool, card, amount):
+    kind = budget_kind(card)
+    if kind is None:
+        raise ValueError("This pool has no API budget.")
+    try:
+        amount = int(amount) if BUDGETS[kind] == "tokens" else float(amount)
+    except ValueError:
+        raise ValueError("Use a positive budget amount.") from None
+    if not amount_ok(amount, kind):
+        raise ValueError("Use a positive budget amount.")
+    path = budget_path(ws, card)
+    with state_lock(path):
+        ledger = read(path)
+        name, _, _, _ = balance(ledger, pool, card, datetime.now(timezone.utc).strftime("%Y-%m"))
+        ledger.setdefault("limits", {})[name] = dict(kind=kind, amount=amount)
+        save_budget(path, card, ledger)
+
+
+def budgets(ws, pool=None, *, month=None):
+    month = month or datetime.now(timezone.utc).strftime("%Y-%m")
+    rows = []
+    seen = set()
+    for key, card in sorted(load(ws).items()):
+        kind = budget_kind(card)
+        if kind is None or (pool is not None and key != pool):
+            continue
+        name, period, used, limit = balance(read(budget_path(ws, card)), key, card, month)
+        identity = ("budget" in card, name)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        number, unit = (int, "tokens") if card["limit"] == "tokens" else (float, "USD")
+        rows.append(dict(pool=key, name=name, spent=number(used), limit=number(limit), unit=unit,
+                         pct=float(used * 100 / limit), period=period))
+    return rows
+
+
+def budget_names(cards, row):
+    """Pool and shown name of each connection that uses the budget of this row."""
+    shared = cards[row["pool"]].get("budget")
+    return {pool: name for pool, name in display_names(cards).items()
+            if pool == row["pool"] or shared and cards[pool].get("budget") == shared}
+
+
+def budget_projection(card, model, size, state, planned=0):
+    if not state or "api_budget" not in state:
+        return state
+    used, limit = (Decimal(state["api_budget"][k]) for k in ("spent", "limit"))
+    projected = used + planned + (estimate(card, model, size) if size is not None else 0)
+    if not fits(card, projected, limit):
+        if "budget" not in card:
+            return dict(state, excluded=True, effective_state="budget", reasons=["monthly budget too low"])
+        return dict(state, excluded=True, effective_state="budget", reasons=["API budget at the 95% stop line"])
+    if not fits(card, projected, limit, worker=True):
+        return dict(state, deprioritized=True, effective_state="deprioritized", reasons=["API budget at the 90% move line"])
+    return state
+
+
+def fits(card, projected, limit, *, worker=False):
+    return projected < limit * (MOVE if worker else STOP) if "budget" in card else projected <= limit
+
+
+def charge(ws, pool, card, month, usage=None, *, model=None, size=None):
+    """Charge the estimate first. A crash or missing usage leaves it in place."""
+    path = budget_path(ws, card)
+    with state_lock(path):
+        ledger = read(path)
+        name, period, total, limit = balance(ledger, pool, card, month)
+        reserved = estimate(card, model, size)
         if usage is None:
-            if not fits(card, total):
-                raise ValueError("Monthly budget too low for the estimate. Check spending or wait for reset.")
-            total += cost(card, ESTIMATE)
+            if not fits(card, total + reserved, limit, worker=size is not None):
+                raise ValueError("Budget too low for this estimate. Check spending or raise the budget.")
+            remaining = limit * STOP - total if "budget" in card else limit - total
+            total += reserved
         else:
-            total += cost(card, usage) - cost(card, ESTIMATE)
-        ledger.setdefault(month, {})[pool] = format(total, "f")
-        lanes._write_json_atomic(path, ledger)
+            remaining = None
+            total += cost(card, usage, model) - reserved
+        if total < 0:
+            raise ValueError("Check the spending ledger.")
+        ledger.setdefault(period, {})[name] = format(total, "f")
+        save_budget(path, card, ledger)
+        return remaining
 
 
 def prepare(ws, cards, candidates, states, authorized, candidate, now):
@@ -184,9 +424,13 @@ def prepare(ws, cards, candidates, states, authorized, candidate, now):
                             quota_unknown=False, deprioritized=False, reasons=[], headroom=None,
                             observations={}, supported_windows=[], observed_at=None, five_hour_usable_pct=None,
                             weekly_usable_pct=None, five_hour_pct=None, weekly_pct=None)
-        if card["limit"] == "money":
-            used = spent(read(safe_output(ws, LEDGER)), pool, now.strftime("%Y-%m"))
-            if not fits(card, used):
+        if budget_kind(card):
+            _, _, used, limit = balance(read(budget_path(ws, card)), pool, card, now.strftime("%Y-%m"))
+            states[pool]["api_budget"] = dict(spent=str(used), limit=str(limit))
+            if "budget" in card:
+                states[pool]["headroom"] = max(0.0, float(100 - used * 100 / limit))
+                states[pool] = budget_projection(card, None, None, states[pool])
+            elif used + min(estimate(card, model) for model in card["models"]) > limit:
                 states[pool].update(excluded=True, effective_state="budget", reasons=["monthly budget too low"])
 
 
@@ -206,8 +450,7 @@ def check_limit(ws, pool, card, now):
         simulated, _ = lanes.parse_provider_state({pool: full}, now, lanes.DEFAULT_STALE_MINUTES)
         stopped = not percent_ready(simulated[pool])
     else:
-        prices = card if card["limit"] == "money" else dict(monthly_usd=1, input_usd=1, output_usd=1)
-        stopped = not fits(prices, Decimal(str(prices["monthly_usd"])))
+        stopped = card["limit"] == "local" or not fits(card, 1 + estimate(card, card["models"][0]), 1)
     if not stopped:
         raise ValueError("Limit check failed. Stop and check quota settings.")
 
@@ -257,15 +500,22 @@ def result(runner, output):
         message = next((e["item"]["text"] for e in reversed(events) if e.get("type") == "item.completed"
                         and e["item"].get("type") == "agent_message"), "")
     usage = data.get("usage") or {}
-    counts = [usage.get("input_tokens"), usage.get("output_tokens"),
-              usage.get("cache_creation_input_tokens", 0), usage.get("cache_read_input_tokens", 0)]
+    inputs, outputs = usage.get("input_tokens"), usage.get("output_tokens")
+    if runner == "claude":
+        read_tokens, write_tokens = usage.get("cache_read_input_tokens", 0), usage.get("cache_creation_input_tokens", 0)
+    else:
+        read_tokens, write_tokens = usage.get("cached_input_tokens", 0), usage.get("cache_write_input_tokens", 0)
+    counts = (inputs, outputs, read_tokens, write_tokens)
     tokens = None
     if all(type(n) is int and n >= 0 for n in counts) and sum(counts):
-        tokens = (counts[0] + counts[2] + counts[3], counts[1])
+        if runner == "claude":
+            tokens = counts
+        elif inputs >= read_tokens + write_tokens:
+            tokens = (inputs - read_tokens - write_tokens, outputs, read_tokens, write_tokens)
     return ok, message if isinstance(message, str) else "", tokens
 
 
-def launch(ws, pool, card, model, prompt, effort=None, unit=None):
+def launch(ws, pool, card, model, prompt, effort=None, unit=None, size=None):
     now = datetime.now(timezone.utc)
     month = now.strftime("%Y-%m")
     key = os.getenv(card["key_env"]) if card["key_env"] else None
@@ -283,8 +533,10 @@ def launch(ws, pool, card, model, prompt, effort=None, unit=None):
             cwd.mkdir()
             if subprocess.run(["git", "init", "-q"], env=clean, cwd=cwd, capture_output=True).returncode:
                 raise ValueError("Git setup failed. Check git init.")
-        if card["limit"] == "money":
-            charge(ws, pool, card, month)
+        if budget_kind(card):
+            remaining = charge(ws, pool, card, month, model=model, size=size)
+            if "budget" in card and card["limit"] == "money" and card["runner"] == "claude":
+                cmd.extend(["--max-budget-usd", format(remaining.normalize(), "f")])
         try:
             proc = subprocess.run(cmd, input=prompt.encode(), env=env, cwd=cwd, capture_output=True,
                                   timeout=90 if unit is None else None)
@@ -303,8 +555,8 @@ def launch(ws, pool, card, model, prompt, effort=None, unit=None):
             ok, message, tokens = False, "", None
         if key and key in message:
             raise ValueError("Key found in the reply. Rotate it and check the server.")
-        if card["limit"] == "money" and tokens:
-            charge(ws, pool, card, month, tokens)
+        if budget_kind(card) and tokens:
+            charge(ws, pool, card, month, tokens, model=model, size=size)
         if proc.returncode or not ok:
             raise ValueError("Server response failed. Check the URL, key, API format and model.")
         if unit is not None:
@@ -322,8 +574,9 @@ def launch(ws, pool, card, model, prompt, effort=None, unit=None):
 def trial(ws, pool, card, model, yes):
     if model not in card["models"]:
         raise ValueError("Add the exact model ID to the card first.")
-    if card["limit"] == "money":
-        print(f"Trial estimate: USD {cost(card, ESTIMATE):f}. Set a spending limit at the provider.", flush=True)
+    if budget_kind(card):
+        label = "USD" if card["limit"] == "money" else "tokens"
+        print(f"Trial estimate: {estimate(card, model):f} {label}. Set a limit at the provider.", flush=True)
         if not yes:
             raise ValueError("Review the estimate and repeat with --yes.")
     record = dict(date=datetime.now(timezone.utc).date().isoformat(), digest=digest(card), passed=False)
@@ -346,28 +599,17 @@ def run(ws, uid, prompt):
     with state_lock(path):
         state = read(path)
         snap = lanes.parse_pending(state).get(uid)
-        now = datetime.now(timezone.utc)
-        if not snap or snap.get("started_at") or snap.get("finished_at") or lanes._expired_pending(snap, now):
-            raise ValueError("Use a fresh unit reservation.")
+        lanes.require_reserved_start(ws, uid, snap)
         pool, model = snap["pool"], snap["model"]
         card = load(ws).get(pool)
         if not card or digest(card) != snap.get("connection") or not approved(card, model):
             raise ValueError("Card or trial changed. Repeat the trial and reserve a new unit.")
-        request = snap["request"]
-        report = lanes.resolve_from_paths(
-            workspace=ws, candidate=f"{model}:{snap['effort']}", candidate_pool=pool,
-            role=request["role"], difficulty=request["difficulty"], high_stakes=request["high_stakes"],
-            restricted_data=request["restricted_data"], author_family=request["author_family"],
-            allowed_providers=request["allowed_providers"], cohort=request["cohort"])
-        if (not report["decision"]["can_start"] or report["candidate"].get("connection") != snap["connection"]
-                or (not request["candidate"] and report["candidate"]["score"] is None)):
-            raise ValueError("Lane no longer available. Check the profile, trial and limits.")
         if card["key_env"] and not os.getenv(card["key_env"]):
             raise ValueError("Set the key variable before starting.")
-        state[lanes.PENDING_KEY][uid]["started_at"] = lanes.format_iso_precise(now)
+        state[lanes.PENDING_KEY][uid]["started_at"] = lanes.format_iso_precise(datetime.now(timezone.utc))
         lanes._write_json_atomic(path, state)
     try:
-        launch(ws, pool, card, model, prompt, snap["effort"], uid)
+        launch(ws, pool, card, model, prompt, snap["effort"], uid, snap["unit_size"])
     finally:
         lanes.mark_unit_finished(path, unit=uid)
 
@@ -375,6 +617,68 @@ def run(ws, uid, prompt):
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         self.exit(2, "Invalid arguments. See --help. Supply a variable name only.\n")
+
+
+def model_prices(values):
+    prices = {}
+    for value in values:
+        model, sep, rates = value.partition("=")
+        parts = rates.split(",")
+        if not sep or model in prices or not 2 <= len(parts) <= len(PRICES):
+            raise ValueError("Use one price per model in the form MODEL=INPUT,OUTPUT[,CACHE_READ[,CACHE_WRITE]].")
+        try:
+            prices[model] = {k: float(v) for k, v in zip(PRICES, parts) if v}
+        except ValueError:
+            raise ValueError("Use numbers for model prices.") from None
+    return prices
+
+
+def use_listed_prices(ws, card):
+    from spend import load_prices
+
+    base = card["base_url"]
+    if not valid_url(base):
+        return
+    host = urlsplit(base).hostname
+    prices = load_prices(workspaces=[ws])
+    providers, _ = registry(ws)
+    rates, sources, hints = {}, {}, []
+    for model in card["models"]:
+        row = prices.get(model.lower(), {})
+        if "input" not in row or not row.get("url"):
+            continue
+        source = row["url"]
+        for pid, provider in providers.items():
+            runtime = provider.get("runtime", {})
+            endpoint = runtime.get("entrypoint", "") if runtime.get("mode") == "api" else ""
+            if official_url(source, provider) and (
+                official_url(base, provider) or host in (API_HOSTS.get(pid), urlsplit(endpoint).hostname)
+            ):
+                break
+        else:
+            if host != urlsplit(source).hostname:
+                hints.append(f"{model}: maker price {price_text(row)} {PRICE_UNIT}.")
+                continue
+        rates[model] = {field: row[key] for field, key in zip(PRICES, RATE_FIELDS) if key in row}
+        sources[model] = source
+    if hints:
+        raise ValueError("Give the endpoint's prices. " + " ".join(hints))
+    if sources:
+        card.update(model_prices=rates, listed_prices=sources)
+
+
+def print_budgets(rows, output_format, cards):
+    if output_format == "json":
+        print(json.dumps(rows))
+        return
+    for row in rows:
+        used = f"{row['spent']:.2f}" if row["unit"] == "USD" else str(row["spent"])
+        limit = str(row["limit"]).removesuffix(".0")
+        pct = f"{row['pct']:.2f}".rstrip("0").rstrip(".")
+        label = ", ".join(f"{name} ({pool})" for pool, name in budget_names(cards, row).items())
+        if row["name"] != row["pool"]:
+            label += f" · {row['name']}"
+        print(f"{label} · {used} / {limit} {row['unit']} · {pct}% · {row['period']}")
 
 
 def main(argv=None):
@@ -387,13 +691,21 @@ def main(argv=None):
     add.add_argument("--base-url", required=True)
     add.add_argument("--key-env", default="none")
     add.add_argument("--model", action="append", required=True)
-    add.add_argument("--limit", choices=("percent", "money", "local"), required=True)
+    add.add_argument("--limit", choices=("percent", "money", "tokens", "local"), required=True)
     add.add_argument("--data-class", choices=("publishable", "restricted"), default="publishable")
-    for name in PRICES:
-        add.add_argument("--" + name.replace("_", "-"), type=float)
+    add.add_argument("--budget")
+    for name in (*BUDGETS, *PRICES):
+        add.add_argument("--" + name.replace("_", "-"), type=int if name.endswith("_tokens") else float)
+    add.add_argument("--model-price", action="append", default=[], metavar="MODEL=INPUT,OUTPUT[,CACHE_READ[,CACHE_WRITE]]")
     commands.add_parser("list")
     commands.add_parser("show")
     commands.add_parser("remove")
+    naming = commands.add_parser("rename", help="Change the shown name only. An empty name restores the automatic one.")
+    naming.add_argument("--name", required=True)
+    budget = commands.add_parser("budget", allow_abbrev=False)
+    budget.add_argument("--pool")
+    budget.add_argument("--set", metavar="AMOUNT")
+    budget.add_argument("--format", choices=("text", "json"), default="text")
     test = commands.add_parser("trial")
     test.add_argument("--model", required=True)
     test.add_argument("--yes", action="store_true")
@@ -402,7 +714,7 @@ def main(argv=None):
     worker.add_argument("--prompt", help="Read from standard input if omitted.")
     for name, command in commands.choices.items():
         command.add_argument("--workspace", type=Path, default=argparse.SUPPRESS)
-        if name not in ("list", "run"):
+        if name not in ("list", "run", "budget"):
             command.add_argument("--pool", required=True)
     args = parser.parse_args(argv)
     try:
@@ -417,33 +729,79 @@ def main(argv=None):
         if args.command == "list":
             print(json.dumps(sorted(load(ws))))
             return 0
+        if args.command == "budget":
+            pool = pool_id(args.pool) if args.pool is not None else None
+            if args.set is not None:
+                if pool is None:
+                    raise ValueError("Use --pool with --set.")
+                set_budget(ws, pool, load(ws)[pool], args.set)
+            print_budgets(budgets(ws, pool), args.format, load(ws))
+            return 0
         pool = pool_id(args.pool)
-        if args.command in ("add", "remove"):
+        if args.command in ("add", "remove", "rename"):
             with state_lock(path):
-                cards = load(ws)
+                cards = add_names(load(ws))
                 if args.command == "remove":
                     del cards[pool]
+                elif args.command == "rename":
+                    rename(cards, pool, args.name.strip())
                 else:
+                    old = cards.get(pool, {})
                     card = dict(runner=args.runner, base_url=args.base_url.rstrip("/"), models=args.model,
                                 key_env=None if args.key_env == "none" else args.key_env, data_class=args.data_class,
                                 limit=args.limit, trials={})
-                    card.update({k: vars(args)[k] for k in PRICES if vars(args)[k] is not None})
+                    card.update({k: vars(args)[k] for k in (*BUDGETS, *PRICES) if vars(args)[k] is not None})
+                    if args.model_price:
+                        card["model_prices"] = model_prices(args.model_price)
+                    elif args.limit == "money" and not card.keys() & set(PRICES):
+                        use_listed_prices(ws, card)
+                    if args.budget is not None:
+                        card["budget"] = budget_name(args.budget)
+                    elif budget_kind(card) and (budget_kind(old) != "monthly_usd" or "budget" in old
+                                                or budget_kind(card) != "monthly_usd"):
+                        card["budget"] = old.get("budget", pool)
                     validate(card)
                     if card["key_env"] and os.getenv(card["key_env"]) == pool:
                         raise ValueError("Remove the key from the pool name.")
-                    if pool in cards and digest(cards[pool]) == digest(card):
-                        card["trials"] = cards[pool]["trials"]
+                    if "budget" in card:
+                        register_budget(ws, card, old)
+                    if old and digest(old) == digest(card):
+                        card["trials"] = old["trials"]
+                    if "name" in old:
+                        card["name"] = old["name"]
+                    if old and ai_name(old) == ai_name(card):
+                        card["auto_name"] = old["auto_name"]
                     cards[pool] = card
+                    add_names(cards)
                 lanes._write_json_atomic(path, cards)
+            if args.command == "rename":
+                print(f"{pool} is now shown as {display_names(cards)[pool]}.")
+            elif args.command == "add" and card.get("listed_prices"):
+                print(f"{pool} uses the listed price for {', '.join(card['listed_prices'])}.")
         else:
-            card = load(ws)[pool]
+            cards = load(ws)
+            card = cards[pool]
             if args.command == "trial":
                 trial(ws, pool, card, args.model, args.yes)
             else:
-                print(json.dumps(card, indent=2))
-                if card["limit"] == "money":
+                kind = budget_kind(card)
+                if kind:
                     month = datetime.now(timezone.utc).strftime("%Y-%m")
-                    print(f"Estimated USD this month: {spent(read(safe_output(ws, LEDGER)), pool, month):f}")
+                    _, period, used, limit = balance(read(budget_path(ws, card)), pool, card, month)
+                    card[kind] = int(limit) if card["limit"] == "tokens" else float(limit)
+                print(json.dumps({"pool": pool, "display_name": display_names(cards)[pool],
+                                  **{k: v for k, v in card.items() if k not in NAMES}}, indent=2))
+                if kind:
+                    label = "USD" if card["limit"] == "money" else "tokens"
+                    if kind == "monthly_usd":
+                        print(f"Estimated USD this month: {used:f}")
+                    else:
+                        print(f"Estimated {label} spent ({period}) {used:f}")
+                if card["limit"] == "money":
+                    for field in PRICES[2:]:
+                        models = [m for m in card["models"] if field not in prices_for(card, m)]
+                        if models:
+                            print(f"{field.replace('_usd', '').replace('_', ' ').capitalize()} uses the full input price for {', '.join(models)}.")
     except (OSError, KeyError, TypeError, RecursionError, OverflowError, AttributeError):
         print("Connection failed. Check the pool, local files and client installation.", file=sys.stderr)
         return 1

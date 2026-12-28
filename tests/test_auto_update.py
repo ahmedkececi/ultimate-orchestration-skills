@@ -1,5 +1,6 @@
 """Automatic updates: signed releases, the real installer and the real session hook."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hashlib
 import io
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from threading import Event
 import unittest
 from unittest import mock
 
@@ -18,6 +20,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO_ROOT / "skills" / "uos-benchmarks" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import auto_update  # noqa: E402
+import manager_lock  # noqa: E402
 
 NAMES = ("uos-sol", "uos-astra", "uos-benchmarks", "uos-update", "uos-overnight", "uos-memory", "uos-protect",
          "uos-close", "uos-panel")
@@ -159,6 +162,96 @@ class AutoUpdateTests(unittest.TestCase):
         self.stage()
         (other / ".orchestration" / "orchestration-checkpoint.md").write_text("- **AUTONOMOUS ACTIVE**\n")
         self.assertIsNone(self.apply())
+
+    def test_a_project_can_join_during_a_download(self):
+        other = self.project.parent / "other"
+        (other / ".orchestration").mkdir(parents=True)
+        started, resume = Event(), Event()
+
+        def fetch(url):
+            started.set()
+            self.assertTrue(resume.wait(15))
+            return self.fetch()(url)
+
+        with ThreadPoolExecutor() as pool:
+            staging = pool.submit(auto_update.stage, NEW, self.skills, self.key_file, fetch)
+            try:
+                self.assertTrue(started.wait(5))
+                self.hook(cwd=str(other))
+                code, claim = manager_lock.claim_lock(other, who="other")
+                self.assertEqual(code, 0)
+            finally:
+                resume.set()
+            self.assertIsNone(staging.result())
+        self.hook()
+        self.assertEqual(self.version(), OLD)
+        self.assertEqual(manager_lock.release_lock(other, token=claim["token"])[0], 0)
+        self.hook()
+        self.assertEqual(self.version(), NEW)
+
+    def add_neon(self):
+        subprocess.run([TOOLS[0], (REPO_ROOT / "install.sh").as_posix(), "--source", REPO_ROOT.as_posix(),
+                        "--dir", self.skills.as_posix(), "--skills", "uos-neon"],
+                       cwd=self.project, env=TOOLS[2], check=True, capture_output=True)
+        return self.skills / "uos-neon/SKILL.md"
+
+    def test_an_edit_to_an_added_skill_survives(self):
+        path = self.add_neon()
+        with path.open("a") as stream:
+            stream.write("my own rule")
+        reason = self.stage()
+        self.hook()
+        self.assertIn("my own rule", path.read_text(encoding="utf-8"))
+        self.assertEqual(reason, "edited")
+        self.assertEqual(self.version(), OLD)
+
+    def test_a_skill_added_after_staging_gets_the_update(self):
+        def change(root):
+            (root / "skills/uos-neon/SKILL.md").write_text("new Neon text")
+
+        self.stage(files=self.release(self.project.parent / "new-neon", NEW, change))
+        path = self.add_neon()
+        self.hook()
+        self.assertEqual(self.version(), NEW)
+        self.assertEqual(path.read_text(encoding="utf-8"), "new Neon text")
+
+    def test_a_clean_addition_without_a_local_source_updates_automatically(self):
+        shutil.copytree(REPO_ROOT / "skills/uos-neon", self.skills / "uos-neon")
+        calls = []
+        report = {"update_available": True, "latest_version": NEW, "notice": "Update available."}
+        auto_update.follow(report, self.project, self.skills, calls.append, self.key_file)
+        self.assertEqual(calls, [NEW])
+        self.assertIsNone(self.stage())
+        self.assertEqual(self.apply(), NEW)
+
+    def test_a_removed_skill_stays_removed_after_staging(self):
+        self.stage()
+        shutil.rmtree(self.skills / "uos-memory")
+        self.assertEqual(self.apply(), NEW)
+        self.assertFalse((self.skills / "uos-memory").exists())
+
+    def test_a_signed_baseline_still_protects_a_later_edit(self):
+        def change(root):
+            (root / "skills/uos-neon/SKILL.md").write_text("older Neon text")
+
+        old = self.release(self.project.parent / "old", OLD, change)
+        path = self.skills / "uos-neon/SKILL.md"
+        shutil.copytree(self.project.parent / "old" / f"uos-{OLD}/skills/uos-neon", path.parent)
+
+        def fetch(url):
+            return self.fetch(old if f"/v{OLD}/" in url else self.files)(url)
+
+        self.assertIsNone(auto_update.stage(NEW, self.skills, self.key_file, fetch))
+        path.write_text("my own rule")
+        self.assertIsNone(self.apply())
+        self.assertEqual(path.read_text(), "my own rule")
+
+    def test_an_edit_to_the_panel_missing_from_an_old_record_is_protected(self):
+        old = [name for name in auto_update.installed(self.skills) if name != "uos-panel"]
+        known = {"version": OLD, "sha256": auto_update.fingerprint(self.skills, old)}
+        with (self.skills / "uos-panel/SKILL.md").open("a") as stream:
+            stream.write("my own rule")
+        self.assertTrue(auto_update.edited(known, self.skills))
 
     def test_bad_downloads_are_refused(self):
         archive = f"uos-{NEW}.tar.gz"

@@ -100,7 +100,17 @@ def _pick_label(values, preferred_lower):
     return preferred_lower if preferred_lower in values else min(values)
 
 
-def matrix(data, grouped):
+def price_text(row):
+    if "unavailable" in row:
+        return row["unavailable"]
+    return f'{row["input"]:.10g} / {row["output"]:.10g}'
+
+
+def price_cell(row):
+    return f'{price_text(row)} · {row["date"]} · <{row["url"]}>' if "input" in row else "-"
+
+
+def matrix(data, grouped, prices=None):
     model_labels = {row["model"].lower(): row["model"] for row in data["models"]}
     checks = {}
     variant_labels = {}
@@ -149,14 +159,13 @@ def matrix(data, grouped):
         columns[test["metric"]] = test["column"]
     for metric in sorted(older - columns.keys()):
         columns[metric] = metric
-    header = ["Model", "Effort", "Checked on", *columns.values()]
+    header = ["Model", "Effort", "Checked on", *columns.values(), "API input / output (USD per million tokens)"]
     lines = [
         "",
         "### Benchmark coverage by model and effort",
         "",
-        "A dash (-) means no verified result for this exact test version and effort "
-        "in this workspace. Scores from different cohorts are shown separately. "
-        "The source observations below provide the measurements and their dates.",
+        "A dash (-) marks a missing result for this test edition and effort. "
+        "Cohorts stay separate. The observations below show the sources and dates.",
         "",
         "| " + " | ".join(header) + " |",
         "| " + " | ".join("---" for _ in header) + " |",
@@ -168,6 +177,7 @@ def matrix(data, grouped):
         if check and check["checked"] != list(UNITS):
             date += " (older checklist)"
         values = ["<br>".join(cells[key][metric]) or "-" for metric in columns]
+        values.append(price_cell((prices or {}).get(key[0], {})))
         lines.append("| " + " | ".join([f"`{disp_model}`", disp_effort, date, *values]) + " |")
     if checks:
         lines.extend(["", "Benchmark sources checked in the latest lookup for each variant:"])

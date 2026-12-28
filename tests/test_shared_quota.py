@@ -399,6 +399,17 @@ class LinkedTests(unittest.TestCase):
         self.assertEqual(merged["codex"]["five_hour_pct"], 80)
         self.assertEqual(state["codex"]["five_hour_pct"], 20)
 
+    def test_newer_reading_from_another_project_on_this_computer(self):
+        reset = NOW + timedelta(minutes=1)
+        newer = {"five_hour_pct": 96, "observed_at": NOW.isoformat(), "resets_at": reset.isoformat()}
+        quota.share_readings(self.root, {"codex-work": newer}, NOW)
+        older = dict(newer, five_hour_pct=20, source_time=(NOW - timedelta(minutes=2)).isoformat(),
+                     resets_at=(reset + timedelta(seconds=30)).isoformat())
+        for when, expected in ((NOW, 96), (reset, 20)):
+            with self.subTest(when=when):
+                merged = quota.routing_state(self.root / "other", {"codex-work": older}, when)
+                self.assertEqual(merged["codex-work"]["five_hour_pct"], expected)
+
     def test_untrusted_files_and_missing_folder(self):
         quota.reserve(self.root, "claude", "private", 3, 1, NOW)
         good = self.files()["laptop"]

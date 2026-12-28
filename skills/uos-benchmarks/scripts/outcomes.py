@@ -243,7 +243,9 @@ def main(argv=None):
             else:
                 _print_report(result)
             return 0
-        summary = summarize(rows)
+        from resolve_lanes import canonical_model_id
+
+        summary = summarize(rows, canonical_model_id)
     except (OSError, ValueError) as error:
         parser.exit(1, f"Outcomes failed: {error}\n")
     for (role, model, effort), item in sorted(summary.items()):

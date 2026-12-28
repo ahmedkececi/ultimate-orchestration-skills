@@ -63,7 +63,7 @@ Keep the link private. It contains the access token. Stop the server with `Ctrl-
 
 The panel reads the quota by itself, like the terminal panel. The page is updated every five seconds. Spend uses the same local logs and cache as the terminal.
 Select a provider for account resets or a unit for files, checks, tokens and cost.
-Use the language button to switch between English and Turkish. The page is read-only.
+Use the language button to switch between English and Turkish. The to-do list is the only thing you can change there.
 For screenshots, add `--demo`. It shows only invented data and skips your project and logs.
 
 ## Spend
@@ -176,7 +176,7 @@ Bağlantı erişim anahtarını içerir. Kimseyle paylaşma. Sunucuyu `Ctrl-C` i
 
 Panel, terminal paneli gibi kotayı kendisi okur. Sayfa beş saniyede bir yenilenir. Harcama için terminalle aynı yerel kayıtları ve önbelleği kullanır.
 Hesapların yenilenme süreleri için sağlayıcıyı, dosyalar, kontroller, token ve maliyet için işi seç.
-Dil düğmesiyle Türkçe ve İngilizce arasında geçiş yapabilirsin. Sayfa salt okunurdur.
+Dil düğmesiyle Türkçe ve İngilizce arasında geçiş yapabilirsin. Orada yalnızca yapılacaklar listesini değiştirebilirsin.
 Ekran görüntüsü için `--demo` ekle. Bu mod yalnızca örnek verileri gösterir, projeni ve kayıtlarını okumaz.
 
 ## Harcama

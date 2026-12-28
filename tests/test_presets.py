@@ -41,7 +41,8 @@ RULES = (
     "Log your check separately", "same-family review", "third authorized family",
     "NIT` findings trigger no rework", "After round two, escalate or ask the operator",
     "Workers never run `git push`", "publish", "live databases", "delete outside writable paths",
-    "send messages", "spend money", "unit.py start --unit <id> --role", "--unit-size <xs|s|m|l|xl>",
+    "send messages", "spend money", "run.py start --unit <id> --role", "--unit-size <xs|s|m|l|xl>",
+    "run.py resume --unit <id>", "run.py review --unit <id>", "use `unit.py start`",
     "--candidate MODEL:EFFORT", "unique ID per attempt",
     "Launch only when it says `Can start: yes`", "projected-overflow", "move at 90% and stop at 95%",
     "before dispatch and after finish", "zero counts", "5 min", "Repeat it if burn stays pending",
@@ -78,6 +79,20 @@ MANAGERS = {
 
 
 class PresetTests(unittest.TestCase):
+    def test_postponed_work_fits_in_every_manager(self):
+        for preset, old_size in zip(("uos-opus", "uos-fable", "uos-sol", "uos-astra", "uos-neon"),
+                                    (8291, 8716, 8906, 8936, 8996)):
+            with self.subTest(preset=preset):
+                folder = REPO_ROOT / "skills" / preset
+                skill = (folder / "SKILL.md").read_bytes()
+                session = skill.split(b"## Running a session\n", 1)[1].split(b"\n## ", 1)[0]
+                self.assertRegex(session, rb"postponed[^\n]*`todo\.py add`[^\n]*done[^\n]*accepted")
+                self.assertLessEqual(len(skill), old_size + 60)
+                self.assertLess(len(skill), 9250)
+                template = (folder / "workflow-templates.md").read_bytes()
+                self.assertIn(b"`todo.py start N`", template)
+                self.assertLessEqual(len(template), 5892)
+
     def test_check(self):
         subprocess.run([sys.executable, "-B", str(REPO_ROOT / "tools/presets/build.py"), "--check"],
                        check=True)
@@ -122,6 +137,10 @@ class PresetTests(unittest.TestCase):
                 hard_rules = skill.split("## The hard rules")[1].split("\n## ")[0]
                 numbers = re.findall(r"(?m)^(\d+)\. ", hard_rules)
                 self.assertEqual(numbers, [str(i) for i in range(1, 14)])
+                rule_three, rule_eight = (re.search(rf"(?m)^{i}\. (.*)$", hard_rules).group(1) for i in (3, 8))
+                self.assertNotIn("escalate", rule_three)
+                self.assertIn("On the first failure, retry the same lane with evidence or a corrected brief.", rule_eight)
+                self.assertIn("After two failed attempts, escalate one tier with the evidence.", rule_eight)
                 review = next(line for line in skill.splitlines() if line.startswith("| Independent review"))
                 self.assertIn("Claude or GPT goes to", review)
                 self.assertIn("**gemini-4-neon** `high`", review)

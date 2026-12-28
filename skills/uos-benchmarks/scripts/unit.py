@@ -29,12 +29,16 @@ from state_lock import state_lock
 
 
 LOG = ".orchestration/units.jsonl"
+REVIEW_MODE = ".orchestration/review-mode.json"
 FRESH_READING = timedelta(minutes=5)
+SENSITIVE_PARTS = {"auth", "security", "permissions", "migrations", "payments", "billing", "hooks", ".githooks"}
+SENSITIVE_PATHS = {(".github", "workflows"), (".claude", "settings.json"), (".claude", "settings.local.json"),
+                   (".codex", "config.toml"), (".gemini", "settings.json"), (".agents", "settings.json")}
 # Another account cannot help with these.
 NOT_QUOTA = {"not_authorized", "restricted_data", "pool_not_allowed", "pool_closed", "pool_up", "protected", "no_score"}
 
 
-def load_units(path, *, repair=False):
+def load_units(path, *, repair=False, only=None):
     units = {}
     if not path.exists():
         return units
@@ -56,14 +60,20 @@ def load_units(path, *, repair=False):
             if row is None or line.endswith(b"\t\n"):
                 print(f"Warning: ignored cut unit event at line {number}.", file=sys.stderr)
                 continue
+            if only is not None and row.get("id") != only:
+                continue
             if row["schema_version"] != 1:
                 raise ValueError(f"Unknown unit schema at line {number}.")
             item = units.setdefault(row["id"], {})
             item.update(row)
             if row["event"] == "started":
                 item["started_at"] = row["time"]
+            elif row["event"] == "launched":
+                item["launched_at"] = row["time"]
             elif row["event"] == "finished":
                 item["finished_at"] = row["time"]
+            elif row["event"] == "review":
+                item["reviewed_at"] = row["time"]
     return units
 
 
@@ -100,6 +110,8 @@ def describe_start(ws, item):
             print(f"Environment: {name}={shlex.quote(value)}")
     print(f"Runner: {runner}")
     print(f"Base commit: {item['base']}")
+    if "dirty_count" in item:
+        print(f"Already changed: {item['dirty_count']} " + ("file." if item["dirty_count"] == 1 else "files."))
     print(f"Reservation: {item['id']}")
     print(f"Afterwards: {lane['verification']} verification, then unit.py finish --unit {item['id']} with result and proof.")
 
@@ -134,7 +146,8 @@ def check_ownership(ws, units, owned):
             continue
         for name in item["owned"]:
             prior = (ws / name).resolve()
-            if any(path == prior or path in prior.parents or prior in path.parents for path in paths):
+            if (receipt.owns(name, owned) or any(receipt.owns(root, [name]) for root in owned)
+                    or any(path == prior or path in prior.parents or prior in path.parents for path in paths)):
                 raise ValueError(f"Ownership conflict with {item['id']} on {name!r}.")
 
 
@@ -146,6 +159,70 @@ def selected_lane(report):
             reasons = [reason for reason in report["warnings"] if reason.startswith("another project reserved")]
         raise ValueError(", ".join(report["decision"]["reason_codes"] + reasons))
     return chosen
+
+
+def lane_choice(report, chosen):
+    def compact(row, codes):
+        return {**{key: row[key] for key in ("model", "effort", "pool", "score", "headroom")}, "reason_codes": codes}
+
+    def key(row):
+        return lanes.lane_key(row["model"], row["effort"], row["pool"])
+
+    seen = {key(chosen)}
+    others = []
+    for row in report["ranked"] + report["excluded"]:
+        identity = key(row)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        codes = lanes._reason_codes(row, advisory=report["advisory"],
+                                    strict_review=report["high_stakes"] and report["role"] == "review")
+        others.append(compact(row, codes or ["ready"]))
+        if len(others) == 3:
+            break
+    return {"chosen": compact(chosen, report["decision"]["reason_codes"]), "others": others}
+
+
+def pending_unit(ws, uid):
+    path = ws / lanes.WORKSPACE_STATE
+    return lanes.parse_pending(read_quota.load_state(path)).get(uid, {}) if path.exists() else {}
+
+
+def require_unlaunched(item, pending):
+    uid = item["id"]
+    if "result" in item or "finished_at" in item or pending.get("finished_at"):
+        raise ValueError(f"{uid} already finished. Use unit.py show {uid}.")
+    if "launched_at" in item or pending.get("started_at"):
+        raise ValueError(f"{uid} already launched. Use unit.py show {uid}.")
+
+
+def record_launch(ws, uid, **fields):
+    receipt.receipt_path(ws, uid)
+    with state_lock(safe_output(ws, LOG).with_name("unit-" + uid)):
+        return save_launch(ws, uid, fields)
+
+
+def save_launch(ws, uid, fields, *, submitted=False):
+    """The caller holds the unit lock. Cloud work was checked before submission."""
+    path = safe_output(ws, LOG)
+    state = safe_output(ws, lanes.WORKSPACE_STATE)
+    with state_lock(path), state_lock(state):
+        item = load_units(path, repair=True).get(uid)
+        if not item:
+            raise ValueError(f"Unknown unit {uid}.")
+        raw = read_quota.load_state(state)
+        pending = lanes.parse_pending(raw).get(uid, {})
+        require_unlaunched(item, pending)
+        if not submitted:
+            lanes.require_reserved_start(ws, uid, pending)
+        if fields.keys() & (item.keys() | {"result", "finished_at", "review", "review_waived", "review_mode"}):
+            raise ValueError("Launch metadata conflicts with unit fields.")
+        stamp = receipt.utc_now()
+        if uid in raw.get(lanes.PENDING_KEY, {}):  # An old reservation may have expired.
+            raw[lanes.PENDING_KEY][uid]["started_at"] = stamp
+            lanes._write_json_atomic(state, raw)
+        shared_quota.update(ws, uid, "started")
+        return append_event(path, uid, "launched", time=stamp, **fields)
 
 
 def has_room(ws, request, pool, selected):
@@ -219,15 +296,18 @@ def start(ws, path, args):
             prior = units[uid]
             if prior["request"] != digest:
                 raise ValueError(f"Request conflict for {uid}.")
-            if prior["event"] != "started":
-                raise ValueError(f"{uid} already finished. Use unit.py show {uid}.")
-            shared_quota.is_enabled()  # An unreadable shared store also blocks a replay.
+            pending = pending_unit(ws, uid)
+            require_unlaunched(prior, pending)
+            lanes.require_reserved_start(ws, uid, pending)
             team.publish(units)
             return describe_start(ws, prior)
         check_ownership(ws, units, owned)
         if not args.despite_others:
             team.check(owned)
         target = check_target(ws, args.target, brief, uid)
+        if not (ws / lanes.WORKSPACE_PROFILE).is_file():
+            raise ValueError("Create the project profile. Open /uos-opus in Claude, $uos-sol in Codex "
+                             "or /uos-neon in Antigravity.")
         if args.account:
             request["candidate_pool"] = "codex"
         switch_full_accounts(ws, request)
@@ -243,27 +323,39 @@ def start(ws, path, args):
                 elif chosen["pool"] == "claude":
                     runner = "claude"
                 request.update(candidate=f"{chosen['model']}:{chosen['effort']}", candidate_pool=chosen["pool"])
-            lint = brief_lint.lint_brief(brief, runner=runner, files=owned, workspace=ws)
+            lint = brief_lint.lint_brief(brief, runner=runner, files=owned, workspace=ws,
+                                         unit_size=request["unit_size"])
             if not lint["ok"]:
                 raise ValueError("Brief lint failed: " + " ".join(lint["errors"]))
             selected_lane(preview)
         root = os.fsdecode(receipt.git(ws, "rev-parse", "--show-toplevel")).rstrip("\n")
         if Path(root).resolve() != ws:
             raise ValueError("Use the Git repository root.")
-        base = receipt.commit(ws, "HEAD")
+        try:
+            base = receipt.commit(ws, "HEAD")
+        except ValueError as exc:
+            raise ValueError('Make the first Git commit. Run git commit --allow-empty -m "Initial commit".') from exc
+        blobs = {}
+        changes = receipt.changed_files(ws, base, blobs=blobs)
+        initial = {name: receipt.dirty_state(ws, base, name, changes[name], blobs)
+                   for name in receipt.outside_owned(changes, owned)}
         report = lanes.resolve_from_paths(workspace=ws, unit=uid, **request)
         decision = report["decision"]
         chosen = selected_lane(report)
         if not decision["reserved"]:
             raise ValueError("No reservation was saved.")
-        lane = {key: chosen[key] for key in ("model", "effort", "pool", "runner")}
+        lane = {key: chosen[key] for key in ("model", "effort", "pool", "runner", "family")}
+        goals = reject_tracker.extract_field_values(brief_lint.strip_fenced_code_blocks(brief).splitlines(), ("Goal", "Amaç"))
+        goal = {"goal": receipt.redact(goals[0])[:300]} if goals and goals[0] else {}
         if "connection" in chosen:
             lane.update(connection=chosen["connection"], key_env=connect_ai.load(ws)[lane["pool"]]["key_env"])
         lane["verification"] = decision["required_verification"]
         try:
             row = append_event(path, uid, "started", request=digest, role=args.role, size=args.unit_size,
                                lane=lane, account=chosen.get("account") or lane["pool"], target=target,
-                               owned=owned, base=base)
+                               owned=owned, base=base, reservation_only=True, high_stakes=args.high_stakes,
+                               initial=initial, dirty_count=len(changes),
+                               choice=lane_choice(preview if args.brief else report, chosen), **goal)
         except OSError:
             lanes.cancel_unit(ws / lanes.WORKSPACE_STATE, unit=uid, unstarted=True)
             raise
@@ -289,12 +381,15 @@ def check_id(commands, data):
     return hashlib.sha256(json.dumps([commands, data["finished_at"]]).encode()).hexdigest()
 
 
-def eligible_owner(ws, item, other):
-    if other["base"] == item["base"]:
-        return True
-    if (lanes.parse_iso_utc(other["started_at"]) <= lanes.parse_iso_utc(item["finished_at"])
+def overlap(item, other):
+    return (("finished_at" not in item
+             or lanes.parse_iso_utc(other["started_at"]) <= lanes.parse_iso_utc(item["finished_at"]))
             and ("finished_at" not in other
-                 or lanes.parse_iso_utc(other["finished_at"]) >= lanes.parse_iso_utc(item["started_at"]))):
+                 or lanes.parse_iso_utc(other["finished_at"]) >= lanes.parse_iso_utc(item["started_at"])))
+
+
+def eligible_owner(ws, item, other):
+    if other["base"] == item["base"] or overlap(item, other):
         return True
     try:
         receipt.git(ws, "merge-base", "--is-ancestor", "--", other["base"], item["base"])
@@ -303,41 +398,172 @@ def eligible_owner(ws, item, other):
     return True
 
 
-def unit_changes(ws, item):
-    changes = receipt.changed_files(ws, item["base"])
-    remaining = {name for name in changes if not receipt.owns(name, item["owned"])}
+def unit_changes(ws, item, *, units=None):
+    initial = item.get("initial", {})
+    changes, unchanged = receipt.since_start(ws, item["base"], initial)
+    remaining = unchanged | {name for name in changes if not receipt.owns(name, item["owned"])}
     others = {}
     if not remaining:
         return changes, others
-    with state_lock(ws / LOG):
-        units = load_units(ws / LOG)
+    if units is None:
+        with state_lock(ws / LOG):
+            units = load_units(ws / LOG)
     # A path can be reassigned after a unit closes. Prefer its latest owner.
     for other in reversed(units.values()):
-        if other["id"] == item["id"] or not other["owned"]:
+        if other["id"] == item["id"] or not other["owned"] or other.get("result") not in (None, "accepted"):
             continue
         matches = {name for name in remaining if receipt.owns(name, other["owned"])}
+        # An older receipt cannot excuse an edit to a draft made since then.
+        if matches and "result" in other and initial and not overlap(item, other):
+            matches -= initial.keys() & changes.keys()
         if matches and eligible_owner(ws, item, other):
+            if "result" in other:
+                if not other.get("receipt"):
+                    continue
+                try:
+                    proof = current_receipt(ws, other)
+                except (OSError, ValueError):
+                    continue
+                if proof["verdict"] != "proven":
+                    continue
+                files = proof["fingerprints"]
+                matches = {name for name in matches & files.keys() if receipt.fingerprint(ws, name) == files[name]}
             for name in sorted(matches):
                 others[name] = other["id"]
-                del changes[name]
+                changes.pop(name, None)
             remaining -= matches
             if not remaining:
                 break
     return changes, others
 
 
-def proof(ws, item, args, steps):
+def record_review(ws, uid, *, by, scope, quality, note=None):
+    receipt.receipt_path(ws, uid)
+    if scope not in ("pass", "fail") or quality not in ("pass", "fail"):
+        raise ValueError("Scope and quality must each be pass or fail.")
+    model, effort = lanes.parse_candidate_spec(by) if ":" in by else (by.strip(), None)
+    if not model or any(not char.isprintable() or char == "|" for char in model + (effort or "")):
+        raise ValueError("Use --by MODEL[:EFFORT].")
+    path = safe_output(ws, LOG)
+    with state_lock(path.with_name("unit-" + uid)), state_lock(path):
+        units = load_units(path, repair=True)
+        item = units.get(uid)
+        if not item:
+            raise ValueError(f"Unknown unit {uid}.")
+        if "result" in item:
+            raise ValueError(f"{uid} already has a result.")
+        changes, _ = unit_changes(ws, item, units=units)
+        if not changes:
+            raise ValueError("Cannot review a unit with no changed files.")
+        review = {"model": model, "effort": effort, "family": lanes._infer_model_family(model),
+                  "scope": scope, "quality": quality, "fingerprints": receipt.fingerprints(ws, changes)}
+        if note:
+            review["note"] = receipt.redact(note.strip())
+        return append_event(path, uid, "review", review=review)
+
+
+def sensitive_file(changes):
+    for name in changes:
+        path = Path(name.lower())
+        if (SENSITIVE_PARTS.intersection((*path.parts, path.stem))
+                or any(pair in SENSITIVE_PATHS for pair in zip(path.parts, path.parts[1:]))):
+            return name
+    return None
+
+
+def high_stakes(item):
+    return item.get("high_stakes") or item["lane"].get("verification") == "independent review"
+
+
+def read_review_mode(ws, *, warn=True):
+    try:
+        data = json.loads(safe_output(ws, REVIEW_MODE).read_text(encoding="utf-8"))
+        mode, since = data["mode"], data["since"]
+        if mode not in ("on", "off") or not isinstance(since, str) or not since.isprintable():
+            raise ValueError
+        lanes.parse_iso_utc(since)
+        return mode, since
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        if warn:
+            print("Review settings are damaged, so independent review is on.", file=sys.stderr)
+    return "on", None
+
+
+def set_review_mode(ws, mode):
+    with state_lock(ws / LOG):
+        current, since = read_review_mode(ws, warn=False)
+        if mode != current or since is None:
+            write_atomic(safe_output(ws, REVIEW_MODE), json.dumps({"mode": mode, "since": receipt.utc_now()}) + "\n")
+    print("Risky work can now be accepted without independent review." if mode == "off" else "Independent review is on.")
+
+
+def unit_review_mode(ws, item, mode=None):
+    if "result" in item:
+        return item.get("review_mode", "on")
+    return mode or read_review_mode(ws)[0]
+
+
+def review_details(ws, item, changes, *, files=None, mode=None):
+    mode = unit_review_mode(ws, item, mode)
+    risk_file = sensitive_file(changes)
+    risky = bool(risk_file or high_stakes(item))
+    review = item.get("review")
+    different = []
+    if item.get("review_waived") and (mode == "on" or not review):
+        state = "waived"
+    elif review:
+        if files is None:
+            files = receipt.fingerprints(ws, changes)
+        different = receipt.different_files(review["fingerprints"], files)
+        author = item["lane"].get("family") or lanes._infer_model_family(item["lane"]["model"])
+        if different:
+            state = "stale"
+        elif review["scope"] != "pass" or review["quality"] != "pass":
+            state = "failed"
+        elif "unknown" in (author, review["family"]):
+            state = "unknown-family"
+        elif author == review["family"]:
+            state = "same-family"
+        else:
+            state = "passed"
+    elif risky:
+        state = "required" if mode == "on" else "not-reviewed"
+    else:
+        state = "not-required"
+    return {"review_required": risky and mode == "on", "risk_file": risk_file, "review_state": state,
+            "review_changed": different, "review_mode": mode}
+
+
+def require_review(details):
+    state = details["review_state"]
+    if not details["review_required"] or state in ("passed", "waived"):
+        return
+    risk_file = details["risk_file"]
+    message = f"Sensitive file {risk_file!r} needs independent review." if risk_file else "Independent review required."
+    if state == "stale":
+        message += " Files changed since review: " + ", ".join(map(repr, details["review_changed"])) + "."
+    elif state == "failed":
+        message += " Both verdicts must pass."
+    elif state == "same-family":
+        message += " Reviewer and author are from the same family."
+    elif state == "unknown-family":
+        message += " Use a reviewer from a known, different family."
+    raise ValueError(message + " Use unit.py review, or the operator can use --review-waived REASON.")
+
+
+def proof(ws, item, args, steps, commands):
     if args.no_receipt is not None:
         if not args.no_receipt.strip() or args.check or args.accept_flag:
             raise ValueError("Use --no-receipt with a reason and without checks or flags.")
         if unit_changes(ws, item)[0]:
             raise ValueError("--no-receipt requires no changed files.")
-        return {"no_receipt": receipt.redact(args.no_receipt.strip())}
+        return {"no_receipt": receipt.redact(args.no_receipt.strip())}, {}
     path = receipt.receipt_path(ws, args.unit)
     if args.result == "cancelled" and not args.check:
-        return {}
+        return {}, {}
     data = None
-    commands = [shlex.split(check) for check in args.check]
     if path.exists():
         with state_lock(path):
             saved = current_receipt(ws, item)
@@ -371,8 +597,11 @@ def proof(ws, item, args, steps):
                              check_id=check_id(commands, data))
         steps.append("receipt")
     if args.result == "accepted" and data["verdict"] != "proven":
-        raise ValueError("Acceptance requires a proven receipt. " + " ".join(receipt.summary(data)))
-    return {"receipt": path.relative_to(ws).as_posix()}
+        raise ValueError("Acceptance requires a proven receipt.\n" + "\n".join(receipt.summary(data)))
+    if data["verdict"] == "failed":
+        for failure in receipt.failures(data):
+            print(failure, file=sys.stderr)
+    return {"receipt": path.relative_to(ws).as_posix()}, data.get("fingerprints", {})
 
 
 def refresh_quota(ws, pool):
@@ -467,15 +696,20 @@ def outcome(ws, item, steps):
         now = datetime.now(timezone.utc)
         rows.append({"unit": item["id"], "role": item["role"], "model": item["lane"]["model"],
                      "effort": item["lane"]["effort"], "result": "pass" if item["result"] == "accepted" else "fail",
-                     "date": now.date().isoformat(), "recorded_at": now.isoformat()})
+                     "size": item.get("size", "unknown"), "date": now.date().isoformat(), "recorded_at": now.isoformat()})
         write_atomic(path, json.dumps(rows, indent=1) + "\n")
         steps.append("recorded outcome")
 
 
 def finish(ws, path, args):
     uid = args.unit
+    commands = [receipt.split_check(check) for check in args.check]
     receipt.receipt_path(ws, uid)
+    waiver = getattr(args, "review_waived", None)
+    if waiver is not None and (args.result != "accepted" or not waiver.strip()):
+        raise ValueError("--review-waived requires acceptance and a reason.")
     steps = []
+    unreviewed = False
     with state_lock(path.with_name("unit-" + uid)):
         with state_lock(path):
             item = load_units(path, repair=True).get(uid)
@@ -492,7 +726,7 @@ def finish(ws, path, args):
             now = datetime.now(timezone.utc)
             snapshot, skipped = burn_snapshot(state, uid, now)
             if skipped:
-                boundary = snapshot or {"created_at": item["time"]}
+                boundary = snapshot or {"created_at": item["started_at"]}
                 _, finish_time = lanes._completion_boundary(boundary, args.finished_at, now)
                 finished_at = lanes.format_iso_precise(finish_time or now)
             else:
@@ -506,9 +740,22 @@ def finish(ws, path, args):
             raise ValueError("Cannot change a recorded completion time.")
         retry = "result" in item
         if not retry:
+            early_mode = None
+            if args.result == "accepted" and waiver is None and not args.check:
+                early_mode, _ = read_review_mode(ws)
+                if early_mode == "on":
+                    require_review(review_details(ws, item, unit_changes(ws, item)[0], mode=early_mode))
             with connect_ai.without_keys(ws, item["lane"], args.check):
-                fields = proof(ws, item, args, steps)
-            if args.result == "rejected":
+                fields, fingerprints = proof(ws, item, args, steps, commands)
+            if args.result == "accepted":
+                files = fingerprints
+                if files or high_stakes(item):
+                    changes, _ = unit_changes(ws, item)
+                    files = receipt.fingerprints(ws, changes)
+                if waiver is not None:
+                    fields["review_waived"] = receipt.redact(waiver.strip())
+                different = receipt.different_files(fingerprints, files)
+            elif args.result == "rejected":
                 recorded = reject_tracker.record_rejection(
                     ws, target=item["target"], unit=uid, event_id=uid, reject_type=args.reject_type,
                     reason=args.reason, evidence=fields.get("receipt", "") if args.reject_type == "impl" else "")
@@ -516,7 +763,19 @@ def finish(ws, path, args):
                 if not recorded["duplicate"]:
                     steps.append("recorded rejection")
             with state_lock(path):
+                if args.result == "accepted":
+                    mode, _ = read_review_mode(ws, warn=early_mode != "on")
+                    details = review_details(ws, {**item, **fields}, files, files=files, mode=mode)
+                    if waiver is None:
+                        require_review(details)
+                    if different:
+                        raise ValueError("Files changed since proof: " + ", ".join(map(repr, different)) + ". Repeat checks.")
+                    if mode == "off":
+                        fields["review_mode"] = mode
+                        unreviewed = (details["risk_file"] or high_stakes(item)) and details["review_state"] != "passed"
                 item.update(append_event(path, uid, "result", result=args.result, **fields))
+            if unreviewed:
+                print("Risky work accepted without a passing independent review.")
             steps.append("recorded result")
         team = team_work.Team(ws)
         if team.link:
@@ -531,10 +790,15 @@ def finish(ws, path, args):
     print(f"{uid} {args.result}: " + (", ".join(steps) or "already complete"))
 
 
-def status(ws, item, pending):
+def status(ws, item, pending, *, units=None, mode=None):
     uid = item["id"]
     result = item.get("result")
-    status = result or ("finished" if "finished_at" in item or pending.get("finished_at") else "running")
+    status = result or "running"
+    if not result:
+        if "finished_at" in item or pending.get("finished_at"):
+            status = "finished"
+        elif item.get("reservation_only") and not ("launched_at" in item or pending.get("started_at")):
+            status = "reserved"
     files = []
     unit_cmd = shlex.join(["python3", "-I", "-B", str(Path(__file__).resolve())])
     receipt_cmd = shlex.join(["python3", "-I", "-B", str(Path(receipt.__file__).resolve())])
@@ -556,7 +820,13 @@ def status(ws, item, pending):
             command = shlex.join(["git", "diff", item["base"], "--", *item["owned"]])
     elif item["event"] != "closed" or pending:
         command = f"{unit_cmd} finish --unit {uid} --result {result}"
-    return {**item, "status": status, "changed": files, "next": command, "burn_pending": bool(result and pending)}
+    mode = unit_review_mode(ws, item, mode)
+    try:
+        review = review_details(ws, item, unit_changes(ws, item, units=units)[0], mode=mode)
+    except (ValueError, OSError):
+        review = {"review_state": "unavailable", "review_changed": [], "risk_file": None,
+                  "review_required": False if mode == "off" else None, "review_mode": mode}
+    return {**item, **review, "status": status, "changed": files, "next": command, "burn_pending": bool(result and pending)}
 
 
 def show(ws, path, args):
@@ -564,10 +834,13 @@ def show(ws, path, args):
     if args.command == "show":
         if args.unit not in units:
             raise ValueError(f"Unknown unit {args.unit}.")
-        units = {args.unit: units[args.unit]}
+        selected = {args.unit: units[args.unit]}
+    else:
+        selected = units
     state = ws / lanes.WORKSPACE_STATE
     pending = lanes.parse_pending(read_quota.load_state(state)) if units and state.exists() else {}
-    rows = [status(ws, item, pending.get(uid, {})) for uid, item in units.items()]
+    mode = read_review_mode(ws)[0] if any("result" not in item for item in selected.values()) else None
+    rows = [status(ws, item, pending.get(uid, {}), units=units, mode=mode) for uid, item in selected.items()]
     if args.format == "json":
         print(json.dumps(rows, indent=2))
         return
@@ -581,6 +854,18 @@ def show(ws, path, args):
         if args.command == "show":
             print(f"Base: {row['base']}  Target: {row['target']}  Owned: {row['owned']}")
             print(f"Proof: {row.get('receipt') or row.get('no_receipt') or 'none'}")
+            if row.get("review"):
+                review = row["review"]
+                reviewer = review["model"] + (":" + review["effort"] if review["effort"] else "")
+                print(f"Reviewer: {reviewer} ({review['family']}), scope {review['scope']}, quality {review['quality']}")
+            if row.get("review_waived"):
+                print(f"Review waiver: {row['review_waived']}")
+        review_note = " · Requirement off" if row["review_mode"] == "off" else ""
+        if row["risk_file"]:
+            review_note += f" · Sensitive file: {row['risk_file']!r}"
+        if row["review_changed"]:
+            review_note += " · Changed: " + ", ".join(map(repr, row["review_changed"]))
+        print(f"Review: {row['review_state'].replace('-', ' ')}{review_note}")
         print(f"Next: {row['next']}")
 
 
@@ -603,6 +888,16 @@ def main(argv=None):
     opening.add_argument("--owns", nargs="+", action="extend", default=[])
     opening.add_argument("--target")
     opening.add_argument("--despite-others", action="store_true")
+    launching = commands.add_parser("launched", help="Record that a worker began.")
+    launching.add_argument("--unit", required=True)
+    reviewing = commands.add_parser("review", description="Record a review. The caller vouches for who reviewed.")
+    reviewing.add_argument("--unit", required=True)
+    reviewing.add_argument("--by", required=True, metavar="MODEL[:EFFORT]")
+    reviewing.add_argument("--scope", required=True, choices=("pass", "fail"))
+    reviewing.add_argument("--quality", required=True, choices=("pass", "fail"))
+    reviewing.add_argument("--note")
+    review_mode = commands.add_parser("review-mode")
+    review_mode.add_argument("mode", choices=("on", "off", "status"))
     closing = commands.add_parser("finish")
     closing.add_argument("--unit", required=True)
     closing.add_argument("--result", required=True, choices=("accepted", "rejected", "cancelled"))
@@ -613,26 +908,42 @@ def main(argv=None):
     closing.add_argument("--accept-flag", action="append", default=[])
     closing.add_argument("--no-receipt")
     closing.add_argument("--finished-at")
+    closing.add_argument("--review-waived", metavar="REASON", help="Operator's reason for waiving independent review.")
     commands.add_parser("list")
     commands.add_parser("resume")
     commands.add_parser("show").add_argument("unit")
     for command in commands.choices.values():
         command.add_argument("--workspace", type=Path, default=argparse.SUPPRESS)
-        if command not in (opening, closing):
+        if command not in (opening, launching, reviewing, review_mode, closing):
             command.add_argument("--format", choices=("text", "json"), default="text")
     args = parser.parse_args(argv)
     try:
         ws = args.workspace.resolve()
+        if args.command == "review-mode":
+            if args.mode == "status":
+                mode, since = read_review_mode(ws)
+                print(f"Independent review has been {mode} since {since}." if since
+                      else "Independent review is on by default.")
+            else:
+                set_review_mode(ws, args.mode)
+            return 0
         path = safe_output(ws, LOG)
         if args.command == "start":
             start(ws, path, args)
+        elif args.command == "launched":
+            record_launch(ws, args.unit)
+            print(f"{args.unit} launched.")
+        elif args.command == "review":
+            record_review(ws, args.unit, by=args.by, scope=args.scope, quality=args.quality, note=args.note)
+            print(f"{args.unit} review recorded.")
         elif args.command == "finish":
             finish(ws, path, args)
         else:
             show(ws, path, args)
     except (ValueError, OSError, KeyError, TypeError, RecursionError, OverflowError, read_quota.QuotaError) as error:
         prefix = "Can start: no" if args.command == "start" else "Unit failed"
-        print(f"{prefix}. {' '.join(str(error).splitlines())}", file=sys.stderr)
+        message = str(error) if args.command == "finish" else " ".join(str(error).splitlines())
+        print(message if isinstance(error, receipt.CheckError) else f"{prefix}. {message}", file=sys.stderr)
         return 1
     return 0
 

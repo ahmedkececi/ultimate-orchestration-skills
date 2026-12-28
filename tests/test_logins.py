@@ -96,6 +96,17 @@ class LoginTests(unittest.TestCase):
         self.assertEqual(accounts.load_all(self.ws)["claude"], [{"name": "main"}, {"name": "lab", "home": "~/.claude-lab"}])
         self.assertEqual(logins.add(self.ws, logins.find()), [])
 
+    def test_add_moves_legacy_codex_aliases_out_of_the_shared_pool(self):
+        self.codex(".codex", "a")
+        self.codex(".codex-work", "b")
+        state = self.ws / ".orchestration" / "provider-state.json"
+        state.parent.mkdir()
+        reading = {"status": "up", "five_hour_pct": 98}
+        other = {"gemini": {"status": "up"}, "codex-work": {"five_hour_pct": 10}}
+        state.write_text(json.dumps({"ChatGPT": reading, "openai / codex": reading, **other}))
+        self.assertEqual(logins.add(self.ws, logins.find()), ["codex:main", "codex:work"])
+        self.assertEqual(json.loads(state.read_text()), {"codex-main": reading, **other})
+
     def test_quota_can_be_read_right_after_adding(self):
         self.codex(".codex", "a", pct=20)
         self.codex(".codex-work", "b", pct=40)

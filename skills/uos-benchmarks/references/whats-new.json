@@ -1,4 +1,41 @@
 {
+  "4.7.0": {
+    "automatic": [
+      "The manager starts work with `uos run`, which saves an undo point and runs the checks before and after the work.",
+      "After a rate limit, network or server error the work is tried again, then another allowed model takes over.",
+      "A stuck worker is stopped, and the next model continues with the half-finished files.",
+      "Among equally good models, the one whose weekly quota restarts soon is used first.",
+      "Risky work needs a passing review by a model of another family before it is accepted.",
+      "Postponed work goes into one to-do list, which you can see and start from in both panels.",
+      "When enough new conversation has built up, UOS offers a memory review. One ok starts it."
+    ],
+    "optional": [
+      {
+        "what": "A list of tasks that run one after another, also while you are away",
+        "say": "put these tasks in the queue and work through them"
+      },
+      {
+        "what": "The files of a unit back to how they were before the work",
+        "say": "undo the last unit"
+      },
+      {
+        "what": "Work in a separate copy, so your project files stay as they are until you agree",
+        "say": "do this in a separate copy"
+      },
+      {
+        "what": "A notification on your phone when work is done or waits for you",
+        "say": "set up phone notifications"
+      },
+      {
+        "what": "A check of the whole setup with a repair step for each problem",
+        "say": "run uos doctor"
+      },
+      {
+        "what": "A short recipe that says how to start this project and prove a change",
+        "say": "draft a check recipe for this project"
+      }
+    ]
+  },
   "4.6.0": {
     "automatic": [
       "/uos-panel opens the panel from the chat, and /uos-panel t opens it in a terminal window. In Codex, write !uos.",

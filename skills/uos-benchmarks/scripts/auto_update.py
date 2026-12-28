@@ -7,6 +7,7 @@ Turn it off with `auto_update.py off` or ORCHESTRATION_NO_AUTO_UPDATE=1.
 """
 
 import argparse
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import gzip
 import hashlib
@@ -20,7 +21,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import time
 from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -41,6 +41,8 @@ DOWNLOADS = f"https://github.com/{check_updates.DEFAULT_REPO}/releases/download"
 KNOWN = ("uos-add-provider", "uos-astra", "uos-benchmarks", "uos-close", "uos-fable", "uos-memory", "uos-neon",
          "uos-opus", "uos-overnight", "uos-panel", "uos-protect", "uos-sol", "uos-update")
 MANAGERS = ("astra", "fable", "neon", "opus", "sol")
+# The panel in 4.6.0 and 4.6.1 was missing from fingerprints written by earlier updaters.
+PANEL_SHA256 = "ee5fec327734a708c95f627042e6355f379002b7c5e86608cee325c3fc4b7e42"
 MAX_DOWNLOAD = 30 * 1024 * 1024
 MAX_UNPACKED = 120 * 1024 * 1024
 RETRY = timedelta(hours=6)
@@ -109,6 +111,15 @@ def save_state(state, skills=SKILLS):
     _write_json_atomic(folder / "state.json", state)
 
 
+@contextmanager
+def _change_state(skills):
+    """Merge changes under a short lock. Downloads and the installer run outside it."""
+    with file_mutex(home(skills) / ".lock"):
+        state = load_state(skills)
+        yield state
+        save_state(state, skills)
+
+
 def version_of(skills=SKILLS):
     return check_updates.read_installed_version(script_dir=skills / "uos-benchmarks" / "scripts")
 
@@ -122,32 +133,68 @@ def installed(skills=SKILLS):
     return sorted(p.name for p in skills.iterdir() if p.name in KNOWN and (p / "SKILL.md").is_file())
 
 
-def fingerprint(skills=SKILLS, names=None):
+def fingerprint(skills=SKILLS, names=None, hashes=None):
     digest = hashlib.sha256()
     for name in installed(skills) if names is None else sorted(names):
+        single = hashlib.sha256()
         for path in sorted((skills / name).rglob("*")):
             if "__pycache__" in path.parts or path.name == ".DS_Store" or not path.is_file():
                 continue
-            digest.update(path.relative_to(skills).as_posix().encode() + b"\0")
-            digest.update(hashlib.sha256(path.read_bytes()).digest())
+            entry = path.relative_to(skills).as_posix().encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest()
+            digest.update(entry)
+            single.update(entry)
+        if hashes is not None:
+            hashes[name] = single.hexdigest()
     return digest.hexdigest()
 
 
-def record(version, skills=SKILLS):
+def record(version, skills=SKILLS, names=None):
     """The files as installed, with the skills this covers: a newer updater knows more names than the one that wrote it."""
-    names = installed(skills)
-    return {"version": version, "sha256": fingerprint(skills, names), "skills": names}
+    names = installed(skills) if names is None else sorted(names)
+    hashes = {}
+    return {"version": version, "sha256": fingerprint(skills, names, hashes), "skills": names, "hashes": hashes}
 
 
-def edited(known, skills=SKILLS):
+def _original(skills, name):
+    """The local source used by install.sh, if still available."""
+    backups = home(skills).parent / "by-target" / skills.name
+    for manifest in sorted(backups.glob("[0-9]*/manifest"), reverse=True):
+        lines = manifest.read_text(encoding="utf-8").splitlines()
+        if len(lines) >= 2 and lines[0] == f"target={skills.as_posix()}" and lines[1].startswith("source="):
+            source = Path(lines[1][7:]) / "skills"
+            if source.is_absolute() and source.resolve() != skills.resolve() and (source / name / "SKILL.md").is_file():
+                return fingerprint(source, [name])
+    return None
+
+
+def edited(known, skills=SKILLS, pending=None):
     if known.get("version") != version_of(skills):
         return False
+    current = installed(skills)
     names = known.get("skills")
-    if isinstance(names, list):
-        return known.get("sha256") != fingerprint(skills, [str(name) for name in names])
-    # Up to 4.6.0 the record had no names, and an update from 4.5.0 left out the new uos-panel.
-    names = installed(skills)
-    return known.get("sha256") not in (fingerprint(skills, names), fingerprint(skills, [n for n in names if n != "uos-panel"]))
+    if not isinstance(names, list):
+        if known.get("sha256") == fingerprint(skills, current):
+            return False
+        names = [n for n in current if n != "uos-panel"]
+    hashes = known.get("hashes", {})
+    removed = set(names) - set(current)
+    if removed and hashes:
+        if any((skills / name).exists() for name in removed):
+            return True
+        if any(hashes.get(name) != fingerprint(skills, [name]) for name in set(names) & set(current)):
+            return True
+    elif known.get("sha256") != fingerprint(skills, names):
+        return True
+    for name in set(current) - set(names):
+        digest = fingerprint(skills, [name])
+        if name == "uos-panel" and digest == PANEL_SHA256:
+            continue
+        original = hashes.get(name) or _original(skills, name)
+        if original is None and pending is not None:
+            pending.append(name)
+        elif original != digest:
+            return True
+    return False
 
 
 def _repository(skills):
@@ -169,7 +216,7 @@ def placement(skills=SKILLS):
     return None
 
 
-def blocker(state, skills=SKILLS, signers=SIGNERS):
+def blocker(state, skills=SKILLS, signers=SIGNERS, pending=None):
     """Return why this install cannot update itself, or None."""
     owner = placement(skills)
     if owner:
@@ -180,7 +227,7 @@ def blocker(state, skills=SKILLS, signers=SIGNERS):
         return "unsigned"
     if not tools():
         return "tools"
-    if edited(state.get("fingerprint", {}), skills):
+    if edited(state.get("fingerprint", {}), skills, pending):
         return "edited"
     return None
 
@@ -308,34 +355,49 @@ def wanted(release, skills=SKILLS):
     return names
 
 
+def _release(version, signers, fetch, temporary):
+    base = f"{DOWNLOADS}/v{version}"
+    sums, signature = fetch(f"{base}/SHA256SUMS"), fetch(f"{base}/SHA256SUMS.sig")
+    archive = fetch(f"{base}/uos-{version}.tar.gz")
+    verify(sums, signature, archive, version, signers)
+    return unpack(archive, version, temporary)
+
+
 def stage(version, skills=SKILLS, signers=SIGNERS, fetch=download):
     """Download, verify and try a release. Nothing in the skills folder changes."""
     folder = home(skills)
-    with file_mutex(folder / ".lock", timeout_sec=0.2):
+    with file_mutex(folder / ".stage.lock", timeout_sec=0.2):
+        pending = []
         state = load_state(skills)
-        reason = blocker(state, skills, signers)
-        if reason or not newer(version, version_of(skills)) or state.get("staged") == version:
+        reason = blocker(state, skills, signers, pending)
+        if reason or not newer(version, version_of(skills)) or (not pending and state.get("staged") == version):
             return reason
-        state["attempt"] = {"version": version, "time": format_iso_precise(datetime.now(timezone.utc))}
-        save_state(state, skills)
+        with _change_state(skills) as state:
+            state["attempt"] = {"version": version, "time": format_iso_precise(datetime.now(timezone.utc))}
         try:
-            base = f"{DOWNLOADS}/v{version}"
-            sums, signature = fetch(f"{base}/SHA256SUMS"), fetch(f"{base}/SHA256SUMS.sig")
-            archive = fetch(f"{base}/uos-{version}.tar.gz")
-            verify(sums, signature, archive, version, signers)
             with tempfile.TemporaryDirectory(dir=folder) as temporary:
-                release = unpack(archive, version, temporary)
+                release = _release(version, signers, fetch, temporary)
+                if pending:
+                    # Only the background download may need a second signed release for an older addition.
+                    source = release
+                    if fingerprint(skills, pending) != fingerprint(release / "skills", pending):
+                        source = _release(version_of(skills), signers, fetch, temporary)
+                    hashes = {n: fingerprint(source / "skills", [n]) for n in pending}
+                    with _change_state(skills) as state:
+                        state["fingerprint"].setdefault("hashes", {}).update(hashes)
+                    if edited(state["fingerprint"], skills):
+                        return "edited"
                 if not runs(release / "skills"):
                     raise ValueError("The new version does not run on this computer")
                 names = wanted(release, skills)
                 shutil.rmtree(folder / "staged", ignore_errors=True)
                 os.replace(release, folder / "staged")
         except Exception as exc:
-            state["attempt"]["error"] = str(exc)[:160]
-            save_state(state, skills)
+            with _change_state(skills) as state:
+                state["attempt"]["error"] = str(exc)[:160]
             raise
-        state.update(staged=version, skills=names)
-        save_state(state, skills)
+        with _change_state(skills) as state:
+            state.update(staged=version, skills=names)
     return None
 
 
@@ -348,38 +410,47 @@ def _installer(folder, *args):
 def apply(skills=SKILLS, signers=SIGNERS, wait=5.0):
     """Install the staged release. Return the new version, or None when it has to wait."""
     folder = home(skills)
-    with file_mutex(folder / ".lock", timeout_sec=0.2):
+    with file_mutex(folder / ".stage.lock", timeout_sec=0):
         state = load_state(skills)
         version, old = state.get("staged"), version_of(skills)
         if version and not newer(version, old):
-            state.pop("staged")
-            save_state(state, skills)
+            with _change_state(skills) as state:
+                state.pop("staged")
             shutil.rmtree(folder / "staged", ignore_errors=True)
             return None
         if (not newer(version, old) or version in state.get("failed", []) or blocker(state, skills, signers)
-                or busy(state) or version_of(folder / "staged" / "skills") != version):
+                or version_of(folder / "staged" / "skills") != version):
             return None
         names = [name for name in state.get("skills", []) if re.fullmatch(r"uos-[a-z0-9-]+", name)]
         before = installed(skills)
+        if sorted(n for n in names if n in KNOWN) != before:
+            names = wanted(folder / "staged", skills)
+            if before != installed(skills) or edited(state.get("fingerprint", {}), skills):
+                return None
         # A client may stop its hook early. The installer runs on its own, so it is never cut in half.
-        child = _installer(folder, "--source", (folder / "staged").as_posix(), "--dir", skills.as_posix(),
-                           "--skills", " ".join(names), "--ref", f"v{version}")
+        with file_mutex(folder / ".lock", timeout_sec=0.2):
+            state = load_state(skills)
+            if state.get("off") or busy(state):
+                return None
+            child = _installer(folder, "--source", (folder / "staged").as_posix(), "--dir", skills.as_posix(),
+                               "--skills", " ".join(names), "--ref", f"v{version}")
         try:
             code = child.wait(wait)
         except subprocess.TimeoutExpired:
             return None
         if code == 0 and version_of(skills) == version and runs(skills):
-            state.pop("staged", None)
-            state["from"] = old
-            state["fingerprint"] = record(version, skills)
-            save_state(state, skills)
+            known = record(version, skills, names)
+            with _change_state(skills) as state:
+                state.pop("staged", None)
+                state["from"] = old
+                state["fingerprint"] = known
             shutil.rmtree(folder / "staged", ignore_errors=True)
             return version
         if version_of(skills) != old:
             _installer(folder, "--rollback", "--dir", skills.as_posix(), "--skills", " ".join(before)).wait()
-        state["failed"] = [*state.get("failed", []), version][-10:]
-        state.pop("staged", None)
-        save_state(state, skills)
+        with _change_state(skills) as state:
+            state["failed"] = [*state.get("failed", []), version][-10:]
+            state.pop("staged", None)
     return None
 
 
@@ -389,20 +460,19 @@ def _spawn_stage(version):
 
 def remember(workspace, skills=SKILLS):
     """Note this project and the files as installed, so that later checks can see open work and hand edits."""
-    state = load_state(skills)
-    known = [w for w in state.get("workspaces", []) if (Path(w) / ".orchestration").is_dir()]
     here = str(Path(workspace).resolve())
-    if here not in known:
-        known.append(here)
-    version = version_of(skills)
-    changed = known != state.get("workspaces")
-    state["workspaces"] = known
-    if state.get("fingerprint", {}).get("version") != version:
-        state["fingerprint"] = record(version, skills)
-        changed = True
-    if changed:
-        with file_mutex(home(skills) / ".lock", timeout_sec=0.2):
-            save_state({**load_state(skills), "workspaces": known, "fingerprint": state["fingerprint"]}, skills)
+    with file_mutex(home(skills) / ".lock", timeout_sec=0.2):
+        state = load_state(skills)
+        known = [w for w in state.get("workspaces", []) if (Path(w) / ".orchestration").is_dir()]
+        if here not in known:
+            known.append(here)
+        version = version_of(skills)
+        if state.get("fingerprint", {}).get("version") != version:
+            state["fingerprint"] = record(version, skills)
+        elif known == state.get("workspaces"):
+            return
+        state["workspaces"] = known
+        save_state(state, skills)
 
 
 def follow(report, workspace, skills=SKILLS, spawn=_spawn_stage, signers=SIGNERS):
@@ -411,12 +481,13 @@ def follow(report, workspace, skills=SKILLS, spawn=_spawn_stage, signers=SIGNERS
     if not report.get("update_available"):
         return None
     state = load_state(skills)
-    reason = "failed" if latest in state.get("failed", []) else blocker(state, skills, signers)
+    pending = []
+    reason = "failed" if latest in state.get("failed", []) else blocker(state, skills, signers, pending)
     if reason in (SOURCE, WORKTREE):
         return report.get("notice")
     if reason:
         return f"{report['notice']} It was not installed automatically: {REASONS[reason]}."
-    if state.get("staged") == latest:
+    if not pending and state.get("staged") == latest:
         waiting = busy(state)
         return (f"[Update ready] UOS v{latest} is downloaded and verified. It installs itself when the next session "
                 f"starts{f' and no work is open (now: {waiting})' if waiting else ''}. Nothing to do.")

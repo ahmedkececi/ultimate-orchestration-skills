@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Open the UOS panel: `uos` in the browser, `uos t` in this terminal."""
+"""Open the UOS panel or run a project command."""
 
 import argparse
 import os
@@ -31,6 +31,13 @@ WORDS = {
 }
 SANDBOX = ("The sandbox of this client blocks the panel. Run the same command again outside the sandbox: "
            "ask the user for that approval. Do not try another way.")
+COMMANDS = {
+    "run": ("run.py",), "why": ("why.py",), "doctor": ("doctor.py",), "queue": ("work_queue.py",),
+    "undo": ("run.py", "undo"), "budget": ("connect_ai.py", "budget"), "plan": ("plan.py",),
+    "status": ("unit.py", "list"), "review": ("unit.py", "review-mode"), "phone": ("notify.py", "phone"),
+    "rename": ("connect_ai.py", "rename"), "todo": ("todo.py",),
+    "memory": ("../../uos-memory/scripts/memory_due.py",),
+}
 
 
 def language():
@@ -45,6 +52,12 @@ def language():
             return "en"
         return "tr" if first.startswith("tr") else "en"
     return "en"
+
+
+def command_language(override=None):
+    from dashboard import load_settings
+
+    return override or load_settings().get("lang") or language()
 
 
 def project(start, script=HERE):
@@ -166,12 +179,39 @@ def window(command, workspace):
 
 def main(argv=None):
     _configure_stdio()
-    parser = argparse.ArgumentParser(prog="uos", description="uos: open the panel in the browser. uos t: open it in this terminal.")
-    parser.add_argument("place", nargs="?", choices=("web", "t", "terminal"), default="web", metavar="t")
+    parser = argparse.ArgumentParser(prog="uos", description="uos opens the panel in the browser. uos t opens it in this terminal.",
+                                     epilog="Project commands: " + ", ".join(COMMANDS) + ".")
+    parser.add_argument("place", nargs="?", choices=("web", "t", "terminal", *COMMANDS), default="web", metavar="command")
     parser.add_argument("--workspace", type=Path, help="Project folder. Default: the project around this folder.")
     parser.add_argument("--lang", choices=("en", "tr"))
     parser.add_argument("--window", action="store_true", help="Open the terminal panel in a new window.")
     parser.add_argument("--setup", action="store_true", help="Only write the short command `uos`.")
+    argv = sys.argv[1:] if argv is None else argv
+    index = 0
+    while index < len(argv) and argv[index].split("=", 1)[0] in ("--workspace", "--lang"):
+        index += 1 if "=" in argv[index] else 2
+    if index < len(argv) and argv[index] in COMMANDS:
+        args = parser.parse_args(argv[:index + 1])
+        workspace = args.workspace.resolve() if args.workspace else project(Path.cwd())
+        if not workspace.is_dir():
+            parser.error("--workspace must be a directory")
+        script, *prefix = COMMANDS[args.place]
+        path = HERE / script
+        if not path.is_file():
+            print(f"UOS {script} dosyasını bulamadı." if command_language(args.lang) == "tr"
+                  else f"UOS could not find {script}.", file=sys.stderr)
+            return 1
+        if args.lang and args.place in ("doctor", "why", "queue", "todo", "memory"):
+            prefix += ["--lang", args.lang]
+        if args.place in ("todo", "memory"):
+            prefix += ["--workspace", str(workspace)]
+        rest = argv[index + 1:]
+        if args.place == "review" and not rest:
+            rest = ["status"]
+        if args.place == "rename" and len(rest) == 2:
+            rest = ["--pool", rest[0], "--name", rest[1]]
+        return subprocess.run([sys.executable, "-I", "-B", str(path), *prefix, *rest],
+                              cwd=workspace).returncode
     args = parser.parse_args(argv)
     made = command()
     if args.setup:

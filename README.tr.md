@@ -19,6 +19,11 @@ Bir iş birimi aç, bitince kontrolleriyle kapat ve ikinci bir terminalde canlı
 scripts=skills/uos-benchmarks/scripts
 python3 -I -B "$scripts/unit.py" start --unit api-1 --role coding --unit-size s \
   --target api --owns src/api tests/test_api.py --brief .orchestration/brief.md
+```
+
+Birimi ancak işçi teslim ettikten ve işi kabul ettikten sonra kapat.
+
+```sh
 python3 -I -B "$scripts/unit.py" finish --unit api-1 --result accepted \
   --check "python3 -B -m unittest tests.test_api"
 python3 -I -B "$scripts/panel.py" --workspace . --once --width 80 --lang tr
@@ -85,7 +90,7 @@ Tüm betikler `skills/uos-benchmarks/scripts/` (veya kurulu `uos-benchmarks/scri
 | `plan.py --workspace . --units DOSYA` | Onaylı işleri salt okunur kota görüntüsüne göre sırala; hiçbir şey başlatmaz veya ayırmaz | [Planlama](skills/uos-benchmarks/references/planning.md) |
 | `/uos-panel` · `uos` · `uos t` | Paneli sohbetten aç (Codex'te `!uos`), ya da terminalinden tarayıcıda (`uos`) veya olduğun yerde (`uos t`) aç | [Paneli açma](examples/live-panel.md#paneli-açma) |
 | `panel.py --workspace . [--interval 5] [--once] [--lang tr]` | İkinci terminalde kota, her hesap, işler ve harcama için canlı sekmeler; istersen bildirim | [Canlı panel](examples/live-panel.md#canlı-panel) |
-| `web_panel.py --workspace . [--demo]` | Salt okunur paneli yerel tarayıcıda aç. Örnek veriler için `--demo` kullan | [Tarayıcı paneli](examples/live-panel.md#tarayıcı-paneli) |
+| `web_panel.py --workspace . [--demo]` | Paneli yerel tarayıcıda aç. Örnek veriler için `--demo` kullan | [Tarayıcı paneli](examples/live-panel.md#tarayıcı-paneli) |
 | `logins.py --workspace . [--add]` | Bu bilgisayardaki tüm Claude, Codex ve Gemini girişlerini kotalarıyla bul, projeye ekle | [Kota yönlendirme](skills/uos-benchmarks/references/quota-routing.md#route-a-named-codex-account) |
 | `spend.py --workspace . [--days 30]` | Yerel Claude, Codex ve Gemini kayıtlarındaki tokenları topla, API fiyatıyla göster | [Harcama](examples/live-panel.md#harcama) |
 | `read_quota.py --source all --write` | Codex günlüğü, Claude OAuth/önbelleği ve Antigravity RPC’sini yenile veya `--source manual` ile tek havuz yaz | [Kota yönlendirme](skills/uos-benchmarks/references/quota-routing.md) |
@@ -123,7 +128,7 @@ Tüm betikler `skills/uos-benchmarks/scripts/` (veya kurulu `uos-benchmarks/scri
 
 Dosya boyutu, token kullanımı ve abonelik kotası üç ayrı şeydir (dosya baytı token demek değildir):
 
-- **Dosya boyutu (ölçüldü, 2026-12-27):** Başlangıç skill metin yükü beş koordinatör profilinde **%85,6–86,7 daha az bayt** olarak yüklenir. Yöntem: `skills/uos-{astra,fable,neon,opus,sol}/` altındaki `SKILL.md` ile `SKILL.md` + gerektiğinde yüklenen `references/*.md` dosyalarının UTF-8 bayt karşılaştırması; [`tests/test_matrix.py`](tests/test_matrix.py) ile doğrulanır ve [`docs/index.html`](docs/index.html) ile eşleşir.
+- **Dosya boyutu (ölçüldü, 2026-12-27):** Başlangıç skill metin yükü beş koordinatör profilinde **%87,2–87,9 daha az bayt** olarak yüklenir. Yöntem: `skills/uos-{astra,fable,neon,opus,sol}/` altındaki `SKILL.md` ile `SKILL.md` + gerektiğinde yüklenen `references/*.md` dosyalarının UTF-8 bayt karşılaştırması; [`tests/test_matrix.py`](tests/test_matrix.py) ile doğrulanır ve [`docs/index.html`](docs/index.html) ile eşleşir.
 - **Kararlar (ölçüldü, 2026-12-27):** Yazılı 28 durumda Sol, UOS ile 84 yanıtın 80’inde, UOS olmadan 72’sinde beklenen seçimi yaptı. Astra’da bu sayılar 81 ve 71. Kazanç, UOS kurallarına bağlı durumlardan geliyor. Diğer 19 durumda kazanç yok ve UOS karar başına yaklaşık 19.000 girdi tokenı ekledi ([yöntem ve sınırlar](evals/README.md#27-aralık-2026-sonucu)).
 - **Token kullanımı (burada ölçülmedi):** Bu depo oturum token tasarrufu için ölçülmüş bir yüzde içermez. [Etkileşimli simülatörde](https://ahmedkececi.github.io/ultimate-orchestration-skills/) görünen token sayıları görev dağılımına ve efora bağlı modellenmiş tahminlerdir.
 - **Abonelik kotası (burada ölçülmedi):** Dönen beş saatlik ve haftalık sınırlar ham token sayısından değil abonelik planından ve model ağırlığından etkilenir. Bu depo kota tasarrufu için ölçülmüş bir yüzde içermez; `resolve_lanes.py` içindeki başlangıç tüketim oranları ve simülatördeki süre çarpanları kendi çalıştırmalarınla kalibre edilene kadar tahmindir.

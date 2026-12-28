@@ -2,7 +2,7 @@
 
 import argparse
 from collections import defaultdict
-from contextlib import redirect_stderr
+from contextlib import nullcontext, redirect_stderr, suppress
 from datetime import date, datetime, timedelta, timezone
 from io import StringIO
 import json
@@ -14,25 +14,27 @@ from shutil import copyfile
 import statistics
 import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory
+from uuid import uuid4
 
 # Isolated mode (python3 -I) leaves the script directory off sys.path; add it for sibling imports.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from benchmarks import SUITE_BY_LOWER, matrix, normalize_check, require_coverage, validate_metric_unit
-from catalogs import (
-    IDENTIFIER, PROVIDER_ALIASES, SLUG, SOURCE_STATES, fields, identifier,
-    official_url, read_json, registry, rows as require_list, safe_output, valid_date,
-    valid_url, validate_provider, verify_scan, workspace_path, write_atomic,
+from benchmarks import (
+    SUITE_BY_LOWER, matrix, normalize_check, price_cell, price_text, require_coverage, validate_metric_unit,
 )
-from outcomes import OUTCOMES_FILE
-from pool_limits import LIMITS_FILE
+from catalogs import (
+    IDENTIFIER, MEASUREMENTS, PRICE_FILE, PRICE_UNIT, PROVIDER_ALIASES, SLUG, SOURCE_STATES,
+    fields, identifier, merge_prices, official_url, price_rows, price_state, read_json, registry,
+    rows as require_list, safe_output, stored_prices, valid_date, valid_url, validate_provider,
+    verify_scan, workspace_path, write_atomic,
+)
 from profiles import with_profiles
 from state_lock import state_lock
 
 
 SKILL = Path(__file__).resolve().parents[1]
 BASELINE = SKILL / "references" / "model-measurements.md"
-DESTINATION = Path(".orchestration/model-measurements.md")
+DESTINATION = MEASUREMENTS
 DELIMITER = "\n<!-- workspace-measurements:v1 -->\n"
 STATE_START = "\n<!-- observations:start -->\n```json\n"
 STATE_END = "\n```\n<!-- observations:end -->"
@@ -163,7 +165,7 @@ def display(value):
     return format(value, ".10g")
 
 
-def render(baseline, data, audit):
+def render(baseline, data, audit, prices=None, archived_prices=()):
     lines = [
         "## Live workspace measurements",
         "",
@@ -187,7 +189,11 @@ def render(baseline, data, audit):
     for row in data["measurements"]:
         key = tuple(row[k].lower() for k in ("model", "effort", "metric", "cohort", "unit"))
         grouped[key].append(row)
-    lines.extend(matrix(data, grouped))
+    lines.extend(matrix(data, grouped, prices))
+    if archived_prices:
+        lines += ["", "### API prices for archived results", "",
+                  f"| Model | Input / output ({PRICE_UNIT}) |", "| --- | --- |"]
+        lines.extend(f"| `{model}` | {price_cell(prices[model])} |" for model in archived_prices)
     if data["measurements"]:
         lines += [
             "",
@@ -399,6 +405,7 @@ def validate_named_selection(args, providers, local, incoming):
         provider = entry or providers.get(canonical_provider(provider_key))
         if provider and not official_url(model["url"], provider):
             raise ValueError(f"{model['model']} needs a release or model page from its provider.")
+    return entry
 
 
 def scoped_input(args, workspace, incoming):
@@ -408,13 +415,26 @@ def scoped_input(args, workspace, incoming):
     if args.catalog_report:
         audit = catalog_selection(args, providers, incoming)
     else:
-        validate_named_selection(args, providers, local, incoming)
+        entry = validate_named_selection(args, providers, local, incoming)
+        if entry:
+            providers[entry["id"]] = entry
         audit = None
     eligible = {row["model"] for row in incoming["models"]}
     eligible_ci = {model.lower() for model in eligible}
     if any(row["model"].lower() not in eligible_ci for row in incoming["measurements"]):
         raise ValueError("Measurements include a model outside the verified refresh scope.")
     require_coverage(incoming, eligible)
+    prices = incoming["prices"]
+    if prices.keys() - eligible_ci:
+        raise ValueError("Prices include a model outside the verified refresh scope.")
+    missing = sorted(model for model in eligible if model.lower() not in prices)
+    if missing:
+        raise ValueError(f"Add a prices row with official rates or unavailable for {', '.join(missing)}.")
+    for row in incoming["models"]:
+        model = row["model"]
+        provider = providers.get(canonical_provider(row["provider"]))
+        if provider and not official_url(prices[model.lower()]["url"], provider):
+            raise ValueError(f"{model} needs a price source from its maker.")
     return audit
 
 
@@ -446,7 +466,7 @@ def reference_changes(before, after):
                 yield f"{name} {field} {cell(a)} -> {cell(b)}"
 
 
-def routing_effects(workspace, rendered, *, preview, reference):
+def routing_effects(workspace, saved, proposed, *, preview, reference):
     from resolve_lanes import ROLES, dispatch_ok, resolve_from_paths
 
     def decision(report):
@@ -455,8 +475,6 @@ def routing_effects(workspace, rendered, *, preview, reference):
         starts = sum(dispatch_ok(row, authorized=not report["advisory"]) for row in ranked)
         return lane_name(report["recommended"]), scored, starts
 
-    proposed = workspace / "proposed.md"
-    proposed.write_text(rendered, encoding="utf-8")
     now = datetime.now(timezone.utc)
     # Compare against the last known quota even after the live dispatch cutoff.
     stale_minutes = timedelta.max // timedelta(minutes=1)
@@ -466,7 +484,7 @@ def routing_effects(workspace, rendered, *, preview, reference):
         for restricted in (False, True):
             options = dict(workspace=workspace, role=role, restricted_data=restricted, now=now,
                            unit_size="m", stale_minutes=stale_minutes)
-            before = resolve_from_paths(**options)
+            before = resolve_from_paths(**options, measurements_path=saved)
             after = resolve_from_paths(**options, measurements_path=proposed)
 
             old, new = decision(before), decision(after)
@@ -489,7 +507,7 @@ def routing_effects(workspace, rendered, *, preview, reference):
     return lines, loss
 
 
-def prepare_import(baseline, previous, prior_audit, incoming, audit):
+def prepare_import(baseline, previous, prior_audit, incoming, audit, prices, priced_models):
     older = (audit is not None and prior_audit is not None
              and audit["checked_on"] < prior_audit["checked_on"])
     merged = merge(previous, incoming, older=older)
@@ -505,22 +523,56 @@ def prepare_import(baseline, previous, prior_audit, incoming, audit):
     if audit is not None:
         state = "complete against registered sources" if audit["complete"] else "incomplete"
         summary += f" Catalog coverage: {state}. See the Latest catalog check section for details."
-    return render(baseline, data, audit if audit is not None else prior_audit), summary
+    live = {row["model"].lower() for key in KEYS for row in data[key]}
+    archived = sorted(priced_models - live)
+    return render(baseline, data, audit if audit is not None else prior_audit, prices, archived), summary
+
+
+def check_price_scope(baseline, previous, incoming):
+    chosen = {row["model"].lower() for key in KEYS for row in incoming[key]}
+    if not chosen and incoming["prices"]:
+        from resolve_lanes import canonical_model_id, extract_markdown_tables, parse_model_and_effort
+
+        chosen = {row["model"].lower() for row in previous["measurements"]}
+        for _, headers, rows in extract_markdown_tables(baseline):
+            if headers[0].lower() in ("model (effort)", "model / effort", "model"):
+                for row in rows:
+                    model = parse_model_and_effort(row[0])[0].lower()
+                    chosen.update((model.replace(" ", "-"), canonical_model_id(model).lower()))
+    extra = incoming["prices"].keys() - chosen
+    if extra:
+        raise ValueError(f"Price models outside the import scope: {', '.join(sorted(extra))}.")
+
+
+def write_import(output, price_path, rendered, prices):
+    # The document marker commits the price update. Keep the old prices until then.
+    pending = price_path.with_suffix(".pending")
+    marker = f"<!-- prices:{uuid4().hex} -->\n"
+    payload = dict(checked=max(row["date"] for row in prices.values()), unit=PRICE_UNIT,
+                   sources=sorted({row["url"] for row in prices.values()}), models=prices)
+    before = price_state(price_path)
+    write_atomic(pending, json.dumps([marker, before]))
+    try:
+        write_atomic(price_path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        write_atomic(output, rendered.replace(STATE_START, "\n" + marker + STATE_START, 1))
+    except BaseException:
+        price_state(price_path, repair=True)
+        raise
+    with suppress(OSError):
+        pending.unlink()
 
 
 def refresh_workspace(args, workspace, output, incoming, audit):
-    from resolve_lanes import WORKSPACE_PROFILE, WORKSPACE_STATE
+    from spend import load_prices
 
     reference = args.compare_reference or args.use_installed_reference
     readonly = args.preview or (reference and not args.use_installed_reference)
+    price_path = safe_output(workspace, PRICE_FILE)
     while True:
         with TemporaryDirectory() as folder:
-            snapshot = Path(folder)
-            (snapshot / DESTINATION).parent.mkdir()
-            for path in (WORKSPACE_PROFILE, WORKSPACE_STATE, LIMITS_FILE, OUTCOMES_FILE, DESTINATION):
-                if (workspace / path).is_file():
-                    copyfile(workspace / path, snapshot / path)
-            saved = snapshot / DESTINATION
+            saved = Path(folder) / output.name
+            if output.is_file():
+                copyfile(output, saved)
             baseline, previous, prior_audit = read_previous(saved)
             original = saved.read_bytes() if saved.exists() else None
             notices = StringIO()
@@ -532,9 +584,28 @@ def refresh_workspace(args, workspace, output, incoming, audit):
                 generated = saved.read_text(encoding="utf-8-sig").partition(DELIMITER)[2]
                 rendered = installed + "\n" + DELIMITER + generated
             else:
+                if price_path.exists() or price_path.with_suffix(".pending").exists():
+                    with nullcontext() if readonly else state_lock(output):
+                        raw_prices = price_state(price_path)
+                        if (output.read_bytes() if output.exists() else None) != original:
+                            continue
+                else:
+                    raw_prices = None
+                check_price_scope(baseline, previous, incoming)
+                prior_prices = stored_prices(raw_prices)
+                project_prices = merge_prices(prior_prices, incoming["prices"])
+                prices = merge_prices(load_prices(), project_prices)
                 with redirect_stderr(notices):
-                    rendered, summary = prepare_import(baseline, previous, prior_audit, incoming, audit)
-            lines, loss = routing_effects(snapshot, rendered, preview=args.preview, reference=reference)
+                    rendered, summary = prepare_import(baseline, previous, prior_audit, incoming, audit,
+                                                       prices, project_prices.keys())
+                for model in sorted(incoming["prices"]):
+                    row = prices[model]
+                    unit = f" {PRICE_UNIT}" if "input" in row else ""
+                    summary += f" {model}: {price_text(row)}{unit}."
+            proposed = saved.with_name("proposed.md")
+            proposed.write_text(rendered, encoding="utf-8")
+            lines, loss = routing_effects(workspace, saved if original is not None else BASELINE, proposed,
+                                          preview=args.preview, reference=reference)
 
         messages = notices.getvalue().splitlines()
         warning = "Use --accept-loss to save anyway."
@@ -556,6 +627,9 @@ def refresh_workspace(args, workspace, output, incoming, audit):
             # Another import may have finished while the resolver ran. Recheck its merged result.
             if (output.read_bytes() if output.exists() else None) != original:
                 continue
+            current_prices = price_state(price_path, repair=True)
+            if not reference and current_prices != raw_prices:
+                continue
             if messages:
                 print(" ".join(messages), file=sys.stderr)
             if lines:
@@ -564,7 +638,10 @@ def refresh_workspace(args, workspace, output, incoming, audit):
                 with NamedTemporaryFile(dir=output.parent, prefix=output.name + ".", suffix=".bak", delete=False) as backup:
                     backup.write(original)
                 summary = f"Installed reference saved. Backup: {backup.name}"
-            write_atomic(output, rendered)
+            if not reference and project_prices != prior_prices:
+                write_import(output, price_path, rendered, project_prices)
+            else:
+                write_atomic(output, rendered)
             print(f"{output}: {summary}")
             return
 
@@ -608,10 +685,10 @@ def main():
         output = safe_output(workspace, DESTINATION)
         if args.compare_reference or args.use_installed_reference:
             return refresh_workspace(args, workspace, output, None, None)
-        if args.catalog_report and args.input is None:
-            incoming = normalize({})
-        else:
-            incoming = normalize(read_json(args.input or "-"), strict_units=True, stored=False)
+        payload = {} if args.catalog_report and args.input is None else read_json(args.input or "-")
+        prices = price_rows(payload.pop("prices", [])) if isinstance(payload, dict) else {}
+        incoming = normalize(payload, strict_units=True, stored=False)
+        incoming["prices"] = prices
         audit = scoped_input(args, workspace, incoming)
         if audit is None and not any(incoming.values()):
             raise ValueError("No verified release or measurement rows to import.")

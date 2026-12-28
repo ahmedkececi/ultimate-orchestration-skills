@@ -12,9 +12,11 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import shlex
 import signal
+import stat
 import subprocess
 import sys
 import time
+import unicodedata
 
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
@@ -29,7 +31,7 @@ EXIT = {"proven": 0, "valid": 0, "failed": 1, "needs-review": 3, "stale": 4}
 SECRET_OPTION = r"--[\w-]*(?:token|password|passwd|secret|api[_-]?key|private[_-]?key)"
 SECRET = re.compile(
     rf"""(?ix)
-    (?:\b[\w-]*(?:token|password|passwd|secret|api[_-]?key|access_key_id|private_key|pwd)
+    (?:\b[\w-]*(?:token|password|passwd|secret|api[_-]?key|access_key_id|private[_-]?key|pwd)
        ["']?\s*[:=]\s*|(?:bearer|basic|{SECRET_OPTION})\s+)
     (?:"[^"\n]*"|'[^'\n]*'|[^\s,;"']+)
     |(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|ASIA)[\w.-]{{8,}}
@@ -45,6 +47,23 @@ def utc_now():
 
 def redact(text):
     return SECRET.sub("[REDACTED]", text)
+
+
+class CheckError(ValueError):
+    pass
+
+
+def split_check(check):
+    argv = shlex.split(check) if isinstance(check, str) else check
+    if not argv:
+        raise ValueError("Use a non-empty check.")
+    shell = len(argv) >= 3 and Path(argv[0]).name in ("sh", "bash", "dash", "zsh", "ksh") and argv[1] == "-c"
+    for i, word in enumerate(argv):
+        if shell and i == 2:
+            continue
+        if word in ("&&", "||", "|", "&", ">", ">>", "<") or word.endswith(";"):
+            raise CheckError("Repeat --check for each command, or use sh -c '...'.")
+    return argv
 
 
 def run_check(ws, argv, timeout):
@@ -70,9 +89,15 @@ def run_check(ws, argv, timeout):
     except OSError as exc:
         output = str(exc).encode("utf-8", "replace")
         code = 127
-    tail = redact(output.decode("utf-8", "replace")).encode("utf-8")[-2048:].decode("utf-8", "ignore")
     recorded = ["[REDACTED]" if i and re.fullmatch(SECRET_OPTION, argv[i - 1], re.I) else redact(arg)
                 for i, arg in enumerate(argv)]
+    text = redact(output.decode("utf-8", "replace"))
+    if recorded != list(argv):
+        from run import hide
+        checks = [shlex.join(argv)]
+        text = hide(text, checks)
+        recorded = [hide(arg, checks) for arg in recorded]
+    tail = text.encode("utf-8")[-2048:].decode("utf-8", "ignore")
     return {"argv": recorded, "exit_code": code, "timed_out": timed_out,
             "duration": round(time.monotonic() - start, 6), "output_tail": tail}
 
@@ -91,16 +116,20 @@ def commit(ws, ref):
         raise ValueError(f"Unknown Git base or HEAD: {ref!r}") from exc
 
 
-def changed_files(ws, base):
-    raw = git(ws, "diff", "--no-ext-diff", "--no-renames", "--name-status", "-z", base, "--")
+def changed_files(ws, base, *, blobs=None):
+    raw = git(ws, "diff", "--no-ext-diff", "--no-renames", "--raw", "--no-abbrev", "-z", base, "--")
     fields = iter(os.fsdecode(raw).split("\0")[:-1])
-    changes = {name: status for status, name in zip(fields, fields)}
+    changes = {}
+    for details, name in zip(fields, fields):
+        oid, changes[name] = details.split()[-2:]
+        if blobs is not None and oid.strip("0"):
+            blobs[name] = oid
     for name in os.fsdecode(git(ws, "ls-files", "--others", "--exclude-standard", "-z")).split("\0")[:-1]:
         changes.setdefault(name, "A")
     return {name: changes[name] for name in sorted(changes) if not name.startswith(".orchestration/")}
 
 
-def fingerprint(ws, name):
+def fingerprint(ws, name, *, blob=None):
     path = ws / name
     parent = ws
     for part in PurePosixPath(name).parts[:-1]:
@@ -112,13 +141,25 @@ def fingerprint(ws, name):
             return hashlib.sha256(b"link\0" + os.fsencode(os.readlink(path))).hexdigest()
         if path.is_dir():
             return None
-        digest = hashlib.sha256()
         with path.open("rb") as stream:
+            digest = hashlib.sha256()
+            if blob:
+                digest = hashlib.new("sha1" if len(blob) == 40 else "sha256")
+                digest.update(f"blob {os.fstat(stream.fileno()).st_size}\0".encode())
             for chunk in iter(lambda: stream.read(65536), b""):
                 digest.update(chunk)
         return digest.hexdigest()
     except (FileNotFoundError, NotADirectoryError):
         return None
+
+
+def fingerprints(ws, changes):
+    return {name: fingerprint(ws, name) for name in changes}
+
+
+def different_files(before, after):
+    return sorted(name for name in before.keys() | after.keys()
+                  if name not in before or name not in after or before[name] != after[name])
 
 
 def owned_path(value):
@@ -128,12 +169,47 @@ def owned_path(value):
     return path.as_posix()
 
 
+def nfc(name):
+    return unicodedata.normalize("NFC", name)
+
+
 def owns(name, owned):
-    return any(root == "." or name == root or name.startswith(root + "/") for root in owned)
+    name = nfc(name)
+    return any(root == "." or name == root or name.startswith(root + "/") for root in map(nfc, owned))
 
 
 def outside_owned(files, owned):
     return [name for name in files if owned and not owns(name, owned)]
+
+
+def dirty_state(ws, base, name, status, blobs):
+    try:
+        mode = (ws / name).lstat().st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return [status, 0, None]
+    if stat.S_ISREG(mode):
+        # Reuse Git's blob when the index matches the worktree.
+        digest = blobs.get(name) or fingerprint(ws, name, blob=base)
+    elif stat.S_ISLNK(mode) or (status == "D" and stat.S_ISDIR(mode)):
+        digest = fingerprint(ws, name)
+    else:
+        digest = "unknown"  # A nested repository or a device cannot be compared, so it never counts as unchanged.
+    return [status, mode, digest]
+
+
+def since_start(ws, base, initial):
+    blobs = {}
+    changes = changed_files(ws, base, blobs=blobs)
+    unchanged = set()
+    for name, state in initial.items():
+        now = dirty_state(ws, base, name, changes.get(name, state[0]), blobs)[1:]
+        if now == state[1:] and now[1] != "unknown":
+            unchanged.add(name)
+            changes.pop(name, None)
+        elif name not in changes:
+            # Restoring a tracked file or removing a draft also changes it.
+            changes[name] = "A" if state[0] == "A" else "M"
+    return changes, unchanged
 
 
 TEST_NAME = re.compile(r"(?:^|[._-])(?:tests?|specs?)(?:[._-]|$)|(?:test|spec)s?\.\w+$", re.I)
@@ -334,7 +410,7 @@ def receipt_path(ws, unit):
 
 
 def verdict(data):
-    if not data["checks"] or any(c["exit_code"] != 0 for c in data["checks"]):
+    if data.get("unstable_files") or not data["checks"] or any(c["exit_code"] != 0 for c in data["checks"]):
         return "failed"
     if data["outside_owned"] or any(not f.get("reason") for f in data["flags"]):
         return "needs-review"
@@ -360,6 +436,8 @@ def read_receipt(path, unit):
                 f["file"] in files and f["line"] > 0 and f["kind"] and f["id"]
                 and ("reason" not in f or f["reason"].strip()) for f in data["flags"])
             and isinstance(data["owned"], list) and data["outside_owned"] == outside_owned(files, data["owned"])
+            and isinstance(data.get("unstable_files", []), list)
+            and all(isinstance(name, str) and name for name in data.get("unstable_files", []))
             and data["verdict"] == verdict(data)
         )
         if not valid:
@@ -372,16 +450,40 @@ def read_receipt(path, unit):
 def run(ws, args, *, unit_changes=None):
     base = commit(ws, args.base)
     commit(ws, "HEAD")
-    commands = [shlex.split(check) for check in args.check]
-    if not all(commands) or not math.isfinite(args.timeout) or args.timeout <= 0:
+    commands = [split_check(check) for check in args.check]
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
         raise ValueError("Use non-empty checks and a positive timeout.")
     owned = [owned_path(value) for value in args.owned]
     if bool(args.accept_flag) != bool(args.reason.strip()):
         raise ValueError("Use --accept-flag with a non-empty --reason.")
     started = utc_now()
-    checks = [run_check(ws, argv, args.timeout) for argv in commands]
-    changes, others = unit_changes() if unit_changes else (changed_files(ws, base), {})
-    files = {name: fingerprint(ws, name) for name in changes}
+    if unit_changes is None:
+        item = {}
+        if owned and safe_output(ws, ".orchestration/units.jsonl").exists():
+            import unit
+            with state_lock(ws / unit.LOG):
+                item = unit.load_units(ws / unit.LOG, only=args.unit).get(args.unit, {})
+        if "initial" in item and item["base"] == base and set(map(nfc, item["owned"])) == set(map(nfc, owned)):
+            owned = item["owned"]
+
+            def unit_changes():
+                return unit.unit_changes(ws, item)
+        else:
+            def unit_changes():
+                return changed_files(ws, base), {}
+
+    changes, others = unit_changes()
+    files = fingerprints(ws, changes)
+    unstable = []
+    checks = []
+    for _ in range(2 if commands else 0):
+        checks = [run_check(ws, argv, args.timeout) for argv in commands]
+        changes, others = unit_changes()
+        after = fingerprints(ws, changes)
+        unstable = different_files(files, after)
+        files = after
+        if not unstable:
+            break
     flags = scan(ws, base, changes, files)
     unknown = set(args.accept_flag) - {f["id"] for f in flags}
     if unknown:
@@ -396,6 +498,8 @@ def run(ws, args, *, unit_changes=None):
     }
     if others:
         data["other_units"] = others
+    if unstable:
+        data["unstable_files"] = unstable
     data["verdict"] = verdict(data)
     path = receipt_path(ws, args.unit)
     with state_lock(path):
@@ -405,12 +509,19 @@ def run(ws, args, *, unit_changes=None):
     return data
 
 
+def failures(data):
+    for check in data["checks"]:
+        if check["exit_code"]:
+            tail = redact(check["output_tail"]).splitlines()[-15:]
+            yield "\n".join([f"Exit {check['exit_code']} {shlex.join(check['argv'])!r}", *tail])
+
+
 def summary(data):
     yield f"{data['unit']} {data['verdict']}  {data['base'][:12]}..{data['head'][:12]}"
     yield f"{len(data['checks'])} checks, {len(data['fingerprints'])} files, {len(data['flags'])} flags"
-    for check in data["checks"]:
-        if check["exit_code"]:
-            yield f"Exit {check['exit_code']} {shlex.join(check['argv'])!r}"
+    if data.get("unstable_files"):
+        yield "Files changed again during checks: " + ", ".join(map(repr, data["unstable_files"]))
+    yield from failures(data)
     for flag in data["flags"]:
         state = "accepted" if "reason" in flag else "open"
         yield f"{flag['id']} {state} {flag['kind']} {flag['file']!r}:{flag['line']}"
@@ -465,6 +576,8 @@ def main(argv=None):
     except (ValueError, OSError, OverflowError) as exc:
         if args.format == "json":
             print(json.dumps({"error": str(exc)}))
+        elif isinstance(exc, CheckError):
+            print(exc, file=sys.stderr)
         else:
             print(f"ERROR: {exc}", file=sys.stderr)
         return 2

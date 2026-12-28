@@ -31,6 +31,11 @@ from session_audit import strip_fenced_code_blocks  # noqa: E402
 
 RUNNERS = ("agy", "codex", "claude")
 RETURN_FIELDS = ("STATUS:", "RESULT:", "EVIDENCE:", "NOT DONE:")
+SIZE_FIELDS = (
+    (("Done when", "Bitti ölçütü"), "Done when: Old records open.", "Bitti ölçütü: Eski kayıtlar açılır."),
+    (("Not included", "Kapsam dışı"), "Not included: New record formats.", "Kapsam dışı: Yeni kayıt biçimleri."),
+    (("Check", "Kontrol"), "Check: Open an old record.", "Kontrol: Eski bir kayıt aç."),
+)
 MAX_BRIEF_BYTES = 8 * 1024
 
 URL_RE = re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s`\"'<>]+", re.IGNORECASE)
@@ -273,7 +278,21 @@ def _has_numeric_threshold(lines):
     return False
 
 
-def lint_brief(text, *, runner, files=None, task=None, workspace="."):
+def _has_size_field(lines, labels):
+    for index, line in enumerate(lines):
+        values = reject_tracker.extract_field_values((line,), labels)
+        if not values:
+            continue
+        if values[0].strip("*_` \t"):
+            return True
+        following = next((item.strip() for item in lines[index + 1:] if item.strip()), "")
+        following = re.sub(r"^(?:(?:[-+*>]|\d+[.)])[ \t]+)+", "", following)
+        if re.search(r"\w", following) and not NEXT_FIELD_RE.match(following):
+            return True
+    return False
+
+
+def lint_brief(text, *, runner, files=None, task=None, workspace=".", unit_size=None):
     """Run all brief lint checks and return {'ok': bool, 'errors': [...], 'warnings': [...]}."""
     if runner not in RUNNERS:
         raise ValueError(f"Unsupported runner {runner!r}; choose from {', '.join(RUNNERS)}.")
@@ -297,6 +316,12 @@ def lint_brief(text, *, runner, files=None, task=None, workspace="."):
         )
 
     lines = strip_fenced_code_blocks(text).splitlines()
+    if unit_size in ("m", "l", "xl"):
+        fields = SIZE_FIELDS[:1] if unit_size == "m" else SIZE_FIELDS
+        issues = warnings if unit_size == "m" else errors
+        for labels, example, example_tr in fields:
+            if not _has_size_field(lines, labels):
+                issues.append(f"Add a line such as `{example}` or `{example_tr}`.")
     targets = reject_tracker.extract_field_values(lines, ("Target", "Hedef"))
     if len(targets) == 1 and targets[0] and reject_tracker.plain_target(targets[0]).lower() not in ("none", "yok"):
         stops = reject_tracker.extract_field_values(lines, ("Stop condition", "Stop", "Durma"))
@@ -366,6 +391,7 @@ def build_parser():
     parser.add_argument("--runner", choices=RUNNERS, required=True, help="Target worker runner (agy|codex|claude).")
     parser.add_argument("--files", default="", help="Comma-separated writable target paths allowed to not exist yet.")
     parser.add_argument("--task", default=None, help="Optional task ID to check against recent git log.")
+    parser.add_argument("--unit-size", choices=("xs", "s", "m", "l", "xl"), help="Check fields required for this size.")
     parser.add_argument("--workspace", default=".", help="Repository workspace root (default: .).")
     parser.add_argument("--format", choices=("text", "json"), default="text", help="Output format.")
     return parser
@@ -400,6 +426,7 @@ def main(argv=None):
         files=args.files,
         task=args.task,
         workspace=args.workspace,
+        unit_size=args.unit_size,
     )
     if args.format == "json":
         payload = {"brief": str(brief_path), "runner": args.runner, **result}

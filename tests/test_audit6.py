@@ -1452,7 +1452,7 @@ class RoundFiveTests(RoundHelpers):
                 self.assertEqual(read_quota.apply_reading(case.state(), reading)["codex"]["account"], "B")
 
     def test_an_older_catalog_report_does_not_replace_a_newer_one(self):
-        from test_updater import catalogs, refresh, sample_check, sample_provider
+        from test_updater import catalogs, refresh, sample_check, sample_price, sample_provider
         provider = sample_provider()
         catalogs.register(self.ws, provider)
         report = self.ws / "scan.json"
@@ -1465,7 +1465,8 @@ class RoundFiveTests(RoundHelpers):
             done = subprocess.run(
                 [sys.executable, "-I", "-B", refresh.__file__, "--workspace", str(self.ws), "--catalog-report", str(report),
                  "--select", "grok-4.1", "--input", "-"],
-                input=json.dumps({"benchmark_checks": [sample_check(check_date=day)]}), capture_output=True, text=True)
+                input=json.dumps({"benchmark_checks": [sample_check(check_date=day)], "prices": [sample_price()]}),
+                capture_output=True, text=True)
             self.assertEqual(done.returncode, 0, done.stderr)
         _, _, audit = refresh.read_previous(self.ws / refresh.DESTINATION)
         self.assertEqual(audit["checked_on"], "2026-11-22")

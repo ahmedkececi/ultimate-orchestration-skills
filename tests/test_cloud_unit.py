@@ -89,10 +89,14 @@ class CloudTests(Workspace):
     def git(self, *args, data=None):
         return subprocess.check_output(["git", *args], cwd=self.ws, input=data, timeout=20).decode().strip()
 
-    def snapshot(self, text, *parents):
+    def snapshot(self, text, *parents, other=None):
         blob = self.git("hash-object", "-w", "--stdin", data=(text + "\n").encode())
         tree = self.git("mktree", data=f"100644 blob {blob}\tfile\n".encode())
-        root = self.git("mktree", data=f"040000 tree {tree}\tsrc\n".encode())
+        entries = f"040000 tree {tree}\tsrc\n"
+        if other:
+            oid = self.git("hash-object", "-w", "--stdin", data=other.encode())
+            entries += f"100644 blob {oid}\tOTHER.md\n"
+        root = self.git("mktree", data=entries.encode())
         return self.git("commit-tree", root, *parents, "-m", "fixture")
 
     def track(self, branch, oid):
@@ -132,6 +136,7 @@ class CloudTests(Workspace):
         for part in ("src", "Change nothing else", "pull request", "merge", "publish"):
             self.assertIn(part, argv[-1])
         self.assertEqual(self.read(self.cloud)["u1"]["task"], "task_123")
+        self.assertEqual(unit.load_units(self.ws / unit.LOG)["u1"]["event"], "launched")
         self.assertNotIn("Fix", self.cloud.read_text())
         self.assertNotIn("never-show-this", self.cloud.read_text())
         self.assertIn("Already", self.submit("--again", ok=False))
@@ -195,6 +200,22 @@ class CloudTests(Workspace):
         self.cli(*FINISH, "cancelled", script=unit)
         self.assertIn("open unit", self.submit(ok=False))
         self.assertFalse(self.calls.exists())
+
+    def test_close_between_preview_and_submission(self):
+        self.start()
+        self.assertIn("--yes", self.cli(*SUBMIT, ok=False))
+        self.state.with_name("pool-limits.json").write_text('{"codex":{"mode":"close","until":null}}')
+        self.assertIn("closed", self.submit(ok=False))
+        self.assertFalse(self.calls.exists())
+        self.assertFalse(self.cloud.exists())
+
+    def test_closed_pool_cannot_print_a_cloud_command(self):
+        self.profile.write_text(profile_text(authorized_lane("claude-opus-5-6", "medium", "claude")))
+        self.state.write_text(json.dumps({"claude": self.read(self.state)["codex"]}))
+        self.start()
+        self.state.with_name("pool-limits.json").write_text('{"claude":{"mode":"close","until":null}}')
+        self.assertIn("closed", self.cli(*COMMAND, "claude", ok=False))
+        self.assertFalse(self.cloud.exists())
 
     def test_restricted_permission_checked_again(self):
         original = self.profile.read_text()
@@ -315,6 +336,24 @@ class CloudTests(Workspace):
         self.cli(*FETCH)
         self.assertEqual((self.ws / "src/file").read_text(), "returned\n")
         self.assertFalse(self.calls.exists())
+
+    def test_result_forks_from_updated_upstream_and_must_stay_in_scope(self):
+        self.profile.write_text(profile_text(authorized_lane("claude-opus-5-6", "medium", "claude")))
+        self.state.write_text(json.dumps({"claude": self.read(self.state)["codex"]}))
+        self.start()
+        fork = self.snapshot("old", "-p", self.base, other="teammate")
+        self.track("main", fork)
+        self.cli(*COMMAND, "claude")
+        self.cli("attach", "--unit", "u1", "--ref", "origin/uos/u1")
+        self.track("main", self.snapshot("old", "-p", fork, other="later"))
+        worker = self.snapshot("returned", "-p", fork, other="worker")
+        self.track("uos/u1", worker)
+        self.assertIn("OTHER.md", self.cli(*FETCH, ok=False))
+        self.assertEqual((self.ws / "src/file").read_text(), "old\n")
+        self.track("uos/u1", self.snapshot("returned", "-p", worker, other="teammate"))
+        self.cli(*FETCH)
+        self.assertEqual((self.ws / "src/file").read_text(), "returned\n")
+        self.assertFalse((self.ws / "OTHER.md").exists())
 
     def test_claude_branch(self):
         self.manual("claude", "claude", "claude-opus-5-6")

@@ -3,7 +3,8 @@
 
 import argparse
 from collections import Counter
-from datetime import datetime
+from contextlib import contextmanager
+from datetime import datetime, timezone
 import json
 import math
 import os
@@ -21,6 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import accounts
 from catalogs import _configure_stdio
+import connect_ai
 import manager_lock
 from markdown_blocks import strip_fenced_code_blocks
 from outcomes import load_outcomes
@@ -29,13 +31,22 @@ import receipt
 import reject_tracker
 import resolve_lanes as lanes
 import shared_quota
+import todo
 import unit
 
 
-SECTIONS = ("Pools   5h / week   used +reserved   reset / age", "Running", "Waiting", "Done today", "Manager")
+SECTIONS = ("Pools   5h / week   used +reserved   reset / age", "Running", "Reserved", "Waiting", "Queue", "Done today",
+            "Manager", "To do")
+OPTIONAL = ("Reserved", "Queue")  # Left out while empty.
+QUEUE = ".orchestration/work-queue.json"
+BRIEF_SIZE = 65536
+UNREADABLE = (OSError, ValueError, TypeError, LookupError, AttributeError, OverflowError, RecursionError)
+# The panel only looks: no lock, and no download in a partial clone.
+QUIET_GIT = {"GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
 TR = {
     SECTIONS[0]: "Havuzlar   5sa / hafta   kullanım +ayrılan   sıfırlama / yaş",
-    "Running": "Çalışanlar", "Waiting": "Bekleyenler", "Done today": "Bugün bitenler", "Manager": "Yönetici",
+    "Running": "Çalışanlar", "Reserved": "Ayrılanlar", "Queue": "Sıradakiler", "after": "önce",
+    "unreadable": "okunamadı", "API budgets": "API bütçeleri", "total": "toplam", "Waiting": "Bekleyenler", "Done today": "Bugün bitenler", "Manager": "Yönetici",
     "5h": "5sa", "week": "hafta", "no reading": "ölçüm yok", "old": "eski", "reset since": "sıfırlandı",
     "closed": "kapalı", "protected": "korumalı", "down": "devre dışı", "reserved": "ayrılan",
     "expected": "beklenen", "late": "gecikti", "review due": "inceleme gerekli", "no result": "sonuç yok",
@@ -44,7 +55,7 @@ TR = {
     "proven": "kanıtlandı", "needs review": "inceleme gerekli", "stale": "güncel değil",
     "no receipt": "makbuz yok", "failed": "başarısız", "other projects": "diğer projeler",
     "autonomous": "otonom", "Invalid state": "Geçersiz veri", "last good frame": "son geçerli ekran",
-    "s": "sn", "m": "dk", "h": "sa", "d": "g",
+    "s": "sn", "m": "dk", "h": "sa", "d": "g", "To do": "Yapılacaklar",
 }
 
 
@@ -61,6 +72,18 @@ def clip(text, width):
         if used > width:
             return text[:i]
     return text
+
+
+def short(value, lang="en", exact=None):
+    """84230 -> 84.2K. The page has the same rule. Money has an exact text, which stays below 10,000."""
+    if exact is not None and value < 10000:
+        return exact
+    unit = ""
+    for bigger in "KMB":
+        if value >= 999.95:
+            value, unit = value / 1000, bigger
+    text = f"{int(value * 10 + 0.5) / 10:g}{unit}"
+    return text.replace(".", ",") if lang == "tr" else text
 
 
 def read_text(path):
@@ -239,10 +262,122 @@ def checkpoint_waits(text):
                 yield "operator", cells[0]
 
 
+@contextmanager
+def quiet_git():
+    saved = {name: os.environ.get(name) for name in QUIET_GIT}
+    os.environ.update(QUIET_GIT)
+    try:
+        yield
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                del os.environ[name]
+            else:
+                os.environ[name] = value
+
+
+def unit_status(ws, item, pending, units):
+    """The answer of unit.py show, or None if it has none."""
+    if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", item.get("base", "")):
+        return None  # Git could read another text as an option.
+    try:
+        with quiet_git():
+            return unit.status(ws, item, pending, units=units)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def review_due(ws, item, pending, units):
+    found = unit_status(ws, item, pending, units)
+    if not found or found["review_required"] is None:  # Without Git, the log still names the risk and the review.
+        found = unit.review_details(ws, item, (item.get("review") or {}).get("fingerprints", {}))
+    return found["review_required"] and found["review_state"] not in ("passed", "waived")
+
+
+def brief_goal(ws, item):
+    """The goal line in the unit log, or in the brief that the log names or run.py kept."""
+    if isinstance(item.get("goal"), str):
+        return receipt.redact(item["goal"])
+    try:
+        paths = [ws / item["brief"]] if isinstance(item.get("brief"), str) else []
+        receipt.receipt_path(ws, item["id"])  # Refuses a name that is not a plain file name.
+        paths += sorted((ws / ".orchestration" / "runs" / item["id"]).glob("brief*"))
+        for path in paths:
+            if path.is_symlink() or not path.is_file():
+                continue
+            path.resolve().relative_to(ws.resolve())
+            with path.open(encoding="utf-8-sig", errors="replace") as stream:
+                lines = strip_fenced_code_blocks(stream.read(BRIEF_SIZE)).splitlines()
+            goals = [goal for goal in reject_tracker.extract_field_values(lines, ("Goal", "Amaç")) if goal]
+            if goals:
+                return receipt.redact(goals[0])
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
+def connection_names(ws):
+    """The shown name of each API connection by its pool."""
+    try:
+        return connect_ai.display_names(connect_ai.load(ws))
+    except UNREADABLE:
+        return {}
+
+
+def read_budgets(ws, now):
+    """The API budgets of a project, or None if they cannot be read."""
+    try:
+        cards = connect_ai.load(ws)
+        rows = connect_ai.budgets(ws, month=now.astimezone(timezone.utc).strftime("%Y-%m"))
+        return [dict(row, shared="budget" in cards[row["pool"]],
+                     label=", ".join(connect_ai.budget_names(cards, row).values())) for row in rows]
+    except UNREADABLE:
+        return None
+
+
+def read_queue(ws, units):
+    """Queued units that have not started, as (name, units they wait for). None if the file cannot be read."""
+    try:
+        data = json.loads(read_text(ws / QUEUE) or "[]")
+    except (OSError, ValueError, RecursionError):
+        return None
+    if isinstance(data, dict):
+        data = next((data[key] for key in ("units", "queue", "items") if key in data), None)
+    rows = []
+    for item in data if isinstance(data, list) else ():
+        uid = (item.get("unit") or item.get("id")) if isinstance(item, dict) else None
+        if isinstance(uid, str) and uid not in units and item.get("state", "queued") == "queued":
+            after = item.get("after")
+            rows.append((uid, [name for name in (after if isinstance(after, list) else ())
+                               if isinstance(name, str) and units.get(name, {}).get("result") != "accepted"]))
+    return rows
+
+
+def read_todo(ws):
+    try:
+        return dict(todo.panel_list(ws), unreadable=False)
+    except UNREADABLE + (RuntimeError,):
+        return {"open": [], "closed": [], "last": None, "unreadable": True}
+
+
+def todo_word(text, lang):
+    if text == "asked":
+        return "başlatma istendi, yönetici bekleniyor" if lang == "tr" else "asked for, waiting for the manager"
+    if text == "in_progress":
+        return "üzerinde çalışılıyor" if lang == "tr" else "in work"
+    return todo.WORDS.get(text, text) if lang == "tr" else text
+
+
+def todo_line(row, lang):
+    state = todo_word("asked" if row["asked"] else row["state"], lang)
+    added = " ".join(part for part in (row["date"], todo_word(row["by"], lang), row["when"]) if part)
+    return f"{row['number']} {row['text']} · {state}" + (" · " + added if added else "")
+
+
 def read_units(ws, pending, finished, now):
     """The units of a project, each in one place. Waiting and done rows are (name, words)."""
     folder = ws / ".orchestration"
-    running, waiting, done = [], [], []
+    running, reserved, waiting, done = [], [], [], []
     for target, entry in sorted(read_object(folder / "target-rejects.json").items()):
         if reject_tracker.is_locked_entry(entry) or reject_tracker.approval_missing(entry):
             waiting.append((target, [entry["status"] if reject_tracker.is_locked_entry(entry) else "operator"]))
@@ -250,6 +385,9 @@ def read_units(ws, pending, finished, now):
     path = ws / unit.LOG
     has_log = path.is_file() and not path.is_symlink()
     units = unit.load_units(path) if has_log else {}
+    for uid, snap in pending.items():  # A worker's end can stand only here, until the unit gets its result.
+        if uid in units and snap.get("finished_at"):
+            units[uid].setdefault("finished_at", snap["finished_at"])
     for uid, item in sorted(units.items()):
         result = item.get("result")
         if result:
@@ -258,9 +396,18 @@ def read_units(ws, pending, finished, now):
                 continue
             done.append((uid, [result, receipt_state(ws, item)] if result == "accepted" else [result]))
         elif item.get("finished_at"):
-            waiting.append((uid, [word for word in ("no result", receipt_state(ws, item)) if word]))
+            due = "review due" if review_due(ws, item, pending.get(uid, {}), units) else ""
+            waiting.append((uid, [word for word in ("no result", receipt_state(ws, item), due) if word]))
         else:
-            running.append((uid, {**pending.get(uid, {}), **item["lane"], "started_at": item["time"]}, item["target"]))
+            snap = pending.get(uid, {})
+            launched = item.get("launched_at") or snap.get("started_at")
+            row = uid, {**snap, **item["lane"], "started_at": launched or item.get("started_at")}, item["target"]
+            if launched or not item.get("reservation_only"):
+                running.append(row)
+            elif finished.get(uid) == "expired" or snap and lanes._expired_pending(snap, now):
+                waiting.append((uid, ["expired"]))
+            else:
+                reserved.append(row)
 
     recorded, counts, rows = set(units), Counter(), load_outcomes(ws)
     for row in rows:
@@ -285,9 +432,11 @@ def read_units(ws, pending, finished, now):
             waiting.append((uid, ["no result"]))
         elif lanes._expired_pending(snap, now):
             waiting.append((uid, ["expired"]))
-        elif snap.get("pool") or snap.get("started_at"):
+        elif snap.get("started_at"):
             running.append((uid, snap, ""))
-    return {"running": running, "waiting": waiting, "done": done, "units": units, "outcomes": rows}
+        elif snap.get("pool"):
+            reserved.append((uid, snap, ""))
+    return {"running": running, "reserved": reserved, "waiting": waiting, "done": done, "units": units, "outcomes": rows}
 
 
 def percent(value):
@@ -298,6 +447,7 @@ class Panel:
     def __init__(self, workspaces, *, ascii=False, lang="en"):
         self.workspaces = workspaces
         self.ascii = ascii
+        self.lang = lang
         self.words = TR if lang == "tr" else {}
         self.last = ""
 
@@ -369,8 +519,17 @@ class Panel:
                 break
         return clip(name, max(3, space)) + suffix + detail
 
-    def running(self, unit, snap, times, now, width, target=""):
+    def budget_row(self, row, width):
+        used = max(0, min(10, round(row["pct"] / 10)))
+        full, empty = ("#", ".") if self.ascii else ("█", "·")
+        spent, limit = (short(row[key], self.lang, None if row["unit"] == "tokens" else f"{row[key]:.2f}".removesuffix(".00"))
+                        for key in ("spent", "limit"))
+        return self.labeled(row["label"], f"[{full * used}{empty * (10 - used)}] {spent} / {limit} {row['unit']}, "
+                            f"{percent(round(row['pct']))}  {self.word(row['period'])}", width)
+
+    def running(self, unit, snap, times, now, width, target="", names={}):
         model, effort = snap.get("model", "?"), snap.get("effort", "?")
+        lane = f"{model}:{effort}" + (f" ({names[snap['pool']]})" if snap.get("pool") in names else "")
         start = lanes._quota_time(snap.get("started_at") or snap.get("created_at"))
         elapsed = (now - start).total_seconds() if start and start <= now else None
         age = self.duration(elapsed) if elapsed is not None else "?"
@@ -388,7 +547,7 @@ class Panel:
             if elapsed is not None and elapsed > 2 * expected:
                 detail += "  " + self.word("late")
                 compact += " " + self.word("late")
-        label = self.clean(f"{unit}  {model}:{effort}" + (f"  {target}" if target else ""))
+        label = self.clean(f"{unit}  {lane}" + (f"  {target}" if target else ""))
         if sum(map(cell_width, label)) + len(detail) <= width:
             return label + detail
         if target or width - len(detail) < 16:
@@ -396,7 +555,7 @@ class Panel:
         room = width - len(detail) - 2
         unit = clip(self.clean(unit), room // (3 if target else 2))
         room -= sum(map(cell_width, unit))
-        lane = clip(self.clean(f"{model}:{effort}"), room - min(14, room // 2) if target else room)
+        lane = clip(self.clean(lane), room - min(14, room // 2) if target else room)
         if target:
             lane += "  " + clip(self.clean(target), room - sum(map(cell_width, lane)) - 2)
         return unit + "  " + lane + detail
@@ -412,20 +571,32 @@ class Panel:
         for key in selected.values():
             pools.setdefault(key, {})
         others = other_reservations(ws, shared, pools, now)
+        names = connection_names(ws)
         pool_rows = []
         for name, entry in sorted(pools.items()):
             if not lanes.active_scope(name, selected):
                 continue
             pool = name.partition(":")[0] if accounts.named(name) else name
-            mode = limits.get(pool) or (limits.get("codex") if lanes._is_codex_account(name) else None)
-            pool_rows.append(self.pool_row(name, entry, mode, identity(ws, pools, name), totals, now, width,
-                                           others.get(name)))
+            seat = lanes._is_codex_account(name) and name not in names
+            mode = limits.get(pool) or (limits.get("codex") if seat else None)
+            pool_rows.append(self.pool_row(names.get(name, name), entry, mode, identity(ws, pools, name), totals, now,
+                                           width, others.get(name)))
+        budgets = read_budgets(ws, now)
+        pool_rows += ([self.budget_row(row, width) for row in budgets] if budgets is not None
+                      else [f"{self.word('API budgets')}  {self.word('unreadable')}"])
 
         found = read_units(ws, pending, finished, now)
         times = timings(folder) if pending or found["units"] else {}
-        running = [self.running(uid, snap, times, now, width, target) for uid, snap, target in found["running"]]
-        waiting, done = ([self.labeled(name, "  ".join(map(self.phrase, words)), width)
-                          for name, words in found[key]] for key in ("waiting", "done"))
+        running = [self.running(uid, snap, times, now, width, target, names) for uid, snap, target in found["running"]]
+        reserved = [self.running(uid, snap, {}, now, width, target, names) for uid, snap, target in found["reserved"]]
+        queue = read_queue(ws, found["units"])
+        queued = [self.word("unreadable")] if queue is None else [
+            self.labeled(uid, clip(self.clean(f"{self.word('after')} {', '.join(after)}"), width // 2) if after else "", width)
+            for uid, after in queue]
+        pool = lambda uid: (found["units"].get(uid, {}).get("lane") or pending.get(uid, {})).get("pool")
+        waiting, done = ([self.labeled(uid + (f" ({names[pool(uid)]})" if pool(uid) in names else ""),
+                                       "  ".join(map(self.phrase, words)), width)
+                          for uid, words in found[key]] for key in ("waiting", "done"))
 
         checkpoint = strip_fenced_code_blocks(read_text(folder / "orchestration-checkpoint.md"))
         for label, item in checkpoint_waits(checkpoint):
@@ -441,7 +612,11 @@ class Panel:
             if len(expired + detail) + 10 > width:
                 detail = f"{claimed:%m-%d %H:%M} UTC{mode}"
             manager = expired + self.labeled(lock["lock"]["holder"], detail, width - len(expired))
-        return pool_rows, running, waiting, done, [manager]
+        tasks = read_todo(ws)
+        backlog = [todo_line(row, self.lang) for row in tasks["open"] + tasks["closed"]]
+        if not backlog:
+            backlog = [todo_word("The to-do list cannot be read." if tasks["unreadable"] else "No items.", self.lang)]
+        return pool_rows, running, reserved, waiting, queued, done, [manager], backlog
 
     def frame(self, now, width):
         sections = {self.word(title): [] for title in SECTIONS}
@@ -455,7 +630,9 @@ class Panel:
                 groups = self.project(ws, state, local, now, width - sum(map(cell_width, prefix)), shared)
                 for rows, group in zip(sections.values(), groups):
                     rows.extend(prefix + line for line in group)
-            lines = [line for title, group in sections.items() for line in [title, *(group or ["-"])]]
+            optional = {self.word(title) for title in OPTIONAL}
+            lines = [line for title, group in sections.items() if group or title not in optional
+                     for line in [title, *(group or ["-"])]]
             self.last = "\n".join(clip(self.clean(line), width) for line in lines)
         except (OSError, ValueError, TypeError, LookupError, AttributeError, RecursionError, OverflowError,
                 manager_lock.LockError):

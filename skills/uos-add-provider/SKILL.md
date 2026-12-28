@@ -8,7 +8,7 @@ argument-hint: "<PROVIDER>"
 
 Invoke `/uos-add-provider PROVIDER` in Claude Code or Antigravity, or `$uos-add-provider PROVIDER` in Codex. A provider named in the user's next message is also valid. Ask which provider if none was supplied or the name is ambiguous.
 
-This skill depends on the sibling [uos-benchmarks](../uos-benchmarks/) skill. Before running any script below, locate `uos-benchmarks` relative to **this installed skill's directory** (not the user's workspace root) and set `<updater-skill-dir>` to that resolved path. If `uos-benchmarks` is not installed alongside this skill, stop and instruct the user to install it first before continuing.
+Set `<updater-skill-dir>` to the installed sibling [uos-benchmarks](../uos-benchmarks/) directory beside this skill. If it is missing, stop and ask the user to install it.
 
 ## Show the choices
 
@@ -19,14 +19,14 @@ This skill depends on the sibling [uos-benchmarks](../uos-benchmarks/) skill. Be
 ## Add the selection
 
 1. Fill the [provider registration format](../uos-benchmarks/references/catalog-workflow.md#register-a-provider) with the checked documentation, a supported call entry point and a credential variable name where applicable. Use the requested coverage start date or the bundled snapshot date. Stop if a required official source could not be verified.
-2. For each selected model, apply the updater's [full benchmark checklist](../uos-benchmarks/references/collection.md#full-benchmark-checklist). Collect official model records and the checks for every documented effort into one observation file. The updater shows missing verified scores as `-`. Pass one `--model` flag for each selected canonical ID. Validate with `--preview` before registering the provider.
+2. For each choice, collect the official model record and [benchmark checks](../uos-benchmarks/references/collection.md#full-benchmark-checklist) for every documented effort. In the same visit, get its API price from the maker's page, never from memory or a reseller. Record the price or an unavailable reason in the same file. Missing scores show as `-`. Pass one `--model` per exact ID. Use `--preview` before registration.
 
    ```sh
    python3 -I <updater-skill-dir>/scripts/refresh.py --workspace /path/to/project \
      --provider-entry provider.json --model EXACT_ID --input observations.json --preview
    ```
 
-3. For a requested preview, show the proposed provider record and benchmark matrix. Otherwise show the provider record and the two files it changes, then register the provider if it is new, verify it appears in `catalogs.py plan`, then rerun the checked refresh command without `--preview` to write the selected models. For a provider-only request, run registration without the refresh step.
+3. Show the proposed provider record and, for a preview, the benchmark matrix and prices. Before saving, show the affected files. Register a new provider, verify it with `catalogs.py plan`, then rerun the checked refresh without `--preview`. For a provider-only request, run registration alone.
 
    ```sh
    python3 -I <updater-skill-dir>/scripts/catalogs.py register --workspace /path/to/project --input provider.json
@@ -34,4 +34,4 @@ This skill depends on the sibling [uos-benchmarks](../uos-benchmarks/) skill. Be
 
 4. Offer to [connect the selected models](../uos-benchmarks/references/connect-ai.md) with `<updater-skill-dir>/scripts/connect_ai.py`. Ask for the key variable name only. Show the estimate and wait for approval before a paid trial.
 
-Report the models added, score gaps, provider documentation and setup prerequisites. Registration stores the discovery source in `.orchestration/provider-catalogs.json`. The updater stores model measurements in `.orchestration/model-measurements.md`. The project profile still governs runner authorization, credentials, private data and budget.
+Report added models, score gaps, prices, provider docs and setup needs. Under `.orchestration/`, registration writes `provider-catalogs.json` and refresh writes `model-measurements.md` and `api-prices.json`. The project profile governs runner authorization, credentials, private data and budget.
