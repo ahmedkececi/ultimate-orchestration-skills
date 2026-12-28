@@ -1,4 +1,10 @@
 {
+  "4.7.2": {
+    "automatic": [
+      "Files named after login, payment or migration, such as `login.py` or `PaymentForm.tsx`, now need a review by a model of another family before the work is accepted."
+    ],
+    "optional": []
+  },
   "4.7.1": {
     "automatic": [
       "When a provider says that credits or usage are used up, another allowed model takes over the files.",

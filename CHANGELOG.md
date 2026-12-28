@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [4.7.2] - 2026-12-28
+
+### Changed
+
+- The README and the landing page list all 43 features, each with a short description and its guide. Features that nobody has tried for real yet say so.
+
 ### Fixed
 
 - The rule that risky work needs an independent review now also sees names such as `login.py`, `payment.py`, `LoginForm.tsx` and `payment_service.rb`. Before, only exact names such as `auth` and `payments` counted. It still goes by names, so mark other risky work with `--high-stakes`.
