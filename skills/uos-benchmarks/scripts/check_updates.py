@@ -15,6 +15,7 @@ Safety & ergonomics:
 """
 
 import argparse
+from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPException
 import json
@@ -46,10 +47,8 @@ SEMVER_RE = re.compile(r"^\s*v?(\d+)\.(\d+)\.(\d+)\s*$")
 def _configure_stdio():
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
-            try:
+            with suppress(OSError, ValueError):
                 stream.reconfigure(encoding="utf-8", errors="replace")
-            except (OSError, ValueError):
-                pass
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -57,10 +56,8 @@ class NoRedirect(HTTPRedirectHandler):
 
     def _reject(self, req, fp, code, msg, headers, newurl=None):
         if fp is not None:
-            try:
+            with suppress(OSError):
                 fp.close()
-            except OSError:
-                pass
         target = f" to {newurl!r}" if newurl else ""
         raise ValueError(f"Refusing HTTP redirect ({code}){target} for {req.full_url!r}")
 
@@ -78,12 +75,8 @@ class NoRedirect(HTTPRedirectHandler):
 
 def parse_semver(raw):
     """Parse strict stable `vX.Y.Z` or `X.Y.Z` into an integer 3-tuple, or None if invalid."""
-    if not isinstance(raw, str):
-        return None
-    match = SEMVER_RE.match(raw)
-    if not match:
-        return None
-    return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    match = SEMVER_RE.match(raw) if isinstance(raw, str) else None
+    return tuple(map(int, match.groups())) if match else None
 
 
 def format_iso_utc(dt):
@@ -109,11 +102,7 @@ def read_installed_version(script_dir=None, workspace=None):
         candidates.append(sdir.parents[2] / ".claude-plugin" / "plugin.json")
     for plugin_json in candidates:
         if plugin_json.is_file() and not plugin_json.is_symlink():
-            try:
-                data = json.loads(plugin_json.read_text(encoding="utf-8-sig"))
-            except (OSError, ValueError, RecursionError):
-                continue
-            ver = data.get("version") if isinstance(data, dict) else None
+            ver = read_mapping(plugin_json).get("version")
             if parse_semver(ver) is not None:
                 return str(ver).strip().lstrip("v")
     return None
@@ -137,34 +126,33 @@ def _validate_interval(value, label="interval_hours"):
 
 def _env_interval_hours(default_value=DEFAULT_INTERVAL_HOURS):
     raw = os.environ.get("ORCHESTRATION_UPDATE_INTERVAL_HOURS")
-    if not raw:
-        return default_value
-    try:
-        val, _ = _validate_interval(raw.strip(), "ORCHESTRATION_UPDATE_INTERVAL_HOURS")
-    except ValueError:
-        return default_value
-    return val
+    if raw:
+        with suppress(ValueError):
+            return _validate_interval(raw.strip(), "ORCHESTRATION_UPDATE_INTERVAL_HOURS")[0]
+    return default_value
+
+
+def enabled(name):
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _is_disabled():
-    return os.environ.get("ORCHESTRATION_NO_UPDATE_CHECK", "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
+    return enabled("ORCHESTRATION_NO_UPDATE_CHECK")
+
+
+def read_mapping(path, encoding="utf-8-sig"):
+    """Missing or damaged local update records carry no settings."""
+    try:
+        data = json.loads(path.read_text(encoding=encoding))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _load_cache(cache_path):
     if cache_path.is_symlink() or cache_path.parent.is_symlink():
         return None, "symlink"
-    if not cache_path.is_file():
-        return {}, None
-    try:
-        data = json.loads(cache_path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError, RecursionError):
-        return {}, None
-    return (data if isinstance(data, dict) else {}), None
+    return (read_mapping(cache_path) if cache_path.is_file() else {}), None
 
 
 def _save_cache(cache_path, data):
@@ -197,13 +185,8 @@ def fetch_latest_release(
     if isinstance(timeout, bool) or not math.isfinite(float(timeout)) or float(timeout) <= 0:
         raise ValueError(f"Invalid timeout: {timeout!r}")
 
-    req = Request(
-        url,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "ultimate-orchestration-skills-update-check",
-        },
-    )
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "ultimate-orchestration-skills-update-check"}
+    req = Request(url, headers=headers)
     opener = build_opener(NoRedirect())
     with opener.open(req, timeout=float(timeout)) as resp:
         final_url = resp.geturl() if hasattr(resp, "geturl") else url
@@ -226,11 +209,9 @@ def fetch_latest_release(
     html_url = data.get("html_url")
     if isinstance(html_url, str):
         hp = urlparse(html_url)
-        if hp.scheme != "https" or (hp.hostname or "").lower() != "github.com":
-            html_url = f"https://github.com/{DEFAULT_REPO}/releases/tag/v{clean_tag}"
-    else:
-        html_url = f"https://github.com/{DEFAULT_REPO}/releases/tag/v{clean_tag}"
-    return clean_tag, html_url
+        if hp.scheme == "https" and (hp.hostname or "").lower() == "github.com":
+            return clean_tag, html_url
+    return clean_tag, f"https://github.com/{DEFAULT_REPO}/releases/tag/v{clean_tag}"
 
 
 def build_notice(installed, latest, *, autonomous=False):
@@ -259,21 +240,18 @@ def _within_cooldown(cache, now, cooldown):
 
 def _update_cache(cache_path, change):
     """Apply change(cache) under a lock and return the resulting cache."""
-    if not cache_path.parent.is_dir():
-        cache = {}
-        change(cache)
-        return cache
-    try:
-        guard = state_lock(cache_path)
-        with guard:
+    cache = {}
+    if cache_path.parent.is_dir():
+        try:
+            with state_lock(cache_path):
+                cache = _load_cache(cache_path)[0] or {}
+                if change(cache) is not False:
+                    _save_cache(cache_path, cache)
+                return cache
+        except (OSError, ValueError):
             cache = _load_cache(cache_path)[0] or {}
-            if change(cache) is not False:
-                _save_cache(cache_path, cache)
-            return cache
-    except (OSError, ValueError):
-        cache = _load_cache(cache_path)[0] or {}
-        change(cache)
-        return cache
+    change(cache)
+    return cache
 
 
 def check_for_updates(
@@ -291,42 +269,27 @@ def check_for_updates(
     """Check whether a newer upstream release is available, honoring cooldown and opt-out."""
     ws = Path(workspace)
     now_dt = now or datetime.now(timezone.utc)
-    if interval_hours is None:
-        interval, cooldown_delta = _validate_interval(_env_interval_hours(), "interval_hours")
-    else:
-        interval, cooldown_delta = _validate_interval(interval_hours, "interval_hours")
+    hours = _env_interval_hours() if interval_hours is None else interval_hours
+    interval, cooldown_delta = _validate_interval(hours, "interval_hours")
     installed = installed_version or read_installed_version(workspace=ws)
     installed_tuple = parse_semver(installed)
 
     cache_path = ws / CACHE_REL
     cache, cache_err = _load_cache(cache_path)
-    if cache_err == "symlink":
-        return {
-            "status": "error",
-            "reason": "update-check.json or .orchestration is a symlink",
-            "installed_version": installed,
-            "latest_version": None,
-            "update_available": False,
-            "checked_network": False,
-            "notice": None,
-        }
-
-    if _is_disabled() and not force:
-        return {
-            "status": "disabled",
-            "installed_version": installed,
-            "latest_version": cache.get("latest_version"),
-            "update_available": False,
-            "checked_network": False,
-            "notice": None,
-        }
+    unsafe = cache_err == "symlink"
+    if unsafe or (_is_disabled() and not force):
+        if unsafe:
+            report = {"status": "error", "reason": "update-check.json or .orchestration is a symlink"}
+            latest = None
+        else:
+            report, latest = {"status": "disabled"}, cache.get("latest_version")
+        return dict(report, installed_version=installed, latest_version=latest, update_available=False,
+                    checked_network=False, notice=None)
 
     # Without `.orchestration/` there is no place to record the check, so every start would repeat it.
     if not force and not cache_path.parent.is_dir():
         cached_only = True
 
-    cached_latest = cache.get("latest_version")
-    cached_url = cache.get("release_url")
     claimed = False
 
     def claim_attempt(current):
@@ -341,20 +304,13 @@ def check_for_updates(
 
     if not cached_only:
         cache = _update_cache(cache_path, claim_attempt)
-        cached_latest = cache.get("latest_version")
-        cached_url = cache.get("release_url")
-
-    checked_network = False
-    latest = cached_latest
-    release_url = cached_url
-    status = "cached"
+    latest, release_url = cache.get("latest_version"), cache.get("release_url")
+    status = "uncached" if cached_only and not latest else "cached"
 
     if claimed:
-        fetch_fn = fetcher or (lambda: fetch_latest_release(timeout=timeout))
-        checked_network = True
-        result = {}
+        fetch = fetcher or (lambda: fetch_latest_release(timeout=timeout))
         try:
-            fetched_ver, fetched_url = fetch_fn()
+            fetched_ver, fetched_url = fetch()
             if parse_semver(fetched_ver) is None:
                 raise ValueError(f"Invalid or non-stable fetched version: {fetched_ver!r}")
             latest = str(fetched_ver).strip().lstrip("v")
@@ -367,11 +323,9 @@ def check_for_updates(
 
         def store_result(current):
             checked_at = current.get("checked_at")
-            try:
+            with suppress(ValueError):
                 if checked_at is not None and parse_iso_utc(checked_at) > now_dt:
                     return False  # A later check already saved its result.
-            except ValueError:
-                pass
             if "last_error" not in result:
                 current.pop("last_error", None)
             current.update(result)
@@ -379,47 +333,24 @@ def check_for_updates(
         stored = _update_cache(cache_path, store_result)
         if status == "offline":
             latest, release_url = stored.get("latest_version"), stored.get("release_url")
-    elif cached_only:
-        status = "cached" if cached_latest else "uncached"
 
     latest_tuple = parse_semver(latest)
-    update_available = bool(
-        installed_tuple is not None
-        and latest_tuple is not None
-        and latest_tuple > installed_tuple
-    )
-    notice = build_notice(installed, latest, autonomous=autonomous) if update_available else None
-
-    return {
-        "status": status,
-        "installed_version": installed,
-        "latest_version": latest,
-        "release_url": release_url,
-        "update_available": update_available,
-        "checked_network": checked_network,
-        "interval_hours": interval,
-        "notice": notice,
-    }
+    available = bool(installed_tuple is not None and latest_tuple is not None and latest_tuple > installed_tuple)
+    notice = build_notice(installed, latest, autonomous=autonomous) if available else None
+    return dict(status=status, installed_version=installed, latest_version=latest, release_url=release_url,
+                update_available=available, checked_network=claimed, interval_hours=interval, notice=notice)
 
 
 def build_parser():
     parser = argparse.ArgumentParser(
-        description="Throttled, fail-silent update checker for ultimate-orchestration-skills."
-    )
+        description="Throttled, fail-silent update checker for ultimate-orchestration-skills.")
     parser.add_argument("--workspace", default=".", help="Repository workspace root (default: .)")
-    parser.add_argument(
-        "--interval-hours",
-        type=float,
-        default=None,
-        help="Minimum hours between upstream checks (default: 24 or ORCHESTRATION_UPDATE_INTERVAL_HOURS).",
-    )
+    parser.add_argument("--interval-hours", type=float, help="Minimum hours between upstream checks "
+                        "(default: 24 or ORCHESTRATION_UPDATE_INTERVAL_HOURS).")
     parser.add_argument("--force", action="store_true", help="Ignore cooldown interval and query upstream now.")
     parser.add_argument("--cached-only", action="store_true", help="Read cached status only; never access network.")
-    parser.add_argument(
-        "--autonomous",
-        action="store_true",
-        help="Format update notice for autonomous mode (defer to Morning Queue; never auto-update).",
-    )
+    parser.add_argument("--autonomous", action="store_true", help="Format update notice for autonomous mode "
+                        "(defer to Morning Queue; never auto-update).")
     parser.add_argument("--quiet", action="store_true", help="Print output only when an update is available.")
     parser.add_argument("--format", choices=("text", "json"), default="text", help="Output format.")
     return parser
@@ -436,13 +367,8 @@ def main(argv=None):
             print(f"ERROR: {exc}", file=sys.stderr)
             return 2
 
-    res = check_for_updates(
-        args.workspace,
-        interval_hours=args.interval_hours,
-        force=args.force,
-        cached_only=args.cached_only,
-        autonomous=args.autonomous,
-    )
+    res = check_for_updates(args.workspace, interval_hours=args.interval_hours, force=args.force,
+                            cached_only=args.cached_only, autonomous=args.autonomous)
     if args.format == "json":
         print(json.dumps(res, indent=2, ensure_ascii=True))
         return 0

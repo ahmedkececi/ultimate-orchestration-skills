@@ -27,8 +27,7 @@ def _enter_open_containers(line, containers):
         if width is None:  # A quote.
             if indent > 3 or line[indent:indent + 1] != ">":
                 return line, count
-            line = line[indent + 1:]
-            line = line[1:] if line.startswith(" ") else line
+            line = line[indent + 1:].removeprefix(" ")
         elif line.strip() and indent < width:
             return line, count
         else:
@@ -86,7 +85,7 @@ def classify_lines(lines, *, unindented_blocks=False):
                 break
             if body[0] == ">":
                 opened.append(None)
-                rest = body[2:] if body[1:2] == " " else body[1:]
+                rest = body[1:].removeprefix(" ")
             else:
                 mark = LIST_MARK_RE.match(body)
                 if not mark:
@@ -100,8 +99,6 @@ def classify_lines(lines, *, unindented_blocks=False):
                 rest = body[width:]
             interrupts = False
 
-        indent = _indent(rest)
-        body = rest[indent:]
         # A paragraph can go on without the marks of its list item or quote.
         lazy = paragraph and len(opened) == matched < len(containers)
         opening = FENCE_RE.match(body) if indent <= 3 else None
@@ -116,15 +113,13 @@ def classify_lines(lines, *, unindented_blocks=False):
             elif opened and opened[-1] is not None and empty_item == idx - 1:
                 opened.pop()  # A list item cannot begin with two blank lines.
             containers, paragraph = opened, False
-            result.append((TEXT, None))
-            continue
-        if indent > 3:
+        elif indent > 3:
             if not lazy:
                 containers = opened
                 paragraph = interrupts
             result.append((INDENTED, None))
             continue
-        if body.startswith("<!--"):
+        elif body.startswith("<!--"):
             comment = "-->" not in body[4:]
             containers, paragraph = opened, False
         elif BREAK_RE.match(body) or re.match(r"#{1,6}(?: |$)", body) or (interrupts and UNDERLINE_RE.match(body)):

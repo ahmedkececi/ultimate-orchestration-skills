@@ -123,7 +123,8 @@ def verdicts(classes):
         recent = sorted(rows, key=lambda row: (_recorded_at(row), row["unit"]))[-RECENT:]
         passed, total = sum(row["result"] == "pass" for row in recent), len(recent)
         low, high = _bounds(passed, total, z=1.645)
-        verdict = "too few" if total < MIN_UNITS else "weak" if high < WEAK_RATE else "proven" if low >= WEAK_RATE else "mixed"
+        verdict = ("too few" if total < MIN_UNITS else "weak" if high < WEAK_RATE
+                   else "proven" if low >= WEAK_RATE else "mixed")
         summary[key] = {"passed": passed, "total": total, "verdict": verdict}
     return summary
 
@@ -191,11 +192,8 @@ def _print_report(result):
               f"{lane['first_date']} to {lane['last_date']} · first delivery accepted "
               f"{lane['passed']}/{lane['units']} units ({lane['acceptance']:.1%}, "
               f"95% Wilson {lane['wilson_low']:.1%} to {lane['wilson_high']:.1%}) · {lane['status']}")
-        values = []
-        if lane["median_seconds"] is not None:
-            values.append(f"{lane['median_seconds']:g} s")
-        if lane["median_quota_pct"] is not None:
-            values.append(f"{lane['median_quota_pct']:g}% quota")
+        values = [f"{lane[key]:g}{unit}" for key, unit in (("median_seconds", " s"), ("median_quota_pct", "% quota"))
+                  if lane[key] is not None]
         if values:
             print("  Median per accepted unit · " + " · ".join(values))
     for line in result["ranking"]:
@@ -213,8 +211,8 @@ def main(argv=None):
     record.add_argument("--role", required=True, choices=ROLES)
     record.add_argument("--result", required=True, choices=("pass", "fail"))
     record.add_argument("--size", "--unit-size", choices=SIZES)
-    record.add_argument("--seconds", type=float)
-    record.add_argument("--quota-pct", type=float)
+    for flag in ("--seconds", "--quota-pct"):
+        record.add_argument(flag, type=float)
     actions.add_parser("report").add_argument("--format", choices=("text", "json"), default="text")
     args = parser.parse_args(argv)
     try:
@@ -224,8 +222,8 @@ def main(argv=None):
             if not all(IDENTIFIER.fullmatch(value) for value in row.values()):
                 raise ValueError("Use a plain ID for the unit, model and effort.")
             for name in ("size", "seconds", "quota_pct"):
-                if getattr(args, name) is not None:
-                    row[name] = getattr(args, name)
+                if (value := getattr(args, name)) is not None:
+                    row[name] = value
             _check_measurements(row)
             path = safe_output(workspace, OUTCOMES_FILE)
             with state_lock(path):
@@ -249,7 +247,8 @@ def main(argv=None):
     except (OSError, ValueError) as error:
         parser.exit(1, f"Outcomes failed: {error}\n")
     for (role, model, effort), item in sorted(summary.items()):
-        print(f"{role} · {model}:{effort} · first delivery accepted {item['passed']}/{item['total']} · {item['verdict']}")
+        ratio = f"{item['passed']}/{item['total']}"
+        print(f"{role} · {model}:{effort} · first delivery accepted {ratio} · {item['verdict']}")
     if not summary:
         print("No outcomes recorded yet.")
     return 0

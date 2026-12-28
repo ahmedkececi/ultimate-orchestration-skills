@@ -3,7 +3,7 @@
 # Bash response fields and exclusions from avenoxai/avenoxbeyin extras/uzun-cikti/kisalt.py
 # (MIT License, Copyright (c) 2026 Avenox).
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import json
 import os
 from pathlib import Path
@@ -69,10 +69,8 @@ def storage(path, create):
     try:
         for index, part in enumerate(path.parts[1:], 1):
             if create and index == len(path.parts) - 1:
-                try:
+                with suppress(FileExistsError):
                     os.mkdir(part, 0o700, dir_fd=fd)
-                except FileExistsError:
-                    pass
             try:
                 child = os.open(part, flags, dir_fd=fd)
             except FileNotFoundError:
@@ -125,25 +123,27 @@ def counts(fd):
     return data
 
 
-def write_file(fd, name, data):
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-    target = os.open(name, flags, 0o600, dir_fd=fd)
+@contextmanager
+def _remove_on_error(fd, name):
     try:
-        with open(target, "wb") as stream:
-            stream.write(data)
+        yield
     except Exception:
         os.unlink(name, dir_fd=fd)
         raise
+
+
+def write_file(fd, name, data):
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    target = os.open(name, flags, 0o600, dir_fd=fd)
+    with _remove_on_error(fd, name), open(target, "wb") as stream:
+        stream.write(data)
 
 
 def save_counts(fd, data):
     name = secrets.token_hex(16) + ".tmp"
     write_file(fd, name, json.dumps(data).encode())
-    try:
+    with _remove_on_error(fd, name):
         os.replace(name, "counts.json", src_dir_fd=fd, dst_dir_fd=fd)
-    except Exception:
-        os.unlink(name, dir_fd=fd)
-        raise
 
 
 def hook(event, path):
@@ -190,11 +190,8 @@ def hook(event, path):
             totals["characters_before"] += len(text)
             totals["characters_after"] += len(short)
             write_file(fd, name, data)
-            try:
+            with _remove_on_error(fd, name):
                 save_counts(fd, totals)
-            except Exception:
-                os.unlink(name, dir_fd=fd)
-                raise
             return result
 
 

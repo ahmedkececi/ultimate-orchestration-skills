@@ -27,27 +27,11 @@ for suite in SUITES.values():
         if "legacy" in test:
             METRIC_UNITS[test["legacy"]] = test["unit"]
 SUITE_BY_LOWER = {metric.lower(): metric for metric in METRIC_UNITS}
-PROFILE_METRIC_UNITS = {
-    "coding": "points",
-    "reasoning": "points",
-    "accuracy": "points",
-    "knowledge": "points",
-    "knowledge-work": "points",
-    "knowledge_work": "points",
-    "review": "points",
-    "seconds-per-task": "seconds",
-    "s-per-task": "seconds",
-    "latency-seconds": "seconds",
-    "estimated-seconds-per-task": "seconds",
-}
-UNIT_SUFFIXES = {
-    "percent": "%",
-    "elo": " Elo",
-    "points": " pts",
-    "seconds": " s",
-    "usd": " USD",
-    "tokens": " tok",
-}
+PROFILE_METRIC_UNITS = dict.fromkeys(
+    ("coding", "reasoning", "accuracy", "knowledge", "knowledge-work", "knowledge_work", "review"), "points")
+PROFILE_METRIC_UNITS.update(dict.fromkeys(
+    ("seconds-per-task", "s-per-task", "latency-seconds", "estimated-seconds-per-task"), "seconds"))
+UNIT_SUFFIXES = {"percent": "%", "elo": " Elo", "points": " pts", "seconds": " s", "usd": " USD", "tokens": " tok"}
 
 
 def validate_metric_unit(metric, unit, *, strict_profiles=True):
@@ -95,9 +79,7 @@ def require_coverage(data, eligible):
 
 
 def _pick_label(values, preferred_lower):
-    if not values:
-        return preferred_lower
-    return preferred_lower if preferred_lower in values else min(values)
+    return preferred_lower if not values or preferred_lower in values else min(values)
 
 
 def price_text(row):
@@ -108,6 +90,15 @@ def price_text(row):
 
 def price_cell(row):
     return f'{price_text(row)} · {row["date"]} · <{row["url"]}>' if "input" in row else "-"
+
+
+def table_header(title, columns, *, numeric=(), description=None):
+    lines = ["", f"### {title}", ""]
+    if description:
+        lines.extend([description, ""])
+    lines.append("| " + " | ".join(columns) + " |")
+    lines.append("| " + " | ".join("---:" if key in numeric else "---" for key in columns) + " |")
+    return lines
 
 
 def matrix(data, grouped, prices=None):
@@ -125,10 +116,8 @@ def matrix(data, grouped, prices=None):
         merged_groups[ci_key].extend(observations)
 
     cells = defaultdict(lambda: defaultdict(list))
-    variants = set(checks)
     for (model_k, effort_k, metric_k, cohort_k, unit), observations in sorted(merged_groups.items()):
         key = (model_k, effort_k)
-        variants.add(key)
         if key not in variant_labels:
             disp_model = model_labels.get(model_k) or _pick_label({obs["model"] for obs in observations}, model_k)
             disp_effort = _pick_label({obs["effort"] for obs in observations}, effort_k)
@@ -141,14 +130,12 @@ def matrix(data, grouped, prices=None):
         disp_cohort = _pick_label({obs["cohort"] for obs in observations}, cohort_k)
         cells[key][canonical_metric].append(f"{average:.10g}{suffix} (`{disp_cohort}`)")
 
-    represented = {model_k for model_k, _ in variants}
+    represented = {model for model, _ in variant_labels}
     for row in data["models"]:
         model_k = row["model"].lower()
         if model_k not in represented:
-            key = (model_k, "unspecified")
-            variants.add(key)
-            variant_labels[key] = (row["model"], "unspecified")
-    if not variants:
+            variant_labels[model_k, "unspecified"] = (row["model"], "unspecified")
+    if not variant_labels:
         return []
 
     older = {metric for scores in cells.values() for metric in scores if metric not in UNITS}
@@ -160,18 +147,10 @@ def matrix(data, grouped, prices=None):
     for metric in sorted(older - columns.keys()):
         columns[metric] = metric
     header = ["Model", "Effort", "Checked on", *columns.values(), "API input / output (USD per million tokens)"]
-    lines = [
-        "",
-        "### Benchmark coverage by model and effort",
-        "",
-        "A dash (-) marks a missing result for this test edition and effort. "
-        "Cohorts stay separate. The observations below show the sources and dates.",
-        "",
-        "| " + " | ".join(header) + " |",
-        "| " + " | ".join("---" for _ in header) + " |",
-    ]
-    for key in sorted(variants):
-        disp_model, disp_effort = variant_labels[key]
+    lines = table_header("Benchmark coverage by model and effort", header,
+                         description="A dash (-) marks a missing result for this test edition and effort. "
+                         "Cohorts stay separate. The observations below show the sources and dates.")
+    for key, (disp_model, disp_effort) in sorted(variant_labels.items()):
         check = checks.get(key)
         date = check["date"] if check else "-"
         if check and check["checked"] != list(UNITS):

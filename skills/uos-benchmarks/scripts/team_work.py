@@ -69,8 +69,7 @@ class Team:
             return
         now = datetime.now(timezone.utc)
         try:
-            folder = shared.snapshot_path(self.link, "team").parent
-            files = shared.folder_files(folder, "team")
+            files = shared.folder_files(shared.snapshot_path(self.link, "team").parent, "team")
         except shared.INVALID:
             self.warn("Cannot read the team folder. Other people are not visible now.")
             return
@@ -114,9 +113,7 @@ def main(argv=None):
     join = commands.add_parser("join")
     join.add_argument("--folder", type=Path, required=True)
     join.add_argument("--name", required=True)
-    commands.add_parser("leave")
-    commands.add_parser("status")
-    for command in commands.choices.values():
+    for command in (join, commands.add_parser("leave"), commands.add_parser("status")):
         command.add_argument("--workspace", type=Path, default=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     ws = args.workspace.resolve()

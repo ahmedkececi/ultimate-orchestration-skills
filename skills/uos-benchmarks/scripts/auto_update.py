@@ -7,7 +7,7 @@ Turn it off with `auto_update.py off` or ORCHESTRATION_NO_AUTO_UPDATE=1.
 """
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 import gzip
 import hashlib
@@ -33,8 +33,8 @@ from state_lock import file_mutex  # noqa: E402
 
 
 SKILLS = Path(__file__).resolve().parents[2]
-SIGNERS = Path(__file__).resolve().parents[1] / "references" / "release-signers"
-NEWS = Path(__file__).resolve().parents[1] / "references" / "whats-new.json"
+REFERENCES = Path(__file__).resolve().parents[1] / "references"
+SIGNERS, NEWS = REFERENCES / "release-signers", REFERENCES / "whats-new.json"
 SIGNER, NAMESPACE = "uos-release", "uos-release"
 DOWNLOADS = f"https://github.com/{check_updates.DEFAULT_REPO}/releases/download"
 # Skills that existed when this version was made. A name outside this list is new in the release.
@@ -93,11 +93,7 @@ def home(skills=SKILLS):
 
 
 def load_state(skills=SKILLS):
-    try:
-        data = json.loads((home(skills) / "state.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
-        return {}
-    return data if isinstance(data, dict) else {}
+    return check_updates.read_mapping(home(skills) / "state.json", encoding="utf-8")
 
 
 def save_state(state, skills=SKILLS):
@@ -112,9 +108,9 @@ def save_state(state, skills=SKILLS):
 
 
 @contextmanager
-def _change_state(skills):
+def _change_state(skills, **lock_options):
     """Merge changes under a short lock. Downloads and the installer run outside it."""
-    with file_mutex(home(skills) / ".lock"):
+    with file_mutex(home(skills) / ".lock", **lock_options):
         state = load_state(skills)
         yield state
         save_state(state, skills)
@@ -149,7 +145,7 @@ def fingerprint(skills=SKILLS, names=None, hashes=None):
 
 
 def record(version, skills=SKILLS, names=None):
-    """The files as installed, with the skills this covers: a newer updater knows more names than the one that wrote it."""
+    """Keep the installed names with the hashes because a newer updater may know more skills."""
     names = installed(skills) if names is None else sorted(names)
     hashes = {}
     return {"version": version, "sha256": fingerprint(skills, names, hashes), "skills": names, "hashes": hashes}
@@ -190,9 +186,8 @@ def edited(known, skills=SKILLS, pending=None):
     hashes = known.get("hashes", {})
     removed = set(names) - set(current)
     if removed and hashes:
-        if any((skills / name).exists() for name in removed):
-            return True
-        if any(hashes.get(name) != fingerprint(skills, [name]) for name in set(names) & set(current)):
+        if (any((skills / name).exists() for name in removed)
+                or any(hashes.get(name) != fingerprint(skills, [name]) for name in set(names) & set(current))):
             return True
     elif known.get("sha256") != fingerprint(skills, names):
         return True
@@ -232,15 +227,13 @@ def blocker(state, skills=SKILLS, signers=SIGNERS, pending=None):
     owner = placement(skills)
     if owner:
         return owner
-    if state.get("off") or os.environ.get("ORCHESTRATION_NO_AUTO_UPDATE", "").strip().lower() in ("1", "true", "yes", "on"):
+    if state.get("off") or check_updates.enabled("ORCHESTRATION_NO_AUTO_UPDATE"):
         return "off"
     if not signers.is_file():
         return "unsigned"
     if not tools():
         return "tools"
-    if edited(state.get("fingerprint", {}), skills, pending):
-        return "edited"
-    return None
+    return "edited" if edited(state.get("fingerprint", {}), skills, pending) else None
 
 
 def open_work(workspace, now=None):
@@ -270,11 +263,7 @@ def open_work(workspace, now=None):
 
 
 def busy(state):
-    for workspace in state.get("workspaces", []):
-        reason = open_work(workspace)
-        if reason:
-            return reason
-    return None
+    return next(filter(None, map(open_work, state.get("workspaces", []))), None)
 
 
 class _HttpsOnly(HTTPRedirectHandler):
@@ -357,7 +346,8 @@ def wanted(release, skills=SKILLS):
             continue
         plan = subprocess.run(
             [shell, (release / "install.sh").as_posix(), "--source", release.as_posix(), "--dir", skills.as_posix(),
-             "--preset", manager, "--dry-run"], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", timeout=60)
+             "--preset", manager, "--dry-run"], env=env, stdin=subprocess.DEVNULL, capture_output=True,
+            text=True, encoding="utf-8", timeout=60)
         if plan.returncode:
             raise ValueError("The new installer refused this folder")
         for name in re.findall(r"^  - ([a-z0-9-]+)$", plan.stdout, re.MULTILINE):
@@ -424,12 +414,13 @@ def apply(skills=SKILLS, signers=SIGNERS, wait=5.0):
     with file_mutex(folder / ".stage.lock", timeout_sec=0):
         state = load_state(skills)
         version, old = state.get("staged"), version_of(skills)
-        if version and not newer(version, old):
+        upgrade = newer(version, old)
+        if version and not upgrade:
             with _change_state(skills) as state:
                 state.pop("staged")
             shutil.rmtree(folder / "staged", ignore_errors=True)
             return None
-        if (not newer(version, old) or version in state.get("failed", []) or blocker(state, skills, signers)
+        if (not upgrade or version in state.get("failed", []) or blocker(state, skills, signers)
                 or version_of(folder / "staged" / "skills") != version):
             return None
         names = [name for name in state.get("skills", []) if re.fullmatch(r"uos-[a-z0-9-]+", name)]
@@ -503,12 +494,11 @@ def follow(report, workspace, skills=SKILLS, spawn=_spawn_stage, signers=SIGNERS
         return (f"[Update ready] UOS v{latest} is downloaded and verified. It installs itself when the next session "
                 f"starts{f' and no work is open (now: {waiting})' if waiting else ''}. Nothing to do.")
     attempt = state.get("attempt", {})
-    recent = False
-    if attempt.get("version") == latest:
-        recent = timedelta(0) <= datetime.now(timezone.utc) - parse_iso_utc(attempt["time"]) < RETRY
+    same = attempt.get("version") == latest
+    recent = same and timedelta(0) <= datetime.now(timezone.utc) - parse_iso_utc(attempt["time"]) < RETRY
     if not recent:
         spawn(latest)
-    if attempt.get("version") == latest and attempt.get("error"):
+    if same and attempt.get("error"):
         return f"{report['notice']} The automatic download failed ({attempt['error']}) and is tried again later."
     return f"[Update] UOS v{latest} is being downloaded. It installs itself when a later session starts. Nothing to do."
 
@@ -594,7 +584,8 @@ def _tracked(skills):
 
 def _plugin_updates():
     try:
-        known = json.loads((Path.home() / ".claude" / "plugins" / "known_marketplaces.json").read_text(encoding="utf-8"))
+        path = Path.home() / ".claude" / "plugins" / "known_marketplaces.json"
+        known = json.loads(path.read_text(encoding="utf-8"))
         return known["ultimate-orchestration-skills"].get("autoUpdate") is True
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
@@ -602,7 +593,8 @@ def _plugin_updates():
 
 def news(before, now, path=NEWS):
     entries = json.loads(path.read_text(encoding="utf-8"))
-    picked = [entries[v] for v in sorted(entries, key=check_updates.parse_semver) if newer(v, before) and not newer(v, now)]
+    versions = sorted(entries, key=check_updates.parse_semver)
+    picked = [entries[v] for v in versions if newer(v, before) and not newer(v, now)]
     return [x for e in picked for x in e["automatic"]], [x for e in picked for x in e["optional"]]
 
 
@@ -673,29 +665,25 @@ def _guide_text(notice, steps):
 def told(skills=SKILLS):
     for place in (skills, Path.home() / ".claude" / "uos-plugin" / "skills"):
         if (home(place) / "state.json").is_file():
-            with file_mutex(home(place) / ".lock", timeout_sec=5):
-                state = load_state(place)
+            with _change_state(place, timeout_sec=5) as state:
                 for key in ("notice", "steps", "shown"):
                     state.pop(key, None)
-                save_state(state, place)
 
 
 def update_if_idle(workspace):
     """Install a downloaded release when nothing is open. Return its version or None. Never raises."""
-    try:
+    with suppress(Exception):  # An update must never stop a session.
         if (Path(workspace) / ".orchestration").is_dir() and placement() is None:
             remember(workspace)
             return apply()
-    except Exception:
-        pass  # An update must never stop a session.
     return None
 
 
 def guide_or_none(workspace):
-    try:
-        return guide(workspace) if (Path(workspace) / ".orchestration").is_dir() else None
-    except Exception:
-        return None
+    with suppress(Exception):
+        if (Path(workspace) / ".orchestration").is_dir():
+            return guide(workspace)
+    return None
 
 
 def main(argv=None):
@@ -724,8 +712,8 @@ def main(argv=None):
             told()
             return 0
         if args.command in ("on", "off"):
-            with file_mutex(home() / ".lock", timeout_sec=5):
-                save_state({**load_state(), "off": args.command == "off"})
+            with _change_state(SKILLS, timeout_sec=5) as state:
+                state["off"] = args.command == "off"
         state = load_state()
         reason = blocker(state)
         print(f"Installed: v{version_of()}")

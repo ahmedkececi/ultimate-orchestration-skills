@@ -32,9 +32,7 @@ def _latest(rows, tests):
 
 def _label(prefix, name):
     label = f"{prefix}:{name}"
-    if len(label) > 128:
-        return f"{prefix}:{hashlib.sha256(name.encode()).hexdigest()}"
-    return label
+    return label if len(label) <= 128 else f"{prefix}:{hashlib.sha256(name.encode()).hexdigest()}"
 
 
 def _coverage(required, variants, touched, models, best):
@@ -42,9 +40,7 @@ def _coverage(required, variants, touched, models, best):
     count = f"{models} of {MIN_MODELS}" if models <= MIN_MODELS else str(models)
     reason = f"{present} of {len(required)} tests present, {count} comparison models"
     zero = sorted(test for test, value in best.items() if not value)
-    if zero:
-        reason += ", no positive comparison value for " + ", ".join(zero)
-    return reason
+    return reason + (", no positive comparison value for " + ", ".join(zero) if zero else "")
 
 
 def derive(rows, *, imported=()):
@@ -56,8 +52,9 @@ def derive(rows, *, imported=()):
         tests = {item["metric"].lower(): item["test"] for item in SUITES[edition]}
         found = _latest(rows, tests)
         changed = _latest(imported, tests)
-        for (evaluator, cohort), variants in sorted(found.items()):
-            updates = changed.get((evaluator, cohort), {})
+        for group, variants in sorted(found.items()):
+            evaluator, cohort = group
+            updates = changed.get(group, {})
             for profile, parts in RUBRIC["profiles"].items():
                 required = {test for test, _ in parts}
                 keys = sorted(key for key, values in variants.items() if required <= values.keys())
@@ -75,8 +72,7 @@ def derive(rows, *, imported=()):
                     messages.append(f"{evaluator}/{cohort} {profile}: {reason}")
                 if not best or not all(best.values()):
                     continue
-                if touched.intersection(keys):
-                    scored = True
+                scored = scored or not touched.isdisjoint(keys)
                 for key in keys:
                     used = [variants[key][test] for test, _ in parts]
                     result.append({

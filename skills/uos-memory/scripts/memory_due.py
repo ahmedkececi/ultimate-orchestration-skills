@@ -2,6 +2,7 @@
 """Count new conversation and keep local backups for memory reviews."""
 
 import argparse
+from contextlib import suppress
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -34,12 +35,17 @@ def _ready(out):
     return extractor._is_real_dir(out.parent) and not extractor._has_link(extractor.due_path(out), out.parent)
 
 
-def _change(ws, **values):
+def _update_due(ws, changes):
     out = _out(ws)
     if not _ready(out):
         raise OSError("No local orchestration folder.")
     with extractor.cursor_lock(out, extractor.DUE_LOCK):
-        extractor.write_json(extractor.due_path(out), {**extractor.read_due(out), **values})
+        state = extractor.read_due(out)
+        extractor.write_json(extractor.due_path(out), {**state, **changes(state)})
+
+
+def _change(ws, **values):
+    _update_due(ws, lambda state: values)
 
 
 def _due(state, now):
@@ -53,7 +59,8 @@ def _due(state, now):
 
 
 def _locale():
-    return "tr" if any(os.environ.get(key, "").lower().startswith("tr") for key in ("LC_ALL", "LC_MESSAGES", "LANG")) else "en"
+    locales = ("LC_ALL", "LC_MESSAGES", "LANG")
+    return "tr" if any(os.environ.get(key, "").lower().startswith("tr") for key in locales) else "en"
 
 
 def notice(ws, *, language=None):
@@ -86,12 +93,7 @@ def notice(ws, *, language=None):
 
 
 def later(ws):
-    out = _out(ws)
-    if not _ready(out):
-        raise OSError("No local orchestration folder.")
-    with extractor.cursor_lock(out, extractor.DUE_LOCK):
-        state = extractor.read_due(out)
-        extractor.write_json(extractor.due_path(out), {**state, "later": [time.time(), state.get("chars", 0)]})
+    _update_due(ws, lambda state: {"later": [time.time(), state.get("chars", 0)]})
 
 
 def _can_count(state, now):
@@ -101,13 +103,11 @@ def _can_count(state, now):
 def count(ws):
     """Start a detached count if the cached state allows it."""
     out = _out(ws)
-    try:
+    with suppress(OSError, TypeError):
         if _ready(out) and _can_count(extractor.read_due(out), time.time()):
             subprocess.Popen([sys.executable, "-I", "-B", str(HERE / "memory_due.py"),
                               "--workspace", str(Path(ws).absolute()), "_count"],
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **DETACHED)
-    except (OSError, TypeError):
-        pass
 
 
 def _count(ws):
@@ -131,13 +131,11 @@ def _count(ws):
         sources_path = out / extractor.STATE_DIR / "due-sources.json"
         previous = {}
         if extractor._is_regular_file(sources_path):
-            try:
+            with suppress(OSError, ValueError, AttributeError, RecursionError):
                 with extractor._open_regular_text(sources_path) as handle:
                     saved = json.load(handle)
                 if saved.get("generation") == state.get("generation") and isinstance(saved.get("files"), dict):
-                    previous = saved.get("files", {})
-            except (OSError, ValueError, AttributeError, RecursionError):
-                pass
+                    previous = saved["files"]
         sources = {}
 
         def changed(paths):
@@ -160,7 +158,8 @@ def _count(ws):
             return grew or state.get("dirty") or state.get("closed") != closed
 
         counters = {"skipped_links": 0}
-        files, spend = extractor.transcript_files(ws, project, "all", extractor.default_projects_root(), counters, changed)
+        root = extractor.default_projects_root()
+        files, spend = extractor.transcript_files(ws, project, "all", root, counters, changed)
         if files is None:
             if sources != previous:
                 extractor.write_json(sources_path, {"generation": state.get("generation"), "files": sources})
@@ -197,9 +196,8 @@ def _file(ws, name):
     projects = extractor.default_projects_root().absolute()
     memory = projects / extractor.project_name(ws) / "memory"
     root = ws if path.is_relative_to(ws) else projects
-    if (root == projects and not path.is_relative_to(memory)) or extractor._has_link(path, root):
-        raise OSError(str(path))
-    if path.exists() and not extractor._is_regular_file(path):
+    if ((root == projects and not path.is_relative_to(memory)) or extractor._has_link(path, root)
+            or (path.exists() and not extractor._is_regular_file(path))):
         raise OSError(str(path))
     return path
 
@@ -230,8 +228,7 @@ def backup(ws, names):
     folder = _out(ws) / "backups"
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     paths = dict.fromkeys(_file(ws, name) for name in names)
-    stamp = time.time_ns()
-    target = folder / str(stamp)
+    target = folder / str(time.time_ns())
     with tempfile.TemporaryDirectory(dir=folder) as staging:
         staging = Path(staging)
         files = []
@@ -301,7 +298,8 @@ def _backup_action(ws, action, tr, chosen=None):
                 _restore(path, last / str(index), entry["before"])
                 print(f"Geri alındı: {path}" if tr else f"Restored: {path}")
                 continue
-            print(f"Dosya yeniden değişti. Geri alınmadı: {path}" if tr else f"File changed again. Left in place: {path}")
+            message = "Dosya yeniden değişti. Geri alınmadı" if tr else "File changed again. Left in place"
+            print(f"{message}: {path}")
         except (extractor.AuditError, OSError):
             path = entry["path"]
             print(f"Dosya geri alınamadı: {path}" if tr else f"Could not restore: {path}")
@@ -376,7 +374,8 @@ def main(argv=None):
                     return _backup_action(ws, args.command, tr, getattr(args, "backup", None))
         return 0
     except (extractor.AuditError, OSError, ValueError) as exc:
-        print(f"Bellek işlemi tamamlanamadı. {exc}" if tr else f"Could not complete the memory command. {exc}", file=sys.stderr)
+        message = "Bellek işlemi tamamlanamadı." if tr else "Could not complete the memory command."
+        print(f"{message} {exc}", file=sys.stderr)
         return 1
 
 

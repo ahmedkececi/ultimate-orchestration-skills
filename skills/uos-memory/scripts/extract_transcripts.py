@@ -37,7 +37,7 @@ Usage:
 """
 
 import argparse
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 import hashlib
 from heapq import merge
@@ -107,13 +107,10 @@ def default_projects_root() -> Path:
 def extract_text(content) -> str:
     if isinstance(content, str):
         return content
-    if isinstance(content, list):
-        return "\n".join(
-            block["text"]
-            for block in content
-            if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
-        )
-    return ""
+    if not isinstance(content, list):
+        return ""
+    return "\n".join(block["text"] for block in content if isinstance(block, dict)
+                     and block.get("type") == "text" and isinstance(block.get("text"), str))
 
 
 def sanitize_text(text: str) -> str:
@@ -124,22 +121,21 @@ def sanitize_text(text: str) -> str:
     return SECRET_RE.sub("[REDACTED]", cleaned).strip()
 
 
-def _is_regular_file(path: Path) -> bool:
-    """Return True iff path is a regular file (never following symlinks/reparse points)."""
+def _real_entry(path, kind):
+    """Never follow a symlink or accept a Windows reparse point."""
     try:
-        st = path.lstat()
+        info = path.lstat()
     except OSError:
         return False
-    return stat.S_ISREG(st.st_mode) and not getattr(st, "st_reparse_tag", 0)
+    return kind(info.st_mode) and not getattr(info, "st_reparse_tag", 0)
+
+
+def _is_regular_file(path: Path) -> bool:
+    return _real_entry(path, stat.S_ISREG)
 
 
 def _is_real_dir(path: Path) -> bool:
-    """Return True iff path is an existing real directory (not a symlink/reparse point)."""
-    try:
-        st = path.lstat()
-    except OSError:
-        return False
-    return stat.S_ISDIR(st.st_mode) and not getattr(st, "st_reparse_tag", 0)
+    return _real_entry(path, stat.S_ISDIR)
 
 
 def _is_symlink_or_reparse(path: Path) -> bool:
@@ -150,52 +146,33 @@ def _is_symlink_or_reparse(path: Path) -> bool:
     return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_reparse_tag", 0))
 
 
-def _open_regular_binary(path: Path):
-    """Open a verified regular file in binary mode without following symlinks on POSIX."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+def _open_regular(path, extra_flags=0):
+    """Verify the open descriptor and refuse symlinks on POSIX."""
     try:
-        fd = os.open(str(path), flags)
+        fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | extra_flags)
     except OSError as exc:
         raise AuditError(f"Could not open transcript file {path}: {exc}")
     try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise AuditError(f"Transcript entry is not a regular file: {path}")
+        return fd
     except BaseException:
         os.close(fd)
         raise
-    return os.fdopen(fd, "rb")
+
+
+def _open_regular_binary(path: Path):
+    return os.fdopen(_open_regular(path, getattr(os, "O_BINARY", 0)), "rb")
 
 
 def _open_regular_text(path: Path):
-    """Open a verified regular file without following symlinks on POSIX."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        fd = os.open(str(path), flags)
-    except OSError as exc:
-        raise AuditError(f"Could not open transcript file {path}: {exc}")
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise AuditError(f"Transcript entry is not a regular file: {path}")
-    except BaseException:
-        os.close(fd)
-        raise
-    return os.fdopen(fd, "r", encoding="utf-8", errors="replace")
+    return os.fdopen(_open_regular(path), "r", encoding="utf-8", errors="replace")
 
 
 def validate_project_name(project: str):
-    if (
-        not project
-        or project in (".", "..")
-        or "/" in project
-        or "\\" in project
-        or project != Path(project).name
-        or any(ch in project for ch in "*?[]")
-    ):
-        raise AuditError(
-            f"Invalid project name: {project!r}. Pass the exact folder name from --list."
-        )
+    if (not project or project in (".", "..") or "/" in project or "\\" in project
+            or project != Path(project).name or any(ch in project for ch in "*?[]")):
+        raise AuditError(f"Invalid project name: {project!r}. Pass the exact folder name from --list.")
 
 
 def resolve_project_dir(project, root, missing_ok=False):
@@ -219,16 +196,9 @@ def resolve_project_dir(project, root, missing_ok=False):
 
 def list_transcript_files(project_dir: Path):
     """Return (regular_jsonl_files, skipped_non_regular_count) from direct children only."""
-    files = []
-    skipped = 0
-    for entry in sorted(project_dir.iterdir(), key=lambda p: p.name):
-        if entry.suffix != ".jsonl":
-            continue
-        if _is_regular_file(entry):
-            files.append(entry)
-        else:
-            skipped += 1
-    return files, skipped
+    paths = sorted((entry for entry in project_dir.iterdir() if entry.suffix == ".jsonl"), key=lambda p: p.name)
+    files = [path for path in paths if _is_regular_file(path)]
+    return files, len(paths) - len(files)
 
 
 def list_projects(root=None):
@@ -238,21 +208,11 @@ def list_projects(root=None):
     if not _is_real_dir(projects_root):
         return rows
     for entry in sorted(projects_root.iterdir(), key=lambda p: p.name):
-        if not _is_real_dir(entry):
+        if not _is_real_dir(entry) or not (sessions := list_transcript_files(entry)[0]):
             continue
-        sessions, _ = list_transcript_files(entry)
-        if not sessions:
-            continue
-        latest_mtime = max(f.lstat().st_mtime for f in sessions)
-        rows.append(
-            {
-                "project": entry.name,
-                "sessions": len(sessions),
-                "last_modified": datetime.fromtimestamp(
-                    latest_mtime, timezone.utc
-                ).isoformat(timespec="minutes"),
-            }
-        )
+        latest = datetime.fromtimestamp(max(path.lstat().st_mtime for path in sessions), timezone.utc)
+        stamp = latest.isoformat(timespec="minutes")
+        rows.append(dict(project=entry.name, sessions=len(sessions), last_modified=stamp))
     return rows
 
 
@@ -261,11 +221,8 @@ def load_benchmarks():
     if path.is_file():
         spec = spec_from_file_location("spend", path)
         spend = module_from_spec(spec)
-        try:
+        with suppress(ImportError):
             spec.loader.exec_module(spend)
-        except ImportError:
-            pass
-        else:
             return spend
     print("Benchmark helpers are unavailable. Reading Claude Code only.", file=sys.stderr)
     return None
@@ -305,14 +262,11 @@ def _antigravity_history(root):
     path = root / "history.jsonl"
     history = set()
     if _is_regular_log(path, root):
-        try:
-            with _open_regular_binary(path) as stream:
-                for raw in stream:
-                    ident = (_json_record(raw) or {}).get("conversationId")
-                    if isinstance(ident, str):
-                        history.add(ident)
-        except (AuditError, OSError):
-            pass
+        with suppress(AuditError, OSError), _open_regular_binary(path) as stream:
+            for raw in stream:
+                ident = (_json_record(raw) or {}).get("conversationId")
+                if isinstance(ident, str):
+                    history.add(ident)
     return history
 
 
@@ -383,7 +337,8 @@ def codex_logs(spend, workspace, counters):
 def transcript_files(workspace, project, client, projects_root, counters, changed=None):
     files = []
     if client in ("all", "claude"):
-        claude_dir = resolve_project_dir(project, projects_root, missing_ok=bool(workspace) or not projects_root.exists())
+        missing_ok = bool(workspace) or not projects_root.exists()
+        claude_dir = resolve_project_dir(project, projects_root, missing_ok=missing_ok)
         if claude_dir is not None:
             paths, counters["skipped_links"] = list_transcript_files(claude_dir)
             files.extend(("claude", path, path.stem) for path in paths)
@@ -397,7 +352,8 @@ def transcript_files(workspace, project, client, projects_root, counters, change
             databases = list(spend.FILES["gemini"](home))
     if changed is not None and not changed(
         [path for _, path, _ in files] +
-        [path for db in databases for path in (db, _antigravity_transcript(db)) if _is_regular_log(path, db.parent.parent)]
+        [path for db in databases for path in (db, _antigravity_transcript(db))
+         if _is_regular_log(path, db.parent.parent)]
     ):
         return None, spend
     if spend is not None and client in ("all", "antigravity"):
@@ -427,11 +383,8 @@ def message_id(record: dict, file_name: str, msg_type: str, ts: str, cleaned: st
     in the same second differ while re-reading the same message is idempotent.
     """
     message = record.get("message")
-    for value in (
-        record.get("uuid"),
-        record.get("id"),
-        message.get("id") if isinstance(message, dict) else None,
-    ):
+    nested_id = message.get("id") if isinstance(message, dict) else None
+    for value in (record.get("uuid"), record.get("id"), nested_id):
         if isinstance(value, str) and value:
             return "id:" + value.encode("utf-8", errors="backslashreplace").decode("utf-8")
     # Queued rows must not renumber ordinary fingerprints in existing cursors.
@@ -455,9 +408,7 @@ def _anchor(stream, offset: int):
     start = max(0, offset - ANCHOR_BYTES)
     stream.seek(start)
     data = stream.read(offset - start)
-    if len(data) != offset - start:
-        return None
-    return hashlib.sha256(data).hexdigest()[:32]
+    return hashlib.sha256(data).hexdigest()[:32] if len(data) == offset - start else None
 
 
 def _verified_prefix(stream, prior: dict):
@@ -518,9 +469,8 @@ def _conversation_row(raw: bytes, client="claude"):
         record.update(type=role, message={"content": record.get("content")})
     ts = record.get("timestamp")
     msg_type = record.get("type")
-    if not isinstance(ts, str) or msg_type not in ("user", "assistant", "attachment"):
-        return None
-    if any(record.get(flag) for flag in CLIENT_FLAGS):
+    if (not isinstance(ts, str) or msg_type not in ("user", "assistant", "attachment")
+            or any(record.get(flag) for flag in CLIENT_FLAGS)):
         return None
     if msg_type == "attachment":
         attachment = record.get("attachment")
@@ -607,9 +557,10 @@ def _message_text(record: dict) -> str:
     message = record.get("message")
     content = message.get("content") if isinstance(message, dict) else None
     cleaned = sanitize_text(extract_text(content))
-    if record.get("type") != "assistant" and cleaned.lower().startswith(CLIENT_NOTICES):
+    if ((record.get("type") != "assistant" and cleaned.lower().startswith(CLIENT_NOTICES))
+            or CLIENT_TAG_RE.match(cleaned) or HOOK_NOTICE_RE.match(cleaned)):
         return ""
-    return "" if CLIENT_TAG_RE.match(cleaned) or HOOK_NOTICE_RE.match(cleaned) else cleaned
+    return cleaned
 
 
 def _row_ids(ident, row, client, session, cleaned, occurrences):
@@ -738,14 +689,11 @@ def iter_messages(since, project, workspace, files, counters, state, pending, sp
                 counters["skipped_links"] = counters.get("skipped_links", 0) + 1
             continue
 
-        chunks = []
-        ids = []
-        positions = []
+        chunks, ids, positions = [], [], []
         occurrences = None
         has_user = False
         previous = None
-        start = 0
-        saved_offset = 0
+        start = saved_offset = 0
         prefix = None
         with _open_message_log(file_path, client, spend, counters) as (path, stream):
             if stream is None:
@@ -764,11 +712,8 @@ def iter_messages(since, project, workspace, files, counters, state, pending, sp
             namespace = "" if client == "claude" else f"{client}:{session}:"
             if prior is not None:
                 prior_offset = prior.get("offset")
-                if (
-                    isinstance(prior_offset, int)
-                    and 0 <= prior_offset <= size
-                    and prior.get("ino") in (None, st.st_ino or None)
-                ):
+                if (isinstance(prior_offset, int) and 0 <= prior_offset <= size
+                        and prior.get("ino") in (None, st.st_ino or None)):
                     prefix = _verified_prefix(stream, prior)
                     if prefix is not None:
                         if prior_offset == size:
@@ -866,14 +811,9 @@ def iter_messages(since, project, workspace, files, counters, state, pending, sp
         if pending is not None and (has_user or not chunks):
             # Files with only assistant text keep their old position so that text is not
             # lost once a user message arrives.
-            pending["files"][name] = {
-                **_file_state(st),
-                "offset": offset,
-                "has_user": has_user,
-                "last_user_offset": previous[1] if previous else None,
-                "anchor": anchor,
-                "prefix_sha256": prefix.hexdigest(),
-            }
+            pending["files"][name] = dict(_file_state(st), offset=offset, has_user=has_user,
+                                          last_user_offset=previous[1] if previous else None,
+                                          anchor=anchor, prefix_sha256=prefix.hexdigest())
         if has_user:
             if pending is not None:
                 if bounded:
@@ -893,10 +833,14 @@ def short_name(project: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]", "-", project).strip("-")[-60:] or "project"
 
 
+def _unsafe_target(path, kind):
+    return _is_symlink_or_reparse(path) or (path.exists() and not kind(path))
+
+
 def validate_out_dir(out_dir) -> Path:
     """Validate the output directory without following a symlink at the target path."""
     path = Path(out_dir).absolute()
-    if _is_symlink_or_reparse(path) or (path.exists() and not _is_real_dir(path)):
+    if _unsafe_target(path, _is_real_dir):
         raise AuditError(f"Output directory is a symlink or not a directory: {path}")
     return path
 
@@ -918,26 +862,20 @@ def read_cursor(out_dir, project: str):
         data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError, RecursionError):
         data = None
-    if (
-        not isinstance(data, dict)
-        or data.get("schema") != 1
-        or data.get("project") != project
-        or not isinstance(data.get("timestamp"), str)
-    ):
-        raise AuditError(
-            f"Cursor file is corrupted or belongs to another project; inspect manually: {path}"
-        )
+    if (not isinstance(data, dict) or data.get("schema") != 1 or data.get("project") != project
+            or not isinstance(data.get("timestamp"), str)):
+        raise AuditError(f"Cursor file is corrupted or belongs to another project; inspect manually: {path}")
     return data
 
 
 def write_cursor(out_dir, project: str, data: dict) -> Path:
     """Atomically write the per-project cursor file via a unique temporary file."""
     state_dir = Path(out_dir) / STATE_DIR
-    if _is_symlink_or_reparse(state_dir) or (state_dir.exists() and not _is_real_dir(state_dir)):
+    if _unsafe_target(state_dir, _is_real_dir):
         raise AuditError(f"State directory is a symlink or not a directory: {state_dir}")
     state_dir.mkdir(parents=True, exist_ok=True)
     target = cursor_path(out_dir, project)
-    if _is_symlink_or_reparse(target) or (target.exists() and not _is_regular_file(target)):
+    if _unsafe_target(target, _is_regular_file):
         raise AuditError(f"Cursor target is not a regular file; refused to overwrite: {target}")
 
     write_json(target, {"schema": 1, "project": project, **data})
@@ -954,23 +892,21 @@ def write_json(target, payload):
         os.replace(tmp_path, str(target))
     finally:
         if os.path.exists(tmp_path):
-            try:
+            with suppress(OSError):
                 os.unlink(tmp_path)
-            except OSError:
-                pass
 
 
 @contextmanager
 def cursor_lock(out_dir, project: str, blocking=True):
     """Hold an OS-level exclusive lock while comparing and updating a project cursor."""
     state_dir = validate_out_dir(out_dir) / STATE_DIR
-    if _is_symlink_or_reparse(state_dir) or (state_dir.exists() and not _is_real_dir(state_dir)):
+    if _unsafe_target(state_dir, _is_real_dir):
         raise AuditError(f"State directory is not a real directory: {state_dir}")
     state_dir.mkdir(parents=True, exist_ok=True)
     if not _is_real_dir(state_dir):
         raise AuditError(f"State directory is not a real directory: {state_dir}")
     lock_path = cursor_path(out_dir, project).with_suffix(".lock")
-    if _is_symlink_or_reparse(lock_path) or (lock_path.exists() and not _is_regular_file(lock_path)):
+    if _unsafe_target(lock_path, _is_regular_file):
         raise AuditError(f"Lock path is not a regular file: {lock_path}")
 
     with lock_path.open("a+b") as lock_file:
@@ -982,11 +918,9 @@ def cursor_lock(out_dir, project: str, blocking=True):
             try:
                 yield
             finally:
-                try:
+                with suppress(OSError):
                     lock_file.seek(0)
                     msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
-                except OSError:
-                    pass
         else:
             import fcntl
 
@@ -1016,21 +950,18 @@ def read_due(out_dir):
 def resolve_since(out_dir, project: str, since_text):
     """Determine start timestamp from explicit --since, existing cursor, or 7-day default."""
     if since_text:
-        try:
-            return parse_iso_utc(since_text), "since"
-        except ValueError:
-            raise AuditError(
-                f"Invalid --since value: {since_text!r}. Expected ISO-8601 date or datetime."
-            )
-    cursor = read_cursor(out_dir, project)
-    if cursor:
-        try:
-            return parse_iso_utc(cursor["timestamp"]), "cursor"
-        except ValueError:
-            raise AuditError(
-                f"Invalid timestamp in cursor file for {project!r}: {cursor['timestamp']!r}"
-            )
-    return datetime.now(timezone.utc) - DEFAULT_LOOKBACK, "default"
+        stamp, source = since_text, "since"
+    else:
+        cursor = read_cursor(out_dir, project)
+        if not cursor:
+            return datetime.now(timezone.utc) - DEFAULT_LOOKBACK, "default"
+        stamp, source = cursor["timestamp"], "cursor"
+    try:
+        return parse_iso_utc(stamp), source
+    except ValueError:
+        if source == "since":
+            raise AuditError(f"Invalid --since value: {stamp!r}. Expected ISO-8601 date or datetime.")
+        raise AuditError(f"Invalid timestamp in cursor file for {project!r}: {stamp!r}")
 
 
 # --- Review notes ---
@@ -1079,12 +1010,8 @@ def verify_run_dir(summary_path):
     summary = Path(summary_path)
     run_dir = summary.parent
     marker_path = run_dir / MARKER_FILE
-    if (
-        summary.name != SUMMARY_FILE
-        or not run_dir.name.startswith(RUN_DIR_PREFIX)
-        or not _is_real_dir(run_dir)
-        or not _is_regular_file(marker_path)
-    ):
+    if (summary.name != SUMMARY_FILE or not run_dir.name.startswith(RUN_DIR_PREFIX)
+            or not _is_real_dir(run_dir) or not _is_regular_file(marker_path)):
         raise AuditError(f"Path is not a valid uos-memory summary; left untouched: {summary}")
     if hasattr(os, "getuid"):
         uid = os.getuid()
@@ -1095,11 +1022,7 @@ def verify_run_dir(summary_path):
     except (OSError, ValueError, RecursionError):
         raise AuditError(f"Could not read run marker; left untouched: {marker_path}")
     actual_identity = dir_identity(run_dir)
-    if (
-        not isinstance(marker, dict)
-        or actual_identity is None
-        or marker.get("dir_identity") != actual_identity
-    ):
+    if not isinstance(marker, dict) or actual_identity is None or marker.get("dir_identity") != actual_identity:
         raise AuditError(f"Run marker identity mismatch; left untouched: {run_dir}")
     return run_dir, marker
 
@@ -1129,76 +1052,60 @@ def clean_run(summary_path, aborted: bool = False) -> dict:
         except OSError as exc:
             errors.append(f"{run_dir.name}: {exc.strerror or exc}")
 
-    result = {
-        "run_dir": str(run_dir),
-        "deleted": deleted,
-        "remaining": remaining,
-        "errors": errors,
-        "dir_removed": not run_dir.exists(),
-    }
+    result = dict(run_dir=str(run_dir), deleted=deleted, remaining=remaining, errors=errors,
+                  dir_removed=not run_dir.exists())
     if aborted and marker.get("review_note") and marker.get("out_dir"):
-        result["review_note"] = {
-            "path": str(Path(marker["out_dir"]) / marker["review_note"]),
-            "status": "preserved",
-        }
+        result["review_note"] = dict(path=str(Path(marker["out_dir"]) / marker["review_note"]), status="preserved")
     if remaining or errors:
-        result["warning"] = (
-            "Unexpected files or deletion errors found in run directory; directory was left intact."
-        )
+        result["warning"] = "Unexpected files or deletion errors found in run directory; directory was left intact."
     return result
 
 
+def _positions(files):
+    for name, entry in files.items():
+        if isinstance(name, str) and isinstance(entry, dict) and isinstance(entry.get("offset"), int):
+            yield name, entry
+
+
+def _seen_ids(ids):
+    return [ident for ident in ids if isinstance(ident, str)] if isinstance(ids, list) else []
+
+
 def cursor_state(cursor):
-    """Return sanitized incremental state from a cursor ({} for legacy schema-1 cursors)."""
+    """Keep the absence of files in a legacy cursor distinct from an empty mapping."""
     if not isinstance(cursor, dict):
         return {}
     files = cursor.get("files")
-    seen = cursor.get("seen_ids")
-    state = {}
-    if isinstance(files, dict):
-        state["files"] = {
-            k: v
-            for k, v in files.items()
-            if isinstance(k, str) and isinstance(v, dict) and isinstance(v.get("offset"), int)
-        }
-    state["seen_ids"] = [s for s in seen if isinstance(s, str)] if isinstance(seen, list) else []
+    state = {"files": dict(_positions(files))} if isinstance(files, dict) else {}
+    state["seen_ids"] = _seen_ids(cursor.get("seen_ids"))
     return state
 
 
 def merge_cursor_files(previous: dict, pending: dict) -> dict:
     """Merge per-file positions; an older observation never overwrites a newer one."""
+    numbers = (int, float)
+
+    def position(item):
+        return item["mtime"], item["offset"], bool(item.get("prefix_sha256")), bool(item.get("anchor"))
+
     merged = dict(previous)
-    for name, entry in pending.items():
-        if not isinstance(name, str) or not isinstance(entry, dict) or not isinstance(entry.get("offset"), int):
-            continue
+    for name, entry in _positions(pending):
         old = merged.get(name)
-        old_mtime = old.get("mtime") if isinstance(old, dict) else None
-        new_mtime = entry.get("mtime")
-        old_scan = old.get("scanned_at") if isinstance(old, dict) else None
-        new_scan = entry.get("scanned_at")
-        moved = isinstance(old, dict) and any(old.get(key) != entry.get(key) for key in ("offset", "mtime", "ino"))
-        if moved and isinstance(old_scan, (int, float)) and isinstance(new_scan, (int, float)) and old_scan != new_scan:
-            # Later scans win, also when the file was truncated or replaced in between. For the same
-            # position, the richer entry wins below.
-            if old_scan > new_scan:
-                continue
-        elif (
-            isinstance(old_mtime, (int, float))
-            and isinstance(new_mtime, (int, float))
-            and old.get("ino") == entry.get("ino")
-            and isinstance(old.get("offset"), int)
-        ):
-            old_position = (old_mtime, old["offset"], bool(old.get("prefix_sha256")), bool(old.get("anchor")))
-            new_position = (new_mtime, entry["offset"], bool(entry.get("prefix_sha256")), bool(entry.get("anchor")))
-            if old_position > new_position:
+        if isinstance(old, dict):
+            moved = any(old.get(key) != entry.get(key) for key in ("offset", "mtime", "ino"))
+            before, after = old.get("scanned_at"), entry.get("scanned_at")
+            if moved and isinstance(before, numbers) and isinstance(after, numbers) and before != after:
+                # Later scans win even after a truncation or replacement.
+                if before > after:
+                    continue
+            elif old.get("ino") != entry.get("ino"):
+                # A replacement may have only a modification time to compare.
+                before, after = (item.get("scanned_at", item.get("mtime")) for item in (old, entry))
+                if isinstance(before, numbers) and isinstance(after, numbers) and before > after:
+                    continue
+            elif (isinstance(old.get("mtime"), numbers) and isinstance(entry.get("mtime"), numbers)
+                  and isinstance(old.get("offset"), int) and position(old) > position(entry)):
                 continue  # An out-of-order close must preserve the newer or richer file position.
-        elif isinstance(old, dict) and old.get("ino") != entry.get("ino"):
-            # The file was replaced between two scans: keep the position of the later scan.
-            old_scan, new_scan = (
-                item.get("scanned_at", item.get("mtime")) for item in (old, entry)
-            )
-            if isinstance(old_scan, (int, float)) and isinstance(new_scan, (int, float)) and old_scan > new_scan:
-                continue
         merged[name] = entry
     return merged
 
@@ -1210,46 +1117,31 @@ def close_run(summary_path) -> dict:
     out_dir = marker.get("out_dir")
     project = marker.get("project")
     pending_files = marker.get("pending_files")
-    pending_ids = marker.get("pending_ids")
     pending_files = pending_files if isinstance(pending_files, dict) else {}
-    pending_ids = [s for s in pending_ids if isinstance(s, str)] if isinstance(pending_ids, list) else []
+    pending_ids = _seen_ids(marker.get("pending_ids"))
     has_candidate = isinstance(candidate, dict) and bool(candidate.get("timestamp"))
     cursor = None
     if out_dir and project and (has_candidate or pending_files):
         with cursor_lock(out_dir, project):
-            previous = read_cursor(out_dir, project)
-            cursor = previous
+            cursor = previous = read_cursor(out_dir, project)
             state = cursor_state(previous)
             preserve_legacy_floor = False
-            if previous and marker.get("has_explicit_since") and (
-                not has_candidate
-                or "files" in state
-                or parse_iso_utc(marker["since"]) > parse_iso_utc(previous["timestamp"])
-            ):
+            if (previous and marker.get("has_explicit_since") and
+                    (not has_candidate or "files" in state
+                     or parse_iso_utc(marker["since"]) > parse_iso_utc(previous["timestamp"]))):
                 # A timestamp override can pass over unread bytes. Keep the saved scan position.
                 pending_files = {}
                 preserve_legacy_floor = "files" not in state
             if has_candidate or (previous and pending_files):
-                if has_candidate and not preserve_legacy_floor and (
-                    not previous
-                    or parse_iso_utc(candidate["timestamp"]) > parse_iso_utc(previous["timestamp"])
-                ):
-                    session, timestamp = candidate.get("session"), candidate["timestamp"]
-                else:
-                    session, timestamp = previous.get("session"), previous["timestamp"]
-                seen = []
-                seen_set = set()
-                for ident in state.get("seen_ids", []) + pending_ids:
-                    if ident not in seen_set:
-                        seen_set.add(ident)
-                        seen.append(ident)
-                cursor = {
-                    "session": session,
-                    "timestamp": timestamp,
-                    "note": marker.get("review_note") if has_candidate else previous.get("note"),
-                    "closed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                    "seen_ids": seen[-MAX_SEEN_IDS:],
-                }
+                latest = previous
+                if (has_candidate and not preserve_legacy_floor and
+                        (not previous or parse_iso_utc(candidate["timestamp"]) > parse_iso_utc(previous["timestamp"]))):
+                    latest = candidate
+                seen = list(dict.fromkeys(state.get("seen_ids", []) + pending_ids))
+                cursor = dict(session=latest.get("session"), timestamp=latest["timestamp"],
+                              note=marker.get("review_note") if has_candidate else previous.get("note"),
+                              closed_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                              seen_ids=seen[-MAX_SEEN_IDS:])
                 if not preserve_legacy_floor:
                     cursor["files"] = merge_cursor_files(state.get("files", {}), pending_files)
                 write_cursor(out_dir, project, cursor)
@@ -1369,19 +1261,11 @@ def extract_project(args) -> dict:
         os.chmod(str(run_dir), 0o700)
 
     summary_path = run_dir / SUMMARY_FILE
-    marker = {
-        "project": project,
-        "projects_root": str(projects_root.resolve()),
-        "since": since.isoformat(),
-        "has_explicit_since": source == "since",
-        "out_dir": str(out_dir),
-        "dir_identity": dir_identity(run_dir),
-        "review_note": note_path.name if note_path else None,
-        "candidate": candidate,
-        "pending_files": pending.get("files", {}),
-        "pending_ids": pending.get("ids", []),
-        "skipped_links": counters.get("skipped_links", 0),
-    }
+    marker = dict(project=project, projects_root=str(projects_root.resolve()), since=since.isoformat(),
+                  has_explicit_since=source == "since", out_dir=str(out_dir), dir_identity=dir_identity(run_dir),
+                  review_note=note_path.name if note_path else None, candidate=candidate,
+                  pending_files=pending.get("files", {}), pending_ids=pending.get("ids", []),
+                  skipped_links=counters.get("skipped_links", 0))
     if limit:
         marker["remaining_chars"] = remaining_chars
 
@@ -1395,39 +1279,27 @@ def extract_project(args) -> dict:
         f"Temporary file. Remove after review: "
         f"python3 -I -B extract_transcripts.py --close {summary_path}\n"
     )
-    unknown = counters.get("skipped_unknown_origins", 0)
-    if unknown:
-        header += f"Skipped {unknown} {'row' if unknown == 1 else 'rows'} with unknown origin.\n"
-    unknown_mode = counters.get("unknown_antigravity_mode", 0)
-    legacy = counters.get("legacy_antigravity", 0)
-    unreadable = counters.get("unreadable_antigravity", 0)
-    if unknown_mode:
-        header += f"Skipped {unknown_mode} Antigravity CLI session{'s' if unknown_mode != 1 else ''} with unknown mode.\n"
-    if legacy:
-        header += f"Skipped {legacy} legacy Antigravity {'file with unknown project' if legacy == 1 else 'files with unknown projects'}.\n"
-    if unreadable:
-        header += f"Skipped {unreadable} unreadable Antigravity database{'s' if unreadable != 1 else ''}.\n"
+    skipped = {}
+    for key, description in (
+        ("skipped_unknown_origins", "row{s} with unknown origin"),
+        ("unknown_antigravity_mode", "Antigravity CLI session{s} with unknown mode"),
+        ("legacy_antigravity", "legacy Antigravity file{s} with unknown project{s}"),
+        ("unreadable_antigravity", "unreadable Antigravity database{s}"),
+    ):
+        count = skipped[key] = counters.get(key, 0)
+        if count:
+            header += f"Skipped {count} " + description.format(s="" if count == 1 else "s") + ".\n"
     summary_fd = os.open(str(summary_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(summary_fd, "w", encoding="utf-8") as handle:
         handle.write(header + "\n".join(sections))
 
-    return {
-        "project": project,
-        "since": since.isoformat(timespec="minutes"),
-        "source": source,
-        "sessions": session_count,
-        "chars": sum(len(s) for s in sections),
-        **({"remaining_messages": remaining} if limit else {}),
-        "skipped_links": counters.get("skipped_links", 0),
-        "skipped_unknown_origins": unknown,
-        "unknown_antigravity_mode": unknown_mode,
-        "legacy_antigravity": legacy,
-        "unreadable_antigravity": unreadable,
-        "summary_path": str(summary_path),
-        "review_note": str(note_path) if note_path else None,
-        "close_cmd": f"python3 -I -B extract_transcripts.py --close {summary_path}",
-        "clean_cmd": f"python3 -I -B extract_transcripts.py --clean {summary_path}",
-    }
+    commands = {f"{action}_cmd": f"python3 -I -B extract_transcripts.py --{action} {summary_path}"
+                for action in ("close", "clean")}
+    return dict(project=project, since=since.isoformat(timespec="minutes"), source=source,
+                sessions=session_count, chars=sum(map(len, sections)),
+                **({"remaining_messages": remaining} if limit else {}),
+                skipped_links=marker["skipped_links"], **skipped, summary_path=str(summary_path),
+                review_note=str(note_path) if note_path else None, **commands)
 
 
 def configure_stdio() -> None:
@@ -1435,65 +1307,32 @@ def configure_stdio() -> None:
     for stream in (sys.stdout, sys.stderr):
         if stream is None or not hasattr(stream, "reconfigure"):
             continue
-        if stream.isatty():
-            stream.reconfigure(errors="backslashreplace")
-        else:
-            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+        encoding = {} if stream.isatty() else {"encoding": "utf-8"}
+        stream.reconfigure(**encoding, errors="backslashreplace")
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        description="Offline transcript extractor for one project."
-    )
+    parser = argparse.ArgumentParser(description="Offline transcript extractor for one project.")
     action = parser.add_mutually_exclusive_group()
-    action.add_argument(
-        "--list",
-        action="store_true",
-        help="List Claude Code project folders without reading transcript contents.",
-    )
-    action.add_argument(
-        "--project",
-        help="Exact project directory name to extract; pass as --project=<name>.",
-    )
-    action.add_argument(
-        "--close",
-        metavar="SUMMARY_PATH",
-        help="Advance the project cursor and delete temporary run files.",
-    )
-    action.add_argument(
-        "--clean",
-        metavar="SUMMARY_PATH",
-        help="Delete temporary run files without advancing the cursor (preserves review note).",
-    )
-    parser.add_argument(
-        "--out-dir",
-        help="Output directory for review notes and cursors (required for extraction).",
-    )
+    action.add_argument("--list", action="store_true",
+                        help="List Claude Code project folders without reading transcript contents.")
+    action.add_argument("--project", help="Exact project directory name to extract; pass as --project=<name>.")
+    action.add_argument("--close", metavar="SUMMARY_PATH",
+                        help="Advance the project cursor and delete temporary run files.")
+    action.add_argument("--clean", metavar="SUMMARY_PATH",
+                        help="Delete temporary run files without advancing the cursor (preserves review note).")
+    parser.add_argument("--out-dir", help="Output directory for review notes and cursors (required for extraction).")
     parser.add_argument("--client", choices=(*CLIENTS, "all"), default="all", help="Clients to read (default: all).")
     parser.add_argument("--workspace", help="Project working folder. With no --project, use its Claude folder name.")
-    parser.add_argument(
-        "--since",
-        help="ISO-8601 date or timestamp; defaults to the project cursor or the last 7 days.",
-    )
-    parser.add_argument(
-        "--projects-dir",
-        help="Override projects root (default: $CLAUDE_CONFIG_DIR/projects or ~/.claude/projects).",
-    )
-    parser.add_argument(
-        "--max-chars", type=int, help="Keep the oldest portion within this summary body size.",
-    )
-    parser.add_argument(
-        "--user-limit",
-        type=int,
-        default=600,
-        help="Maximum characters kept per user message (default: 600).",
-    )
-    parser.add_argument(
-        "--assistant-limit",
-        type=int,
-        default=200,
-        help="Maximum characters kept per assistant message; 0 omits assistant text (default: 200).",
-    )
+    parser.add_argument("--since",
+                        help="ISO-8601 date or timestamp; defaults to the project cursor or the last 7 days.")
+    parser.add_argument("--projects-dir",
+                        help="Override projects root (default: $CLAUDE_CONFIG_DIR/projects or ~/.claude/projects).")
+    parser.add_argument("--max-chars", type=int, help="Keep the oldest portion within this summary body size.")
+    parser.add_argument("--user-limit", type=int, default=600,
+                        help="Maximum characters kept per user message (default: 600).")
+    parser.add_argument("--assistant-limit", type=int, default=200,
+                        help="Maximum characters kept per assistant message; 0 omits assistant text (default: 200).")
     return parser
 
 

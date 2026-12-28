@@ -12,6 +12,7 @@ flooding agent context windows:
 """
 
 import argparse
+from contextlib import suppress
 import json
 from pathlib import Path
 import re
@@ -48,10 +49,8 @@ class AmbiguousMember(QueryError):
 def _configure_stdio():
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
-            try:
+            with suppress(OSError, ValueError):
                 stream.reconfigure(encoding="utf-8", errors="replace")
-            except (OSError, ValueError):
-                pass
 
 
 def _is_container(value):
@@ -167,9 +166,7 @@ def filter_by_id(target, field_name, wanted):
             continue
         _check_unique(item, field_name)
         val = item[field_name]
-        if _is_container(val):
-            continue
-        if _scalar_to_str(val) == wanted:
+        if not _is_container(val) and _scalar_to_str(val) == wanted:
             matched.append(item)
     return matched
 
@@ -182,19 +179,8 @@ def select_fields(item, fields):
     return {field: item[field] for field in fields if field in item}
 
 
-def query_value(
-    root,
-    *,
-    path=None,
-    segments=None,
-    pointer=None,
-    id_val=None,
-    id_field=None,
-    fields=None,
-    keys=False,
-    count=False,
-    first=5,
-):
+def query_value(root, *, path=None, segments=None, pointer=None, id_val=None, id_field=None,
+                fields=None, keys=False, count=False, first=5):
     _validate_path_selectors(path, pointer, segments)
     if pointer is not None:
         target = resolve_pointer(root, pointer)
@@ -207,17 +193,13 @@ def query_value(
 
     is_list = isinstance(target, list)
     if count:
-        if is_list or isinstance(target, dict):
-            return len(target)
-        return 1
+        return len(target) if _is_container(target) else 1
 
     if keys:
         if is_list:
             first_keys = list(target[0].keys()) if target and isinstance(target[0], dict) else []
             return {"length": len(target), "keys": first_keys}
-        if isinstance(target, dict):
-            return list(target.keys())
-        return []
+        return list(target.keys()) if isinstance(target, dict) else []
 
     result = target[:first] if is_list else target
     if fields is None:
@@ -243,37 +225,32 @@ def format_single_line(value, max_bytes=4000):
     if len(marker) > max_bytes:
         ellipsis = "…".encode("utf-8")
         marker = ellipsis if len(ellipsis) <= max_bytes else b""
-    limit = max_bytes - len(marker)
-    # Never slice inside a UTF-8 multi-byte sequence (continuation bytes match 10xxxxxx).
-    while limit > 0 and (raw[limit] & 0xC0) == 0x80:
-        limit -= 1
-    return (raw[:limit] + marker).decode("utf-8")
+    # The input is valid UTF-8, so only a partial final code point can be dropped.
+    return raw[:max_bytes - len(marker)].decode("utf-8", errors="ignore") + marker.decode("utf-8")
 
 
 def _parse_int(raw, flag_name, minimum):
-    if not isinstance(raw, str) or not INT_RE.match(raw):
+    if not isinstance(raw, str) or not INT_RE.match(raw) or (value := int(raw)) < minimum:
         raise QueryError(f"{flag_name} requires an integer >= {minimum} (got {raw!r}).")
-    val = int(raw)
-    if val < minimum:
-        raise QueryError(f"{flag_name} requires an integer >= {minimum} (got {raw!r}).")
-    return val
+    return value
 
 
 def build_parser():
     parser = argparse.ArgumentParser(
-        description="Token-safe JSON query helper with UTF-8 codepoint-safe byte truncation."
-    )
+        description="Token-safe JSON query helper with UTF-8 codepoint-safe byte truncation.")
     parser.add_argument("file", help="Path to JSON file.")
-    parser.add_argument("--path", default=None, help="Dot-separated path into JSON (e.g., a.b.0.c).")
+    parser.add_argument("--path", help="Dot-separated path into JSON (e.g., a.b.0.c).")
     parser.add_argument("--key", dest="segments", action="append", help="Literal path segment (repeatable).")
     parser.add_argument("--pointer", help="RFC 6901 JSON Pointer (e.g., /a/b/0/c).")
-    parser.add_argument("--id", dest="id_val", default=None, help="Filter list/object entries matching this ID.")
-    parser.add_argument("--id-field", default=None, help="Field name for --id matching (default: id).")
-    parser.add_argument("--fields", default=None, help="Comma-separated keys to keep from matched object(s).")
-    parser.add_argument("--keys", action="store_true", help="Return object keys (or array length + first element keys).")
+    parser.add_argument("--id", dest="id_val", help="Filter list/object entries matching this ID.")
+    parser.add_argument("--id-field", help="Field name for --id matching (default: id).")
+    parser.add_argument("--fields", help="Comma-separated keys to keep from matched object(s).")
+    parser.add_argument("--keys", action="store_true",
+                        help="Return object keys (or array length + first element keys).")
     parser.add_argument("--count", action="store_true", help="Return element/key count (takes precedence over --keys).")
     parser.add_argument("--first", default="5", help="Max array elements to return (default: 5).")
-    parser.add_argument("--max-bytes", default="4000", help="Max UTF-8 output bytes excluding the newline (default: 4000).")
+    parser.add_argument("--max-bytes", default="4000",
+                        help="Max UTF-8 output bytes excluding the newline (default: 4000).")
     return parser
 
 
@@ -285,21 +262,10 @@ def main(argv=None):
         _validate_path_selectors(args.path, args.pointer, args.segments)
         if args.id_field is not None and args.id_val is None:
             raise QueryError("--id-field requires --id.")
-        first = _parse_int(args.first, "--first", 0)
-        max_bytes = _parse_int(args.max_bytes, "--max-bytes", 1)
-        data = load_json_file(args.file)
-        result = query_value(
-            data,
-            path=args.path,
-            segments=args.segments,
-            pointer=args.pointer,
-            id_val=args.id_val,
-            id_field=args.id_field,
-            fields=args.fields,
-            keys=args.keys,
-            count=args.count,
-            first=first,
-        )
+        options = vars(args).copy()
+        options["first"] = _parse_int(args.first, "--first", 0)
+        max_bytes = _parse_int(options.pop("max_bytes"), "--max-bytes", 1)
+        result = query_value(load_json_file(options.pop("file")), **options)
         _check_unique(result)
         print(format_single_line(result, max_bytes=max_bytes))
         return 0

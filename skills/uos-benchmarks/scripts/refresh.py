@@ -20,11 +20,12 @@ from uuid import uuid4
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from benchmarks import (
-    SUITE_BY_LOWER, matrix, normalize_check, price_cell, price_text, require_coverage, validate_metric_unit,
+    SUITE_BY_LOWER, _pick_label, matrix, normalize_check, price_cell, price_text,
+    require_coverage, table_header, validate_metric_unit,
 )
 from catalogs import (
     IDENTIFIER, MEASUREMENTS, PRICE_FILE, PRICE_UNIT, PROVIDER_ALIASES, SLUG, SOURCE_STATES,
-    fields, identifier, merge_prices, official_url, price_rows, price_state, read_json, registry,
+    _configure_stdio, fields, identifier, merge_prices, official_url, price_rows, price_state, read_json, registry,
     rows as require_list, safe_output, stored_prices, valid_date, valid_url, validate_provider,
     verify_scan, workspace_path, write_atomic,
 )
@@ -70,26 +71,24 @@ def normalize(payload, *, strict_units=False, stored=True):
             if len(keys) != len(rows):
                 raise ValueError("Duplicate benchmark check for the same model and effort.")
             continue
-        entries = []
-        seen_keys = set()
+        entries = {}
+        models = group == "models"
+        required = set(key_fields) | ({"provider", "released", "url"} if models else {"date", "value", "url"})
+        optional = {"family"} if models else set()
+        identifiers = ("model", "provider") if models else key_fields
         for row in rows:
             if not isinstance(row, dict):
                 raise ValueError(f"Each {group} row must be an object.")
-            extra = ("provider", "released", "url") if group == "models" else ("date", "value", "url")
-            required = set(key_fields + extra)
-            optional = {"family"} if group == "models" else set()
             if not required <= row.keys() <= required | optional:
                 raise ValueError(f"In {group}, expected fields {', '.join(sorted(required))}.")
-            identifiers = ("model", "provider") if group == "models" else key_fields
             if not all(isinstance(row[key], str) and IDENTIFIER.fullmatch(row[key]) for key in identifiers):
                 raise ValueError(f"Invalid identifier in {group}: {row.get('model')!r}.")
             if not valid_url(row["url"]):
                 raise ValueError("Each row requires an HTTPS source URL without credentials.")
             key = _row_key(group, row)
-            if key in seen_keys:
+            if key in entries:
                 raise ValueError(f"Duplicate {group} entry for {row['model']!r}.")
-            seen_keys.add(key)
-            if group == "models":
+            if models:
                 if row["released"] is not None and not valid_date(row["released"]):
                     raise ValueError("released must be an ISO date or null.")
                 if "family" in row:
@@ -103,10 +102,8 @@ def normalize(payload, *, strict_units=False, stored=True):
                 if row["date"] > latest:
                     raise ValueError(f"Measurement date {row['date']} is more than one day in the future.")
                 value = row["value"]
-                if type(value) not in (int, float):
-                    raise ValueError("Measurements must be finite, nonnegative numbers.")
                 try:
-                    finite = math.isfinite(value)
+                    finite = type(value) in (int, float) and math.isfinite(value)
                 except OverflowError:
                     finite = False
                 if not finite or value < 0:
@@ -115,8 +112,8 @@ def normalize(payload, *, strict_units=False, stored=True):
                     raise ValueError("A percentage must be between 0 and 100.")
                 if isinstance(value, float) and value == 0.0:
                     row = {**row, "value": 0.0}
-            entries.append(row)
-        data[group] = entries
+            entries[key] = row
+        data[group] = list(entries.values())
     return data
 
 
@@ -138,14 +135,15 @@ def merge(previous, incoming, *, older=False):
             old = rows.get(key)
             if group in ("measurements", "benchmark_checks") and old and row["date"] < old["date"]:
                 continue
-            if group == "models" and old and canonical_provider(row["provider"]) != canonical_provider(old["provider"]):
-                raise ValueError(f"Conflicting providers for {row['model']}. Use qualified model IDs.")
-            if group == "models" and old and older:
-                row = {**row, **{field: value for field, value in old.items() if value is not None}}
-            if group == "models" and old and row["released"] is None:
-                row = {**row, "released": old["released"]}
-            if group == "models" and old and "family" in old and "family" not in row:
-                row = {**row, "family": old["family"]}
+            if group == "models" and old:
+                if canonical_provider(row["provider"]) != canonical_provider(old["provider"]):
+                    raise ValueError(f"Conflicting providers for {row['model']}. Use qualified model IDs.")
+                if older:
+                    row = {**row, **{field: value for field, value in old.items() if value is not None}}
+                if row["released"] is None:
+                    row = {**row, "released": old["released"]}
+                if "family" in old and "family" not in row:
+                    row = {**row, "family": old["family"]}
             rows[key] = row
         merged[group] = [row for _, row in sorted(rows.items())]
     return merged
@@ -172,12 +170,8 @@ def render(baseline, data, audit, prices=None, archived_prices=()):
         "Averages use each reported source once per exact model, effort, metric, "
         "unit and cohort. Compare rows only on a shared cohort and matched evidence. "
         "Missing values remain unknown.",
-        "",
-        "### Model releases",
-        "",
-        "| Exact model ID | Provider | Release date | Source |",
-        "| --- | --- | --- | --- |",
     ]
+    lines += table_header("Model releases", ("Exact model ID", "Provider", "Release date", "Source"))
     for row in data["models"]:
         lines.append(
             f'| `{row["model"]}` | {row["provider"]} | '
@@ -191,26 +185,16 @@ def render(baseline, data, audit, prices=None, archived_prices=()):
         grouped[key].append(row)
     lines.extend(matrix(data, grouped, prices))
     if archived_prices:
-        lines += ["", "### API prices for archived results", "",
-                  f"| Model | Input / output ({PRICE_UNIT}) |", "| --- | --- |"]
+        lines += table_header("API prices for archived results", ("Model", f"Input / output ({PRICE_UNIT})"))
         lines.extend(f"| `{model}` | {price_cell(prices[model])} |" for model in archived_prices)
     if data["measurements"]:
-        lines += [
-            "",
-            "### Scores and profile averages",
-            "",
-            "| Model | Effort | Metric | Cohort | Unit | Mean | n | Range | Latest |",
-            "| --- | --- | --- | --- | --- | ---: | ---: | --- | --- |",
-        ]
+        columns = ("Model", "Effort", "Metric", "Cohort", "Unit", "Mean", "n", "Range", "Latest")
+        lines += table_header("Scores and profile averages", columns, numeric=("Mean", "n"))
         for (model_k, effort_k, metric_k, cohort_k, unit), rows in sorted(grouped.items()):
-            models_seen = {row["model"] for row in rows}
-            efforts_seen = {row["effort"] for row in rows}
-            metrics_seen = {row["metric"] for row in rows}
-            cohorts_seen = {row["cohort"] for row in rows}
-            disp_model = model_labels.get(model_k) or (model_k if model_k in models_seen else min(models_seen))
-            disp_effort = effort_k if effort_k in efforts_seen else min(efforts_seen)
-            disp_metric = SUITE_BY_LOWER.get(metric_k) or (metric_k if metric_k in metrics_seen else min(metrics_seen))
-            disp_cohort = cohort_k if cohort_k in cohorts_seen else min(cohorts_seen)
+            disp_model = model_labels.get(model_k) or _pick_label({row["model"] for row in rows}, model_k)
+            disp_effort = _pick_label({row["effort"] for row in rows}, effort_k)
+            disp_metric = SUITE_BY_LOWER.get(metric_k) or _pick_label({row["metric"] for row in rows}, metric_k)
+            disp_cohort = _pick_label({row["cohort"] for row in rows}, cohort_k)
             values = [row["value"] for row in rows]
             latest = max(row["date"] for row in rows)
             lines.append(
@@ -218,13 +202,8 @@ def render(baseline, data, audit, prices=None, archived_prices=()):
                 f"{display(statistics.fmean(values))} | {len(values)} | "
                 f"{display(min(values))}–{display(max(values))} | {latest} |"
             )
-        lines += [
-            "",
-            "### Source observations",
-            "",
-            "| Model | Effort | Metric | Cohort | Value | Unit | Date | Source |",
-            "| --- | --- | --- | --- | ---: | --- | --- | --- |",
-        ]
+        columns = ("Model", "Effort", "Metric", "Cohort", "Value", "Unit", "Date", "Source")
+        lines += table_header("Source observations", columns, numeric=("Value",))
         for row in data["measurements"]:
             lines.append(
                 f'| `{row["model"]}` | {row["effort"]} | {row["metric"]} | {row["cohort"]} | '
@@ -243,27 +222,21 @@ def validate_audit(audit):
     if not isinstance(audit, dict):
         raise ValueError("catalog_audit must be a JSON object.")
     required = {"checked_on", "complete", "missing_providers", "providers"}
-    allowed = required | {"selected_models"}
-    if not (required <= audit.keys() <= allowed):
+    if not required <= audit.keys() <= required | {"selected_models"}:
         raise ValueError("catalog_audit has missing or unexpected fields.")
     if not valid_date(audit["checked_on"]):
         raise ValueError("catalog_audit.checked_on must be an ISO date.")
     if type(audit["complete"]) is not bool:
         raise ValueError("catalog_audit.complete must be a boolean.")
-    missing_providers = require_list(audit["missing_providers"], "catalog_audit.missing_providers")
-    if len({identifier(pid, "missing provider ID", SLUG) for pid in missing_providers}) != len(missing_providers):
-        raise ValueError("catalog_audit.missing_providers contains duplicate entries.")
-    if "selected_models" in audit:
-        selected = require_list(audit["selected_models"], "catalog_audit.selected_models")
-        if len({identifier(model, "selected model ID") for model in selected}) != len(selected):
-            raise ValueError("catalog_audit.selected_models contains duplicate entries.")
+    for field, label, pattern in (("missing_providers", "missing provider ID", SLUG),
+                                  ("selected_models", "selected model ID", IDENTIFIER)):
+        if field in audit:
+            names = require_list(audit[field], f"catalog_audit.{field}")
+            if len({identifier(name, label, pattern) for name in names}) != len(names):
+                raise ValueError(f"catalog_audit.{field} contains duplicate entries.")
     seen_providers = set()
     for row in require_list(audit["providers"], "catalog_audit.providers"):
-        fields(
-            row,
-            "id complete sources anchors missing_anchors unresolved newer_releases",
-            "catalog_audit provider",
-        )
+        fields(row, "id complete sources anchors missing_anchors unresolved newer_releases", "catalog_audit provider")
         pid = identifier(row["id"], "catalog_audit provider ID", SLUG)
         if pid in seen_providers:
             raise ValueError(f"Duplicate provider in catalog_audit: {pid}.")
@@ -288,12 +261,10 @@ def validate_audit(audit):
             identifier(anchor["model"], "catalog_audit anchor model ID")
             if not valid_date(anchor["released"]) or not valid_url(anchor["url"]):
                 raise ValueError(f"Invalid anchor date or URL in catalog_audit for {pid}.")
-        missing_anchors = require_list(row["missing_anchors"], f"catalog_audit provider {pid} missing_anchors")
-        if len({identifier(name, "catalog_audit missing anchor model ID") for name in missing_anchors}) != len(missing_anchors):
-            raise ValueError(f"Duplicate missing_anchors entry in catalog_audit for {pid}.")
-        unresolved = require_list(row["unresolved"], f"catalog_audit provider {pid} unresolved")
-        if len({identifier(name, "catalog_audit unresolved model ID") for name in unresolved}) != len(unresolved):
-            raise ValueError(f"Duplicate unresolved entry in catalog_audit for {pid}.")
+        for field, label in (("missing_anchors", "missing anchor model"), ("unresolved", "unresolved model")):
+            names = require_list(row[field], f"catalog_audit provider {pid} {field}")
+            if len({identifier(name, f"catalog_audit {label} ID") for name in names}) != len(names):
+                raise ValueError(f"Duplicate {field} entry in catalog_audit for {pid}.")
     return audit
 
 
@@ -342,12 +313,10 @@ def render_audit(audit):
             lines.append(f"  - {source_state} · <{url}>")
         for anchor in row["anchors"]:
             lines.append(f'  - Reference `{anchor["model"]}` · {anchor["released"]} · {source_link(anchor)}')
-        if row["missing_anchors"]:
-            names = ", ".join(row["missing_anchors"])
-            lines.append(f"  - Missing dates for skill reference models: {names}.")
-        if row["unresolved"]:
-            names = ", ".join(row["unresolved"])
-            lines.append(f"  - Unresolved model IDs or release order: {names}.")
+        for field, title in (("missing_anchors", "Missing dates for skill reference models"),
+                             ("unresolved", "Unresolved model IDs or release order")):
+            if row[field]:
+                lines.append(f"  - {title}: {', '.join(row[field])}.")
     return lines
 
 
@@ -359,8 +328,9 @@ def catalog_selection(args, providers, incoming):
     selected = unique_choices(args.select)
     if discovered and not selected:
         raise ValueError("No model selected. Show the verified model list and wait for the user's choice.")
-    if selected - discovered.keys():
-        raise ValueError("Selections are not in the verified catalog report: " + ", ".join(sorted(selected - discovered.keys())))
+    unknown = selected - discovered.keys()
+    if unknown:
+        raise ValueError("Selections are not in the verified catalog report: " + ", ".join(sorted(unknown)))
     incoming["models"] = [row for model, row in discovered.items() if model in selected]
     audit = result["audit"]
     audit["selected_models"] = sorted(selected)
@@ -378,7 +348,8 @@ def validate_named_selection(args, providers, local, incoming):
     chosen = unique_choices(args.model)
     supplied = {row["model"] for row in incoming["models"]}
     if len(incoming["models"]) != len(chosen) or chosen != supplied:
-        raise ValueError("Supply one documented release record for every selected exact model ID, and no extra model records.")
+        raise ValueError("Supply one documented release record for every selected exact model ID, "
+                         "and no extra model records.")
 
     entry = None
     if args.provider_entry:
@@ -396,7 +367,8 @@ def validate_named_selection(args, providers, local, incoming):
         else:
             entry = draft
     elif len(chosen) != 1:
-        raise ValueError("A named refresh accepts one model. Use a provider entry for multiple models from that provider.")
+        raise ValueError("A named refresh accepts one model. "
+                         "Use a provider entry for multiple models from that provider.")
 
     for model in incoming["models"]:
         provider_key = model["provider"].lower()
@@ -454,8 +426,7 @@ def reference_changes(before, after):
             return "missing"
         return value if isinstance(value, str) else display(value)
 
-    old = {lane_name(row): values(row) for row in before["ranked"]}
-    new = {lane_name(row): values(row) for row in after["ranked"]}
+    old, new = ({lane_name(row): values(row) for row in report["ranked"]} for report in (before, after))
     for name in sorted(old.keys() | new.keys()):
         if name not in old or name not in new:
             yield f"{name} {'added' if name in new else 'removed'}"
@@ -635,7 +606,8 @@ def refresh_workspace(args, workspace, output, incoming, audit):
             if lines:
                 print("\n".join(lines), flush=True)
             if reference:
-                with NamedTemporaryFile(dir=output.parent, prefix=output.name + ".", suffix=".bak", delete=False) as backup:
+                with NamedTemporaryFile(dir=output.parent, prefix=output.name + ".",
+                                        suffix=".bak", delete=False) as backup:
                     backup.write(original)
                 summary = f"Installed reference saved. Backup: {backup.name}"
             if not reference and project_prices != prior_prices:
@@ -646,15 +618,6 @@ def refresh_workspace(args, workspace, output, incoming, audit):
             return
 
 
-def _configure_stdio():
-    for stream in (sys.stdin, sys.stdout, sys.stderr):
-        if stream is not None and hasattr(stream, "reconfigure"):
-            try:
-                stream.reconfigure(encoding="utf-8", errors="replace")
-            except (OSError, ValueError):
-                pass
-
-
 def main():
     _configure_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
@@ -663,14 +626,19 @@ def main():
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--model", action="append", help="Import this exact model ID. Repeat with --provider-entry.")
     scope.add_argument("--catalog-report", help="Import chosen models from this verified catalog report.")
-    parser.add_argument("--select", action="append", help="Exact model ID chosen from --catalog-report. Repeat for each choice.")
+    parser.add_argument("--select", action="append",
+                        help="Exact model ID chosen from --catalog-report. Repeat for each choice.")
     parser.add_argument("--provider-entry", help="Provider registration JSON for a provider-scoped --model import.")
-    parser.add_argument("--preview", action="store_true", help="Show routing and the merged document without writing.")
-    parser.add_argument("--accept-loss", action="store_true", help="Save even if a role loses all scores or starts.")
-    parser.add_argument("--compare-reference", action="store_true", help="Show routing with the installed reference.")
-    parser.add_argument("--use-installed-reference", action="store_true", help="Back up and replace the project reference.")
+    for flag, help_text in (
+        ("--preview", "Show routing and the merged document without writing."),
+        ("--accept-loss", "Save even if a role loses all scores or starts."),
+        ("--compare-reference", "Show routing with the installed reference."),
+        ("--use-installed-reference", "Back up and replace the project reference."),
+    ):
+        parser.add_argument(flag, action="store_true", help=help_text)
     args = parser.parse_args()
-    if (args.compare_reference or args.use_installed_reference) and (args.input or args.model or args.catalog_report):
+    reference = args.compare_reference or args.use_installed_reference
+    if reference and (args.input or args.model or args.catalog_report):
         parser.error("Run reference commands separately from score imports.")
     if args.select and not args.catalog_report:
         parser.error("--select requires --catalog-report.")
@@ -683,7 +651,7 @@ def main():
     try:
         workspace = workspace_path(args.workspace)
         output = safe_output(workspace, DESTINATION)
-        if args.compare_reference or args.use_installed_reference:
+        if reference:
             return refresh_workspace(args, workspace, output, None, None)
         payload = {} if args.catalog_report and args.input is None else read_json(args.input or "-")
         prices = price_rows(payload.pop("prices", [])) if isinstance(payload, dict) else {}
