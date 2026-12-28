@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- The README and the landing page are new. They show first what UOS does when quota ends in the middle of a task, with a handoff you can try in the browser, a picture of the real panel and measured numbers.
+
+### Fixed
+
+- Codex reports a used-up workspace plan as "Your workspace is out of credits". UOS now treats this as used-up quota, so another allowed model takes over the files. Before, the task stopped.
+- The note about a model that was replaced no longer says that this model can start.
+
 ## [4.7.0] - 2026-12-28
 
 ### Added
