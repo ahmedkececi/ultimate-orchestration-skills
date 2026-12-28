@@ -8,6 +8,7 @@
 """
 
 import argparse
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -75,21 +76,19 @@ def main(argv=None):
         path = safe_output(workspace, LIMITS_FILE)
         pools = [_parse_pool_id(pool, "pool") for pool in args.pools]
         now = datetime.now(timezone.utc)
-        if args.action == "status":
+        writing = args.action != "status"
+        with state_lock(path) if writing else nullcontext():
             data = _active(_load(path), now)
-        else:
-            with state_lock(path):
-                data = _active(_load(path), now)
-                if args.action in MODES:
-                    if args.action == "protect":
-                        for pool in pools:
-                            if data.get(pool, {}).get("mode") == "close":
-                                raise ValueError(f"Pool '{pool}' is closed. Run open {pool} first.")
-                    until = (now + timedelta(hours=args.hours)).isoformat(timespec="seconds") if args.hours else None
-                    data.update({pool: {"mode": args.action, "until": until} for pool in pools})
-                else:
-                    data = {pool: entry for pool, entry in data.items()
-                            if entry["mode"] != ENDS[args.action] or (pools and pool not in pools)}
+            if args.action in MODES:
+                for pool in pools:
+                    if args.action == "protect" and data.get(pool, {}).get("mode") == "close":
+                        raise ValueError(f"Pool '{pool}' is closed. Run open {pool} first.")
+                until = (now + timedelta(hours=args.hours)).isoformat(timespec="seconds") if args.hours else None
+                data.update({pool: {"mode": args.action, "until": until} for pool in pools})
+            elif writing:
+                data = {pool: entry for pool, entry in data.items()
+                        if entry["mode"] != ENDS[args.action] or (pools and pool not in pools)}
+            if writing:
                 write_atomic(path, json.dumps(data, indent=2, sort_keys=True) + "\n")
     except (OSError, ValueError) as error:
         parser.exit(1, f"Pool limit failed: {error}\n")

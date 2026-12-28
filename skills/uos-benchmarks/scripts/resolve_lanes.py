@@ -89,44 +89,19 @@ CALIBRATION_FRESH_DAYS = 30
 CALIBRATION_OLD_DAYS = 90
 
 POOL_ALIASES = {
-    "anthropic": "claude",
-    "claude": "claude",
-    "openai": "codex",
-    "chatgpt": "codex",
-    "codex": "codex",
-    "google": "gemini",
-    "gemini": "gemini",
-    "agy": "gemini",
-    "antigravity": "gemini",
+    **dict.fromkeys(("anthropic", "claude"), "claude"),
+    **dict.fromkeys(("openai", "chatgpt", "codex"), "codex"),
+    **dict.fromkeys(("google", "gemini", "agy", "antigravity"), "gemini"),
     "deepseek": "deepseek",
 }
-
-FAMILY_ALIASES = {
-    "anthropic": "claude",
-    "claude": "claude",
-    "openai": "openai",
-    "chatgpt": "openai",
-    "codex": "openai",
-    "google": "google",
-    "gemini": "google",
-    "agy": "google",
-    "antigravity": "google",
-    "deepseek": "deepseek",
-}
+FAMILY_ALIASES = {alias: {"codex": "openai", "gemini": "google"}.get(pool, pool)
+                  for alias, pool in POOL_ALIASES.items()}
 
 HISTORICAL_MODEL_IDS = {
-    "fable 5.2": "claude-fable-5-2",
-    "fable-5.2": "claude-fable-5-2",
-    "opus 5.5": "claude-opus-5-5",
-    "opus-5.5": "claude-opus-5-5",
-    "opus 5.6": "claude-opus-5-6",
-    "opus-5.6": "claude-opus-5-6",
-    "sonnet 5.5": "claude-sonnet-5-5",
-    "sonnet-5.5": "claude-sonnet-5-5",
-    "sonnet 5.6": "claude-sonnet-5-6",
-    "sonnet-5.6": "claude-sonnet-5-6",
-    "haiku 5.5": "claude-haiku-5-5",
-    "haiku-5.5": "claude-haiku-5-5",
+    **{f"{name}{sep}{version}": f"claude-{name}-{version.replace('.', '-')}"
+       for name, version in (("fable", "5.2"), ("opus", "5.5"), ("opus", "5.6"),
+                             ("sonnet", "5.5"), ("sonnet", "5.6"), ("haiku", "5.5"))
+       for sep in (" ", "-")},
     "neon": "gemini-4-neon",
     "hydrogen": "gemini-4-hydrogen",
     "argon": "gemini-4-argon",
@@ -195,24 +170,21 @@ _ZHIPU_RE = re.compile(r"(?:^|[^a-z0-9])glm(?=$|[^a-z])")
 _ALIBABA_RE = re.compile(r"(?:^|[^a-z0-9])qwen(?=$|[^a-z])")
 
 
-def normalize_pool(raw):
-    """Map provider/client names and aliases to canonical provider-state pool keys."""
+def _normalize_alias(raw, aliases):
     if not raw or not isinstance(raw, str):
         return "unknown"
     token = raw.split("/", 1)[0].strip().lower()
-    if not token:
-        return "unknown"
-    return POOL_ALIASES.get(token, token)
+    return aliases.get(token, token) if token else "unknown"
+
+
+def normalize_pool(raw):
+    """Map provider/client names and aliases to canonical provider-state pool keys."""
+    return _normalize_alias(raw, POOL_ALIASES)
 
 
 def normalize_family(raw):
     """Map provider/client names and aliases to canonical model-family names."""
-    if not raw or not isinstance(raw, str):
-        return "unknown"
-    token = raw.split("/", 1)[0].strip().lower()
-    if not token:
-        return "unknown"
-    return FAMILY_ALIASES.get(token, token)
+    return _normalize_alias(raw, FAMILY_ALIASES)
 
 
 def canonical_model_id(model):
@@ -244,7 +216,8 @@ def _shared_lanes(spec):
     """Return authorized lanes and pool preferences from the shared defaults."""
     known = {"extends", "pools", "restricted_data_pools", "runners", "remove", "add"}
     if spec.get("extends") != "default" or spec.keys() - known or "pools" not in spec:
-        raise ValueError('A lane object needs "extends": "default" and "pools", and allows only ' + ", ".join(sorted(known)) + ".")
+        names = ", ".join(sorted(known))
+        raise ValueError(f'A lane object needs "extends": "default" and "pools", and allows only {names}.')
     for field in ("pools", "restricted_data_pools", "remove", "add"):
         if not isinstance(spec.get(field, []), list):
             raise ValueError(f"Lane field {field} must be an array.")
@@ -275,20 +248,30 @@ def _shared_lanes(spec):
     return lanes, defaults.get("preferred_pools", {})
 
 
+_MISSING_BLOCK = object()  # JSON null is an invalid block, distinct from an absent marker.
+
+
+def _profile_json(profile, marker, label, expected, duplicate):
+    profile = without_examples(profile, marker)
+    if marker not in profile:
+        return _MISSING_BLOCK
+    if profile.count(marker) != 1:
+        raise ValueError(f"Project profile {duplicate} {label}:v1 marker.")
+    match = PROFILE_LANES_RE.match(profile.split(marker, 1)[1].lstrip())
+    if not match:
+        raise ValueError(f"Place a fenced JSON {expected} immediately after the {label}:v1 marker.")
+    try:
+        return json.loads(match.group(1))
+    except (json.JSONDecodeError, RecursionError) as err:
+        kind = "authorized lane" if marker == PROFILE_MARKER else "routing"
+        raise ValueError(f"Invalid {kind} JSON in project profile: {err}") from err
+
+
 def parse_authorized_lanes(profile):
     """Read the explicit lane declarations from a project profile, if present."""
-    profile = without_examples(profile, PROFILE_MARKER)
-    if PROFILE_MARKER not in profile:
+    rows = _profile_json(profile, PROFILE_MARKER, "orchestration-lanes", "lane array", "requires exactly one")
+    if rows is _MISSING_BLOCK:
         return None
-    if profile.count(PROFILE_MARKER) != 1:
-        raise ValueError("Project profile requires exactly one orchestration-lanes:v1 marker.")
-    match = PROFILE_LANES_RE.match(profile.split(PROFILE_MARKER, 1)[1].lstrip())
-    if not match:
-        raise ValueError("Place a fenced JSON lane array immediately after the orchestration-lanes:v1 marker.")
-    try:
-        rows = json.loads(match.group(1))
-    except (json.JSONDecodeError, RecursionError) as err:
-        raise ValueError(f"Invalid authorized lane JSON in project profile: {err}") from err
     preferred_pools = {}
     if isinstance(rows, dict):
         rows, preferred_pools = _shared_lanes(rows)
@@ -310,7 +293,8 @@ def parse_authorized_lanes(profile):
             if field == "effort" and "/" in row[field]:
                 raise ValueError(f"Authorized lane {index} has an invalid effort ID.")
         runner = row["runner"]
-        if not isinstance(runner, str) or not runner.strip() or any(ord(char) < 32 or ord(char) == 127 for char in runner):
+        if (not isinstance(runner, str) or not runner.strip()
+                or any(ord(char) < 32 or ord(char) == 127 for char in runner)):
             raise ValueError(f"Authorized lane {index} requires a runner name on one line.")
         roles = row["roles"]
         if (
@@ -338,20 +322,12 @@ def parse_authorized_lanes(profile):
 def parse_routing(profile):
     """Read the optional routing block of a project profile."""
     routing = {"easy_floor": EASY_FLOOR, "manager_pool": None, "easy_learning": True}
-    profile = without_examples(profile, ROUTING_MARKER)
-    if ROUTING_MARKER not in profile:
+    spec = _profile_json(profile, ROUTING_MARKER, "orchestration-routing", "object", "allows only one")
+    if spec is _MISSING_BLOCK:
         return routing
-    if profile.count(ROUTING_MARKER) != 1:
-        raise ValueError("Project profile allows only one orchestration-routing:v1 marker.")
-    match = PROFILE_LANES_RE.match(profile.split(ROUTING_MARKER, 1)[1].lstrip())
-    if not match:
-        raise ValueError("Place a fenced JSON object immediately after the orchestration-routing:v1 marker.")
-    try:
-        spec = json.loads(match.group(1))
-    except (json.JSONDecodeError, RecursionError) as err:
-        raise ValueError(f"Invalid routing JSON in project profile: {err}") from err
     if not isinstance(spec, dict) or spec.keys() - routing.keys():
-        raise ValueError("The routing block must be a JSON object with only easy_floor, manager_pool and easy_learning.")
+        raise ValueError("The routing block must be a JSON object with only easy_floor, "
+                         "manager_pool and easy_learning.")
     if "easy_learning" in spec:
         if not isinstance(spec["easy_learning"], bool):
             raise ValueError("easy_learning must be true or false.")
@@ -367,18 +343,10 @@ def parse_routing(profile):
 def infer_provider_from_model(model_name):
     """Best-effort provider inference when a historical table omits the Provider column."""
     low = canonical_model_id(model_name).lower()
-    if _ANTHROPIC_RE.search(low):
-        return "anthropic"
-    if _OPENAI_RE.search(low):
-        return "openai"
-    if _GOOGLE_RE.search(low):
-        return "google"
-    if _DEEPSEEK_RE.search(low):
-        return "deepseek"
-    if _ZHIPU_RE.search(low):
-        return "zhipu"
-    if _ALIBABA_RE.search(low):
-        return "alibaba"
+    for name, pattern in (("anthropic", _ANTHROPIC_RE), ("openai", _OPENAI_RE), ("google", _GOOGLE_RE),
+                          ("deepseek", _DEEPSEEK_RE), ("zhipu", _ZHIPU_RE), ("alibaba", _ALIBABA_RE)):
+        if pattern.search(low):
+            return name
     return "unknown"
 
 
@@ -529,31 +497,20 @@ def extract_markdown_tables(text):
 
 def _table_candidates(headers, rows):
     """Convert a parsed Markdown profile table into candidate dicts."""
-    norm_headers = [h.strip().lower() for h in headers]
-    col = {name: i for i, name in enumerate(norm_headers)}
+    col = {name.strip().lower(): index for index, name in enumerate(headers)}
 
-    model_idx = None
-    for key in ("model (effort)", "model / effort", "model"):
-        if key in col:
-            model_idx = col[key]
-            break
-    if model_idx is None:
-        return []
+    def column(*names):
+        return next((col[name] for name in names if name in col), None)
 
+    model_idx = column("model (effort)", "model / effort", "model")
     required_profiles = ("coding", "reasoning", "accuracy")
-    if not all(name in col for name in required_profiles):
+    if model_idx is None or not all(name in col for name in required_profiles):
         return []
-
-    provider_idx = None
-    for key in ("provider / client", "provider", "pool"):
-        if key in col:
-            provider_idx = col[key]
-            break
-
-    knowledge_idx = col.get("knowledge work", col.get("knowledge"))
+    provider_idx = column("provider / client", "provider", "pool")
+    knowledge_idx = column("knowledge work", "knowledge")
     family_idx = col.get("family")
-    latency_idx = col.get("s/task", col.get("seconds/task"))
-    index_idx = col.get("index", col.get("ii"))
+    latency_idx = column("s/task", "seconds/task")
+    index_idx = column("index", "ii")
 
     candidates = []
     for cells in rows:
@@ -566,12 +523,8 @@ def _table_candidates(headers, rows):
         raw_family = cells[family_idx] if family_idx is not None else ""
         family = _validate_family(raw_family) if raw_family else _infer_model_family(model)
 
-        profiles = {
-            "coding": parse_number(cells[col["coding"]]),
-            "reasoning": parse_number(cells[col["reasoning"]]),
-            "accuracy": parse_number(cells[col["accuracy"]]),
-            "knowledge": parse_number(cells[knowledge_idx]) if knowledge_idx is not None else None,
-        }
+        profiles = {role: parse_number(cells[col[role]]) for role in required_profiles}
+        profiles["knowledge"] = parse_number(cells[knowledge_idx]) if knowledge_idx is not None else None
         latency_cell = cells[latency_idx] if latency_idx is not None else ""
         latency_s = parse_number(latency_cell)
         index_val = parse_number(cells[index_idx]) if index_idx is not None else None
@@ -615,22 +568,13 @@ def parse_historical_candidates(markdown_text):
 
     # Prefer the compact 'Historical routing reference' table when present because it
     # combines multi-source averages with provider/client and s/task columns.
-    prioritized = []
-    for heading, headers, rows in tables:
-        low_heading = heading.lower()
-        if "routing reference" in low_heading:
-            prioritized.append((0, heading, headers, rows))
-        elif "profile averages" in low_heading:
-            prioritized.append((1, heading, headers, rows))
-        elif "task profiles" in low_heading:
-            prioritized.append((2, heading, headers, rows))
-        elif "historical scores" in low_heading:
-            prioritized.append((3, heading, headers, rows))
-        else:
-            prioritized.append((4, heading, headers, rows))
+    titles = ("routing reference", "profile averages", "task profiles", "historical scores")
 
-    prioritized.sort(key=lambda item: item[0])
-    for _, _, headers, rows in prioritized:
+    def priority(table):
+        heading = table[0].lower()
+        return next((rank for rank, title in enumerate(titles) if title in heading), len(titles))
+
+    for _, headers, rows in sorted(tables, key=priority):
         parsed = _table_candidates(headers, rows)
         if parsed:
             for item in parsed:
@@ -740,24 +684,24 @@ def parse_workspace_observations(markdown_text, *, as_of=None, warnings=None):
     return candidates
 
 
+def _merge_sources(target, sources, *, copy):
+    for source, row in sources.items():
+        key = source.lower()
+        prior = target.get(key)
+        if prior is None or row["date"] >= prior["date"]:
+            target[key] = dict(row) if copy else row
+
+
 def _copy_candidate(item):
     copied = dict(item)
     if "profiles" in item and isinstance(item["profiles"], dict):
         copied["profiles"] = dict(item["profiles"])
     if "observations" in item and isinstance(item["observations"], dict):
-        copied_obs = {}
+        copied["observations"] = {}
         for metric, groups in item["observations"].items():
-            copied_groups = {}
+            target = copied["observations"][metric] = {}
             for (cohort, unit), sources in groups.items():
-                norm_group = (cohort.lower(), unit)
-                target = copied_groups.setdefault(norm_group, {})
-                for source, row in sources.items():
-                    source_key = source.lower()
-                    prev = target.get(source_key)
-                    if prev is None or row["date"] >= prev["date"]:
-                        target[source_key] = dict(row)
-            copied_obs[metric] = copied_groups
-        copied["observations"] = copied_obs
+                _merge_sources(target.setdefault((cohort.lower(), unit), {}), sources, copy=True)
     return copied
 
 
@@ -777,11 +721,7 @@ def merge_candidates(historical, workspace):
         for metric, groups in item.get("observations", {}).items():
             for (cohort, unit), sources in groups.items():
                 existing_sources = observations.setdefault(metric, {}).setdefault((cohort.lower(), unit), {})
-                for source, row in sources.items():
-                    source_key = source.lower()
-                    previous = existing_sources.get(source_key)
-                    if previous is None or row["date"] >= previous["date"]:
-                        existing_sources[source_key] = dict(row)
+                _merge_sources(existing_sources, sources, copy=True)
     return list(merged.values())
 
 
@@ -791,11 +731,7 @@ def _groups(candidate, metric, unit):
         if observed_unit != unit:
             continue
         bucket = grouped.setdefault(cohort.lower(), {})
-        for source, row in values.items():
-            source_key = source.lower()
-            prior = bucket.get(source_key)
-            if prior is None or row["date"] >= prior["date"]:
-                bucket[source_key] = row
+        _merge_sources(bucket, values, copy=False)
     return grouped
 
 
@@ -939,20 +875,15 @@ def _workspace_projection(candidate, cohort):
     for metric, kind in (("seconds-per-task", "measured"), ("estimated-seconds-per-task", "estimate")):
         groups = _groups(candidate, metric, "seconds")
         if cohort_key is not None and cohort_key in groups:
-            latency_cohort = cohort_key
-            evidence = groups[cohort_key]
-            latency = _mean(evidence)
-            latency_sources = tuple(sorted(evidence))
-            latency_kind = kind
-            break
-        if len(groups) == 1:
+            latency_cohort, evidence = cohort_key, groups[cohort_key]
+        elif len(groups) == 1:
             latency_cohort, evidence = next(iter(groups.items()))
-            latency = _mean(evidence)
-            latency_sources = tuple(sorted(evidence))
-            latency_kind = kind
+        elif groups:
             break
-        if groups:
-            break
+        else:
+            continue
+        latency, latency_sources, latency_kind = _mean(evidence), tuple(sorted(evidence)), kind
+        break
     return {
         "profiles": profiles,
         "review_override": None,
@@ -989,6 +920,15 @@ def _sources_disagree(eligible, evidence, comparable, metrics, matched, role):
         best = max(scores.values())
         leaders.append({idx for idx, score in scores.items() if score == best})
     return any(one.isdisjoint(other) for one, other in combinations(leaders, 2))
+
+
+def _apply_scores(projection, metrics, row, matched):
+    for metric in metrics:
+        common = {source: row[metric][source] for source in matched[metric]}
+        if metric == "review":
+            projection["review_override"] = _mean(common)
+        else:
+            projection["profiles"][metric] = _mean(common)
 
 
 def _score_candidates(eligible, role, requested_cohort, warnings, norm_author=None):
@@ -1035,7 +975,8 @@ def _score_candidates(eligible, role, requested_cohort, warnings, norm_author=No
                 )
                 return _score_candidates_from_history(eligible, candidates, role)
             warnings.append(
-                f"Live cohort '{display_cohort}' has no measured cross-family reviewers for author family '{norm_author}'; "
+                f"Live cohort '{display_cohort}' has no measured cross-family reviewers "
+                f"for author family '{norm_author}'; "
                 "same-family lane cannot be recommended ahead of unmeasured cross-family reviewers."
             )
 
@@ -1054,15 +995,7 @@ def _score_candidates(eligible, role, requested_cohort, warnings, norm_author=No
     for idx, (item, candidate, row) in enumerate(zip(eligible, candidates, evidence)):
         projection = _workspace_projection(candidate, cohort)
         if idx in comparable_set:
-            for metric in metrics:
-                common = {source: row[metric][source] for source in matched[metric]}
-                if metric == "review":
-                    projection["review_override"] = _mean(common)
-                else:
-                    projection["profiles"][metric] = _mean(common)
-            if metrics == ("accuracy", "reasoning"):
-                common = {source: row["knowledge"][source] for source in matched["knowledge"]}
-                projection["profiles"]["knowledge"] = _mean(common)
+            _apply_scores(projection, scored, row, matched)
             score = role_score(projection, role)
             used_rows[lane_key(item["model"], item["effort"], item["pool"])] = [
                 row[metric][source] for metric in scored for source in sorted(matched[metric])
@@ -1117,19 +1050,13 @@ def _score_excluded(excluded, role, score_basis, score_cohort, score_meta):
             }
             if all(matched[metric] and matched[metric].issubset(row[metric]) for metric in metrics):
                 projection = _workspace_projection(cand, cohort_key)
-                for metric in metrics:
-                    common = {source: row[metric][source] for source in matched[metric]}
-                    if metric == "review":
-                        projection["review_override"] = _mean(common)
-                    else:
-                        projection["profiles"][metric] = _mean(common)
+                _apply_scores(projection, metrics, row, matched)
                 if metrics == ("accuracy", "reasoning"):
+                    if matched["knowledge"] and not matched["knowledge"].issubset(row["knowledge"]):
+                        item["score"] = None
+                        continue
                     if matched["knowledge"]:
-                        if not matched["knowledge"].issubset(row["knowledge"]):
-                            item["score"] = None
-                            continue
-                        common = {source: row["knowledge"][source] for source in matched["knowledge"]}
-                        projection["profiles"]["knowledge"] = _mean(common)
+                        _apply_scores(projection, ("knowledge",), row, matched)
                     else:
                         projection["profiles"]["knowledge"] = None
                 item["score"] = role_score(projection, role)
@@ -1236,9 +1163,7 @@ def _optional_pct(entry, field):
     value = entry.get(field)
     if value is None:
         return None
-    if type(value) not in (int, float):
-        raise ValueError(f"Provider state field '{field}' must be a finite number or null.")
-    if isinstance(value, float) and not math.isfinite(value):
+    if type(value) not in (int, float) or (isinstance(value, float) and not math.isfinite(value)):
         raise ValueError(f"Provider state field '{field}' must be a finite number or null.")
     if value < 0 or value > 100:
         raise ValueError(f"Provider state field '{field}' must be between 0 and 100 (got {value}).")
@@ -1284,42 +1209,31 @@ def _validate_stale_minutes(stale_minutes):
 
 
 def _validate_unit_size(unit_size):
-    if not isinstance(unit_size, str):
-        raise ValueError(f"unit_size must be one of {', '.join(UNIT_SIZES)} (got {unit_size!r}).")
-    norm = unit_size.strip().lower()
+    norm = unit_size.strip().lower() if isinstance(unit_size, str) else None
     if norm not in UNIT_SIZE_MULTIPLIERS:
         raise ValueError(f"unit_size must be one of {', '.join(UNIT_SIZES)} (got {unit_size!r}).")
     return norm
 
 
-def _validate_safety_margin(safety_margin):
-    if type(safety_margin) not in (int, float):
-        raise ValueError(
-            f"safety_margin must be a finite number between {SAFETY_MARGIN_MIN_OVERRIDE:g} "
-            f"and {SAFETY_MARGIN_MAX_OVERRIDE:g} (got {safety_margin!r})."
-        )
-    try:
-        val = float(safety_margin)
-    except OverflowError as err:
-        raise ValueError(f"safety_margin is out of range: {safety_margin!r}") from err
-    if not math.isfinite(val) or val < SAFETY_MARGIN_MIN_OVERRIDE or val > SAFETY_MARGIN_MAX_OVERRIDE:
-        raise ValueError(
-            f"safety_margin must be between {SAFETY_MARGIN_MIN_OVERRIDE:g} "
-            f"and {SAFETY_MARGIN_MAX_OVERRIDE:g} (got {safety_margin!r})."
-        )
-    return round(val, 4)
-
-
-def _validate_pct_value(value, field_name):
+def _bounded_float(value, field_name, lower, upper):
     if type(value) not in (int, float):
-        raise ValueError(f"{field_name} must be a finite number between 0 and 100 (got {value!r}).")
+        raise ValueError(f"{field_name} must be a finite number between {lower:g} and {upper:g} (got {value!r}).")
     try:
         num = float(value)
     except OverflowError as err:
         raise ValueError(f"{field_name} is out of range: {value!r}") from err
-    if not math.isfinite(num) or num < 0.0 or num > 100.0:
-        raise ValueError(f"{field_name} must be between 0 and 100 (got {value!r}).")
+    if not math.isfinite(num) or not lower <= num <= upper:
+        raise ValueError(f"{field_name} must be between {lower:g} and {upper:g} (got {value!r}).")
     return 0.0 if num == 0.0 else num
+
+
+def _validate_safety_margin(safety_margin):
+    return round(_bounded_float(safety_margin, "safety_margin", SAFETY_MARGIN_MIN_OVERRIDE,
+                                SAFETY_MARGIN_MAX_OVERRIDE), 4)
+
+
+def _validate_pct_value(value, field_name):
+    return _bounded_float(value, field_name, 0, 100)
 
 
 def _validate_nonneg_float(value, field_name, *, max_value=None):
@@ -1377,20 +1291,11 @@ def calibration_lane_key(provider, model, effort="medium"):
 def _parse_calibration_lane_key(raw_key):
     if not isinstance(raw_key, str) or not raw_key.strip():
         raise ValueError(f"Invalid calibration lane key: {raw_key!r}.")
-    text = raw_key.strip()
-    first = text.find("/")
-    last = text.rfind("/")
-    if first <= 0 or last <= first + 1 or last >= len(text) - 1:
-        raise ValueError(
-            f"Calibration lane key {raw_key!r} must use '<provider>/<model>/<effort>' format."
-        )
-    provider_part = text[:first].strip()
-    model_part = text[first + 1 : last].strip()
-    effort_part = text[last + 1 :].strip()
+    provider, _, rest = raw_key.strip().partition("/")
+    model, _, effort = rest.rpartition("/")
+    provider_part, model_part, effort_part = provider.strip(), model.strip(), effort.strip()
     if not provider_part or not model_part or not effort_part:
-        raise ValueError(
-            f"Calibration lane key {raw_key!r} must use '<provider>/<model>/<effort>' format."
-        )
+        raise ValueError(f"Calibration lane key {raw_key!r} must use '<provider>/<model>/<effort>' format.")
     return calibration_lane_key(provider_part, model_part, effort_part)
 
 
@@ -1434,6 +1339,14 @@ def _window_calibration(raw_windows, entry, label):
     return windows
 
 
+def _new_calibration_entry(*, lane=False):
+    entry = {"samples": 0, "five_hour_per_m": None, "weekly_per_m": None, "max_ratio": 1.0}
+    if lane:
+        entry["by_size"] = {}
+    entry["windows"] = _window_calibration(None, {}, CALIBRATION_KEY)
+    return entry
+
+
 def _date_calibration_windows(lanes, pools):
     """Give undated windows the latest sample time known for the same pool and window."""
     entries = [(key.split("/", 1)[0], entry) for key, entry in lanes.items()] + list(pools.items())
@@ -1445,6 +1358,61 @@ def _date_calibration_windows(lanes, pools):
         for window, record in entry["windows"].items():
             if record["samples"] and record["updated_at"] is None:
                 record["updated_at"] = dates[pool, window] or None
+
+
+def _calibration_values(entry, label, suffix, validate):
+    values = {"samples": _validate_nonneg_int(entry.get("samples", 0), f"{label}.samples")}
+    for window in QUOTA_WINDOWS:
+        field = f"{window}_{suffix}"
+        value = entry.get(field)
+        values[field] = validate(value, f"{label}.{field}") if value is not None else None
+    return values
+
+
+def _calibration_sizes(raw_sizes, label, lane):
+    if not isinstance(raw_sizes, dict):
+        raise ValueError(f"'{label}.by_size' must be a JSON object.")
+    sizes = {}
+    for raw_size, entry in raw_sizes.items():
+        size = _validate_unit_size(raw_size)
+        if size in sizes:
+            raise ValueError(f"Duplicate by_size key '{size}' in calibration lane '{lane}'.")
+        name = f"{label}.by_size[{raw_size}]"
+        if not isinstance(entry, dict):
+            raise ValueError(f"'{name}' must be a JSON object.")
+        sizes[size] = _calibration_values(entry, name, "pct", _validate_pct_value)
+    return sizes
+
+
+def _calibration_entries(raw_cal, kind):
+    section = f"{CALIBRATION_KEY}.{kind}s"
+    entries = raw_cal.get(kind + "s", {})
+    if not isinstance(entries, dict):
+        raise ValueError(f"'{section}' must be a JSON object.")
+    parsed = {}
+    for key, entry in entries.items():
+        if (kind == "pool" and (not isinstance(key, str) or not key.strip())) or not isinstance(entry, dict):
+            raise ValueError(f"Calibration {kind} entry for {key!r} must be a JSON object.")
+        if kind == "lane":
+            normalized = _parse_calibration_lane_key(key)
+        else:
+            normalized = normalize_pool(key)
+            if normalized == "unknown":
+                raise ValueError(f"Invalid calibration pool key: {key!r}.")
+        if normalized in parsed:
+            raise ValueError(f"Conflicting calibration {kind} entries normalize to '{normalized}'.")
+
+        label = f"{section}[{key}]"
+        data = _calibration_values(entry, label, "per_m", _validate_nonneg_float)
+        ratio = entry.get("max_ratio", 1.0)
+        data["max_ratio"] = 1.0 if ratio is None else _validate_nonneg_float(ratio, f"{label}.max_ratio")
+        if kind == "lane":
+            data["by_size"] = _calibration_sizes(entry.get("by_size", {}), label, normalized)
+        updated = entry.get("updated_at")
+        data["updated_at"] = None if updated is None else format_iso_utc(parse_iso_utc(updated, f"{label}.updated_at"))
+        data["windows"] = _window_calibration(entry.get("windows"), data, label)
+        parsed[normalized] = data
+    return parsed
 
 
 def parse_calibration(raw_state):
@@ -1470,147 +1438,8 @@ def parse_calibration(raw_state):
     if alpha <= 0.0 or alpha > 1.0:
         raise ValueError(f"'{CALIBRATION_KEY}.alpha' must be in (0, 1] (got {alpha_raw!r}).")
 
-    raw_lanes = raw_cal.get("lanes", {})
-    if not isinstance(raw_lanes, dict):
-        raise ValueError(f"'{CALIBRATION_KEY}.lanes' must be a JSON object.")
-
-    lanes = {}
-    for raw_key, entry in raw_lanes.items():
-        if not isinstance(entry, dict):
-            raise ValueError(f"Calibration lane entry for {raw_key!r} must be a JSON object.")
-        norm_key = _parse_calibration_lane_key(raw_key)
-        if norm_key in lanes:
-            raise ValueError(f"Conflicting calibration lane entries normalize to '{norm_key}'.")
-
-        samples = _validate_nonneg_int(entry.get("samples", 0), f"{CALIBRATION_KEY}.lanes[{raw_key}].samples")
-        five_hour_per_m = (
-            _validate_nonneg_float(
-                entry["five_hour_per_m"], f"{CALIBRATION_KEY}.lanes[{raw_key}].five_hour_per_m"
-            )
-            if entry.get("five_hour_per_m") is not None
-            else None
-        )
-        weekly_per_m = (
-            _validate_nonneg_float(
-                entry["weekly_per_m"], f"{CALIBRATION_KEY}.lanes[{raw_key}].weekly_per_m"
-            )
-            if entry.get("weekly_per_m") is not None
-            else None
-        )
-        max_ratio_raw = entry.get("max_ratio", 1.0)
-        max_ratio = (
-            _validate_nonneg_float(max_ratio_raw, f"{CALIBRATION_KEY}.lanes[{raw_key}].max_ratio")
-            if max_ratio_raw is not None
-            else 1.0
-        )
-
-        raw_by_size = entry.get("by_size", {})
-        if not isinstance(raw_by_size, dict):
-            raise ValueError(f"'{CALIBRATION_KEY}.lanes[{raw_key}].by_size' must be a JSON object.")
-        by_size = {}
-        for raw_size, size_entry in raw_by_size.items():
-            norm_size = _validate_unit_size(raw_size)
-            if norm_size in by_size:
-                raise ValueError(f"Duplicate by_size key '{norm_size}' in calibration lane '{norm_key}'.")
-            if not isinstance(size_entry, dict):
-                raise ValueError(
-                    f"'{CALIBRATION_KEY}.lanes[{raw_key}].by_size[{raw_size}]' must be a JSON object."
-                )
-            bs_samples = _validate_nonneg_int(
-                size_entry.get("samples", 0),
-                f"{CALIBRATION_KEY}.lanes[{raw_key}].by_size[{raw_size}].samples",
-            )
-            bs_5h = (
-                _validate_pct_value(
-                    size_entry["five_hour_pct"],
-                    f"{CALIBRATION_KEY}.lanes[{raw_key}].by_size[{raw_size}].five_hour_pct",
-                )
-                if size_entry.get("five_hour_pct") is not None
-                else None
-            )
-            bs_wk = (
-                _validate_pct_value(
-                    size_entry["weekly_pct"],
-                    f"{CALIBRATION_KEY}.lanes[{raw_key}].by_size[{raw_size}].weekly_pct",
-                )
-                if size_entry.get("weekly_pct") is not None
-                else None
-            )
-            by_size[norm_size] = {
-                "samples": bs_samples,
-                "five_hour_pct": bs_5h,
-                "weekly_pct": bs_wk,
-            }
-
-        updated_at = entry.get("updated_at")
-        if updated_at is not None:
-            updated_at = format_iso_utc(
-                parse_iso_utc(updated_at, f"{CALIBRATION_KEY}.lanes[{raw_key}].updated_at")
-            )
-
-        lanes[norm_key] = {
-            "samples": samples,
-            "five_hour_per_m": five_hour_per_m,
-            "weekly_per_m": weekly_per_m,
-            "max_ratio": max_ratio,
-            "by_size": by_size,
-            "updated_at": updated_at,
-        }
-        lanes[norm_key]["windows"] = _window_calibration(
-            entry.get("windows"), lanes[norm_key], f"{CALIBRATION_KEY}.lanes[{raw_key}]"
-        )
-
-    raw_pools = raw_cal.get("pools", {})
-    if not isinstance(raw_pools, dict):
-        raise ValueError(f"'{CALIBRATION_KEY}.pools' must be a JSON object.")
-
-    pools = {}
-    for raw_pool, entry in raw_pools.items():
-        if not isinstance(raw_pool, str) or not raw_pool.strip() or not isinstance(entry, dict):
-            raise ValueError(f"Calibration pool entry for {raw_pool!r} must be a JSON object.")
-        norm_pool = normalize_pool(raw_pool)
-        if norm_pool == "unknown":
-            raise ValueError(f"Invalid calibration pool key: {raw_pool!r}.")
-        if norm_pool in pools:
-            raise ValueError(f"Conflicting calibration pool entries normalize to '{norm_pool}'.")
-
-        samples = _validate_nonneg_int(entry.get("samples", 0), f"{CALIBRATION_KEY}.pools[{raw_pool}].samples")
-        five_hour_per_m = (
-            _validate_nonneg_float(
-                entry["five_hour_per_m"], f"{CALIBRATION_KEY}.pools[{raw_pool}].five_hour_per_m"
-            )
-            if entry.get("five_hour_per_m") is not None
-            else None
-        )
-        weekly_per_m = (
-            _validate_nonneg_float(
-                entry["weekly_per_m"], f"{CALIBRATION_KEY}.pools[{raw_pool}].weekly_per_m"
-            )
-            if entry.get("weekly_per_m") is not None
-            else None
-        )
-        max_ratio_raw = entry.get("max_ratio", 1.0)
-        max_ratio = (
-            _validate_nonneg_float(max_ratio_raw, f"{CALIBRATION_KEY}.pools[{raw_pool}].max_ratio")
-            if max_ratio_raw is not None
-            else 1.0
-        )
-        updated_at = entry.get("updated_at")
-        if updated_at is not None:
-            updated_at = format_iso_utc(
-                parse_iso_utc(updated_at, f"{CALIBRATION_KEY}.pools[{raw_pool}].updated_at")
-            )
-
-        pools[norm_pool] = {
-            "samples": samples,
-            "five_hour_per_m": five_hour_per_m,
-            "weekly_per_m": weekly_per_m,
-            "max_ratio": max_ratio,
-            "updated_at": updated_at,
-        }
-        pools[norm_pool]["windows"] = _window_calibration(
-            entry.get("windows"), pools[norm_pool], f"{CALIBRATION_KEY}.pools[{raw_pool}]"
-        )
+    lanes = _calibration_entries(raw_cal, "lane")
+    pools = _calibration_entries(raw_cal, "pool")
     _date_calibration_windows(lanes, pools)
 
     return {
@@ -1668,136 +1497,51 @@ def estimate_burn(
     mult = UNIT_SIZE_MULTIPLIERS[norm_size]
     weight = model_burn_weight(model, effort)
     defaults = DEFAULT_BURN_PER_M.get(pool.partition(":")[0], FALLBACK_BURN_PER_M)
-    cold = {
-        "five_hour_pct": defaults["five_hour_pct"] * weight * mult,
-        "weekly_pct": defaults["weekly_pct"] * weight * mult,
-    }
-
+    cold = {"five_hour": defaults["five_hour_pct"] * weight * mult, "weekly": defaults["weekly_pct"] * weight * mult}
     cal = calibration if isinstance(calibration, dict) else empty_calibration()
-    cal_lanes = cal.get("lanes") or {}
-    cal_pools = cal.get("pools") or {}
+    lane = (cal.get("lanes") or {}).get(calibration_lane_key(pool, model, effort))
+    pool_entry = (cal.get("pools") or {}).get(pool)
 
-    lkey = calibration_lane_key(pool, model, effort)
-    lane_entry = cal_lanes.get(lkey)
-    pool_entry = cal_pools.get(pool)
+    def learned(entry, suffix, exact=False):
+        return (isinstance(entry, dict) and entry.get("samples", 0) > 0 and
+                (exact or entry.get("five_hour_" + suffix) is not None or entry.get("weekly_" + suffix) is not None))
 
-    has_pool = bool(
-        isinstance(pool_entry, dict)
-        and pool_entry.get("samples", 0) > 0
-        and (
-            pool_entry.get("five_hour_per_m") is not None
-            or pool_entry.get("weekly_per_m") is not None
-        )
-    )
-
-    def pool_or_cold(pct_field, per_m_field):
-        if has_pool and pool_entry.get(per_m_field) is not None:
-            return pool_entry[per_m_field] * weight * mult
-        return cold[pct_field]
-
-    by_size_entry = (
-        (lane_entry.get("by_size") or {}).get(norm_size)
-        if isinstance(lane_entry, dict)
-        else None
-    )
-    has_by_size = bool(
-        isinstance(by_size_entry, dict)
-        and by_size_entry.get("samples", 0) > 0
-        and (
-            by_size_entry.get("five_hour_pct") is not None
-            or by_size_entry.get("weekly_pct") is not None
-        )
-    )
-    has_lane = bool(
-        isinstance(lane_entry, dict)
-        and lane_entry.get("samples", 0) > 0
-        and (
-            has_by_size
-            or lane_entry.get("five_hour_per_m") is not None
-            or lane_entry.get("weekly_per_m") is not None
-        )
-    )
-
+    has_pool = learned(pool_entry, "per_m")
+    size = (lane.get("by_size") or {}).get(norm_size) if isinstance(lane, dict) else None
+    has_size = learned(size, "pct")
+    has_lane = learned(lane, "per_m", has_size)
     if has_lane:
-        samples = int(lane_entry["samples"])
-        if has_by_size:
-            source = "lane_exact"
-            bs_samples = int(by_size_entry["samples"])
-            estimates = {}
-            for pct_field, per_m_field in (
-                ("five_hour_pct", "five_hour_per_m"),
-                ("weekly_pct", "weekly_per_m"),
-            ):
-                bs_val = by_size_entry.get(pct_field)
-                per_m_val = lane_entry.get(per_m_field)
-                scaled_val = per_m_val * mult if per_m_val is not None else None
-                if bs_samples >= 2:
-                    if bs_val is not None:
-                        estimates[pct_field] = bs_val
-                    elif scaled_val is not None:
-                        estimates[pct_field] = scaled_val
-                    else:
-                        estimates[pct_field] = pool_or_cold(pct_field, per_m_field)
-                else:
-                    if bs_val is not None and scaled_val is not None:
-                        estimates[pct_field] = 0.65 * bs_val + 0.35 * scaled_val
-                    elif bs_val is not None:
-                        estimates[pct_field] = bs_val
-                    elif scaled_val is not None:
-                        estimates[pct_field] = scaled_val
-                    else:
-                        estimates[pct_field] = pool_or_cold(pct_field, per_m_field)
-            est_5h = estimates["five_hour_pct"]
-            est_weekly = estimates["weekly_pct"]
-        else:
-            source = "lane_scaled"
-            est_5h = (
-                lane_entry["five_hour_per_m"] * mult
-                if lane_entry.get("five_hour_per_m") is not None
-                else pool_or_cold("five_hour_pct", "five_hour_per_m")
-            )
-            est_weekly = (
-                lane_entry["weekly_per_m"] * mult
-                if lane_entry.get("weekly_per_m") is not None
-                else pool_or_cold("weekly_pct", "weekly_per_m")
-            )
+        source = "lane_exact" if has_size else "lane_scaled"
+        samples = int(lane["samples"])
+        size_samples = int(size["samples"]) if has_size else 0
     elif has_pool:
-        source = "pool_scaled"
-        samples = int(pool_entry["samples"])
-        est_5h = (
-            pool_entry["five_hour_per_m"] * weight * mult
-            if pool_entry.get("five_hour_per_m") is not None
-            else cold["five_hour_pct"]
-        )
-        est_weekly = (
-            pool_entry["weekly_per_m"] * weight * mult
-            if pool_entry.get("weekly_per_m") is not None
-            else cold["weekly_pct"]
-        )
+        source, samples = "pool_scaled", int(pool_entry["samples"])
     else:
-        source = "cold_start"
-        samples = 0
-        est_5h = cold["five_hour_pct"]
-        est_weekly = cold["weekly_pct"]
+        source, samples = "cold_start", 0
+
+    burn = cold.copy()
+    suppliers = {}
+    for window in QUOTA_WINDOWS if has_lane or has_pool else ():
+        pct, rate = f"{window}_pct", f"{window}_per_m"
+        exact = size.get(pct) if has_lane and has_size else None
+        per_m = lane.get(rate) if has_lane else None
+        scaled = per_m * mult if per_m is not None else None
+        if exact is not None or scaled is not None:
+            suppliers[window] = lane
+            if size_samples < 2 and exact is not None and scaled is not None:
+                burn[window] = 0.65 * exact + 0.35 * scaled
+            else:
+                burn[window] = exact if exact is not None else scaled
+        elif has_pool and pool_entry.get(rate) is not None:
+            suppliers[window] = pool_entry
+            burn[window] = pool_entry[rate] * weight * mult
 
     # Age and margin follow the entry that supplied each window's estimate.
-    burn = {"five_hour": est_5h, "weekly": est_weekly}
-    margins = {}
-    for window in QUOTA_WINDOWS:
-        pct_field, per_m_field = f"{window}_pct", f"{window}_per_m"
-        if has_lane and (
-            lane_entry.get(per_m_field) is not None
-            or (has_by_size and by_size_entry.get(pct_field) is not None)
-        ):
-            entry = lane_entry
-        elif has_pool and pool_entry.get(per_m_field) is not None:
-            entry = pool_entry
-        else:
-            margins[window] = SAFETY_MARGIN_COLD
-            continue
+    margins = dict.fromkeys(QUOTA_WINDOWS, SAFETY_MARGIN_COLD)
+    for window, entry in suppliers.items():
         record = _window_calibration(entry.get("windows"), entry, CALIBRATION_KEY)[window]
         trust = _calibration_trust(record["updated_at"], now)
-        burn[window] = _aged(burn[window], cold[pct_field], trust)
+        burn[window] = _aged(burn[window], cold[window], trust)
         margins[window] = _auto_safety_margin(record["samples"], record["max_ratio"])
         if trust <= 0.5:
             margins[window] = max(margins[window], SAFETY_MARGIN_LOW_SAMPLES)
@@ -1847,6 +1591,11 @@ def _write_json_atomic(path, payload):
         os.replace(temp, target)
     finally:
         temp.unlink(missing_ok=True)
+
+
+def _invalid_burn_name(value):
+    return (not isinstance(value, str) or not value.strip()
+            or any(ord(ch) < 32 or ord(ch) == 127 or ch == "|" for ch in value))
 
 
 def _validate_unit_id(unit_id):
@@ -2053,16 +1802,10 @@ def parse_pending(raw_state):
         pool = normalize_pool(raw_pool)
         if pool == "unknown" or not (POOL_ID.fullmatch(pool) or _is_codex_account(pool) or accounts.named(pool)):
             raise ValueError(f"Pending snapshot for unit '{uid}' has invalid pool {raw_pool!r}.")
-        raw_model = entry.get("model")
-        if not isinstance(raw_model, str) or not raw_model.strip() or any(
-            ord(ch) < 32 or ord(ch) == 127 or ch == "|" for ch in raw_model
-        ):
-            raise ValueError(f"Pending snapshot for unit '{uid}' has invalid model {raw_model!r}.")
-        raw_effort = entry.get("effort")
-        if not isinstance(raw_effort, str) or not raw_effort.strip() or any(
-            ord(ch) < 32 or ord(ch) == 127 or ch == "|" for ch in raw_effort
-        ):
-            raise ValueError(f"Pending snapshot for unit '{uid}' has invalid effort {raw_effort!r}.")
+        for field in ("model", "effort"):
+            value = entry.get(field)
+            if _invalid_burn_name(value):
+                raise ValueError(f"Pending snapshot for unit '{uid}' has invalid {field} {value!r}.")
         norm_size = _validate_unit_size(entry.get("unit_size"))
         obs_raw = entry.get("observed_at")
         obs_iso = (
@@ -2131,8 +1874,8 @@ def parse_pending(raw_state):
         out[uid] = {
             **entry,
             "pool": pool,
-            "model": raw_model.strip(),
-            "effort": raw_effort.strip().lower(),
+            "model": entry["model"].strip(),
+            "effort": entry["effort"].strip().lower(),
             "unit_size": norm_size,
             **percentages,
             "observed_at": obs_iso,
@@ -2242,7 +1985,8 @@ def _reconcile_reservations(
         prior_time = _quota_time(prior.get("source_time"))
         current_time = _quota_time(current.get("source_time")) if current and current["pct"] is not None else None
         active = {uid: item for uid, item in items if uid != cancelled_unit}
-        advanced = current_time is not None and current_time <= now and (prior_time is None or current_time > prior_time)
+        advanced = (current_time is not None and current_time <= now
+                    and (prior_time is None or current_time > prior_time))
         used = 0.0
         if advanced and prior_time is not None:
             if window in reset_windows or _window_reset(prior, current):
@@ -2472,15 +2216,12 @@ def record_burn(
             status = _finished_units(raw_state).get(unit_id)
             detail = f" Terminal status: {status}." if status is not None else ""
             raise ValueError(f"No pending burn snapshot found for unit '{unit_id}' in {s_path}.{detail}")
-        eff_provider = provider if provider is not None else snap["pool"]
-        eff_model = model if model is not None else snap["model"]
-        eff_effort = effort if effort is not None else snap["effort"]
-        eff_unit_size = unit_size if unit_size is not None else snap["unit_size"]
-    else:
-        eff_provider = provider
-        eff_model = model
-        eff_effort = effort if effort is not None else "medium"
-        eff_unit_size = unit_size
+
+    identity = snap if snap is not None else {"pool": None, "model": None, "effort": "medium", "unit_size": None}
+    eff_provider = provider if provider is not None else identity["pool"]
+    eff_model = model if model is not None else identity["model"]
+    eff_effort = effort if effort is not None else identity["effort"]
+    eff_unit_size = unit_size if unit_size is not None else identity["unit_size"]
 
     if not isinstance(eff_provider, str) or not eff_provider.strip():
         raise ValueError("provider must be a non-empty string.")
@@ -2496,15 +2237,11 @@ def record_burn(
     if pool == "unknown" or not (POOL_ID.fullmatch(pool) or _is_codex_account(pool) or accounts.named(pool)):
         raise ValueError(f"Invalid provider ID: {eff_provider!r}.")
 
-    if not isinstance(eff_model, str) or not eff_model.strip() or any(
-        ord(ch) < 32 or ord(ch) == 127 or ch == "|" for ch in eff_model
-    ):
+    if _invalid_burn_name(eff_model):
         raise ValueError(f"Invalid model ID: {eff_model!r}.")
     clean_model = eff_model.strip()
 
-    if not isinstance(eff_effort, str) or not eff_effort.strip() or any(
-        ord(ch) < 32 or ord(ch) == 127 or ch == "|" for ch in eff_effort
-    ):
+    if _invalid_burn_name(eff_effort):
         raise ValueError(f"Invalid effort value: {eff_effort!r}.")
     norm_effort = eff_effort.strip().lower()
 
@@ -2579,12 +2316,10 @@ def record_burn(
     prev_pool_entry = cal["pools"].get(pool)
     defaults = DEFAULT_BURN_PER_M.get(pool.partition(":")[0], FALLBACK_BURN_PER_M)
     prev_pool_est = {}
-    for pct_field, per_m_field in (
-        ("five_hour_pct", "five_hour_per_m"),
-        ("weekly_pct", "weekly_per_m"),
-    ):
+    for window in QUOTA_WINDOWS:
+        pct_field, per_m_field = f"{window}_pct", f"{window}_per_m"
         if isinstance(prev_pool_entry, dict) and prev_pool_entry.get(per_m_field) is not None:
-            record = prev_pool_entry["windows"][pct_field.replace("_pct", "")]
+            record = prev_pool_entry["windows"][window]
             trust = _calibration_trust(record["updated_at"], eval_now)
             prev_pool_est[pct_field] = _aged(prev_pool_entry[per_m_field], defaults[pct_field], trust) * weight * mult
         else:
@@ -2773,10 +2508,7 @@ def record_burn(
     shared = {f"{window}_pct": group for window, group in overlaps.items()}
     lane_deltas = {field: delta for field, delta in valid_deltas.items() if field not in shared}
     if valid_deltas:
-        pool_cal = cal["pools"].setdefault(pool, {
-            "samples": 0, "five_hour_per_m": None, "weekly_per_m": None, "max_ratio": 1.0,
-            "windows": _window_calibration(None, {}, CALIBRATION_KEY),
-        })
+        pool_cal = cal["pools"].setdefault(pool, _new_calibration_entry())
         if not prior_pool_learned and any(
             delta > 0.0 and not shared.get(field, {}).get("sample_recorded") for field, delta in valid_deltas.items()
         ):
@@ -2789,16 +2521,14 @@ def record_burn(
                 prev_pool_est[pct_field] * pool_weight / (mult * weight), defaults[pct_field], eff_alpha, eval_now,
             )
         if lane_deltas:
-            lane = cal["lanes"].setdefault(lkey, {
-                "samples": 0, "five_hour_per_m": None, "weekly_per_m": None, "max_ratio": 1.0, "by_size": {},
-                "windows": _window_calibration(None, {}, CALIBRATION_KEY),
-            })
+            lane = cal["lanes"].setdefault(lkey, _new_calibration_entry(lane=True))
             sampled = any(delta > 0.0 for delta in lane_deltas.values())
+            lane["updated_at"] = now_iso
+            size_bucket = lane["by_size"].setdefault(
+                norm_size, {"samples": 0, "five_hour_pct": None, "weekly_pct": None}
+            )
             if sampled and not prior_lane_learned:
                 lane["samples"] += 1
-            lane["updated_at"] = now_iso
-            size_bucket = lane["by_size"].setdefault(norm_size, {"samples": 0, "five_hour_pct": None, "weekly_pct": None})
-            if sampled and not prior_lane_learned:
                 size_bucket["samples"] += 1
             for pct_field, delta in lane_deltas.items():
                 _learn_window(
@@ -2965,12 +2695,10 @@ def render_record_burn_markdown(summary):
     deltas = summary["deltas"]
     est = summary["estimated_burn"]
     pstate = summary["provider_state"]
-    delta_parts = []
-    if deltas["five_hour_pct"] is not None:
-        delta_parts.append(f"5h `+{_fmt_num(deltas['five_hour_pct'])}%`")
-    if deltas["weekly_pct"] is not None:
-        delta_parts.append(f"weekly `+{_fmt_num(deltas['weekly_pct'])}%`")
-    delta_str = ", ".join(delta_parts) if delta_parts else "none"
+    delta_str = ", ".join(
+        f"{label} `+{_fmt_num(deltas[field])}%`"
+        for field, label in (("five_hour_pct", "5h"), ("weekly_pct", "weekly")) if deltas[field] is not None
+    ) or "none"
 
     lines = [
         f"# Burn calibration recorded · `{_md_cell(summary['lane_key'])}`",
@@ -2991,7 +2719,8 @@ def render_record_burn_markdown(summary):
             (
                 f"- **Updated estimate (`{est['unit_size']}`):** "
                 f"5h `+{_fmt_num(est['five_hour_pct'])}%`, weekly `+{_fmt_num(est['weekly_pct'])}%` "
-                f"(safety margin `{_fmt_num(est['safety_margin'])}x`, source `{est['source']}`, samples `{est['samples']}`)"
+                f"(safety margin `{_fmt_num(est['safety_margin'])}x`, source `{est['source']}`, "
+                f"samples `{est['samples']}`)"
             ),
             (
                 f"- **Updated provider state (`{summary['provider']}`):** "
@@ -3002,11 +2731,7 @@ def render_record_burn_markdown(summary):
             ),
         ]
     )
-    if summary["warnings"]:
-        lines.extend(["", "## Warnings", ""])
-        for warning in summary["warnings"]:
-            clean_warning = str(warning).replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
-            lines.append(f"- {clean_warning}")
+    _append_warnings(lines, summary["warnings"])
     return "\n".join(lines) + "\n"
 
 
@@ -3136,12 +2861,8 @@ def parse_provider_state(raw_state, now, stale_minutes, *, selected_accounts=Non
         ):
             raise ValueError(f"Pool '{pool}' requires a non-empty list of unique supported_windows.")
         limit_note = _optional_limit(entry, pool)
-        resets_at_raw = entry.get("resets_at")
-        if isinstance(resets_at_raw, str) and not resets_at_raw.strip():
-            resets_at_raw = None
-        down_until_raw = entry.get("down_until")
-        if isinstance(down_until_raw, str) and not down_until_raw.strip():
-            down_until_raw = None
+        resets_at_raw = None if _blank(entry.get("resets_at")) else entry["resets_at"]
+        down_until_raw = None if _blank(entry.get("down_until")) else entry["down_until"]
         observed_at_raw = entry.get("observed_at")
 
         # Parse down_until early when status is 'down' so an active explicit outage cooldown
@@ -3301,15 +3022,19 @@ def scoring_description(role):
     return f"{role} profile score"
 
 
+def _blank(value):
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
 def _is_unconfigured_placeholder(state):
     return (
         state["status"] == "up"
         and state["five_hour_pct"] is None
         and state["weekly_pct"] is None
-        and (state["resets_at"] is None or (isinstance(state["resets_at"], str) and not state["resets_at"].strip()))
-        and (state["down_until"] is None or (isinstance(state["down_until"], str) and not state["down_until"].strip()))
+        and _blank(state["resets_at"])
+        and _blank(state["down_until"])
         and state["limit"] is None
-        and (state["observed_at"] is None or (isinstance(state["observed_at"], str) and not state["observed_at"].strip()))
+        and _blank(state["observed_at"])
     )
 
 
@@ -3361,91 +3086,59 @@ def _evaluate_candidate(candidate_spec, candidate_pool, eligible, excluded, *, a
         if len(allowed) == 1:
             candidate_pool, pools = allowed[0], allowed
     ambiguous = len(pools) > 1
-    for row in eligible if not ambiguous else ():
-        if matches(row):
-            reasons = list(row["state_reasons"])
-            if not authorized:
-                reasons.append("advisory ranking only: no explicit authorized lanes")
-            trial = row["score"] is None and "connection" in row and easy_trial and authorized
-            if trial:
-                reasons.append("no score, trial passed for an explicit easy candidate with publishable data")
-            elif row["score"] is None and "connection" in row:
-                reasons.append("no score, requires --candidate, easy difficulty, publishable data and no high stakes")
-            elif row["score"] is None:
-                reasons.append("no comparable score for this candidate")
+    for ranked, rows in ((True, eligible), (False, excluded)) if not ambiguous else ():
+        for row in rows:
+            if not matches(row):
+                continue
+            if ranked:
+                reasons = list(row["state_reasons"])
+                if not authorized:
+                    reasons.append("advisory ranking only: no explicit authorized lanes")
+                trial = row["score"] is None and "connection" in row and easy_trial and authorized
+                if trial:
+                    reasons.append("no score, trial passed for an explicit easy candidate with publishable data")
+                elif row["score"] is None and "connection" in row:
+                    reasons.append("no score, requires --candidate, easy difficulty, "
+                                   "publishable data and no high stakes")
+                elif row["score"] is None:
+                    reasons.append("no comparable score for this candidate")
+            else:
+                flags = ["excluded"]
+                if row.get("projected_overflow"):
+                    flags.append("projected-overflow")
+                for field in ("deprioritized", "stale", "quota_unknown"):
+                    if row[field]:
+                        flags.append(field.replace("_", "-"))
+
+            # Older excluded rows need not include projections or reservation budgets.
+            projection = row.__getitem__ if ranked else row.get
             return {
                 "requested": candidate_spec,
                 "found": True,
-                "eligible": not row["quota_unknown"],
-                "model": row["model"],
-                "effort": row["effort"],
-                "pool": row["pool"],
-                "account": row["account"],
-                "family": row["family"],
-                "cross_family": row["cross_family"],
-                "runner": row.get("runner"),
-                "rank": row["rank"],
+                "eligible": ranked and not row["quota_unknown"],
+                **_fields(row, "model", "effort", "pool", "account", "family", "cross_family"),
+                "runner": row.get("runner") if ranked else None,
+                "rank": row["rank"] if ranked else None,
                 "score": row["score"],
-                "tier": row["tier"],
+                "tier": row["tier"] if ranked else None,
                 "pool_state": row["pool_state"],
-                "deprioritized": bool(row["deprioritized"]),
-                "projected_deprioritized": bool(row["projected_deprioritized"]),
-                "projected_overflow": bool(row["projected_overflow"]),
-                "stale": bool(row["stale"]),
+                "deprioritized": bool(row["deprioritized"]) if ranked else row["deprioritized"],
+                "projected_deprioritized": bool(projection("projected_deprioritized")),
+                "projected_overflow": bool(projection("projected_overflow")),
+                "stale": bool(row["stale"]) if ranked else row["stale"],
                 "quota_unknown": row["quota_unknown"],
                 "headroom": row["headroom"],
-                "projected_five_hour_pct": row["projected_five_hour_pct"],
-                "projected_weekly_pct": row["projected_weekly_pct"],
-                "projected_headroom_pct": row["projected_headroom_pct"],
-                "estimated_burn": row["estimated_burn"],
-                "reservation_budgets": row["reservation_budgets"],
-                "flags": list(row["flags"]),
-                "reasons": reasons,
-                "dispatch_ok": dispatch_ok(row, authorized=authorized, easy_trial=trial),
-                **({"connection": row["connection"]} if "connection" in row else {}),
+                **{key: projection(key) for key in ("projected_five_hour_pct", "projected_weekly_pct",
+                                                     "projected_headroom_pct", "estimated_burn")},
+                **({"reservation_budgets": row["reservation_budgets"]} if ranked else {}),
+                "flags": list(row["flags"]) if ranked else flags,
+                "reasons": reasons if ranked else list(row["reasons"]),
+                "dispatch_ok": ranked and dispatch_ok(row, authorized=authorized, easy_trial=trial),
+                **({"connection": row["connection"]} if ranked and "connection" in row else {}),
             }
 
-    for row in excluded if not ambiguous else ():
-        if matches(row):
-            flags = ["excluded"]
-            if row.get("projected_overflow"):
-                flags.append("projected-overflow")
-            if row["deprioritized"]:
-                flags.append("deprioritized")
-            if row["stale"]:
-                flags.append("stale")
-            if row["quota_unknown"]:
-                flags.append("quota-unknown")
-            return {
-                "requested": candidate_spec,
-                "found": True,
-                "eligible": False,
-                "model": row["model"],
-                "effort": row["effort"],
-                "pool": row["pool"],
-                "account": row["account"],
-                "family": row["family"],
-                "cross_family": row["cross_family"],
-                "runner": None,
-                "rank": None,
-                "score": row["score"],
-                "tier": None,
-                "pool_state": row["pool_state"],
-                "deprioritized": row["deprioritized"],
-                "projected_deprioritized": bool(row.get("projected_deprioritized", False)),
-                "projected_overflow": bool(row.get("projected_overflow", False)),
-                "stale": row["stale"],
-                "quota_unknown": row["quota_unknown"],
-                "headroom": row["headroom"],
-                "projected_five_hour_pct": row.get("projected_five_hour_pct"),
-                "projected_weekly_pct": row.get("projected_weekly_pct"),
-                "projected_headroom_pct": row.get("projected_headroom_pct"),
-                "estimated_burn": row.get("estimated_burn"),
-                "flags": flags,
-                "reasons": list(row["reasons"]),
-                "dispatch_ok": False,
-            }
-
+    reason = (f"candidate '{candidate_spec}' matches pools {', '.join(pools)}; specify --candidate-pool"
+              if ambiguous else f"candidate '{candidate_spec}' not found in measurements")
     return {
         "requested": candidate_spec,
         "found": False,
@@ -3456,29 +3149,19 @@ def _evaluate_candidate(candidate_spec, candidate_pool, eligible, excluded, *, a
         "account": None,
         "family": None,
         "cross_family": False,
-        "runner": None,
-        "rank": None,
-        "score": None,
-        "tier": None,
-        "pool_state": None,
-        "deprioritized": False,
-        "projected_deprioritized": False,
-        "projected_overflow": False,
-        "stale": False,
-        "quota_unknown": False,
-        "headroom": None,
-        "projected_five_hour_pct": None,
-        "projected_weekly_pct": None,
-        "projected_headroom_pct": None,
-        "estimated_burn": None,
+        **dict.fromkeys(("runner", "rank", "score", "tier", "pool_state")),
+        **dict.fromkeys(("deprioritized", "projected_deprioritized", "projected_overflow", "stale",
+                         "quota_unknown"), False),
+        **dict.fromkeys(("headroom", "projected_five_hour_pct", "projected_weekly_pct",
+                         "projected_headroom_pct", "estimated_burn")),
         "flags": ["ambiguous" if ambiguous else "not-found"],
-        "reasons": [
-            f"candidate '{candidate_spec}' matches pools {', '.join(pools)}; specify --candidate-pool"
-            if ambiguous
-            else f"candidate '{candidate_spec}' not found in measurements"
-        ],
+        "reasons": [reason],
         "dispatch_ok": False,
     }
+
+
+def _fields(row, *names):
+    return {name: row[name] for name in names}
 
 
 def _project_window(quota_estimates, window, reservations):
@@ -3493,6 +3176,18 @@ def _project_window(quota_estimates, window, reservations):
         total = round(current + outstanding + burn * margin, 2)
         projected.append((total, current + outstanding, burn, margin))
     return max(projected, default=(None, None, None, None))
+
+
+def _projection_reasons(projections, action, five_hour, weekly):
+    reasons = []
+    for window, threshold in (("five_hour", five_hour), ("weekly", weekly)):
+        total, current, burn, margin = projections[window]
+        if total is not None and total >= threshold:
+            reasons.append(
+                f"projected {window}_pct {_fmt_proj_num(total)}% >= {_fmt_pct(threshold)}% {action} "
+                f"({_fmt_proj_num(current)}% + {_fmt_proj_num(burn)}% x {_fmt_proj_num(margin)})"
+            )
+    return reasons
 
 
 def _short_wait(quota_estimates, reservations, now):
@@ -3610,15 +3305,18 @@ def resolve_lanes(
     if high_stakes and role == "review":
         # Every lane would look independent of a mistyped family.
         families = {*AUTHOR_FAMILIES, *(cand["family"] for cand in candidates)}
-        families.update(_validate_family(lane["family"]) for lane in (authorized_lanes or {}).values() if "family" in lane)
+        families.update(_validate_family(lane["family"]) for lane in (authorized_lanes or {}).values()
+                        if "family" in lane)
         if norm_author not in families - {"unknown"}:
             raise ValueError(
-                f"--high-stakes needs a known --author-family ({', '.join(sorted(families - {'unknown'}))}); got {author_family!r}."
+                f"--high-stakes needs a known --author-family ({', '.join(sorted(families - {'unknown'}))}); "
+                f"got {author_family!r}."
             )
 
     if authorized_lanes is None:
         warnings.append("No explicit authorized lanes found in the project profile; ranking is advisory.")
     matched_authorized_keys = set()
+    burn_options = dict(calibration=cal, safety_margin=norm_safety_margin, now=now)
 
     for cand in candidates:
         pool = cand["pool"]
@@ -3637,32 +3335,12 @@ def resolve_lanes(
             lane_account = None
 
         model_name = lane["model"] if lane else cand["model"]
-        est = (
-            estimate_burn(
-                lane_account or pool,
-                model_name,
-                cand["effort"],
-                norm_unit_size,
-                calibration=cal,
-                safety_margin=norm_safety_margin,
-                now=now,
-            )
-            if norm_unit_size is not None
-            else None
-        )
-        shared_est = (
-            estimate_burn(
-                pool,
-                model_name,
-                cand["effort"],
-                norm_unit_size,
-                calibration=cal,
-                safety_margin=norm_safety_margin,
-                now=now,
-            )
-            if pool == "codex" and lane_account is not None and est is not None and pool in provider_states
-            else est
-        )
+        est = shared_est = None
+        if norm_unit_size is not None:
+            est = estimate_burn(lane_account or pool, model_name, cand["effort"], norm_unit_size, **burn_options)
+            shared_est = est
+            if pool == "codex" and lane_account is not None and est is not None and pool in provider_states:
+                shared_est = estimate_burn(pool, model_name, cand["effort"], norm_unit_size, **burn_options)
 
         exclusion_reasons = []
         if authorized_lanes is not None and (lane is None or role not in lane["roles"]):
@@ -3737,123 +3415,71 @@ def resolve_lanes(
             wait = _short_wait(quota_estimates, reservations, eval_now)
             if wait is not None:
                 short_waits[key] = wait
-        if exclusion_reasons:
-            excluded.append(
-                {
-                    "model": model_name,
-                    "effort": cand["effort"],
-                    "pool": pool,
-                    **quota_fields,
-                    "family": family,
-                    "cross_family": cross_family,
-                    "score": score,
-                    "source": cand["source"],
-                    "unit_size": norm_unit_size,
-                    "estimated_burn": est,
-                    "projected_five_hour_pct": None,
-                    "projected_weekly_pct": None,
-                    "projected_overflow": False,
-                    "projected_deprioritized": False,
-                    "projected_headroom_pct": None,
-                    "reasons": exclusion_reasons,
-                    "_candidate": cand,
-                }
-            )
-            continue
-
-        projected_five_hour_pct = None
-        projected_weekly_pct = None
-        projected_overflow = False
-        projected_deprioritized = False
+        projection = {
+            "unit_size": norm_unit_size,
+            "estimated_burn": est,
+            "projected_five_hour_pct": None,
+            "projected_weekly_pct": None,
+            "projected_overflow": False,
+            "projected_deprioritized": False,
+        }
         projected_headroom_pct = None
         reservation_budgets = {}
 
         # A stale model must not suppress a fresh pool constraint (or vice versa).
         # Apply every valid account, pool and model constraint independently.
-        has_reservations = any(
-            any(reservations.get(st["scope"], {}).values()) for st, _ in constraints
-        )
-        if norm_unit_size is not None or has_reservations:
-            for st, estimate in quota_estimates:
-                reservation_budgets[st["scope"]] = {
-                    window: {
-                        **observation,
-                        "remaining": round(estimate[f"{window}_pct"] * estimate[WINDOW_MARGINS[window]], 4),
+        if not exclusion_reasons:
+            has_reservations = any(any(reservations.get(st["scope"], {}).values()) for st, _ in constraints)
+            if norm_unit_size is not None or has_reservations:
+                for st, estimate in quota_estimates:
+                    reservation_budgets[st["scope"]] = {
+                        window: {
+                            **observation,
+                            "remaining": round(estimate[f"{window}_pct"] * estimate[WINDOW_MARGINS[window]], 4),
+                        }
+                        for window, observation in st["observations"].items()
                     }
-                    for window, observation in st["observations"].items()
+                projections = {
+                    "five_hour": _project_window(quota_estimates, "five_hour", reservations),
+                    "weekly": _project_window(quota_estimates, "weekly", reservations),
                 }
-            projected_five_hour_pct, current_5h, burn_5h, margin_5h = _project_window(
-                quota_estimates, "five_hour", reservations
-            )
-            projected_weekly_pct, current_weekly, burn_weekly, margin_weekly = _project_window(
-                quota_estimates, "weekly", reservations
-            )
+                projection["projected_five_hour_pct"] = projections["five_hour"][0]
+                projection["projected_weekly_pct"] = projections["weekly"][0]
+                totals = [values[0] for values in projections.values() if values[0] is not None]
+                if totals:
+                    headroom_left = max(0.0, round(100.0 - max(totals), 2))
+                    projected_headroom_pct = 0.0 if headroom_left == 0.0 else headroom_left
 
-            projected_vals = [v for v in (projected_five_hour_pct, projected_weekly_pct) if v is not None]
-            if projected_vals:
-                proj_hr = max(0.0, round(100.0 - max(projected_vals), 2))
-                projected_headroom_pct = 0.0 if proj_hr == 0.0 else proj_hr
+                exclusion_reasons = _projection_reasons(projections, "stop", FIVE_HOUR_STOP_PCT, WEEKLY_STOP_PCT)
+                if exclusion_reasons:
+                    projection["projected_overflow"] = True
+                    exclusion_reasons.extend(shared_reasons)
+                    quota_fields["pool_state"] = "blocked"
+                else:
+                    moves = _projection_reasons(projections, "move", FIVE_HOUR_MOVE_PCT, WEEKLY_MOVE_PCT)
+                    if moves:
+                        projection["projected_deprioritized"] = quota_fields["deprioritized"] = True
+                        if effective_state == "up":
+                            quota_fields["pool_state"] = "deprioritized"
+                        state_reasons.extend(moves)
 
-            overflow_reasons = []
-            if projected_five_hour_pct is not None and projected_five_hour_pct >= FIVE_HOUR_STOP_PCT:
-                overflow_reasons.append(
-                    f"projected five_hour_pct {_fmt_proj_num(projected_five_hour_pct)}% >= "
-                    f"{_fmt_pct(FIVE_HOUR_STOP_PCT)}% stop "
-                    f"({_fmt_proj_num(current_5h)}% + {_fmt_proj_num(burn_5h)}% x {_fmt_proj_num(margin_5h)})"
-                )
-            if projected_weekly_pct is not None and projected_weekly_pct >= WEEKLY_STOP_PCT:
-                overflow_reasons.append(
-                    f"projected weekly_pct {_fmt_proj_num(projected_weekly_pct)}% >= "
-                    f"{_fmt_pct(WEEKLY_STOP_PCT)}% stop "
-                    f"({_fmt_proj_num(current_weekly)}% + {_fmt_proj_num(burn_weekly)}% x {_fmt_proj_num(margin_weekly)})"
-                )
-
-            if overflow_reasons:
-                overflow_reasons.extend(shared_reasons)
-                excluded.append(
-                    {
-                        "model": model_name,
-                        "effort": cand["effort"],
-                        "pool": pool,
-                        **quota_fields,
-                        "family": family,
-                        "cross_family": cross_family,
-                        "score": score,
-                        "source": cand["source"],
-                        "status": "blocked",
-                        "pool_state": "blocked",
-                        "unit_size": norm_unit_size,
-                        "estimated_burn": est,
-                        "projected_five_hour_pct": projected_five_hour_pct,
-                        "projected_weekly_pct": projected_weekly_pct,
-                        "projected_overflow": True,
-                        "projected_deprioritized": False,
-                        "projected_headroom_pct": projected_headroom_pct,
-                        "reasons": overflow_reasons,
-                        "_candidate": cand,
-                    }
-                )
-                continue
-
-            proj_move_reasons = []
-            if projected_five_hour_pct is not None and projected_five_hour_pct >= FIVE_HOUR_MOVE_PCT:
-                proj_move_reasons.append(
-                    f"projected five_hour_pct {_fmt_proj_num(projected_five_hour_pct)}% >= "
-                    f"{_fmt_pct(FIVE_HOUR_MOVE_PCT)}% move "
-                    f"({_fmt_proj_num(current_5h)}% + {_fmt_proj_num(burn_5h)}% x {_fmt_proj_num(margin_5h)})"
-                )
-            if projected_weekly_pct is not None and projected_weekly_pct >= WEEKLY_MOVE_PCT:
-                proj_move_reasons.append(
-                    f"projected weekly_pct {_fmt_proj_num(projected_weekly_pct)}% >= "
-                    f"{_fmt_pct(WEEKLY_MOVE_PCT)}% move "
-                    f"({_fmt_proj_num(current_weekly)}% + {_fmt_proj_num(burn_weekly)}% x {_fmt_proj_num(margin_weekly)})"
-                )
-            if proj_move_reasons:
-                projected_deprioritized = True
-                quota_fields["deprioritized"] = True
-                if effective_state == "up":
-                    quota_fields["pool_state"] = "deprioritized"
-                state_reasons.extend(proj_move_reasons)
+        if exclusion_reasons:
+            excluded.append({
+                "model": model_name,
+                "effort": cand["effort"],
+                "pool": pool,
+                **quota_fields,
+                "family": family,
+                "cross_family": cross_family,
+                "score": score,
+                "source": cand["source"],
+                **({"status": "blocked"} if projection["projected_overflow"] else {}),
+                **projection,
+                "projected_headroom_pct": projected_headroom_pct,
+                "reasons": exclusion_reasons,
+                "_candidate": cand,
+            })
+            continue
 
         eligible.append(
             {
@@ -3873,12 +3499,7 @@ def resolve_lanes(
                 "same_family": same_family,
                 "cross_family": cross_family,
                 "state_reasons": state_reasons,
-                "unit_size": norm_unit_size,
-                "estimated_burn": est,
-                "projected_five_hour_pct": projected_five_hour_pct,
-                "projected_weekly_pct": projected_weekly_pct,
-                "projected_overflow": projected_overflow,
-                "projected_deprioritized": projected_deprioritized,
+                **projection,
                 "protected": limits.get(pool) == "protect",
                 "_preferred": bool(lane and role in lane.get("preferred_roles", ())),
                 "local": outcomes.get((role, canonical_model_id(model_name).lower(), cand["effort"].lower())),
@@ -3913,17 +3534,10 @@ def resolve_lanes(
     # For cross-family review, anchor equivalence to the best eligible cross-family candidate
     # when at least one measured cross-family candidate exists.
     measured = [item for item in eligible if item["score"] is not None]
-    cross_family_anchored = False
     has_cross_family = any(item["cross_family"] for item in eligible)
     cross_measured = [item for item in measured if item["cross_family"]]
-    if has_cross_family:
-        if cross_measured:
-            anchor_pool = cross_measured
-            cross_family_anchored = True
-        else:
-            anchor_pool = measured
-    else:
-        anchor_pool = measured
+    cross_family_anchored = bool(has_cross_family and cross_measured)
+    anchor_pool = cross_measured if cross_family_anchored else measured
 
     unmeasured_cross_blocks_same_family = bool(has_cross_family and not cross_measured)
     top_score = max((item["score"] for item in anchor_pool), default=None)
@@ -3950,74 +3564,29 @@ def resolve_lanes(
             flags.append("same-family")
         elif role == "review" and norm_author and item["family"] == "unknown":
             flags.append("unknown-family")
-        if item["deprioritized"]:
-            flags.append("deprioritized")
-        if item["projected_deprioritized"]:
-            flags.append("projected-deprioritized")
-        if item["stale"]:
-            flags.append("stale")
-        if item["quota_unknown"]:
-            flags.append("quota-unknown")
+        for field in ("deprioritized", "projected_deprioritized", "stale", "quota_unknown"):
+            if item[field]:
+                flags.append(field.replace("_", "-"))
         item["flags"] = flags
 
     def sort_key(item):
-        is_unmeasured = item["score"] is None
-        review_fallback = role == "review" and norm_author is not None and not item["cross_family"]
-        is_below = item["tier"] != "equivalent"
+        fallback = role == "review" and norm_author is not None and not item["cross_family"]
         # Known positive headroom is preferred over unknown (conservative neutral tie-break: 0.0).
-        eff_headroom = _effective_headroom(item)
-        headroom_rank = eff_headroom if eff_headroom is not None else 0.0
-        score_rank = item["score"] if item["score"] is not None else -1.0
-        latency_rank = item["_comparable_latency"]
+        headroom = _effective_headroom(item)
+        room = -(headroom if headroom is not None else 0.0)
+        health = (bool(item["deprioritized"]), bool(item["stale"]), bool(item["quota_unknown"]))
+        tie = (item["_comparable_latency"], item["model"].lower(), item["effort"].lower())
 
-        if is_unmeasured:
-            # When cross-family review has eligible cross-family lanes but none are measured,
-            # keep cross-family candidates ahead of same-family candidates so a lone same-family
-            # score cannot outrank healthy cross-family reviewers.
-            primary = 0 if (unmeasured_cross_blocks_same_family and not review_fallback) else 2
-            return (
-                primary,
-                1 if review_fallback else 0,
-                1 if item["deprioritized"] else 0,
-                1 if item["stale"] else 0,
-                1 if item["quota_unknown"] else 0,
-                -headroom_rank,
-                0.0,
-                latency_rank,
-                item["model"].lower(),
-                item["effort"].lower(),
-            )
-
-        if not is_below:
+        if item["score"] is None:
+            # Keep unmeasured cross-family reviewers ahead of same-family scores when none are measured.
+            primary = 0 if unmeasured_cross_blocks_same_family and not fallback else 2
+            return (primary, fallback, *health, room, 0.0, *tie)
+        if item["tier"] == "equivalent":
             # Shared defaults can prefer a pool among equivalent historical scores.
-            healthy = not (item["deprioritized"] or item["stale"] or item["quota_unknown"])
-            return (
-                1 if review_fallback else 0,
-                0,
-                1 if item["deprioritized"] else 0,
-                1 if item["stale"] else 0,
-                1 if item["quota_unknown"] else 0,
-                0 if healthy and score_basis == "historical" and item["_preferred"] else 1,
-                -headroom_rank,
-                -score_rank,
-                latency_rank,
-                item["model"].lower(),
-                item["effort"].lower(),
-            )
-
-        # Below tier: stronger score first, then healthy before deprioritized, higher headroom, lower latency.
-        return (
-            1 if review_fallback else 0,
-            1,
-            -score_rank,
-            1 if item["deprioritized"] else 0,
-            1 if item["stale"] else 0,
-            1 if item["quota_unknown"] else 0,
-            -headroom_rank,
-            latency_rank,
-            item["model"].lower(),
-            item["effort"].lower(),
-        )
+            preferred = not any(health) and score_basis == "historical" and item["_preferred"]
+            return (fallback, 0, *health, 0 if preferred else 1, room, -item["score"], *tie)
+        # Below tier: stronger score first, then health, headroom and latency.
+        return (fallback, 1, -item["score"], *health, room, *tie)
 
     eligible.sort(key=sort_key)
 
@@ -4039,16 +3608,15 @@ def resolve_lanes(
         if item["protection_applies"]:
             item["flags"].append("protected")
             item["state_reasons"].append(f"pool '{item['pool']}' is protected and another lane can take this work")
-        item["local_demotion"] = _locally_weak(item) and any(
-            independent(other) or not independent(item) for other in alternatives
-        )
+        item["local_demotion"] = _locally_weak(item) and has_alternative(item)
         if item["local"] and item["local"]["verdict"] in ("weak", "proven"):
             item["flags"].append(f"local-{item['local']['verdict']} {item['local']['passed']}/{item['local']['total']}")
     if difficulty == "easy" and role == "review":
         warnings.append("--difficulty easy does not apply to role 'review'; ranked as normal.")
     elif difficulty == "easy":
         if manager_pool is None:
-            warnings.append("No manager pool is set (--manager-pool or the project profile), so no pool is treated as the manager's own.")
+            warnings.append("No manager pool is set (--manager-pool or the project profile), "
+                            "so no pool is treated as the manager's own.")
         if easy_floor is not None and not _put_good_enough_first(eligible, easy_floor, manager_pool) and measured:
             warnings.append(f"No eligible lane reaches the easy floor of {_fmt_num(easy_floor)}; ranked as normal.")
     eligible.sort(key=lambda item: (item["protection_applies"], item["local_demotion"]))
@@ -4145,10 +3713,11 @@ def resolve_lanes(
             now=now,
         )["ranked"]
         if author["family"] != "unknown":
-            reviewer = next((row for row in reviewers
-                             if row["cross_family"] and dispatch_ok(row, authorized=authorized_lanes is not None)), None)
+            reviewer = next((row for row in reviewers if row["cross_family"]
+                             and dispatch_ok(row, authorized=authorized_lanes is not None)), None)
         if reviewer is None:
-            warnings.append(f"No independent reviewer lane could start now for work by model family '{author['family']}'.")
+            warnings.append(f"No independent reviewer lane could start now for work by model family "
+                            f"'{author['family']}'.")
 
     wait_lane = None
     if short_waits and authorized_lanes is not None:
@@ -4206,6 +3775,14 @@ def _fmt_delta(val):
     return f"{sign}{_fmt_num(val)}"
 
 
+def _append_warnings(lines, warnings):
+    if warnings:
+        lines.extend(["", "## Warnings", ""])
+        for warning in warnings:
+            clean = str(warning).replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+            lines.append(f"- {clean}")
+
+
 def _md_cell(val):
     text = str(val).replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
     return text.replace("|", "\\|")
@@ -4256,6 +3833,60 @@ def _fmt_decision(decision):
     return line
 
 
+def _percent(value):
+    return "unknown" if value is None else f"{_fmt_num(value)}%"
+
+
+def _headroom_text(row, current, unit_size):
+    if not unit_size:
+        return f"headroom `{current}`"
+    projected = _percent(row.get("projected_headroom_pct"))
+    summary = _fmt_projected_cell(row)
+    extra = f" ({summary})" if summary != "-" else ""
+    return f"projected headroom `{projected}`{extra} (current `{current}`)"
+
+
+def _lane_table(lines, rows, unit_size, *, ranked):
+    names = " Model | Effort | Pool | Family | Score |"
+    rule = " --- | --- | --- | --- | ---: |"
+    if ranked:
+        extra = " Est. burn (5h / wk) | Projected | Proj. headroom |" if unit_size else ""
+        extra_rule = " --- | --- | ---: |" if unit_size else ""
+        lines.append(f"| Rank |{names} Delta | Tier | Pool state | Headroom |{extra} s/task | Flags | Source |")
+        lines.append(f"| ---: |{rule} ---: | --- | --- | ---: |{extra_rule} ---: | --- | --- |")
+    else:
+        lines.append(f"|{names}" + (" Projected |" if unit_size else "") + " Reason |")
+        lines.append(f"|{rule}" + (" --- |" if unit_size else "") + " --- |")
+
+    for row in rows:
+        if ranked:
+            headroom = _percent(row["headroom"])
+            flags = _md_cell(", ".join(row["flags"]) if row["flags"] else "-")
+            latency = _fmt_num(row["latency_s"])
+            if row["latency_s"] is not None and row["latency_kind"] == "estimate":
+                latency += " (estimate)"
+            if unit_size:
+                projected = _percent(row.get("projected_headroom_pct"))
+            prefix = f"| {row['rank']} |"
+        else:
+            reason = _md_cell("; ".join(row["reasons"]))
+            prefix = "|"
+        line = (
+            f"{prefix} `{_md_cell(row['model'])}` | `{_md_cell(row['effort'])}` | "
+            f"`{_md_cell(row['pool'])}` | `{_md_cell(row['family'])}` | {_fmt_num(row['score'])} |"
+        )
+        if ranked:
+            line += (f" {_fmt_delta(row['delta'])} | {_md_cell(row['tier'])} | "
+                     f"{_md_cell(row['pool_state'])} | {headroom} |")
+            if unit_size:
+                line += f" {_md_cell(_fmt_burn_cell(row))} | {_md_cell(_fmt_projected_cell(row))} | {projected} |"
+            lines.append(f"{line} {latency} | {flags} | {_md_cell(row['source'])} |")
+        else:
+            if unit_size:
+                line += f" {_md_cell(_fmt_projected_cell(row))} |"
+            lines.append(f"{line} {reason} |")
+
+
 def render_markdown(report):
     """Render lane resolution report as concise GitHub-flavored Markdown."""
     anchor_label = "top eligible cross-family score" if report.get("cross_family_anchored") else "top eligible score"
@@ -4265,7 +3896,8 @@ def render_markdown(report):
         "",
         *([_fmt_decision(report["decision"])] if report.get("decision") else []),
         f"- **Role:** `{report['role']}` ({report['scoring_method']})",
-        f"- **Equivalence band:** within ±{report['equivalence_threshold_points']:g} pts of {anchor_label} `{_fmt_num(report['top_score'])}`",
+        f"- **Equivalence band:** within ±{report['equivalence_threshold_points']:g} pts of "
+        f"{anchor_label} `{_fmt_num(report['top_score'])}`",
     ]
     if report.get("accounts"):
         lines.append("- **Accounts:** " + ", ".join(sorted(report["accounts"].values())))
@@ -4285,16 +3917,9 @@ def render_markdown(report):
     else:
         lines.append("- **Score cohort:** no comparable score available")
     if report["author_family"]:
-        if report["role"] == "review":
-            lines.append(
-                f"- **Author family:** `{report['author_family']}` "
-                "(cross-family lanes prioritized first; same-family marked `same-family`)"
-            )
-        else:
-            lines.append(
-                f"- **Author family:** `{report['author_family']}` "
-                f"(ignored for role `{report['role']}`; applies only to `--role review`)"
-            )
+        note = ("cross-family lanes prioritized first; same-family marked `same-family`" if report["role"] == "review"
+                else f"ignored for role `{report['role']}`; applies only to `--role review`")
+        lines.append(f"- **Author family:** `{report['author_family']}` ({note})")
     if report["restricted_data"]:
         lines.append("- **Data scope:** `restricted` (requires explicit per-lane authorization)")
     if report["allowed_providers"] is not None:
@@ -4302,12 +3927,13 @@ def render_markdown(report):
         lines.append(f"- **Allowed pools:** {allowed_csv}")
     for suggestion in report.get("suggestions", ()):
         lines.append(f"- **Suggestion:** {suggestion}")
-    if report.get("evidence"):
-        lines.append(f"- **Evidence for the recommendation:** {report['evidence']['grade']} ({'; '.join(report['evidence']['reasons'])})")
-    if report.get("closed_pools"):
-        lines.append(f"- **Closed pools:** {', '.join(report['closed_pools'])} (no delegated work)")
-    if report.get("protected_pools"):
-        lines.append(f"- **Protected pools:** {', '.join(report['protected_pools'])} (used only when no other lane can do the work)")
+    evidence = report.get("evidence")
+    if evidence:
+        lines.append(f"- **Evidence for the recommendation:** {evidence['grade']} ({'; '.join(evidence['reasons'])})")
+    for field, title, note in (("closed_pools", "Closed", "no delegated work"),
+                               ("protected_pools", "Protected", "used only when no other lane can do the work")):
+        if report.get(field):
+            lines.append(f"- **{title} pools:** {', '.join(report[field])} ({note})")
     if report["profile_path"]:
         lines.append(f"- **Project profile:** `{report['profile_path']}`")
 
@@ -4331,34 +3957,19 @@ def render_markdown(report):
     rec_dispatch_ok = bool(report.get("dispatch_ok", dispatch_ok(rec)))
     if rec:
         account_label = f" · account `{_md_cell(rec['account'])}`" if rec.get("account") else ""
-        headroom_str = f"{_fmt_num(rec['headroom'])}%" if rec["headroom"] is not None else "unknown"
-        flags_str = f" · flags: {', '.join(rec['flags'])}" if rec["flags"] else ""
-        if unit_size:
-            proj_hr = (
-                f"{_fmt_num(rec['projected_headroom_pct'])}%"
-                if rec.get("projected_headroom_pct") is not None
-                else "unknown"
-            )
-            proj_summary = _fmt_projected_cell(rec)
-            proj_extra = f" ({proj_summary})" if proj_summary != "-" else ""
-            est = rec.get("estimated_burn")
-            burn_extra = (
+        current = _percent(rec["headroom"])
+        flags = f" · flags: {', '.join(rec['flags'])}" if rec["flags"] else ""
+        headroom = _headroom_text(rec, current, unit_size)
+        est = rec.get("estimated_burn") if unit_size else None
+        if isinstance(est, dict):
+            headroom += (
                 f" · est burn `+{_fmt_num(est['five_hour_pct'])}%` 5h / `+{_fmt_num(est['weekly_pct'])}%` wk "
                 f"× `{_fmt_num(est['safety_margin'])}` (`{est['source']}`)"
-                if isinstance(est, dict)
-                else ""
             )
-            lines.append(
-                f"- **Recommended lane:** `{rec['model']}` (`{rec['effort']}`) · "
-                f"pool `{rec['pool']}`{account_label} · score `{_fmt_num(rec['score'])}` · "
-                f"projected headroom `{proj_hr}`{proj_extra} (current `{headroom_str}`){burn_extra}{flags_str}"
-            )
-        else:
-            lines.append(
-                f"- **Recommended lane:** `{rec['model']}` (`{rec['effort']}`) · "
-                f"pool `{rec['pool']}`{account_label} · score `{_fmt_num(rec['score'])}` · "
-                f"headroom `{headroom_str}`{flags_str}"
-            )
+        lines.append(
+            f"- **Recommended lane:** `{rec['model']}` (`{rec['effort']}`) · "
+            f"pool `{rec['pool']}`{account_label} · score `{_fmt_num(rec['score'])}` · {headroom}{flags}"
+        )
         lines.append(f"- **Authorized runner:** {_md_cell(rec['runner'])}")
         lines.append(f"- dispatch_ok: {'true' if rec_dispatch_ok else 'false'}")
         if not rec_dispatch_ok:
@@ -4366,12 +3977,9 @@ def render_markdown(report):
                 "- **Dispatch:** not OK. Do not send new units to this pool; "
                 "take the next ladder step (below-tier, verification one step higher) or wait for the reset."
             )
-    elif report["advisory"]:
-        lines.append("- **Recommended lane:** none (advisory only)")
-        lines.append("- dispatch_ok: false")
     else:
-        lines.append("- **Recommended lane:** none")
-        lines.append("- dispatch_ok: false")
+        note = " (advisory only)" if report["advisory"] else ""
+        lines.extend([f"- **Recommended lane:** none{note}", "- dispatch_ok: false"])
 
     cand = report.get("candidate")
     if cand is not None:
@@ -4381,23 +3989,10 @@ def render_markdown(report):
             pool_str = f"pool `{_md_cell(cand['pool'])}` (`{_md_cell(cand['pool_state'])}`)"
             if cand.get("account"):
                 pool_str += f" · account `{_md_cell(cand['account'])}`"
-            cur_hr = f"{_fmt_num(cand['headroom'])}%" if cand.get("headroom") is not None else "unknown"
-            if unit_size:
-                proj_hr = (
-                    f"{_fmt_num(cand['projected_headroom_pct'])}%"
-                    if cand.get("projected_headroom_pct") is not None
-                    else "unknown"
-                )
-                proj_summary = _fmt_projected_cell(cand)
-                proj_extra = f" ({proj_summary})" if proj_summary != "-" else ""
-                hr_str = f"projected headroom `{proj_hr}`{proj_extra} (current `{cur_hr}`)"
-            else:
-                hr_str = f"headroom `{cur_hr}`"
-            reason_str = (
-                f" · reason: {_md_cell('; '.join(cand['reasons']))}"
-                if (not cand["dispatch_ok"] or (cand.get("connection") and cand["score"] is None)) and cand.get("reasons")
-                else ""
-            )
+            hr_str = _headroom_text(cand, _percent(cand.get("headroom")), unit_size)
+            explain = not cand["dispatch_ok"] or (cand.get("connection") and cand["score"] is None)
+            reason_str = (f" · reason: {_md_cell('; '.join(cand['reasons']))}"
+                          if explain and cand.get("reasons") else "")
             lines.append(
                 f"- **Candidate lane:** `{_md_cell(cand['model'])}` (`{_md_cell(cand['effort'])}`) · "
                 f"eligible `{elig_str}` · {pool_str} · deprioritized `{dep_str}` · {hr_str}{reason_str}"
@@ -4413,8 +4008,8 @@ def render_markdown(report):
     if isinstance(pending_info, dict):
         if pending_info.get("stored"):
             snap = pending_info["snapshot"]
-            five_s = f"{_fmt_num(snap['five_hour_pct'])}%" if snap.get("five_hour_pct") is not None else "unknown"
-            wk_s = f"{_fmt_num(snap['weekly_pct'])}%" if snap.get("weekly_pct") is not None else "unknown"
+            five_s = _percent(snap.get("five_hour_pct"))
+            wk_s = _percent(snap.get("weekly_pct"))
             action = "reused" if pending_info.get("reused") else "saved"
             lines.append(
                 f"- **Pending burn snapshot:** {action} unit `{_md_cell(pending_info['unit'])}` "
@@ -4427,102 +4022,27 @@ def render_markdown(report):
                 f"({_md_cell(pending_info.get('reason', 'skipped'))})"
             )
 
-    if report["warnings"]:
-        lines.extend(["", "## Warnings", ""])
-        for warning in report["warnings"]:
-            clean_warning = str(warning).replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
-            lines.append(f"- {clean_warning}")
+    _append_warnings(lines, report["warnings"])
 
     lines.extend(["", "## Advisory candidates" if report["advisory"] else "## Ranked eligible lanes", ""])
     if report["ranked"]:
-        if unit_size:
-            lines.extend(
-                [
-                    "| Rank | Model | Effort | Pool | Family | Score | Delta | Tier | Pool state | Headroom | Est. burn (5h / wk) | Projected | Proj. headroom | s/task | Flags | Source |",
-                    "| ---: | --- | --- | --- | --- | ---: | ---: | --- | --- | ---: | --- | --- | ---: | ---: | --- | --- |",
-                ]
-            )
-        else:
-            lines.extend(
-                [
-                    "| Rank | Model | Effort | Pool | Family | Score | Delta | Tier | Pool state | Headroom | s/task | Flags | Source |",
-                    "| ---: | --- | --- | --- | --- | ---: | ---: | --- | --- | ---: | ---: | --- | --- |",
-                ]
-            )
-        for row in report["ranked"]:
-            headroom_cell = f"{_fmt_num(row['headroom'])}%" if row["headroom"] is not None else "unknown"
-            flags_cell = _md_cell(", ".join(row["flags"]) if row["flags"] else "-")
-            latency = _fmt_num(row["latency_s"])
-            if row["latency_s"] is not None and row["latency_kind"] == "estimate":
-                latency += " (estimate)"
-            if unit_size:
-                proj_hr_cell = (
-                    f"{_fmt_num(row['projected_headroom_pct'])}%"
-                    if row.get("projected_headroom_pct") is not None
-                    else "unknown"
-                )
-                lines.append(
-                    f"| {row['rank']} | `{_md_cell(row['model'])}` | `{_md_cell(row['effort'])}` | "
-                    f"`{_md_cell(row['pool'])}` | `{_md_cell(row['family'])}` | "
-                    f"{_fmt_num(row['score'])} | {_fmt_delta(row['delta'])} | {_md_cell(row['tier'])} | "
-                    f"{_md_cell(row['pool_state'])} | {headroom_cell} | {_md_cell(_fmt_burn_cell(row))} | "
-                    f"{_md_cell(_fmt_projected_cell(row))} | {proj_hr_cell} | {latency} | {flags_cell} | "
-                    f"{_md_cell(row['source'])} |"
-                )
-            else:
-                lines.append(
-                    f"| {row['rank']} | `{_md_cell(row['model'])}` | `{_md_cell(row['effort'])}` | "
-                    f"`{_md_cell(row['pool'])}` | `{_md_cell(row['family'])}` | "
-                    f"{_fmt_num(row['score'])} | {_fmt_delta(row['delta'])} | {_md_cell(row['tier'])} | "
-                    f"{_md_cell(row['pool_state'])} | {headroom_cell} | {latency} | {flags_cell} | "
-                    f"{_md_cell(row['source'])} |"
-                )
+        _lane_table(lines, report["ranked"], unit_size, ranked=True)
     else:
         lines.append("_No ranked lanes._")
 
     if report["excluded"]:
-        if unit_size:
-            lines.extend(
-                [
-                    "",
-                    "## Excluded lanes",
-                    "",
-                    "| Model | Effort | Pool | Family | Score | Projected | Reason |",
-                    "| --- | --- | --- | --- | ---: | --- | --- |",
-                ]
-            )
-        else:
-            lines.extend(
-                [
-                    "",
-                    "## Excluded lanes",
-                    "",
-                    "| Model | Effort | Pool | Family | Score | Reason |",
-                    "| --- | --- | --- | --- | ---: | --- |",
-                ]
-            )
-        for row in report["excluded"]:
-            reason_cell = _md_cell("; ".join(row["reasons"]))
-            if unit_size:
-                lines.append(
-                    f"| `{_md_cell(row['model'])}` | `{_md_cell(row['effort'])}` | "
-                    f"`{_md_cell(row['pool'])}` | `{_md_cell(row['family'])}` | "
-                    f"{_fmt_num(row['score'])} | {_md_cell(_fmt_projected_cell(row))} | {reason_cell} |"
-                )
-            else:
-                lines.append(
-                    f"| `{_md_cell(row['model'])}` | `{_md_cell(row['effort'])}` | "
-                    f"`{_md_cell(row['pool'])}` | `{_md_cell(row['family'])}` | "
-                    f"{_fmt_num(row['score'])} | {reason_cell} |"
-                )
-
+        lines.extend(["", "## Excluded lanes", ""])
+        _lane_table(lines, report["excluded"], unit_size, ranked=False)
     return "\n".join(lines) + "\n"
 
 
 COMPACT_ROUTING_MAX_LINES = 12
 COMPACT_RECORD_BURN_MAX_LINES = 10
 _COMPACT_DISPATCH_RE = re.compile(r"^(?:Candidate )?dispatch_ok:\s*(?:true|false)$")
-_COMPACT_DECISION_RE = re.compile(r"^(?:Decision|Accounts|Recommended lane|Candidate lane|Pending burn snapshot|Dispatch|Suggestion|Evidence for the recommendation):")
+_COMPACT_DECISION_RE = re.compile(
+    r"^(?:Decision|Accounts|Recommended lane|Candidate lane|Pending burn snapshot|Dispatch|Suggestion|"
+    r"Evidence for the recommendation):"
+)
 _COMPACT_BURN_RE = re.compile(
     r"^(?:# Burn calibration recorded\b|"
     r"(?:Lane|Unit|Recorded at|Observed delta|Calibration updated|"
@@ -4598,12 +4118,7 @@ def _parse_providers_arg(raw):
     tokens = [part.strip() for part in raw.split(",") if part.strip()]
     if not tokens:
         raise argparse.ArgumentTypeError("--providers must specify at least one provider.")
-    seen = []
-    for tok in tokens:
-        pool = normalize_pool(tok)
-        if pool not in seen:
-            seen.append(pool)
-    return seen
+    return list(dict.fromkeys(map(normalize_pool, tokens)))
 
 
 def _parse_non_negative_int(raw):
@@ -4616,55 +4131,43 @@ def _parse_non_negative_int(raw):
     return value
 
 
-def _parse_unit_size_arg(raw):
+def _validated_arg(validate, *args):
     try:
-        return _validate_unit_size(raw)
+        return validate(*args)
     except ValueError as err:
         raise argparse.ArgumentTypeError(str(err)) from err
+
+
+def _float_arg(raw, label):
+    try:
+        return float(raw)
+    except ValueError as err:
+        raise argparse.ArgumentTypeError(f"invalid {label}: {raw!r}") from err
+
+
+def _parse_unit_size_arg(raw):
+    return _validated_arg(_validate_unit_size, raw)
 
 
 def _parse_safety_margin_arg(raw):
-    try:
-        value = float(raw)
-    except ValueError as err:
-        raise argparse.ArgumentTypeError(f"invalid float: {raw!r}") from err
-    try:
-        return _validate_safety_margin(value)
-    except ValueError as err:
-        raise argparse.ArgumentTypeError(str(err)) from err
+    return _validated_arg(_validate_safety_margin, _float_arg(raw, "float"))
 
 
 def _parse_pct_arg(raw):
-    try:
-        value = float(raw)
-    except ValueError as err:
-        raise argparse.ArgumentTypeError(f"invalid percentage: {raw!r}") from err
-    try:
-        return _validate_pct_value(value, "percentage")
-    except ValueError as err:
-        raise argparse.ArgumentTypeError(str(err)) from err
+    return _validated_arg(_validate_pct_value, _float_arg(raw, "percentage"), "percentage")
 
 
 def _parse_candidate_arg(raw):
-    try:
-        parse_candidate_spec(raw)
-    except ValueError as err:
-        raise argparse.ArgumentTypeError(str(err)) from err
+    _validated_arg(parse_candidate_spec, raw)
     return raw.strip()
 
 
 def _parse_manager_pool_arg(raw):
-    try:
-        return _parse_pool_id(raw, "manager pool")
-    except ValueError as err:
-        raise argparse.ArgumentTypeError(str(err)) from err
+    return _validated_arg(_parse_pool_id, raw, "manager pool")
 
 
 def _parse_unit_id_arg(raw):
-    try:
-        return _validate_unit_id(raw)
-    except ValueError as err:
-        raise argparse.ArgumentTypeError(str(err)) from err
+    return _validated_arg(_validate_unit_id, raw)
 
 
 def build_parser():
@@ -4678,244 +4181,84 @@ def build_parser():
             "prioritizing cross-family reviewers first when --author-family is supplied."
         )
     )
-    parser.add_argument(
-        "--workspace",
-        type=Path,
-        default=Path("."),
-        help="Workspace directory used to locate default .orchestration/ files (default: '.').",
-    )
-    parser.add_argument(
-        "--measurements",
-        type=Path,
-        default=None,
-        help="Measurements Markdown file (default: <workspace>/.orchestration/model-measurements.md if present, else bundled reference).",
-    )
-    parser.add_argument(
-        "--state",
-        type=Path,
-        default=None,
-        help="Provider state JSON file (default: <workspace>/.orchestration/provider-state.json if present).",
-    )
-    parser.add_argument(
-        "--profile",
-        type=Path,
-        default=None,
-        help="Project profile with explicit authorized lanes (default: <workspace>/.orchestration/project-profile.md).",
-    )
-    parser.add_argument(
-        "--role",
-        choices=ROLES,
-        default="coding",
-        help=(
-            "Task profile role to rank (default: coding). "
-            "'review' uses 0.5*accuracy + 0.3*reasoning + 0.2*knowledge "
-            "(or 0.6*accuracy + 0.4*reasoning without knowledge)."
-        ),
-    )
-    parser.add_argument(
-        "--cohort",
-        metavar="ID",
-        help="Use only this live scoring cohort (default: the sole eligible live cohort, or historical evidence).",
-    )
-    parser.add_argument(
-        "--author-family",
-        type=_parse_author_family_arg,
-        default=None,
-        metavar="FAMILY",
-        help="Author model family for --role review (e.g. claude, openai, google, deepseek); prioritizes known cross-family lanes and flags same-family lanes.",
-    )
-    parser.add_argument(
-        "--difficulty",
-        choices=DIFFICULTIES,
-        help=(
-            "easy: take a lane whose score reaches the easy floor, by quota room and speed instead of score. "
-            "normal and hard rank by score (default: normal)."
-        ),
-    )
-    parser.add_argument(
-        "--manager-pool",
-        type=_parse_manager_pool_arg,
-        default=None,
-        metavar="POOL",
-        help="Pool of the coordinator's own session. Easy work uses it after the others. Overrides the project profile.",
-    )
-    parser.add_argument(
-        "--high-stakes",
-        action="store_true",
-        help=(
-            "Require independent review. With --role review, refuse a reviewer of the author's or an unknown family "
-            "(needs --author-family). With other roles, warn when no independent reviewer could start now."
-        ),
-    )
-    parser.add_argument(
-        "--providers",
-        type=_parse_providers_arg,
-        default=None,
-        metavar="CSV",
-        help="Additional comma-separated provider/pool filter (e.g. claude,openai,google).",
-    )
-    parser.add_argument(
-        "--list-lanes",
-        action="store_true",
-        help="Print the lanes that the project profile authorizes as a JSON array and stop.",
-    )
-    parser.add_argument(
-        "--advisory",
-        action="store_true",
-        help="Rank every measured lane without the project profile. Nothing is dispatchable.",
-    )
-    parser.add_argument(
-        "--restricted-data",
-        action="store_true",
-        help="Restrict eligible lanes to those explicitly authorized for restricted data in the project profile.",
-    )
-    parser.add_argument(
-        "--candidate",
-        type=_parse_candidate_arg,
-        default=None,
-        metavar="MODEL:EFFORT",
-        help="Check a specific chosen lane (eligibility, pool state, deprioritized, projected headroom, dispatch_ok) without changing the ranking.",
-    )
-    parser.add_argument(
-        "--candidate-pool",
-        metavar="POOL",
-        help="Pool for --candidate. Required when MODEL:EFFORT occurs in more than one pool.",
-    )
-    parser.add_argument(
-        "--account",
-        metavar="CODEX_ACCOUNT",
-        help="Check Codex lanes against the selected codex-<name> account and any shared codex pool.",
-    )
-    parser.add_argument(
-        "--unit",
-        type=_parse_unit_id_arg,
-        default=None,
-        metavar="ID",
-        help="Unique attempt ID for the quota reservation (with --unit-size) or for --record-burn.",
-    )
-    parser.add_argument(
-        "--unit-size",
-        type=_parse_unit_size_arg,
-        default=None,
-        metavar="SIZE",
-        help=f"Work unit size ({'|'.join(UNIT_SIZES)}) for pre-dispatch projected quota guard or --record-burn.",
-    )
-    parser.add_argument(
-        "--safety-margin",
-        type=_parse_safety_margin_arg,
-        default=None,
-        metavar="FLOAT",
-        help=(
-            f"Override automatic burn safety margin ({SAFETY_MARGIN_MIN_OVERRIDE:g} to "
-            f"{SAFETY_MARGIN_MAX_OVERRIDE:g}) when --unit-size is specified."
-        ),
-    )
-    writes = parser.add_mutually_exclusive_group()
-    writes.add_argument(
-        "--record-burn",
-        action="store_true",
-        help="Record observed post-unit quota burn into provider-state.json (_calibration + live percentages).",
-    )
-    writes.add_argument(
-        "--cancel-unit",
-        type=_parse_unit_id_arg,
-        metavar="ID",
-        help="Cancel a pending attempt and release its quota reservations.",
-    )
-    writes.add_argument(
-        "--finish-unit",
-        type=_parse_unit_id_arg,
-        metavar="ID",
-        help="Record a pending attempt's completion time before quota readings arrive.",
-    )
-    parser.add_argument(
-        "--unstarted",
-        action="store_true",
-        help="With --cancel-unit, declare that the cancelled worker never started.",
-    )
-    parser.add_argument(
-        "--finished-at",
-        metavar="UTC",
-        help="Worker completion time for --finish-unit or --record-burn --unit.",
-    )
-    parser.add_argument(
-        "--burn-provider",
-        default=None,
-        metavar="PROVIDER",
-        help="Provider/pool for --record-burn (e.g. codex, claude, gemini, deepseek; optional when --unit is set).",
-    )
-    parser.add_argument(
-        "--burn-model",
-        default=None,
-        metavar="MODEL",
-        help="Model ID for --record-burn (e.g. gpt-6.2-sol, claude-opus-5-6; optional when --unit is set).",
-    )
-    parser.add_argument(
-        "--burn-effort",
-        default=None,
-        metavar="EFFORT",
-        help="Effort level for --record-burn (default: medium, or pending snapshot's effort when --unit is set).",
-    )
-    parser.add_argument(
-        "--before-5h",
-        type=_parse_pct_arg,
-        default=None,
-        metavar="PCT",
-        help="Observed five_hour_pct before running the unit (paired with --after-5h).",
-    )
-    parser.add_argument(
-        "--after-5h",
-        type=_parse_pct_arg,
-        default=None,
-        metavar="PCT",
-        help="Observed five_hour_pct after running the unit (paired with --before-5h).",
-    )
-    parser.add_argument(
-        "--before-weekly",
-        type=_parse_pct_arg,
-        default=None,
-        metavar="PCT",
-        help="Observed weekly_pct before running the unit (paired with --after-weekly).",
-    )
-    parser.add_argument(
-        "--after-weekly",
-        type=_parse_pct_arg,
-        default=None,
-        metavar="PCT",
-        help="Observed weekly_pct after running the unit (paired with --before-weekly).",
-    )
-    parser.add_argument(
-        "--reset-occurred",
-        action="store_true",
-        help="Indicate a quota window reset occurred during the unit; skip EWMA update while still writing live after percentages.",
-    )
-    parser.add_argument(
-        "--now",
-        default=None,
-        metavar="ISO_TIMESTAMP",
-        help="Override current UTC time (ISO-8601, e.g. 2026-11-21T16:00:00Z) for deterministic TTL/cooldown checks.",
-    )
-    parser.add_argument(
-        "--stale-minutes",
-        type=_parse_non_negative_int,
-        default=DEFAULT_STALE_MINUTES,
-        metavar="INT",
-        help=f"Maximum age in minutes before provider-state readings are flagged stale (default: {DEFAULT_STALE_MINUTES}).",
-    )
-    parser.add_argument(
-        "--format",
-        choices=("markdown", "json"),
-        default="markdown",
-        help="Output format (default: markdown).",
-    )
-    parser.add_argument(
-        "--compact",
-        action="store_true",
-        help=(
-            f"Render concise decision-only Markdown (<={COMPACT_ROUTING_MAX_LINES} lines for routing, "
-            f"<={COMPACT_RECORD_BURN_MAX_LINES} lines for --record-burn)."
-        ),
-    )
+    option = parser.add_argument
+
+    option("--workspace", help="Workspace directory used to locate default .orchestration/ files (default: '.').",
+           type=Path, default=Path("."))
+    option("--measurements", help="Measurements Markdown file (default: <workspace>/.orchestration/"
+           "model-measurements.md if present, else bundled reference).", type=Path)
+    option("--state", help="Provider state JSON file (default: <workspace>/.orchestration/provider-state.json "
+           "if present).", type=Path)
+    option("--profile", help="Project profile with explicit authorized lanes "
+           "(default: <workspace>/.orchestration/project-profile.md).", type=Path)
+    option("--role", help="Task profile role to rank (default: coding). "
+           "'review' uses 0.5*accuracy + 0.3*reasoning + 0.2*knowledge "
+           "(or 0.6*accuracy + 0.4*reasoning without knowledge).", choices=ROLES, default="coding")
+    option("--cohort", help="Use only this live scoring cohort (default: the sole eligible live cohort, "
+           "or historical evidence).", metavar="ID")
+    option("--author-family", help="Author model family for --role review (e.g. claude, openai, google, deepseek); "
+           "prioritizes known cross-family lanes and flags same-family lanes.",
+           type=_parse_author_family_arg, metavar="FAMILY")
+    option("--difficulty", help="easy: take a lane whose score reaches the easy floor, by quota room and speed "
+           "instead of score. normal and hard rank by score (default: normal).", choices=DIFFICULTIES)
+    option("--manager-pool", help="Pool of the coordinator's own session. Easy work uses it after the others. "
+           "Overrides the project profile.", type=_parse_manager_pool_arg, metavar="POOL")
+    option("--high-stakes", help="Require independent review. With --role review, refuse a reviewer of the "
+           "author's or an unknown family (needs --author-family). With other roles, warn when no independent "
+           "reviewer could start now.", action="store_true")
+    option("--providers", help="Additional comma-separated provider/pool filter (e.g. claude,openai,google).",
+           type=_parse_providers_arg, metavar="CSV")
+    option("--list-lanes", help="Print the lanes that the project profile authorizes as a JSON array and stop.",
+           action="store_true")
+    option("--advisory", help="Rank every measured lane without the project profile. Nothing is dispatchable.",
+           action="store_true")
+    option("--restricted-data", help="Restrict eligible lanes to those explicitly authorized for restricted data "
+           "in the project profile.", action="store_true")
+    option("--candidate", help="Check a specific chosen lane (eligibility, pool state, deprioritized, "
+           "projected headroom, dispatch_ok) without changing the ranking.",
+           type=_parse_candidate_arg, metavar="MODEL:EFFORT")
+    option("--candidate-pool", help="Pool for --candidate. Required when MODEL:EFFORT occurs in more than one pool.",
+           metavar="POOL")
+    option("--account", help="Check Codex lanes against the selected codex-<name> account and any shared codex pool.",
+           metavar="CODEX_ACCOUNT")
+    option("--unit", help="Unique attempt ID for the quota reservation (with --unit-size) or for --record-burn.",
+           type=_parse_unit_id_arg, metavar="ID")
+    option("--unit-size", help=f"Work unit size ({'|'.join(UNIT_SIZES)}) for pre-dispatch projected quota guard "
+           "or --record-burn.", type=_parse_unit_size_arg, metavar="SIZE")
+    option("--safety-margin", help=f"Override automatic burn safety margin ({SAFETY_MARGIN_MIN_OVERRIDE:g} to "
+           f"{SAFETY_MARGIN_MAX_OVERRIDE:g}) when --unit-size is specified.",
+           type=_parse_safety_margin_arg, metavar="FLOAT")
+
+    write = parser.add_mutually_exclusive_group().add_argument
+    write("--record-burn", help="Record observed post-unit quota burn into provider-state.json "
+           "(_calibration + live percentages).", action="store_true")
+    write("--cancel-unit", help="Cancel a pending attempt and release its quota reservations.",
+           type=_parse_unit_id_arg, metavar="ID")
+    write("--finish-unit", help="Record a pending attempt's completion time before quota readings arrive.",
+           type=_parse_unit_id_arg, metavar="ID")
+    option("--unstarted", help="With --cancel-unit, declare that the cancelled worker never started.",
+           action="store_true")
+    option("--finished-at", help="Worker completion time for --finish-unit or --record-burn --unit.", metavar="UTC")
+    option("--burn-provider", help="Provider/pool for --record-burn (e.g. codex, claude, gemini, deepseek; "
+           "optional when --unit is set).", metavar="PROVIDER")
+    option("--burn-model", help="Model ID for --record-burn (e.g. gpt-6.2-sol, "
+           "claude-opus-5-6; optional when --unit is set).", metavar="MODEL")
+    option("--burn-effort", help="Effort level for --record-burn (default: medium, or pending snapshot's effort "
+           "when --unit is set).", metavar="EFFORT")
+    for key, window in (("5h", "five_hour"), ("weekly", "weekly")):
+        for when, pair in (("before", "after"), ("after", "before")):
+            option(f"--{when}-{key}", type=_parse_pct_arg, metavar="PCT",
+                   help=f"Observed {window}_pct {when} running the unit (paired with --{pair}-{key}).")
+    option("--reset-occurred", help="Indicate a quota window reset occurred during the unit; skip EWMA update "
+           "while still writing live after percentages.", action="store_true")
+    option("--now", help="Override current UTC time (ISO-8601, e.g. 2026-11-21T16:00:00Z) for deterministic "
+           "TTL/cooldown checks.", metavar="ISO_TIMESTAMP")
+    option("--stale-minutes", help="Maximum age in minutes before provider-state readings are flagged stale "
+           f"(default: {DEFAULT_STALE_MINUTES}).", type=_parse_non_negative_int, default=DEFAULT_STALE_MINUTES,
+           metavar="INT")
+    option("--format", help="Output format (default: markdown).", choices=("markdown", "json"), default="markdown")
+    option("--compact", help=f"Render concise decision-only Markdown (<={COMPACT_ROUTING_MAX_LINES} lines for routing, "
+           f"<={COMPACT_RECORD_BURN_MAX_LINES} lines for --record-burn).", action="store_true")
     return parser
 
 
@@ -4980,7 +4323,7 @@ def build_decision(result, pending_unit, *, role, difficulty, high_stakes, easy_
         snapshot = pending_unit["snapshot"]
         pool = snapshot["pool"]
         account = pool if _is_codex_account(pool) or accounts.named(pool) else None
-        chosen = {**snapshot, "pool": snapshot.get("route_pool") or ("codex" if account else snapshot["pool"]), "account": account}
+        chosen = {**snapshot, "pool": snapshot.get("route_pool") or ("codex" if account else pool), "account": account}
 
     def lane(row):
         return {field: row.get(field) for field in ("model", "effort", "pool", "account", "score")} if row else None
@@ -5348,6 +4691,13 @@ def _store_pending(result, unit_id, request, path, raw_state, pending, provider_
     return {"unit": unit_id, "stored": True, "snapshot": snapshot}
 
 
+def _read_pending(path):
+    raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(raw, dict):
+        raise ValueError("provider-state.json must contain a JSON object keyed by pool name.")
+    return raw, parse_pending(raw)
+
+
 @serialized_write(lambda state_path, **kwargs: state_path)
 def mark_unit_finished(state_path, *, unit, finished_at=None, now=None):
     """Persist a pending worker's completion time without confirming any windows."""
@@ -5355,10 +4705,7 @@ def mark_unit_finished(state_path, *, unit, finished_at=None, now=None):
     path = Path(state_path)
     if path.is_symlink() or path.parent.is_symlink():
         raise ValueError(f"Refusing to read or write provider state through symlink: {path}")
-    raw_state = json.loads(path.read_text(encoding="utf-8-sig"))
-    if not isinstance(raw_state, dict):
-        raise ValueError("provider-state.json must contain a JSON object keyed by pool name.")
-    pending = parse_pending(raw_state)
+    raw_state, pending = _read_pending(path)
     snap = pending.get(unit_id)
     if snap is None:
         raise ValueError(f"No pending burn snapshot found for unit '{unit_id}' in {path}.")
@@ -5399,10 +4746,7 @@ def learn_deferred_samples(raw_state, pending, deferred_samples, eval_now):
             continue
         delta = round(float(after) - float(before), 4)
         pool_weight = float(group["completed_weight"])
-        pool_cal = cal["pools"].setdefault(pool, {
-            "samples": 0, "five_hour_per_m": None, "weekly_per_m": None, "max_ratio": 1.0,
-            "windows": _window_calibration(None, {}, CALIBRATION_KEY),
-        })
+        pool_cal = cal["pools"].setdefault(pool, _new_calibration_entry())
         per_m_field = f"{window}_per_m"
         prior_per_m = pool_cal.get(per_m_field)
         if delta == 0.0 and prior_per_m is None:
@@ -5427,10 +4771,7 @@ def cancel_unit(state_path, *, unit, now=None, unstarted=False):
     """Release an attempt's reservations and finalize any deferred pool samples."""
     unit_id = _validate_unit_id(unit)
     path = Path(state_path)
-    raw_state = json.loads(path.read_text(encoding="utf-8-sig"))
-    if not isinstance(raw_state, dict):
-        raise ValueError("provider-state.json must contain a JSON object keyed by pool name.")
-    pending = parse_pending(raw_state)
+    raw_state, pending = _read_pending(path)
     if unit_id not in pending:
         cancelled = _finished_units(raw_state).get(unit_id) == "cancelled"
         return {"mode": "cancel_unit", "unit": unit_id, "cancelled": cancelled, "reused": cancelled}
@@ -5496,7 +4837,8 @@ def routing_quota(raw, now, stale_minutes, selected, *, shared_workspace=None, w
             if not (POOL_ID.fullmatch(pool) or _is_codex_account(pool) or accounts.named(pool)) or pool == "unknown":
                 continue
             for window, observation in state["observations"].items():
-                amount = shared_quota.others(shared_workspace, pool, now, source_time=observation["source_time"])[window]
+                others = shared_quota.others(shared_workspace, pool, now, source_time=observation["source_time"])
+                amount = others[window]
                 if amount:
                     totals = reservations[pool]
                     totals[window] = totals.get(window, 0) + amount
@@ -5611,7 +4953,8 @@ def resolve_from_paths(
 
     meas_text = m_path.read_text(encoding="utf-8-sig")
     historical = parse_historical_candidates(meas_text)
-    if (WORKSPACE_DELIMITER in meas_text or m_path.resolve() == BUNDLED_MEASUREMENTS) and BUNDLED_MEASUREMENTS.is_file():
+    use_bundled = WORKSPACE_DELIMITER in meas_text or m_path.resolve() == BUNDLED_MEASUREMENTS
+    if use_bundled and BUNDLED_MEASUREMENTS.is_file():
         # The profile and the measurements can come from different releases. Fill only missing rows:
         # current reference models, and replaced ones that the profile still authorizes.
         bundled = BUNDLED_MEASUREMENTS.read_text(encoding="utf-8-sig")
@@ -5743,12 +5086,8 @@ def resolve_from_paths(
         "role": role,
         "scoring_method": scoring_description(role),
         "equivalence_threshold_points": EQUIVALENCE_POINTS,
-        "top_score": result["top_score"],
-        "score_basis": result["score_basis"],
-        "score_cohort": result["score_cohort"],
-        "cross_family_anchored": result["cross_family_anchored"],
-        "unit_size": result["unit_size"],
-        "safety_margin": result["safety_margin"],
+        **_fields(result, "top_score", "score_basis", "score_cohort", "cross_family_anchored",
+                  "unit_size", "safety_margin"),
         "author_family": normalize_family(author_family) if author_family else None,
         "restricted_data": bool(restricted_data),
         "allowed_providers": norm_allowed,
@@ -5763,8 +5102,7 @@ def resolve_from_paths(
             "workspace": len(workspace_obs),
             "total": len(candidates),
         },
-        "warnings": result["warnings"],
-        "suggestions": result["suggestions"],
+        **_fields(result, "warnings", "suggestions"),
         "protected_pools": sorted(pool for pool, mode in limits.items() if mode == "protect"),
         "closed_pools": sorted(pool for pool, mode in limits.items() if mode == "close"),
         "evidence": grade_evidence(
@@ -5777,9 +5115,17 @@ def resolve_from_paths(
         "candidate": result["candidate"],
         "pending_unit": pending_unit,
         **({"order_without_expiry": result["order_without_expiry"]} if "order_without_expiry" in result else {}),
-        "ranked": result["ranked"],
-        "excluded": result["excluded"],
+        **_fields(result, "ranked", "excluded"),
     }
+
+
+def _print_report(args, report):
+    if args.format == "json":
+        print(json.dumps(report, indent=2, ensure_ascii=True))
+    else:
+        text = render_record_burn_markdown(report) if args.record_burn else render_markdown(report)
+        print(compact_markdown(text, record_burn=args.record_burn) if args.compact else text, end="")
+    return 0
 
 
 def main(argv=None):
@@ -5818,34 +5164,30 @@ def main(argv=None):
     if args.unstarted and args.cancel_unit is None:
         parser.error("--unstarted requires --cancel-unit.")
 
+    burn_args = (args.burn_provider, args.burn_model, args.burn_effort, args.before_5h, args.after_5h,
+                 args.before_weekly, args.after_weekly)
     if args.cancel_unit is not None or args.finish_unit is not None:
         command = "--cancel-unit" if args.cancel_unit is not None else "--finish-unit"
-        routing_or_burn = (
-            args.unit, args.unit_size, args.candidate, args.candidate_pool, args.account, args.burn_provider,
-            args.burn_model, args.burn_effort, args.before_5h, args.after_5h, args.before_weekly, args.after_weekly,
-        )
+        routing_or_burn = (args.unit, args.unit_size, args.candidate, args.candidate_pool, args.account, *burn_args)
         if (any(value is not None for value in routing_or_burn) or args.reset_occurred
                 or (args.cancel_unit is not None and args.finished_at is not None)):
             parser.error(f"{command} selects its own pending ID and does not accept routing or burn arguments.")
         target = args.state if args.state is not None else args.workspace / WORKSPACE_STATE
-        if args.finish_unit is not None:
-            try:
-                summary = mark_unit_finished(target, unit=args.finish_unit, finished_at=args.finished_at, now=eval_now)
-            except (ValueError, OSError, OverflowError, RecursionError) as err:
-                parser.exit(1, f"Completion recording failed: {err}\n")
-            if args.format == "json":
-                print(json.dumps(summary, indent=2, ensure_ascii=True))
-            else:
-                print(f"Unit {args.finish_unit!r} finished at {summary['finished_at']}.")
-            return 0
+        finishing = args.finish_unit is not None
         try:
-            cancelled = cancel_unit(target, unit=args.cancel_unit, now=eval_now, unstarted=args.unstarted)
+            if finishing:
+                summary = mark_unit_finished(target, unit=args.finish_unit, finished_at=args.finished_at, now=eval_now)
+            else:
+                summary = cancel_unit(target, unit=args.cancel_unit, now=eval_now, unstarted=args.unstarted)
         except (ValueError, OSError, OverflowError, RecursionError) as err:
-            parser.exit(1, f"Cancellation failed: {err}\n")
+            action = "Completion recording" if finishing else "Cancellation"
+            parser.exit(1, f"{action} failed: {err}\n")
         if args.format == "json":
-            print(json.dumps(cancelled, indent=2, ensure_ascii=True))
+            print(json.dumps(summary, indent=2, ensure_ascii=True))
+        elif finishing:
+            print(f"Unit {args.finish_unit!r} finished at {summary['finished_at']}.")
         else:
-            status = "cancelled" if cancelled["cancelled"] else "not pending"
+            status = "cancelled" if summary["cancelled"] else "not pending"
             print(f"Unit {args.cancel_unit!r} is {status}.")
         return 0
 
@@ -5879,43 +5221,20 @@ def main(argv=None):
 
         try:
             summary = record_burn(
-                target_state,
-                workspace=args.workspace,
-                unit=args.unit,
-                provider=args.burn_provider,
-                model=args.burn_model,
-                effort=args.burn_effort,
-                unit_size=args.unit_size,
-                before_5h=args.before_5h,
-                after_5h=args.after_5h,
-                before_weekly=args.before_weekly,
-                after_weekly=args.after_weekly,
-                reset_occurred=args.reset_occurred,
-                finished_at=args.finished_at,
+                target_state, workspace=args.workspace, unit=args.unit, provider=args.burn_provider,
+                model=args.burn_model, effort=args.burn_effort,
+                **_fields(vars(args), "unit_size", "before_5h", "after_5h", "before_weekly", "after_weekly",
+                          "reset_occurred", "finished_at"),
                 now=eval_now,
             )
         except (ValueError, OSError, OverflowError, RecursionError) as err:
             parser.exit(1, f"Burn recording failed: {err}\n")
 
-        if args.format == "json":
-            print(json.dumps(summary, indent=2, ensure_ascii=True))
-        elif args.compact:
-            print(compact_markdown(render_record_burn_markdown(summary), record_burn=True), end="")
-        else:
-            print(render_record_burn_markdown(summary), end="")
-        return 0
+        return _print_report(args, summary)
 
-    if (
-        args.burn_provider is not None
-        or args.burn_model is not None
-        or args.burn_effort is not None
-        or args.before_5h is not None
-        or args.after_5h is not None
-        or args.before_weekly is not None
-        or args.after_weekly is not None
-        or args.reset_occurred
-    ):
-        parser.error("--burn-provider, --burn-model, --burn-effort, --before-*, --after-*, and --reset-occurred require --record-burn.")
+    if any(value is not None for value in burn_args) or args.reset_occurred:
+        parser.error("--burn-provider, --burn-model, --burn-effort, --before-*, --after-*, and --reset-occurred "
+                     "require --record-burn.")
     if args.finished_at is not None:
         parser.error("--finished-at requires --finish-unit or --record-burn --unit.")
 
@@ -5928,38 +5247,16 @@ def main(argv=None):
 
     try:
         report = resolve_from_paths(
-            workspace=args.workspace,
-            measurements_path=args.measurements,
-            state_path=args.state,
-            profile_path=args.profile,
-            role=args.role,
-            author_family=args.author_family,
-            allowed_providers=args.providers,
-            restricted_data=args.restricted_data,
-            now=eval_now,
-            stale_minutes=args.stale_minutes,
-            cohort=args.cohort,
-            unit_size=args.unit_size,
-            safety_margin=args.safety_margin,
-            candidate=args.candidate,
-            candidate_pool=args.candidate_pool,
-            account=args.account,
-            unit=args.unit,
-            advisory=args.advisory,
-            difficulty=args.difficulty,
-            high_stakes=args.high_stakes,
-            manager_pool=args.manager_pool,
+            workspace=args.workspace, measurements_path=args.measurements, state_path=args.state,
+            profile_path=args.profile, role=args.role, author_family=args.author_family,
+            allowed_providers=args.providers, restricted_data=args.restricted_data, now=eval_now,
+            **_fields(vars(args), "stale_minutes", "cohort", "unit_size", "safety_margin", "candidate",
+                      "candidate_pool", "account", "unit", "advisory", "difficulty", "high_stakes", "manager_pool"),
         )
     except (ValueError, OSError, OverflowError, RecursionError) as err:
         parser.exit(1, f"Lane resolution failed: {err}\n")
 
-    if args.format == "json":
-        print(json.dumps(report, indent=2, ensure_ascii=True))
-    elif args.compact:
-        print(compact_markdown(render_markdown(report), record_burn=False), end="")
-    else:
-        print(render_markdown(report), end="")
-    return 0
+    return _print_report(args, report)
 
 
 if __name__ == "__main__":
