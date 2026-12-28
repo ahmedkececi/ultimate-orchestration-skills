@@ -55,9 +55,7 @@ def _path():
 
 def _pool(pool):
     pool = pool.lower()
-    if accounts.named(pool):
-        return pool
-    if pool.startswith("codex:") and ALIAS.fullmatch(pool[6:]):
+    if accounts.named(pool) or (pool.startswith("codex:") and ALIAS.fullmatch(pool[6:])):
         return pool
     if pool.startswith(("codex:", "codex-")) and resolve_lanes.CODEX_SEAT_ID.fullmatch(pool[6:]):
         return "codex:" + pool[6:]
@@ -99,7 +97,7 @@ def _validate(data):
         raise ValueError("Invalid shared quota fields.")
     if type(data["version"]) is not int or data["version"] != 1:
         raise ValueError("Unsupported shared quota version.")
-    if not re.fullmatch(r"[0-9a-f]{32}", data["salt"]):
+    if not ID.fullmatch(data["salt"]):
         raise ValueError("Invalid shared quota salt.")
     for project, aliases in data["aliases"].items():
         if not PROJECT.fullmatch(project):
@@ -448,10 +446,8 @@ def transaction(workspace):
         try:
             yield store[1] is not None
         finally:
-            if hasattr(_local, "computers"):
-                del _local.computers
-            del _local.store
-            del _local.workspace
+            vars(_local).pop("computers", None)
+            del _local.store, _local.workspace
 
 
 def _prune(records, now):
@@ -556,11 +552,11 @@ def reconcile(workspace, own_pending_ids):
             return
         keep = {_reservation_id(project, uid) for uid in own_pending_ids}
         records = data["reservations"]
-        count = len(records)
-        for rid, item in list(records.items()):
-            if item["project"] == project and item["status"] == "reserved" and rid not in keep:
-                del records[rid]
-        if len(records) != count:
+        stale = [rid for rid, item in records.items()
+                 if item["project"] == project and item["status"] == "reserved" and rid not in keep]
+        for rid in stale:
+            del records[rid]
+        if stale:
             _save(path, data)
 
 

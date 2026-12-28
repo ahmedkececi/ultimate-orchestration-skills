@@ -1,6 +1,7 @@
 """Read subscription quota from Codex logs/CodexBar, Claude OAuth/caches, Antigravity RPC, or manual input."""
 
 import argparse
+from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 import hashlib
 import http.client
@@ -30,9 +31,11 @@ from resolve_lanes import (  # noqa: E402
     QUOTA_PERIODS,
     RESERVED_STATE_KEYS,
     WORKSPACE_STATE,
+    _configure_stdio,
     _write_json_atomic,
     _expired_pending,
     _quota_observation,
+    _quota_time,
     account_scope,
     format_iso_precise,
     normalize_pool,
@@ -111,17 +114,6 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _configure_stdio():
-    """Ensure UTF-8 stdout/stderr on Windows consoles without failing on custom streams."""
-    for stream in (sys.stdout, sys.stderr):
-        reconfigure = getattr(stream, "reconfigure", None)
-        if callable(reconfigure):
-            try:
-                reconfigure(encoding="utf-8", errors="replace")
-            except Exception:
-                pass
-
-
 def _finite_number(value):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -132,14 +124,25 @@ def _finite_number(value):
     return val if math.isfinite(val) else None
 
 
-def _epoch_to_iso(value):
-    num = _finite_number(value)
-    if num is None:
-        return None
+def _from_epoch(seconds):
     try:
-        return format_iso_precise(datetime.fromtimestamp(num, tz=timezone.utc))
+        return datetime.fromtimestamp(seconds, tz=timezone.utc)
     except (OverflowError, OSError, ValueError):
         return None
+
+
+def _iso(value):
+    return format_iso_precise(value) if value is not None else None
+
+
+def _epoch_to_iso(value):
+    seconds = _finite_number(value)
+    return _iso(_from_epoch(seconds)) if seconds is not None else None
+
+
+def _from_millis(value):
+    millis = _finite_number(value)
+    return _from_epoch(millis / 1000.0) if millis is not None else None
 
 
 def _pct(value):
@@ -155,28 +158,56 @@ def _reset_warning(window, reset):
 
 
 def _parse_iso_optional(value):
-    if not isinstance(value, str) or not value.strip():
-        return None
-    try:
-        return parse_iso_utc(value)
-    except ValueError:
-        return None
+    return _quota_time(value) if isinstance(value, str) and value.strip() else None
 
 
 def _parse_timestamp_or_epoch(value):
     num = _finite_number(value)
-    if num is not None:
-        try:
-            return datetime.fromtimestamp(num, tz=timezone.utc)
-        except (OverflowError, OSError, ValueError):
-            return None
-    return _parse_iso_optional(value)
+    return _from_epoch(num) if num is not None else _parse_iso_optional(value)
+
+
+def _window(label, pct, reset, now, warnings):
+    stamp = _iso(reset)
+    expired = reset is not None and reset <= now
+    if expired:
+        warnings.append(_reset_warning(label, stamp))
+    return {"pct": None if expired else pct, "resets_at": stamp, "expired": expired}
+
+
+def _quota_fields(windows, next_reset):
+    five = windows.get("five_hour", {})
+    week = windows.get("weekly", {})
+    return {
+        "five_hour_pct": five.get("pct"), "weekly_pct": week.get("pct"),
+        "five_hour_resets_at": five.get("resets_at"), "weekly_resets_at": week.get("resets_at"),
+        "resets_at": next_reset,
+    }
+
+
+def _measurements(core, extra=None):
+    """Prefer core resets. Only an extra window may have a known next reset."""
+    def next_reset(windows):
+        return min((w["resets_at"] for w in windows.values() if w["resets_at"] and not w["expired"]), default=None)
+
+    return _quota_fields(core, next_reset(core) or next_reset(extra or {}))
+
+
+def _cache_age(stamp, now, warnings, missing_message, stale_message):
+    age = None
+    stale = True
+    if stamp is None:
+        warnings.append(missing_message)
+    else:
+        seconds = (now - stamp).total_seconds()
+        age = round(seconds / 60.0, 1)
+        stale = seconds < 0 or seconds > CLAUDE_MAX_AGE_MIN * 60
+        if stale:
+            warnings.append(stale_message.format(age))
+    return {"source_time": _iso(stamp), "age_minutes": age, "stale": stale}
 
 
 def _scrub_secret(text, secret):
-    if not secret:
-        return str(text)
-    return str(text).replace(secret, "[REDACTED]")
+    return str(text).replace(secret, "[REDACTED]") if secret else str(text)
 
 
 def is_pid_alive(pid):
@@ -203,8 +234,6 @@ def is_pid_alive(pid):
     try:
         os.kill(pid, 0)
         return True
-    except ProcessLookupError:
-        return False
     except PermissionError:
         return True
     except OSError:
@@ -215,14 +244,11 @@ def _window_fields(rate_limits):
     """Map windows by window_minutes (never by position) to the 5h and weekly slots."""
     out = {FIVE_HOUR_MINUTES: None, WEEKLY_MINUTES: None}
     for value in rate_limits.values():
-        if not isinstance(value, dict):
-            continue
-        minutes = _finite_number(value.get("window_minutes"))
-        if minutes is None:
-            continue
-        key = int(minutes)
-        if key in out and out[key] is None:
-            out[key] = value
+        minutes = _finite_number(value.get("window_minutes")) if isinstance(value, dict) else None
+        if minutes is not None:
+            key = int(minutes)
+            if key in out and out[key] is None:
+                out[key] = value
     return out[FIVE_HOUR_MINUTES], out[WEEKLY_MINUTES]
 
 
@@ -246,13 +272,7 @@ def _auth_json_account_id(codex_home):
         return None
     if not isinstance(data, dict):
         return None
-    acct = _extract_account_id(data)
-    if acct:
-        return acct
-    tokens = data.get("tokens")
-    if isinstance(tokens, dict):
-        return _extract_account_id(tokens)
-    return None
+    return _extract_account_id(data) or _extract_account_id(data.get("tokens"))
 
 
 def _scan_codex_log(path, *, target_account=None, home_account=None):
@@ -262,8 +282,8 @@ def _scan_codex_log(path, *, target_account=None, home_account=None):
     rate_limits dict with limit_id in (None, 'codex'), and a valid ISO timestamp.
     """
     session_account = None
-    recorded_best = None  # (source_dt, line_idx, limits, recorded_account)
-    unlabelled_best = None
+    # Track both kinds separately. A newer unlabelled event must never displace a verified one.
+    best = {}
     skipped_undated = 0
     recorded_accounts = set()
     unmatched_account = False
@@ -282,20 +302,18 @@ def _scan_codex_log(path, *, target_account=None, home_account=None):
                 continue
             ev_type = event.get("type")
             payload = event.get("payload")
-            if ev_type == "session_meta" and isinstance(payload, dict):
+            if not isinstance(payload, dict):
+                continue
+            if ev_type == "session_meta":
                 acct = _extract_account_id(payload) or _extract_account_id(event)
                 if acct:
                     session_account = acct
                     recorded_accounts.add(acct)
                 continue
-            if ev_type != "event_msg" or not isinstance(payload, dict):
-                continue
-            if payload.get("type") != "token_count":
+            if ev_type != "event_msg" or payload.get("type") != "token_count":
                 continue
             limits = payload.get("rate_limits")
-            if not isinstance(limits, dict):
-                continue
-            if limits.get("limit_id") not in (None, "codex"):
+            if not isinstance(limits, dict) or limits.get("limit_id") not in (None, "codex"):
                 continue
 
             recorded_account = (
@@ -317,14 +335,13 @@ def _scan_codex_log(path, *, target_account=None, home_account=None):
                 skipped_undated += 1
                 continue
 
+            kind = "unlabelled" if recorded_account is None else "verified"
             candidate = (source_dt, line_idx, limits, recorded_account)
-            if recorded_account is None:
-                if unlabelled_best is None or candidate[:2] > unlabelled_best[:2]:
-                    unlabelled_best = candidate
-            elif recorded_best is None or candidate[:2] > recorded_best[:2]:
-                recorded_best = candidate
+            if kind not in best or candidate[:2] > best[kind][:2]:
+                best[kind] = candidate
 
-    return recorded_best, unlabelled_best, skipped_undated, recorded_accounts, unmatched_account, malformed_quota
+    return (best.get("verified"), best.get("unlabelled"), skipped_undated, recorded_accounts,
+            unmatched_account, malformed_quota)
 
 
 def _session_logs(codex_home):
@@ -353,56 +370,83 @@ def _session_logs(codex_home):
     return logs
 
 
+def _codexbar_paths(provider):
+    specific = (provider + "-accounts", "snapshots.json")
+    generic = ("snapshots.json",)
+    claude = provider == "claude"
+    paths = []
+
+    def add(root, *names):
+        if root:
+            paths.extend(os.path.join(root, "CodexBar", *name) for name in names)
+
+    primary = (specific, generic) if claude else (specific,)
+    fallback = generic if claude else specific
+    add(os.environ.get("APPDATA"), *primary)
+    add(os.environ.get("LOCALAPPDATA"), fallback)
+    base = "~/Library/Application Support/CodexBar/"
+    files = [provider + "-account-snapshots.json", provider + "-accounts/snapshots.json"]
+    if claude:
+        files.extend(["snapshots.json", "usage-cache.json"])
+    paths.extend(os.path.expanduser(base + name) for name in files)
+    config = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    cache = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+    add(config, *primary)
+    add(cache, fallback)
+    return paths
+
+
 def _codexbar_codex_paths():
-    candidates = []
-    if os.environ.get("APPDATA"):
-        candidates.append(os.path.join(os.environ["APPDATA"], "CodexBar", "codex-accounts", "snapshots.json"))
-    if os.environ.get("LOCALAPPDATA"):
-        candidates.append(os.path.join(os.environ["LOCALAPPDATA"], "CodexBar", "codex-accounts", "snapshots.json"))
-    xdg_config = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
-    xdg_cache = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-    candidates.extend([
-        os.path.expanduser("~/Library/Application Support/CodexBar/codex-account-snapshots.json"),
-        os.path.expanduser("~/Library/Application Support/CodexBar/codex-accounts/snapshots.json"),
-        os.path.join(xdg_config, "CodexBar", "codex-accounts", "snapshots.json"),
-        os.path.join(xdg_cache, "CodexBar", "codex-accounts", "snapshots.json"),
-    ])
-    return candidates
+    return _codexbar_paths("codex")
 
 
 def _codexbar_claude_paths():
-    candidates = []
-    if os.environ.get("APPDATA"):
-        candidates.extend([
-            os.path.join(os.environ["APPDATA"], "CodexBar", "claude-accounts", "snapshots.json"),
-            os.path.join(os.environ["APPDATA"], "CodexBar", "snapshots.json"),
-        ])
-    if os.environ.get("LOCALAPPDATA"):
-        candidates.append(os.path.join(os.environ["LOCALAPPDATA"], "CodexBar", "snapshots.json"))
-    xdg_config = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
-    xdg_cache = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-    candidates.extend([
-        os.path.expanduser("~/Library/Application Support/CodexBar/claude-account-snapshots.json"),
-        os.path.expanduser("~/Library/Application Support/CodexBar/claude-accounts/snapshots.json"),
-        os.path.expanduser("~/Library/Application Support/CodexBar/snapshots.json"),
-        os.path.expanduser("~/Library/Application Support/CodexBar/usage-cache.json"),
-        os.path.join(xdg_config, "CodexBar", "claude-accounts", "snapshots.json"),
-        os.path.join(xdg_config, "CodexBar", "snapshots.json"),
-        os.path.join(xdg_cache, "CodexBar", "snapshots.json"),
-    ])
-    return candidates
+    return _codexbar_paths("claude")
 
 
 def _parse_codexbar_timestamp(value, *, swift=False):
-    if swift:
-        num = _finite_number(value)
-        if num is None:
-            return None
-        try:
-            return datetime.fromtimestamp(num + SWIFT_REF_EPOCH, tz=timezone.utc)
-        except (OverflowError, OSError, ValueError):
-            return None
-    return _parse_timestamp_or_epoch(value)
+    if not swift:
+        return _parse_timestamp_or_epoch(value)
+    seconds = _finite_number(value)
+    return _from_epoch(seconds + SWIFT_REF_EPOCH) if seconds is not None else None
+
+
+def _codexbar_windows(source, swift, now, warnings, *, claude):
+    """Codex keeps even an unreadable slot's reset. Claude skips it and accepts extra windows."""
+    core, extra = {}, {}
+    measured = False
+
+    def ingest(name, raw, windows):
+        nonlocal measured
+        if not isinstance(raw, dict):
+            return
+        if claude:
+            pct = _pct(raw.get("usedPercent", raw.get("utilization")))
+            if pct is None:
+                return
+            reset = raw.get("resetsAt", raw.get("resetAt", raw.get("resets_at")))
+        else:
+            pct = _pct(raw.get("usedPercent"))
+            reset = raw.get("resetsAt" if swift else "resetAt")
+        measured |= pct is not None
+        windows[name] = _window(name, pct, _parse_codexbar_timestamp(reset, swift=swift), now, warnings)
+
+    for key, default in zip(("primary", "secondary"), QUOTA_WINDOWS):
+        field = key if swift else key + "Window"
+        raw = source.get(field, source.get(key) if claude else None)
+        if isinstance(raw, dict):
+            slot = _codexbar_slot(raw, default, warnings)
+            if slot is not None:
+                ingest(slot, raw, core)
+    if claude:
+        container = source.get("extraWindows") or source.get("extra_windows")
+        if isinstance(container, dict):
+            for name, raw in container.items():
+                ingest(name, raw, extra)
+        for name in ("seven_day_sonnet", "seven_day_opus", "opus", "sonnet", "tertiary"):
+            if name in source and name not in extra:
+                ingest(name, source[name], extra)
+    return (_measurements(core, extra) if measured else None), extra
 
 
 def _read_codexbar_codex(cache_paths, now, *, account=None, explicit_cache=False, shared=False):
@@ -457,16 +501,13 @@ def _read_codexbar_codex(cache_paths, now, *, account=None, explicit_cache=False
                 kind="multiple_accounts",
             )
 
-        if account is not None:
-            if account not in records:
-                raise QuotaError(
-                    f"CodexBar account {account!r} not found in {path}; unscoped session fallback disabled.",
-                    kind="account_not_found",
-                )
-            selected_id = account
-            record = records[account]
-        else:
-            selected_id, record = next(iter(records.items()))
+        if account is not None and account not in records:
+            raise QuotaError(
+                f"CodexBar account {account!r} not found in {path}; unscoped session fallback disabled.",
+                kind="account_not_found",
+            )
+        selected_id = account if account is not None else next(iter(records))
+        record = records[selected_id]
 
         if not isinstance(record, dict):
             raise QuotaError(f"Invalid CodexBar snapshot record for account {selected_id!r} in {path}.")
@@ -488,70 +529,29 @@ def _read_codexbar_codex(cache_paths, now, *, account=None, explicit_cache=False
 
         stamp_dt = _parse_codexbar_timestamp(source.get("updatedAt"), swift=swift)
         warnings = []
-        stale = False
-        age_minutes = None
-        if stamp_dt is None:
-            stale = True
-            warnings.append("CodexBar snapshot timestamp missing/invalid -- current quota freshness is unknown.")
-        else:
-            age_sec = (now - stamp_dt).total_seconds()
-            age_minutes = round(age_sec / 60.0, 1)
-            if age_sec < 0 or age_sec > CLAUDE_MAX_AGE_MIN * 60:
-                stale = True
-                warnings.append(
-                    f"CodexBar snapshot timestamp is stale/invalid ({age_minutes} min old) -- verify live usage."
-                )
-
-        windows = {"five_hour": {"pct": None, "resets_at": None, "expired": False},
-                   "weekly": {"pct": None, "resets_at": None, "expired": False}}
-        slot_keys = (
-            ("primary", "five_hour"),
-            ("secondary", "weekly"),
-        ) if swift else (
-            ("primaryWindow", "five_hour"),
-            ("secondaryWindow", "weekly"),
+        age = _cache_age(
+            stamp_dt, now, warnings,
+            "CodexBar snapshot timestamp missing/invalid -- current quota freshness is unknown.",
+            "CodexBar snapshot timestamp is stale/invalid ({} min old) -- verify live usage.",
         )
-        raw_any_valid = False
-        for src_key, default_slot in slot_keys:
-            w = source.get(src_key)
-            if not isinstance(w, dict):
-                continue
-            slot = _codexbar_slot(w, default_slot, warnings)
-            if slot is None:
-                continue
-            pct = _pct(w.get("usedPercent"))
-            if pct is not None:
-                raw_any_valid = True
-            reset_dt = _parse_codexbar_timestamp(w.get("resetsAt" if swift else "resetAt"), swift=swift)
-            reset_iso = format_iso_precise(reset_dt) if reset_dt is not None else None
-            expired = bool(reset_dt is not None and reset_dt <= now)
-            if expired:
-                warnings.append(_reset_warning(slot, reset_iso))
-                pct = None
-            windows[slot] = {"pct": pct, "resets_at": reset_iso, "expired": expired}
-
-        if not raw_any_valid:
+        measurements, _ = _codexbar_windows(source, swift, now, warnings, claude=False)
+        if measurements is None:
             raise QuotaError(
                 f"CodexBar snapshot for account {selected_id!r} in {path} has no readable quota percentages.",
                 kind="empty_measurement",
             )
 
-        future = [w["resets_at"] for w in windows.values() if w["resets_at"] and not w["expired"]]
         return {
             "source": "codex",
             "origin": "codexbar_cache",
             "provider": "codex",
             "account": selected_id,
             "plan": None if swift else (source.get("plan") if isinstance(source.get("plan"), str) else None),
-            "five_hour_pct": windows["five_hour"]["pct"],
-            "weekly_pct": windows["weekly"]["pct"],
-            "five_hour_resets_at": windows["five_hour"]["resets_at"],
-            "weekly_resets_at": windows["weekly"]["resets_at"],
-            "resets_at": min(future) if future else None,
-            "source_time": format_iso_precise(stamp_dt) if stamp_dt is not None else None,
+            **measurements,
+            "source_time": age["source_time"],
             "observed_at": format_iso_precise(now),
-            "age_minutes": age_minutes,
-            "stale": stale,
+            "age_minutes": age["age_minutes"],
+            "stale": age["stale"],
             "cache_file": str(path),
             "warnings": warnings,
         }
@@ -593,17 +593,14 @@ def read_codex(
             raise QuotaError("The selected Codex account does not match the target home's account.")
         account = account or home_account
 
-    if codexbar_cache is not None:
-        reading = _read_codexbar_codex([codexbar_cache], now, account=account, explicit_cache=True,
-                                        shared=codexbar_shared)
-        if account is None:
-            _require_signed_in_account(codex_home, reading)
-        reading["provider"] = pool or "codex"
-        return reading
-
-    if account is not None and not explicit_codex_home:
-        cached = _read_codexbar_codex(_codexbar_codex_paths(), now, account=account, explicit_cache=False)
-        if cached is not None:
+    explicit_cache = codexbar_cache is not None
+    if explicit_cache or (account is not None and not explicit_codex_home):
+        paths = [codexbar_cache] if explicit_cache else _codexbar_codex_paths()
+        cached = _read_codexbar_codex(paths, now, account=account, explicit_cache=explicit_cache,
+                                      shared=codexbar_shared if explicit_cache else False)
+        if explicit_cache or cached is not None:
+            if account is None:
+                _require_signed_in_account(codex_home, cached)
             cached["provider"] = pool or "codex"
             return cached
 
@@ -620,8 +617,7 @@ def read_codex(
     if not explicit_codex_home:
         home_account = _auth_json_account_id(codex_home)
     resolved_target = account or home_account
-    best_verified = None  # ((source_dt, mtime), limits, path, recorded_account)
-    best_unlabelled = None
+    best = {}  # Labelled and unlabelled candidates ranked by event time, then file time.
     compared = 0
     total_skipped_undated = 0
     all_recorded_accounts = set()
@@ -643,17 +639,13 @@ def read_codex(
         all_recorded_accounts.update(recorded_accounts)
         unmatched_account |= unmatched
         malformed_quota |= malformed
-        if recorded is not None:
-            source_dt, _line_idx, limits, recorded_account = recorded
-            rank = (source_dt, mtime)
-            if best_verified is None or rank > best_verified[0]:
-                best_verified = (rank, limits, path, recorded_account)
-            compared += 1
-        if unlabelled is not None:
-            source_dt, _line_idx, limits, _recorded_account = unlabelled
-            rank = (source_dt, mtime)
-            if best_unlabelled is None or rank > best_unlabelled[0]:
-                best_unlabelled = (rank, limits, path, None)
+        for kind, candidate in (("verified", recorded), ("unlabelled", unlabelled)):
+            if candidate is not None:
+                source_dt, _, limits, recorded_account = candidate
+                rank = (source_dt, mtime)
+                if kind not in best or rank > best[kind][0]:
+                    best[kind] = (rank, limits, path, recorded_account if kind == "verified" else None)
+        compared += recorded is not None
         if compared >= MAX_RECORDS_COMPARED:
             break
 
@@ -664,8 +656,8 @@ def read_codex(
             kind="multiple_accounts",
         )
 
-    fallback_refused = best_unlabelled is not None and bool(all_recorded_accounts - {resolved_target})
-    best_record = best_verified or (None if fallback_refused else best_unlabelled)
+    fallback_refused = "unlabelled" in best and bool(all_recorded_accounts - {resolved_target})
+    best_record = best.get("verified") or (None if fallback_refused else best.get("unlabelled"))
     if best_record is None:
         if unreadable_log is not None and not fallback_refused:
             raise QuotaError(f"Could not read Codex session log: {unreadable_log}", kind="unreadable_log")
@@ -700,25 +692,21 @@ def read_codex(
     source_time = format_iso_precise(source_dt)
     five, weekly = _window_fields(limits)
     windows = {}
-    raw_valid = False
     for key, window, minutes in (("five_hour", five, FIVE_HOUR_MINUTES), ("weekly", weekly, WEEKLY_MINUTES)):
         pct = _pct(window.get("used_percent")) if window else None
-        if pct is not None:
-            raw_valid = True
         resets = _epoch_to_iso(window.get("resets_at")) if window else None
         # Without a reset time, a counter cannot outlive its own window length.
         ends = parse_iso_utc(resets) if resets else source_dt + timedelta(minutes=minutes)
         expired = window is not None and ends <= now
         windows[key] = {"pct": pct, "resets_at": resets, "expired": expired}
 
-    if not raw_valid:
+    if all(window["pct"] is None for window in windows.values()):
         raise QuotaError(
             f"Latest Codex rate_limits measurement at {source_time} in {path} has empty or unreadable quota windows; "
             "refusing to resurrect older logs.",
             kind="empty_measurement",
         )
 
-    future = [w["resets_at"] for w in windows.values() if w["resets_at"] and not w["expired"]]
     stale = source_dt > now
     warnings = []
     if stale:
@@ -740,11 +728,7 @@ def read_codex(
         "provider": pool or "codex",
         "account": recorded_account or resolved_target,
         "account_inferred": recorded_account is None and resolved_target is not None,
-        "five_hour_pct": windows["five_hour"]["pct"],
-        "weekly_pct": windows["weekly"]["pct"],
-        "five_hour_resets_at": windows["five_hour"]["resets_at"],
-        "weekly_resets_at": windows["weekly"]["resets_at"],
-        "resets_at": min(future) if future else None,
+        **_measurements(windows),
         "source_time": source_time,
         "observed_at": format_iso_precise(now),
         "stale": stale,
@@ -760,10 +744,7 @@ def read_codex(
 def _resolve_claude_credentials_path(override=None):
     if override is not None:
         return Path(override)
-    cfg_dir = os.environ.get("CLAUDE_CONFIG_DIR")
-    if cfg_dir:
-        return Path(cfg_dir) / ".credentials.json"
-    return Path.home() / ".claude" / ".credentials.json"
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / ".credentials.json"
 
 
 def _parse_claude_oauth_block(text):
@@ -812,6 +793,11 @@ def _claude_token_and_plan(credentials_path, now, *, keychain_service=None):
     return token.strip(), plan, None
 
 
+def _response_text(response):
+    body = response.read()
+    return body.decode("utf-8", errors="replace") if isinstance(body, bytes) else body
+
+
 def _fetch_claude_live(token, *, timeout=CLAUDE_HTTP_TIMEOUT, http_opener=None):
     """Fetch live Claude usage from api.anthropic.com over HTTPS with NoRedirect.
 
@@ -844,35 +830,25 @@ def _fetch_claude_live(token, *, timeout=CLAUDE_HTTP_TIMEOUT, http_opener=None):
             status = getattr(response, "status", 200)
             if status != 200:
                 return None, "http_error", f"usage endpoint returned HTTP {status}"
-            raw = response.read()
-            if isinstance(raw, bytes):
-                raw = raw.decode("utf-8", errors="replace")
-            data = json.loads(raw)
+            data = json.loads(_response_text(response))
             if not isinstance(data, dict):
                 return None, "invalid_response", "usage endpoint returned non-object JSON"
             return data, None, None
     except urllib.error.HTTPError as exc:
         code = getattr(exc, "code", None)
-        try:
+        with suppress(Exception):
             exc.close()
-        except Exception:
-            pass
         if code in (301, 302, 303, 307, 308):
             return None, "redirect_blocked", f"usage endpoint redirected (HTTP {code}); refused to forward credentials"
         if code in (401, 403):
             return None, "auth_error", f"OAuth token rejected (HTTP {code}): run `claude auth login`"
         if code == 429:
-            return (
-                None,
-                "rate_limited",
-                "usage endpoint returned HTTP 429 (rate_limited) -- this is an endpoint rate limit, "
-                "NOT 100% quota utilization; run /usage interactively or retry later",
-            )
+            reason = ("usage endpoint returned HTTP 429 (rate_limited) -- this is an endpoint rate limit, "
+                      "NOT 100% quota utilization; run /usage interactively or retry later")
+            return None, "rate_limited", reason
         return None, "http_error", f"usage endpoint returned HTTP {code}"
     except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
-        return None, "network_error", _scrub_secret(
-            f"network unreachable ({type(exc).__name__})", token
-        )
+        return None, "network_error", _scrub_secret(f"network unreachable ({type(exc).__name__})", token)
     except (ValueError, UnicodeError, RecursionError):
         return None, "invalid_response", "usage endpoint did not return valid JSON"
 
@@ -882,58 +858,21 @@ def _parse_claude_utilization(utilization, now):
     if not isinstance(utilization, dict):
         return None
     warnings = []
-    core = {
-        "five_hour": {"pct": None, "resets_at": None, "expired": False},
-        "weekly": {"pct": None, "resets_at": None, "expired": False},
-    }
-    extra_windows = {}
-    saw_any_window = False
+    core, extra = {}, {}
 
-    def parse_window(label, raw_win):
-        nonlocal saw_any_window
-        if not isinstance(raw_win, dict) or raw_win.get("utilization") is None:
-            return None
-        pct = _pct(raw_win.get("utilization"))
-        if pct is None:
-            return None
-        saw_any_window = True
-        reset_dt = _parse_timestamp_or_epoch(raw_win.get("resets_at"))
-        reset_iso = format_iso_precise(reset_dt) if reset_dt is not None else None
-        expired = bool(reset_dt is not None and reset_dt <= now)
-        if expired:
-            warnings.append(_reset_warning(label, reset_iso))
-            pct = None
-        return {"pct": pct, "resets_at": reset_iso, "expired": expired}
+    def ingest(label, raw, windows):
+        pct = _pct(raw.get("utilization")) if isinstance(raw, dict) else None
+        if pct is not None:
+            windows[label] = _window(label, pct, _parse_timestamp_or_epoch(raw.get("resets_at")), now, warnings)
 
-    five = parse_window("five_hour", utilization.get("five_hour"))
-    if five is not None:
-        core["five_hour"] = five
-    seven = parse_window("weekly", utilization.get("seven_day"))
-    if seven is not None:
-        core["weekly"] = seven
-
-    for key, val in utilization.items():
-        if key in ("five_hour", "seven_day"):
-            continue
-        parsed = parse_window(key, val)
-        if parsed is not None:
-            extra_windows[key] = parsed
-
-    if not saw_any_window:
+    ingest("five_hour", utilization.get("five_hour"), core)
+    ingest("weekly", utilization.get("seven_day"), core)
+    for key, raw in utilization.items():
+        if key not in ("five_hour", "seven_day"):
+            ingest(key, raw, extra)
+    if not core and not extra:
         return None
-
-    future_core = [w["resets_at"] for w in core.values() if w["resets_at"] and not w["expired"]]
-    future_extra = [w["resets_at"] for w in extra_windows.values() if w["resets_at"] and not w["expired"]]
-    future = future_core or future_extra
-    return {
-        "five_hour_pct": core["five_hour"]["pct"],
-        "weekly_pct": core["weekly"]["pct"],
-        "five_hour_resets_at": core["five_hour"]["resets_at"],
-        "weekly_resets_at": core["weekly"]["resets_at"],
-        "resets_at": min(future) if future else None,
-        "extra_windows": extra_windows,
-        "warnings": warnings,
-    }
+    return {**_measurements(core, extra), "extra_windows": extra, "warnings": warnings}
 
 
 def _read_claude_observation(raw_observation, now):
@@ -959,13 +898,10 @@ def _read_claude_observation(raw_observation, now):
     if not isinstance(payload, dict):
         return None, "claude observation must be a JSON object"
 
-    ts_dt = None
     if "epoch" in payload:
-        ts_dt = _parse_timestamp_or_epoch(payload.get("epoch"))
-    elif "observed_at" in payload:
-        ts_dt = _parse_iso_optional(payload.get("observed_at"))
-    elif "timestamp" in payload:
-        ts_dt = _parse_iso_optional(payload.get("timestamp"))
+        ts_dt = _parse_timestamp_or_epoch(payload["epoch"])
+    else:
+        ts_dt = _parse_iso_optional(payload.get("observed_at", payload.get("timestamp")))
     if ts_dt is None:
         return None, "claude observation missing valid epoch/observed_at timestamp"
 
@@ -973,98 +909,54 @@ def _read_claude_observation(raw_observation, now):
     if age_sec < 0 or age_sec > CLAUDE_MAX_AGE_MIN * 60:
         return None, "claude observation timestamp is stale or in the future"
 
-    def _extract_obs_pct(keys):
-        for k in keys:
-            if k not in payload:
-                continue
-            v = payload[k]
-            if isinstance(v, dict):
-                v = v.get("utilization")
-            p = _pct(v)
-            if p is not None:
-                return p
-            return None
-        return None
-
-    five_pct = _extract_obs_pct(("five", "five_hour_pct", "five_hour"))
-    seven_pct = _extract_obs_pct(("seven", "seven_day_pct", "weekly_pct", "weekly", "seven_day"))
-    if five_pct is None or seven_pct is None:
+    aliases = {
+        "five_hour": (("five", "five_hour_pct", "five_hour"), ("five_reset", "five_hour_resets_at")),
+        "weekly": (("seven", "seven_day_pct", "weekly_pct", "weekly", "seven_day"),
+                   ("seven_reset", "weekly_resets_at", "seven_day_resets_at")),
+    }
+    known = {"epoch", "observed_at", "timestamp", "plan"}
+    percentages = {}
+    for window, (keys, resets) in aliases.items():
+        known.update(keys, resets)
+        # The first supplied percentage wins, even if it is invalid.
+        value = next((payload[key] for key in keys if key in payload), None)
+        percentages[window] = _pct(value.get("utilization") if isinstance(value, dict) else value)
+    if None in percentages.values():
         return None, "claude observation requires both 5-hour and 7-day percentages (0-100)"
 
     warnings = []
     extra_windows = {}
-    known_obs_keys = {
-        "epoch", "observed_at", "timestamp", "five", "seven", "five_hour", "seven_day",
-        "five_hour_pct", "seven_day_pct", "weekly", "weekly_pct", "five_reset", "seven_reset",
-        "five_hour_resets_at", "weekly_resets_at", "seven_day_resets_at", "plan",
-    }
     extra_pcts = []
-    for k, v in payload.items():
-        if k in known_obs_keys:
-            continue
-        if isinstance(v, dict) and v.get("utilization") is not None:
-            p = _pct(v.get("utilization"))
-            if p is not None:
-                rdt = _parse_timestamp_or_epoch(v.get("resets_at"))
-                riso = format_iso_precise(rdt) if rdt is not None else None
-                exp = bool(rdt is not None and rdt <= now)
-                extra_pcts.append(p)
-                extra_windows[k] = {"pct": None if exp else p, "resets_at": riso, "expired": exp}
-                if exp:
-                    warnings.append(_reset_warning(k, riso))
+    for key, value in payload.items():
+        if key not in known and isinstance(value, dict):
+            pct = _pct(value.get("utilization"))
+            if pct is not None:
+                reset = _parse_timestamp_or_epoch(value.get("resets_at"))
+                extra_pcts.append(pct)
+                extra_windows[key] = _window(key, pct, reset, now, warnings)
 
     # ALL-ZERO REJECTION: an upstream 429 sampler often writes 0/0.
-    if max([five_pct, seven_pct, *extra_pcts]) <= 0.0:
+    if max([*percentages.values(), *extra_pcts]) <= 0.0:
         return None, (
             "claude observation rejected: all-zero utilization is treated as unreadable "
             "(possible upstream HTTP 429), not 0% usage"
         )
 
-    def _extract_obs_reset(keys, nested_keys):
-        nested = [payload[k].get("resets_at") for k in nested_keys if isinstance(payload.get(k), dict)]
-        parsed = [_parse_timestamp_or_epoch(value) for value in (*(payload.get(k) for k in keys), *nested)]
-        return next((value for value in parsed if value is not None), None)
-
-    five_reset_dt = _extract_obs_reset(("five_reset", "five_hour_resets_at"), ("five", "five_hour_pct", "five_hour"))
-    seven_reset_dt = _extract_obs_reset(
-        ("seven_reset", "weekly_resets_at", "seven_day_resets_at"),
-        ("seven", "seven_day_pct", "weekly_pct", "weekly", "seven_day"),
-    )
-    five_reset_iso = format_iso_precise(five_reset_dt) if five_reset_dt is not None else None
-    seven_reset_iso = format_iso_precise(seven_reset_dt) if seven_reset_dt is not None else None
-    five_exp = bool(five_reset_dt is not None and five_reset_dt <= now)
-    seven_exp = bool(seven_reset_dt is not None and seven_reset_dt <= now)
-    if five_exp:
-        warnings.append(_reset_warning("five_hour", five_reset_iso))
-        five_pct = None
-    if seven_exp:
-        warnings.append(_reset_warning("weekly", seven_reset_iso))
-        seven_pct = None
-
-    future = []
-    if five_reset_iso and not five_exp:
-        future.append(five_reset_iso)
-    if seven_reset_iso and not seven_exp:
-        future.append(seven_reset_iso)
-    if not future:
-        future = [w["resets_at"] for w in extra_windows.values() if w["resets_at"] and not w["expired"]]
-
-    return (
-        {
-            "five_hour_pct": five_pct,
-            "weekly_pct": seven_pct,
-            "five_hour_resets_at": five_reset_iso,
-            "weekly_resets_at": seven_reset_iso,
-            "resets_at": min(future) if future else None,
-            "extra_windows": extra_windows,
-            "source_time": format_iso_precise(ts_dt),
-            "age_minutes": round(age_sec / 60.0, 1),
-            "stale": False,
-            "observation_source": origin_ref,
-            "warnings": warnings,
-        },
-        None,
-    )
+    core = {}
+    for window, (keys, resets) in aliases.items():
+        nested = [payload[key].get("resets_at") for key in keys if isinstance(payload.get(key), dict)]
+        parsed = [_parse_timestamp_or_epoch(raw) for raw in (*(payload.get(key) for key in resets), *nested)]
+        reset = next((value for value in parsed if value is not None), None)
+        core[window] = _window(window, percentages[window], reset, now, warnings)
+    return {
+        **_measurements(core, extra_windows),
+        "extra_windows": extra_windows,
+        "source_time": format_iso_precise(ts_dt),
+        "age_minutes": round(age_sec / 60.0, 1),
+        "stale": False,
+        "observation_source": origin_ref,
+        "warnings": warnings,
+    }, None
 
 
 def _read_claude_json_cache(claude_json_path, now):
@@ -1086,38 +978,12 @@ def _read_claude_json_cache(claude_json_path, now):
         return None, f"cachedUsageUtilization in {path} has no readable windows"
 
     warnings = list(parsed["warnings"])
-    fetched_ms = _finite_number(cached.get("fetchedAtMs"))
-    source_dt = None
-    age_minutes = None
-    stale = False
-    if fetched_ms is not None:
-        try:
-            source_dt = datetime.fromtimestamp(fetched_ms / 1000.0, tz=timezone.utc)
-        except (OverflowError, OSError, ValueError):
-            source_dt = None
-    if source_dt is None:
-        stale = True
-        warnings.append("Claude cache timestamp missing/invalid -- current quota freshness is unknown.")
-    else:
-        age_sec = (now - source_dt).total_seconds()
-        age_minutes = round(age_sec / 60.0, 1)
-        if age_sec < 0 or age_sec > CLAUDE_MAX_AGE_MIN * 60:
-            stale = True
-            warnings.append(
-                f"Claude cache is stale ({age_minutes} min old) -- run /usage in Claude Code to refresh."
-            )
-
-    return (
-        {
-            **parsed,
-            "source_time": format_iso_precise(source_dt) if source_dt is not None else None,
-            "age_minutes": age_minutes,
-            "stale": stale,
-            "cache_file": str(path),
-            "warnings": warnings,
-        },
-        None,
+    age = _cache_age(
+        _from_millis(cached.get("fetchedAtMs")), now, warnings,
+        "Claude cache timestamp missing/invalid -- current quota freshness is unknown.",
+        "Claude cache is stale ({} min old) -- run /usage in Claude Code to refresh.",
     )
+    return {**parsed, **age, "cache_file": str(path), "warnings": warnings}, None
 
 
 def _codexbar_slot(window, default_slot, warnings):
@@ -1146,132 +1012,27 @@ def _parse_codexbar_claude_record(record, now, *, swift=False):
     if not isinstance(source, dict):
         return None, "missing CodexBar Claude snapshot body"
 
-    # Direct Claude utilization format (e.g. {"five_hour": {"utilization": ...}, "seven_day": ...})
-    if isinstance(source.get("five_hour"), dict) or isinstance(source.get("seven_day"), dict):
+    direct = isinstance(source.get("five_hour"), dict) or isinstance(source.get("seven_day"), dict)
+    if direct:
         parsed = _parse_claude_utilization(source, now)
         if parsed is None:
             return None, "CodexBar Claude snapshot has no readable utilization windows"
-        stamp_dt = _parse_codexbar_timestamp(
-            source.get("updatedAt", source.get("fetchedAt")), swift=swift
-        )
-        if stamp_dt is None and _finite_number(source.get("fetchedAtMs")) is not None:
-            try:
-                stamp_dt = datetime.fromtimestamp(_finite_number(source.get("fetchedAtMs")) / 1000.0, tz=timezone.utc)
-            except (OverflowError, OSError, ValueError):
-                stamp_dt = None
         warnings = list(parsed["warnings"])
-        stale = False
-        age_minutes = None
-        if stamp_dt is None:
-            stale = True
-            warnings.append("CodexBar Claude cache timestamp missing/invalid.")
-        else:
-            age_sec = (now - stamp_dt).total_seconds()
-            age_minutes = round(age_sec / 60.0, 1)
-            if age_sec < 0 or age_sec > CLAUDE_MAX_AGE_MIN * 60:
-                stale = True
-                warnings.append(f"CodexBar Claude cache is stale ({age_minutes} min old).")
-        return (
-            {
-                **parsed,
-                "plan": source.get("plan") if isinstance(source.get("plan"), str) else None,
-                "source_time": format_iso_precise(stamp_dt) if stamp_dt is not None else None,
-                "age_minutes": age_minutes,
-                "stale": stale,
-                "warnings": warnings,
-            },
-            None,
-        )
-
-    # CodexBar window format (primary/secondary or primaryWindow/secondaryWindow + optional extra windows)
-    stamp_dt = _parse_codexbar_timestamp(source.get("updatedAt"), swift=swift)
-    warnings = []
-    stale = False
-    age_minutes = None
-    if stamp_dt is None:
-        stale = True
-        warnings.append("CodexBar Claude cache timestamp missing/invalid.")
+        stamp = _parse_codexbar_timestamp(source.get("updatedAt", source.get("fetchedAt")), swift=swift)
+        if stamp is None:
+            stamp = _from_millis(source.get("fetchedAtMs"))
     else:
-        age_sec = (now - stamp_dt).total_seconds()
-        age_minutes = round(age_sec / 60.0, 1)
-        if age_sec < 0 or age_sec > CLAUDE_MAX_AGE_MIN * 60:
-            stale = True
-            warnings.append(f"CodexBar Claude cache is stale ({age_minutes} min old).")
-
-    core = {
-        "five_hour": {"pct": None, "resets_at": None, "expired": False},
-        "weekly": {"pct": None, "resets_at": None, "expired": False},
-    }
-    extra_windows = {}
-    saw_any = False
-
-    def ingest_cb_window(name, w, *, is_swift_win=False):
-        nonlocal saw_any
-        if not isinstance(w, dict):
-            return None
-        pct = _pct(w.get("usedPercent", w.get("utilization")))
-        if pct is None:
-            return None
-        saw_any = True
-        reset_dt = _parse_codexbar_timestamp(
-            w.get("resetsAt", w.get("resetAt", w.get("resets_at"))), swift=is_swift_win
-        )
-        reset_iso = format_iso_precise(reset_dt) if reset_dt is not None else None
-        expired = bool(reset_dt is not None and reset_dt <= now)
-        if expired:
-            warnings.append(_reset_warning(name, reset_iso))
-            pct = None
-        return {"pct": pct, "resets_at": reset_iso, "expired": expired}
-
-    primary_key = "primary" if swift else "primaryWindow"
-    secondary_key = "secondary" if swift else "secondaryWindow"
-    if primary_key not in source and "primary" in source:
-        primary_key = "primary"
-    if secondary_key not in source and "secondary" in source:
-        secondary_key = "secondary"
-
-    for key, default_slot in ((primary_key, "five_hour"), (secondary_key, "weekly")):
-        window = source.get(key)
-        slot = _codexbar_slot(window, default_slot, warnings) if isinstance(window, dict) else None
-        parsed_window = ingest_cb_window(slot, window, is_swift_win=swift) if slot is not None else None
-        if parsed_window is not None:
-            core[slot] = parsed_window
-
-    extra_container = source.get("extraWindows") or source.get("extra_windows")
-    if isinstance(extra_container, dict):
-        for ek, ev in extra_container.items():
-            parsed_e = ingest_cb_window(ek, ev, is_swift_win=swift)
-            if parsed_e is not None:
-                extra_windows[ek] = parsed_e
-    for ek in ("seven_day_sonnet", "seven_day_opus", "opus", "sonnet", "tertiary"):
-        if ek in source and ek not in extra_windows:
-            parsed_e = ingest_cb_window(ek, source.get(ek), is_swift_win=swift)
-            if parsed_e is not None:
-                extra_windows[ek] = parsed_e
-
-    if not saw_any:
-        return None, "CodexBar Claude cache has no readable windows"
-
-    future = [w["resets_at"] for w in core.values() if w["resets_at"] and not w["expired"]]
-    if not future:
-        future = [w["resets_at"] for w in extra_windows.values() if w["resets_at"] and not w["expired"]]
-
-    return (
-        {
-            "five_hour_pct": core["five_hour"]["pct"],
-            "weekly_pct": core["weekly"]["pct"],
-            "five_hour_resets_at": core["five_hour"]["resets_at"],
-            "weekly_resets_at": core["weekly"]["resets_at"],
-            "resets_at": min(future) if future else None,
-            "extra_windows": extra_windows,
-            "plan": source.get("plan") if isinstance(source.get("plan"), str) else None,
-            "source_time": format_iso_precise(stamp_dt) if stamp_dt is not None else None,
-            "age_minutes": age_minutes,
-            "stale": stale,
-            "warnings": warnings,
-        },
-        None,
-    )
+        stamp = _parse_codexbar_timestamp(source.get("updatedAt"), swift=swift)
+        warnings = []
+    age = _cache_age(stamp, now, warnings, "CodexBar Claude cache timestamp missing/invalid.",
+                     "CodexBar Claude cache is stale ({} min old).")
+    if not direct:
+        parsed, extra = _codexbar_windows(source, swift, now, warnings, claude=True)
+        if parsed is None:
+            return None, "CodexBar Claude cache has no readable windows"
+        parsed["extra_windows"] = extra
+    plan = source.get("plan") if isinstance(source.get("plan"), str) else None
+    return {**parsed, "plan": plan, **age, "warnings": warnings}, None
 
 
 def _is_claude_cache(path):
@@ -1301,67 +1062,39 @@ def _read_codexbar_claude(codexbar_cache_path, now, *, shared=False):
             last_reason = f"invalid CodexBar cache JSON in {path}"
             continue
 
-        # Form 1: provider-keyed {"claude": {...}} or {"providers": {"claude": {...}}}
+        def matches(record):
+            if not isinstance(record, dict):
+                return False
+            label = record.get("provider")
+            return str(label).lower() == "claude" if label is not None else assume_claude or _is_claude_cache(path)
+
         providers = payload.get("providers") if isinstance(payload.get("providers"), dict) else payload
+        swift = False
         if isinstance(providers.get("claude"), dict):
-            parsed, err = _parse_codexbar_claude_record(providers["claude"], now, swift=False)
-            if parsed is not None:
-                parsed["cache_file"] = str(path)
-                return parsed, None
-            last_reason = err or last_reason
-            continue
-
-        # Form 2: macOS Swift {"version": 1, "records": [...]}
-        if isinstance(payload.get("records"), list) and payload.get("version") == 1:
-            claude_recs = [
-                r for r in payload["records"]
-                if isinstance(r, dict)
-                and (
-                    str(r.get("provider", "")).lower() == "claude"
-                    or (r.get("provider") is None and (assume_claude or _is_claude_cache(path)))
-                )
-            ]
-            if len(claude_recs) == 1:
-                parsed, err = _parse_codexbar_claude_record(claude_recs[0], now, swift=True)
-                if parsed is not None:
-                    parsed["cache_file"] = str(path)
-                    return parsed, None
-                last_reason = err or last_reason
-            elif len(claude_recs) > 1:
-                last_reason = f"multiple CodexBar Claude accounts in {path}"
-            continue
-
-        # Form 3: Windows/Linux {"snapshots": {...}}
-        if isinstance(payload.get("snapshots"), dict):
-            claude_snaps = [
-                rec for rec in payload["snapshots"].values()
-                if isinstance(rec, dict)
-                and (
-                    str(rec.get("provider", "")).lower() == "claude"
-                    or (rec.get("provider") is None and (assume_claude or _is_claude_cache(path)))
-                )
-            ]
-            if len(claude_snaps) == 1:
-                parsed, err = _parse_codexbar_claude_record(claude_snaps[0], now, swift=False)
-                if parsed is not None:
-                    parsed["cache_file"] = str(path)
-                    return parsed, None
-                last_reason = err or last_reason
-            elif len(claude_snaps) > 1:
-                last_reason = f"multiple CodexBar Claude snapshots in {path}"
-            continue
-
-        # Form 4: direct record object when path explicitly provided
-        if codexbar_cache_path is not None:
-            label = payload.get("provider")
-            if (str(label).lower() != "claude") if label is not None else not (assume_claude or _is_claude_cache(path)):
+            record = providers["claude"]
+        else:
+            swift = isinstance(payload.get("records"), list) and payload.get("version") == 1
+            if swift or isinstance(payload.get("snapshots"), dict):
+                records = payload["records"] if swift else payload["snapshots"].values()
+                candidates = [row for row in records if matches(row)]
+                if len(candidates) != 1:
+                    if candidates:
+                        kind = "accounts" if swift else "snapshots"
+                        last_reason = f"multiple CodexBar Claude {kind} in {path}"
+                    continue
+                record = candidates[0]
+            elif codexbar_cache_path is None:
+                continue
+            elif not matches(payload):
                 last_reason = f"CodexBar cache {path} does not hold a Claude record"
                 continue
-            parsed, err = _parse_codexbar_claude_record(payload, now, swift=False)
-            if parsed is not None:
-                parsed["cache_file"] = str(path)
-                return parsed, None
-            last_reason = err or last_reason
+            else:
+                record = payload
+        parsed, err = _parse_codexbar_claude_record(record, now, swift=swift)
+        if parsed is not None:
+            parsed["cache_file"] = str(path)
+            return parsed, None
+        last_reason = err or last_reason
 
     return None, last_reason
 
@@ -1390,135 +1123,69 @@ def read_claude(
             digest = hashlib.sha256(str(cred_path.parent).encode("utf-8")).hexdigest()
             service = f"{CLAUDE_KEYCHAIN_SERVICE}-{digest[:8]}"
     token, plan, token_err = _claude_token_and_plan(cred_path, now, keychain_service=service)
-    live_error_kind = None
+    live_error_kind = "auth_missing"
     live_reason = token_err
+    fallback_notes = []
+
+    def result(origin, parsed, label=None):
+        warnings = parsed["warnings"]
+        if label:
+            warnings = [f"{live_reason or 'live OAuth unavailable'}; using {label} fallback.",
+                        *fallback_notes[1:], *warnings]
+        fields = ("five_hour_pct", "weekly_pct", "five_hour_resets_at", "weekly_resets_at",
+                  "resets_at", "extra_windows")
+        reading = {
+            "source": "claude",
+            "origin": origin,
+            "provider": "claude",
+            "plan": (parsed.get("plan") or plan) if origin == "codexbar_cache" else plan,
+            **{field: parsed[field] for field in fields},
+            "source_time": parsed["source_time"],
+            "observed_at": format_iso_precise(now),
+            "age_minutes": parsed["age_minutes"],
+            "stale": parsed["stale"],
+        }
+        if origin in ("claude_json_cache", "codexbar_cache"):
+            reading["cache_file"] = parsed["cache_file"]
+        reading["warnings"] = warnings
+        return reading
 
     if token is not None:
-        live_data, live_error_kind, live_reason = _fetch_claude_live(
-            token, timeout=timeout, http_opener=http_opener
-        )
+        live_data, live_error_kind, live_reason = _fetch_claude_live(token, timeout=timeout, http_opener=http_opener)
         if live_data is not None:
             parsed = _parse_claude_utilization(live_data, now)
             if parsed is not None:
-                now_iso = format_iso_precise(now)
-                return {
-                    "source": "claude",
-                    "origin": "oauth_api",
-                    "provider": "claude",
-                    "plan": plan,
-                    "five_hour_pct": parsed["five_hour_pct"],
-                    "weekly_pct": parsed["weekly_pct"],
-                    "five_hour_resets_at": parsed["five_hour_resets_at"],
-                    "weekly_resets_at": parsed["weekly_resets_at"],
-                    "resets_at": parsed["resets_at"],
-                    "extra_windows": parsed["extra_windows"],
-                    "source_time": now_iso,
-                    "observed_at": now_iso,
-                    "age_minutes": 0.0,
-                    "stale": False,
-                    "warnings": parsed["warnings"],
-                }
+                parsed.update(source_time=format_iso_precise(now), age_minutes=0.0, stale=False)
+                return result("oauth_api", parsed)
             live_error_kind = "empty_response"
             live_reason = "usage endpoint returned no readable quota windows"
-    else:
-        live_error_kind = "auth_missing"
-
-    fallback_notes = []
     if live_reason:
         fallback_notes.append(f"live OAuth fetch failed ({live_reason})")
 
-    # Fallback 1: --claude-observation
     if observation is not None:
-        obs_parsed, obs_err = _read_claude_observation(observation, now)
-        if obs_parsed is not None:
-            warnings = [
-                f"{live_reason or 'live OAuth unavailable'}; using --claude-observation fallback.",
-                *obs_parsed["warnings"],
-            ]
-            return {
-                "source": "claude",
-                "origin": "observation",
-                "provider": "claude",
-                "plan": plan,
-                "five_hour_pct": obs_parsed["five_hour_pct"],
-                "weekly_pct": obs_parsed["weekly_pct"],
-                "five_hour_resets_at": obs_parsed["five_hour_resets_at"],
-                "weekly_resets_at": obs_parsed["weekly_resets_at"],
-                "resets_at": obs_parsed["resets_at"],
-                "extra_windows": obs_parsed["extra_windows"],
-                "source_time": obs_parsed["source_time"],
-                "observed_at": format_iso_precise(now),
-                "age_minutes": obs_parsed["age_minutes"],
-                "stale": obs_parsed["stale"],
-                "warnings": warnings,
-            }
-        if obs_err:
-            fallback_notes.append(obs_err)
+        parsed, error = _read_claude_observation(observation, now)
+        if parsed is not None:
+            return result("observation", parsed, "--claude-observation")
+        if error:
+            fallback_notes.append(error)
 
-    # Fallback 2: ~/.claude.json cachedUsageUtilization
     if explicit_path and claude_json_path is None:
         claude_json_path = cred_path.parent / ".claude.json"
-    cache_parsed, cache_err = _read_claude_json_cache(claude_json_path, now)
-    if cache_parsed is not None:
-        cache_label = "account cache" if explicit_path or named_account else "~/.claude.json cachedUsageUtilization"
-        warnings = [
-            f"{live_reason or 'live OAuth unavailable'}; using {cache_label} fallback.",
-            *([n for n in fallback_notes[1:]] if len(fallback_notes) > 1 else []),
-            *cache_parsed["warnings"],
-        ]
-        return {
-            "source": "claude",
-            "origin": "claude_json_cache",
-            "provider": "claude",
-            "plan": plan,
-            "five_hour_pct": cache_parsed["five_hour_pct"],
-            "weekly_pct": cache_parsed["weekly_pct"],
-            "five_hour_resets_at": cache_parsed["five_hour_resets_at"],
-            "weekly_resets_at": cache_parsed["weekly_resets_at"],
-            "resets_at": cache_parsed["resets_at"],
-            "extra_windows": cache_parsed["extra_windows"],
-            "source_time": cache_parsed["source_time"],
-            "observed_at": format_iso_precise(now),
-            "age_minutes": cache_parsed["age_minutes"],
-            "stale": cache_parsed["stale"],
-            "cache_file": cache_parsed["cache_file"],
-            "warnings": warnings,
-        }
-    if cache_err:
-        fallback_notes.append(cache_err)
+    parsed, error = _read_claude_json_cache(claude_json_path, now)
+    if parsed is not None:
+        label = "account cache" if explicit_path or named_account else "~/.claude.json cachedUsageUtilization"
+        return result("claude_json_cache", parsed, label)
+    if error:
+        fallback_notes.append(error)
 
-    # Use an explicitly supplied CodexBar cache for a selected login.
+    # A selected login may only use an explicitly supplied CodexBar cache.
     if (named_account or explicit_path) and codexbar_cache_path is None:
         raise QuotaError("Could not read Claude quota: " + "; ".join(fallback_notes), kind=live_error_kind)
-
-    # Fallback 3: CodexBar local cache
-    cb_parsed, cb_err = _read_codexbar_claude(codexbar_cache_path, now, shared=codexbar_shared)
-    if cb_parsed is not None:
-        warnings = [
-            f"{live_reason or 'live OAuth unavailable'}; using CodexBar local cache fallback.",
-            *([n for n in fallback_notes[1:]] if len(fallback_notes) > 1 else []),
-            *cb_parsed["warnings"],
-        ]
-        return {
-            "source": "claude",
-            "origin": "codexbar_cache",
-            "provider": "claude",
-            "plan": cb_parsed.get("plan") or plan,
-            "five_hour_pct": cb_parsed["five_hour_pct"],
-            "weekly_pct": cb_parsed["weekly_pct"],
-            "five_hour_resets_at": cb_parsed["five_hour_resets_at"],
-            "weekly_resets_at": cb_parsed["weekly_resets_at"],
-            "resets_at": cb_parsed["resets_at"],
-            "extra_windows": cb_parsed["extra_windows"],
-            "source_time": cb_parsed["source_time"],
-            "observed_at": format_iso_precise(now),
-            "age_minutes": cb_parsed["age_minutes"],
-            "stale": cb_parsed["stale"],
-            "cache_file": cb_parsed["cache_file"],
-            "warnings": warnings,
-        }
-    if cb_err:
-        fallback_notes.append(cb_err)
+    parsed, error = _read_codexbar_claude(codexbar_cache_path, now, shared=codexbar_shared)
+    if parsed is not None:
+        return result("codexbar_cache", parsed, "CodexBar local cache")
+    if error:
+        fallback_notes.append(error)
 
     raise QuotaError(
         "Could not read Claude quota: " + "; ".join(fallback_notes),
@@ -1576,10 +1243,7 @@ def find_antigravity_hub(daemon_dir, *, is_alive=None):
         except (OSError, ValueError, RecursionError):
             continue
 
-    if not candidates:
-        return None
-    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
-    return candidates[0][2]
+    return max(candidates, key=lambda item: item[:2])[2] if candidates else None
 
 
 def fetch_antigravity_status(hub, *, timeout=ANTIGRAVITY_HTTP_TIMEOUT, http_opener=None):
@@ -1597,48 +1261,35 @@ def fetch_antigravity_status(hub, *, timeout=ANTIGRAVITY_HTTP_TIMEOUT, http_open
         },
         method="POST",
     )
-    opener = (
-        http_opener
-        if http_opener is not None
-        else urllib.request.build_opener(NoRedirect(), urllib.request.ProxyHandler({}))
-    )
+    opener = http_opener
+    if opener is None:
+        opener = urllib.request.build_opener(NoRedirect(), urllib.request.ProxyHandler({}))
+
+    def rejected(code):
+        return QuotaError(f"Antigravity quota RPC rejected (HTTP {code}). Restart Antigravity and try again.",
+                          kind="rpc_rejected")
+
     try:
         with opener.open(request, timeout=float(timeout)) as response:
             status = getattr(response, "status", 200)
             if status != 200:
-                raise QuotaError(
-                    f"Antigravity quota RPC rejected (HTTP {status}). Restart Antigravity and try again.",
-                    kind="rpc_rejected",
-                )
-            raw = response.read()
-            if isinstance(raw, bytes):
-                raw = raw.decode("utf-8", errors="replace")
-            data = json.loads(raw)
+                raise rejected(status)
+            data = json.loads(_response_text(response))
             if not isinstance(data, dict):
                 raise QuotaError("Antigravity RPC response is not a JSON object.", kind="invalid_response")
             return data
-    except QuotaError:
-        raise
     except urllib.error.HTTPError as exc:
         code = getattr(exc, "code", "unknown")
-        try:
+        with suppress(Exception):
             exc.close()
-        except Exception:
-            pass
-        raise QuotaError(
-            f"Antigravity quota RPC rejected (HTTP {code}). Restart Antigravity and try again.",
-            kind="rpc_rejected",
-        ) from None
+        raise rejected(code) from None
     except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError):
         raise QuotaError(
             "Could not reach local Antigravity language server. Antigravity may be closed or restarting.",
             kind="rpc_unreachable",
         ) from None
     except (ValueError, UnicodeError, RecursionError):
-        raise QuotaError(
-            "Antigravity RPC response could not be parsed as JSON.",
-            kind="invalid_response",
-        ) from None
+        raise QuotaError("Antigravity RPC response could not be parsed as JSON.", kind="invalid_response") from None
 
 
 def _normalize_antigravity_pool_id(value):
@@ -1691,24 +1342,12 @@ def extract_antigravity_pools(status, *, pool_map=None):
         rf = _finite_number(quota_info.get("remainingFraction"))
         if rf is None or rf < 0.0 or rf > 1.0:
             continue
-        rt_dt = _parse_iso_optional(quota_info.get("resetTime"))
-        rt_iso = format_iso_precise(rt_dt) if rt_dt is not None else None
+        rt_iso = _iso(_parse_iso_optional(quota_info.get("resetTime")))
         pool_name = _antigravity_model_pool(cfg, quota_info, model_id, pool_map)
-        entry = by_pool.get(pool_name)
-        if entry is None:
-            entry = {
-                "pool": pool_name,
-                "models": [],
-                "remaining_fraction": rf,
-                "used_pct": round((1.0 - rf) * 100.0, 1),
-                "reset_time": rt_iso,
-            }
-            by_pool[pool_name] = entry
+        entry = by_pool.setdefault(pool_name, {"pool": pool_name, "models": []})
         entry["models"].append(model_id)
-        if rf < entry["remaining_fraction"]:
-            entry["remaining_fraction"] = rf
-            entry["used_pct"] = round((1.0 - rf) * 100.0, 1)
-            entry["reset_time"] = rt_iso
+        if rf < entry.get("remaining_fraction", math.inf):
+            entry.update(remaining_fraction=rf, used_pct=round((1.0 - rf) * 100.0, 1), reset_time=rt_iso)
 
     if not by_pool:
         raise QuotaError("Antigravity response contained no readable pool quotas.", kind="empty_response")
@@ -1735,25 +1374,19 @@ def read_antigravity(
             pool.update(used_pct=None, remaining_fraction=None)
             label = "five_hour" if pool["pool"] == "gemini" else f"{pool['pool']} five_hour"
             warnings.append(_reset_warning(label, pool["reset_time"]))
-    gemini_pool = next((p for p in pools if p["pool"] == "gemini"), None)
-    now_iso = format_iso_precise(now)
+    gemini = next((p for p in pools if p["pool"] == "gemini"), None)
+    five = gemini["used_pct"] if gemini is not None else None
+    reset = gemini["reset_time"] if gemini is not None else None
+    windows = {"five_hour": {"pct": five, "resets_at": reset}}
+    return _gemini_result("local_rpc", now, pools, warnings, windows, reset if five is not None else None)
 
-    five_hour_pct = gemini_pool["used_pct"] if gemini_pool is not None else None
-    five_hour_resets_at = gemini_pool["reset_time"] if gemini_pool is not None else None
+
+def _gemini_result(origin, now, pools, warnings, windows, next_reset):
+    now_iso = format_iso_precise(now)
     return {
-        "source": "antigravity",
-        "origin": "local_rpc",
-        "provider": "gemini",
-        "five_hour_pct": five_hour_pct,
-        "weekly_pct": None,
-        "five_hour_resets_at": five_hour_resets_at,
-        "weekly_resets_at": None,
-        "resets_at": five_hour_resets_at if five_hour_pct is not None else None,
-        "source_time": now_iso,
-        "observed_at": now_iso,
-        "pools": pools,
-        "supported_windows": ["five_hour"],
-        "warnings": warnings,
+        "source": "antigravity", "origin": origin, "provider": "gemini",
+        **_quota_fields(windows, next_reset), "source_time": now_iso, "observed_at": now_iso,
+        "pools": pools, "supported_windows": list(windows), "warnings": warnings,
     }
 
 
@@ -1780,36 +1413,19 @@ def read_antigravity_usage(home, now):
             if left is None or not 0 <= left <= 1:
                 raise ValueError("invalid remaining fraction")
             reset = None if bucket.get("disabled") else _parse_iso_optional(bucket.get("reset_time"))
-            pct = round((1 - left) * 100, 1)
-            reset_iso = format_iso_precise(reset) if reset is not None else None
-            if reset is not None:
-                if reset <= now:
-                    warnings.append(_reset_warning(window, reset_iso))
-                    pct = None
-                else:
-                    resets.append(reset)
-            windows[window] = pct, reset_iso
+            windows[window] = _window(window, round((1 - left) * 100, 1), reset, now, warnings)
+            if reset is not None and not windows[window]["expired"]:
+                resets.append(reset)
     except (OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError,
             subprocess.SubprocessError) as err:
         raise QuotaError("Could not read this Gemini login. Run `agy login` with its folder as HOME.",
                          kind="unavailable") from err
-    now_iso = format_iso_precise(now)
-    five_pct, five_reset = windows["five_hour"]
-    return {
-        "source": "antigravity",
-        "origin": "agy_usage",
-        "provider": "gemini",
-        **{f"{window}_pct": pct for window, (pct, _) in windows.items()},
-        **{f"{window}_resets_at": reset for window, (_, reset) in windows.items()},
-        "resets_at": format_iso_precise(min(resets)) if resets else None,
-        "source_time": now_iso,
-        "observed_at": now_iso,
-        "pools": [{"pool": "gemini", "models": [], "used_pct": five_pct,
-                   "remaining_fraction": round(1 - five_pct / 100, 3) if five_pct is not None else None,
-                   "reset_time": five_reset}],
-        "supported_windows": ["five_hour", "weekly"],
-        "warnings": warnings,
-    }
+    five = windows["five_hour"]["pct"]
+    reset = windows["five_hour"]["resets_at"]
+    pools = [{"pool": "gemini", "models": [], "used_pct": five,
+              "remaining_fraction": round(1 - five / 100, 3) if five is not None else None, "reset_time": reset}]
+    # The client compares actual times, including fractions of a second.
+    return _gemini_result("agy_usage", now, pools, warnings, windows, _iso(min(resets, default=None)))
 
 
 def read_gemini_login(now, daemon_dir=None):
@@ -1876,11 +1492,10 @@ def read_account(workspace, key, now):
 def _validate_manual_pct(value, field_name):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise QuotaError(f"{field_name} must be a finite number between 0 and 100 (got {value!r}).")
-    val = float(value)
-    if not math.isfinite(val) or val < 0.0 or val > 100.0:
+    pct = _pct(float(value))
+    if pct is None:
         raise QuotaError(f"{field_name} must be between 0 and 100 (got {value!r}).")
-    out = round(val, 2)
-    return 0.0 if out == 0.0 else out
+    return pct
 
 
 def _validate_manual_provider(raw):
@@ -1921,43 +1536,27 @@ def read_manual(
     if five_hour is None and weekly is None:
         raise QuotaError("Manual reading requires at least one of --five-hour or --weekly.")
 
-    five_pct = _validate_manual_pct(five_hour, "--five-hour") if five_hour not in (None, _UNKNOWN_PCT) else None
-    week_pct = _validate_manual_pct(weekly, "--weekly") if weekly not in (None, _UNKNOWN_PCT) else None
+    values = (five_hour, weekly)
+    percentages = [
+        _validate_manual_pct(value, flag) if value not in (None, _UNKNOWN_PCT) else None
+        for value, flag in zip(values, ("--five-hour", "--weekly"))
+    ]
     clean_note = _validate_manual_note(note)
-
     warnings = []
-    five_r = None
-    week_r = None
-    future = []
-    if five_hour_resets is not None:
-        dt = parse_iso_utc(five_hour_resets, "--five-hour-resets")
-        five_r = format_iso_precise(dt)
-        if dt > now:
-            future.append(five_r)
-        else:
-            five_pct = None
-            warnings.append(_reset_warning("five_hour", five_r))
-    if weekly_resets is not None:
-        dt = parse_iso_utc(weekly_resets, "--weekly-resets")
-        week_r = format_iso_precise(dt)
-        if dt > now:
-            future.append(week_r)
-        else:
-            week_pct = None
-            warnings.append(_reset_warning("weekly", week_r))
+    windows = {}
+    for window, pct, raw in zip(QUOTA_WINDOWS, percentages, (five_hour_resets, weekly_resets)):
+        flag = "--" + window.replace("_", "-") + "-resets"
+        reset = parse_iso_utc(raw, flag) if raw is not None else None
+        windows[window] = _window(window, pct, reset, now, warnings)
 
     now_iso = format_iso_precise(now)
     return {
         "source": "manual",
         "provider": pool_key,
-        "five_hour_pct": five_pct,
-        "weekly_pct": week_pct,
-        "five_hour_resets_at": five_r,
-        "weekly_resets_at": week_r,
-        "resets_at": min(future) if future else None,
+        **_measurements(windows),
         "source_time": now_iso,
         "observed_at": now_iso,
-        "updated_windows": [window for window, pct in zip(QUOTA_WINDOWS, (five_hour, weekly)) if pct is not None],
+        "updated_windows": [window for window, pct in zip(QUOTA_WINDOWS, values) if pct is not None],
         "note": clean_note,
         "warnings": warnings,
     }
@@ -1973,28 +1572,6 @@ def render_text(reading):
         return f"{label} {pct_text}" + (f" (resets {resets})" if resets else "")
 
     source = reading["source"]
-    if source == "manual":
-        note_part = f" · note {reading['note']}" if reading.get("note") else ""
-        pieces = [
-            part(label, reading[f"{window}_pct"], reading[f"{window}_resets_at"])
-            for window, label in (("five_hour", "5h"), ("weekly", "weekly"))
-            if window in reading["updated_windows"]
-        ]
-        pieces.append(f"observed {reading['observed_at']}{note_part}")
-        return f"{reading['provider']} (manual): " + " · ".join(pieces)
-
-    if source == "claude":
-        origin = reading.get("origin", "oauth_api")
-        plan_part = f", {reading['plan']}" if reading.get("plan") else ""
-        pieces = [
-            part("5h", reading["five_hour_pct"], reading["five_hour_resets_at"]),
-            part("weekly", reading["weekly_pct"], reading["weekly_resets_at"]),
-        ]
-        for extra_name, extra in (reading.get("extra_windows") or {}).items():
-            pieces.append(part(extra_name, extra.get("pct"), extra.get("resets_at")))
-        pieces.append(f"observed {reading['observed_at']}")
-        return f"{reading.get('provider', 'claude')} ({origin}{plan_part}): " + " · ".join(pieces)
-
     if source == "antigravity":
         pool_parts = []
         for p in reading.get("pools") or []:
@@ -2010,23 +1587,29 @@ def render_text(reading):
         label = "antigravity" if provider == "gemini" else provider
         return f"{label}: " + " · ".join(pool_parts) + f" · observed {reading['observed_at']}"
 
-    origin = reading.get("origin")
-    if origin == "codexbar_cache":
-        acct = f" [{reading['account']}]" if reading.get("account") else ""
-        stamp = reading.get("source_time") or "unknown"
-        return (
-            f"codex (codexbar{acct}): "
-            f"{part('5h', reading['five_hour_pct'], reading['five_hour_resets_at'])} · "
-            f"{part('weekly', reading['weekly_pct'], reading['weekly_resets_at'])} · "
-            f"snapshot {stamp} · observed {reading['observed_at']}"
-        )
-
-    return (
-        f"{reading['source']}: "
-        f"{part('5h', reading['five_hour_pct'], reading['five_hour_resets_at'])} · "
-        f"{part('weekly', reading['weekly_pct'], reading['weekly_resets_at'])} · "
-        f"log {reading['source_time']} · observed {reading['observed_at']}"
-    )
+    pieces = [
+        part(label, reading[f"{window}_pct"], reading[f"{window}_resets_at"])
+        for window, label in (("five_hour", "5h"), ("weekly", "weekly"))
+        if source != "manual" or window in reading["updated_windows"]
+    ]
+    if source == "manual":
+        note = f" · note {reading['note']}" if reading.get("note") else ""
+        pieces.append(f"observed {reading['observed_at']}{note}")
+        return f"{reading['provider']} (manual): " + " · ".join(pieces)
+    elif source == "claude":
+        plan = f", {reading['plan']}" if reading.get("plan") else ""
+        label = f"{reading.get('provider', 'claude')} ({reading.get('origin', 'oauth_api')}{plan})"
+        for name, extra in (reading.get("extra_windows") or {}).items():
+            pieces.append(part(name, extra.get("pct"), extra.get("resets_at")))
+    elif reading.get("origin") == "codexbar_cache":
+        account = f" [{reading['account']}]" if reading.get("account") else ""
+        label = f"codex (codexbar{account})"
+        pieces.append(f"snapshot {reading.get('source_time') or 'unknown'}")
+    else:
+        label = source
+        pieces.append(f"log {reading['source_time']}")
+    pieces.append(f"observed {reading['observed_at']}")
+    return f"{label}: " + " · ".join(pieces)
 
 
 def render_all_text(summary):
@@ -2041,12 +1624,9 @@ def render_all_text(summary):
 
 
 def _merge_note_fragment(existing, prefix, fragment):
-    fragments = []
-    if isinstance(existing, str):
-        fragments = [f.strip() for f in existing.split(NOTE_SEPARATOR) if f.strip()]
-    fragments = [f for f in fragments if not f.startswith(prefix)]
-    fragments.append(fragment)
-    return NOTE_SEPARATOR.join(fragments)
+    parts = existing.split(NOTE_SEPARATOR) if isinstance(existing, str) else []
+    kept = [part for part in map(str.strip, parts) if part and not part.startswith(prefix)]
+    return NOTE_SEPARATOR.join([*kept, fragment])
 
 
 def merge_note(existing, source_time):
@@ -2079,21 +1659,12 @@ def load_state(path):
 
 
 def _find_or_create_pool_entry(state, target_pool):
-    key = next(
-        (
-            k
-            for k, v in state.items()
-            if k not in RESERVED_STATE_KEYS
-            and isinstance(k, str)
-            and isinstance(v, dict)
-            and normalize_state_key(k) == target_pool
-        ),
-        None,
-    )
-    if key is None:
-        key = target_pool
-        state[key] = {"status": "up"}
-    return key, state[key]
+    for key, entry in state.items():
+        if (key not in RESERVED_STATE_KEYS and isinstance(key, str) and isinstance(entry, dict)
+                and normalize_state_key(key) == target_pool):
+            return key, entry
+    state[target_pool] = {"status": "up"}
+    return target_pool, state[target_pool]
 
 
 def _switch_codex_account(state, pool, entry, reading):
@@ -2159,9 +1730,7 @@ def _keep_window(entry, reading, window):
         return True
     if read is not None and new > read and previous is not None:
         return True  # A time in the future proves nothing, so it cannot replace a dated counter.
-    if stale:
-        return False
-    if new > old or previous is None:
+    if stale or new > old or previous is None:
         return False
     if read is not None and old_read is not None and read < old_read:
         return True  # An earlier read of the same measurement finished later.
@@ -2269,7 +1838,8 @@ def apply_reading(state, reading):
         if window in updated_windows:
             stored_reset = _parse_iso_optional(entry.get(reset_key, entry.get("resets_at")))
             entry[pct_key] = reading[pct_key]
-            if source != "manual" or reading[reset_key] is not None or not (stored_reset and now and stored_reset > now):
+            if (source != "manual" or reading[reset_key] is not None
+                    or not (stored_reset and now and stored_reset > now)):
                 entry[reset_key] = reading[reset_key]
             elif reset_key not in entry:
                 entry[reset_key] = entry["resets_at"]
@@ -2284,7 +1854,8 @@ def apply_reading(state, reading):
             if entry.get(pct_key) is not None and _belongs_to_earlier_period(entry, window, reading):
                 # The stored percentage belongs to the period that ended. A new reset time cannot renew it.
                 reading.setdefault("warnings", []).append(
-                    f"{target_pool}: {reset_key} not updated, because {pct_key} has not been measured since the last reset."
+                    f"{target_pool}: {reset_key} not updated, because {pct_key} has not been measured "
+                    "since the last reset."
                 )
                 continue
             entry[reset_key] = reading[reset_key]
@@ -2335,24 +1906,14 @@ def apply_reading(state, reading):
     elif source == "claude":
         origin = reading.get("origin") or "oauth_api"
         stamp = reading.get("source_time") or reading["observed_at"]
-        extra_bits = [
-            f"{k} {v['pct']:g}%"
-            for k, v in (reading.get("extra_windows") or {}).items()
-            if v.get("pct") is not None
-        ]
-        extra_suffix = f" ({', '.join(extra_bits)})" if extra_bits else ""
-        entry["note"] = _merge_note_fragment(
-            entry.get("note"),
-            CLAUDE_NOTE_PREFIX,
-            f"{CLAUDE_NOTE_PREFIX}{origin} {stamp}{extra_suffix}",
-        )
+        extra = reading.get("extra_windows") or {}
+        details = ", ".join(f"{name} {row['pct']:g}%" for name, row in extra.items() if row.get("pct") is not None)
+        note = f"{CLAUDE_NOTE_PREFIX}{origin} {stamp}" + (f" ({details})" if details else "")
+        entry["note"] = _merge_note_fragment(entry.get("note"), CLAUDE_NOTE_PREFIX, note)
     elif source == "antigravity":
-        entry["note"] = _merge_note_fragment(
-            entry.get("note"),
-            ANTIGRAVITY_NOTE_PREFIX,
-            f"{ANTIGRAVITY_NOTE_PREFIX} " + ("(weekly unread; single window GetUserStatus)"
-                                          if updated_windows == ("five_hour",) else "(agy usage)"),
-        )
+        detail = "weekly unread; single window GetUserStatus" if updated_windows == ("five_hour",) else "agy usage"
+        entry["note"] = _merge_note_fragment(entry.get("note"), ANTIGRAVITY_NOTE_PREFIX,
+                                             f"{ANTIGRAVITY_NOTE_PREFIX} ({detail})")
     elif reading.get("note") is not None:
         entry["note"] = reading["note"]
     return state
@@ -2392,36 +1953,18 @@ def read_all(
                 "error": str(err),
             }
 
-    run_one(
-        "codex",
-        lambda: read_codex(
-            codex_home,
-            now,
-            account=codex_account,
-            codexbar_cache=codexbar_cache if (codexbar_cache is not None and not explicit_codex_home) else None,
-            explicit_codex_home=explicit_codex_home,
-            pool=codex_pool,
-            codexbar_shared=True,
-        ),
-    )
-    run_one(
-        "claude",
-        lambda: read_claude(
-            now,
-            named_account=bool(selected and "claude" in selected),
-            credentials_path=claude_credentials,
-            observation=claude_observation,
-            claude_json_path=claude_json,
-            codexbar_cache_path=codexbar_cache,
-            codexbar_shared=True,
-        ),
-    )
-    run_one(
-        "antigravity",
-        lambda: (read_antigravity_usage(antigravity_home, now)
-                 if antigravity_home and antigravity_daemon_dir is None
-                 else read_gemini_login(now, antigravity_daemon_dir)),
-    )
+    run_one("codex", lambda: read_codex(
+        codex_home, now, account=codex_account, codexbar_cache=None if explicit_codex_home else codexbar_cache,
+        explicit_codex_home=explicit_codex_home, pool=codex_pool, codexbar_shared=True,
+    ))
+    run_one("claude", lambda: read_claude(
+        now, named_account=bool(selected and "claude" in selected), credentials_path=claude_credentials,
+        observation=claude_observation, claude_json_path=claude_json, codexbar_cache_path=codexbar_cache,
+        codexbar_shared=True,
+    ))
+    run_one("antigravity", lambda: (read_antigravity_usage(antigravity_home, now)
+                                    if antigravity_home and antigravity_daemon_dir is None
+                                    else read_gemini_login(now, antigravity_daemon_dir)))
 
     return {
         "source": "all",
@@ -2450,90 +1993,31 @@ def build_parser():
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--source", choices=SOURCES, default="codex", help="Quota source (default: codex).")
-    parser.add_argument(
-        "--codex-home",
-        default=None,
-        help="Codex home directory holding sessions/ (default: $CODEX_HOME or ~/.codex; codex/all).",
-    )
-    parser.add_argument(
-        "--codex-account",
-        default=None,
-        metavar="ID",
-        help="Select a Codex account ID. Defaults to the account in an explicitly selected Codex home when known (codex/all).",
-    )
-    parser.add_argument(
-        "--codex-pool",
-        default=None,
-        metavar="POOL",
-        help="Target a named codex-<seat> pool with --codex-home or --codex-account (codex/all).",
-    )
-    parser.add_argument(
-        "--claude-credentials",
-        default=None,
-        metavar="PATH",
-        help="Override path to Claude OAuth credentials JSON (default: $CLAUDE_CONFIG_DIR/.credentials.json or ~/.claude/.credentials.json).",
-    )
-    parser.add_argument(
-        "--claude-observation",
-        default=None,
-        metavar="JSON_OR_PATH",
-        help="Optional Claude usage observation as JSON string or file path (fallback ahead of ~/.claude.json).",
-    )
-    parser.add_argument(
-        "--claude-json",
-        default=None,
-        metavar="PATH",
-        help="Override path to ~/.claude.json cachedUsageUtilization fallback.",
-    )
-    parser.add_argument(
-        "--codexbar-cache",
-        default=None,
-        metavar="PATH",
-        help="Override path to CodexBar snapshot cache JSON (codex/claude/all).",
-    )
-    parser.add_argument(
-        "--antigravity-daemon-dir",
-        default=None,
-        metavar="DIR",
-        help="Override Antigravity daemon directory containing hub_*.json (default: $GEMINI_DAEMON_DIR or ~/.gemini/antigravity/daemon).",
-    )
-    parser.add_argument(
-        "--provider",
-        default=None,
-        help="Target pool or model key for --source manual (e.g. claude, gemini, deepseek, codex).",
-    )
-    parser.add_argument(
-        "--five-hour",
-        type=_parse_pct_arg,
-        default=None,
-        metavar="PCT|unknown",
-        help="Five-hour usage from 0 to 100, or unknown to clear it. Omit to keep it (manual).",
-    )
-    parser.add_argument(
-        "--weekly",
-        type=_parse_pct_arg,
-        default=None,
-        metavar="PCT|unknown",
-        help="Weekly usage from 0 to 100, or unknown to clear it. Omit to keep it (manual).",
-    )
-    parser.add_argument(
-        "--five-hour-resets",
-        default=None,
-        metavar="ISO",
-        help="Optional five-hour reset timestamp in ISO-8601 UTC (--source manual).",
-    )
-    parser.add_argument(
-        "--weekly-resets",
-        default=None,
-        metavar="ISO",
-        help="Optional weekly reset timestamp in ISO-8601 UTC (--source manual).",
-    )
-    parser.add_argument(
-        "--note",
-        default=None,
-        metavar="TEXT",
-        help="Optional single-line note to store with the reading (--source manual).",
-    )
+    options = [
+        ("--codex-home", None, "Codex home directory holding sessions/ (default: $CODEX_HOME or ~/.codex; codex/all)."),
+        ("--codex-account", "ID", "Select a Codex account ID. Defaults to the account in an explicitly selected "
+                                  "Codex home when known (codex/all)."),
+        ("--codex-pool", "POOL", "Target a named codex-<seat> pool with --codex-home or --codex-account (codex/all)."),
+        ("--claude-credentials", "PATH", "Override path to Claude OAuth credentials JSON "
+                                  "(default: $CLAUDE_CONFIG_DIR/.credentials.json or ~/.claude/.credentials.json)."),
+        ("--claude-observation", "JSON_OR_PATH", "Optional Claude usage observation as JSON string or file path "
+                                                "(fallback ahead of ~/.claude.json)."),
+        ("--claude-json", "PATH", "Override path to ~/.claude.json cachedUsageUtilization fallback."),
+        ("--codexbar-cache", "PATH", "Override path to CodexBar snapshot cache JSON (codex/claude/all)."),
+        ("--antigravity-daemon-dir", "DIR", "Override Antigravity daemon directory containing hub_*.json "
+                                            "(default: $GEMINI_DAEMON_DIR or ~/.gemini/antigravity/daemon)."),
+        ("--provider", None, "Target pool or model key for --source manual (e.g. claude, gemini, deepseek, codex)."),
+    ]
+    for flag, metavar, help_text in options:
+        parser.add_argument(flag, metavar=metavar, help=help_text)
+    for label in ("Five-hour", "Weekly"):
+        parser.add_argument("--" + label.lower(), type=_parse_pct_arg, metavar="PCT|unknown",
+                            help=f"{label} usage from 0 to 100, or unknown to clear it. Omit to keep it (manual).")
+    for label in ("five-hour", "weekly"):
+        parser.add_argument(f"--{label}-resets", metavar="ISO",
+                            help=f"Optional {label} reset timestamp in ISO-8601 UTC (--source manual).")
+    parser.add_argument("--note", metavar="TEXT",
+                        help="Optional single-line note to store with the reading (--source manual).")
     parser.add_argument("--format", choices=("text", "json"), default="text", help="Output format (default: text).")
     parser.add_argument(
         "--write",
@@ -2544,6 +2028,12 @@ def build_parser():
     parser.add_argument("--workspace", default=".", help="Workspace root for --write (default: .).")
     parser.add_argument("--now", default=None, help="Override the reading time (ISO 8601 UTC); for tests.")
     return parser
+
+
+def _print_reading(reading, output_format, render):
+    print(json.dumps(reading, indent=2, ensure_ascii=True) if output_format == "json" else render(reading))
+    for warning in reading["warnings"]:
+        print(f"read_quota: warning: {warning}", file=sys.stderr)
 
 
 def share_codex(workspace, state, now):
@@ -2564,27 +2054,19 @@ def main(argv=None):
     except ValueError as err:
         parser.error(str(err))
 
-    manual_flags_used = any(
-        val is not None
-        for val in (
-            args.provider,
-            args.five_hour,
-            args.weekly,
-            args.five_hour_resets,
-            args.weekly_resets,
-            args.note,
-        )
-    )
-    codex_flags_used = any(val is not None for val in (args.codex_home, args.codex_account, args.codex_pool))
-    claude_flags_used = any(
-        val is not None
-        for val in (args.claude_credentials, args.claude_observation, args.claude_json)
-    )
+    def supplied(*values):
+        return any(value is not None for value in values)
+
+    manual_flags_used = supplied(args.provider, args.five_hour, args.weekly, args.five_hour_resets,
+                                 args.weekly_resets, args.note)
+    codex_flags_used = supplied(args.codex_home, args.codex_account, args.codex_pool)
+    claude_flags_used = supplied(args.claude_credentials, args.claude_observation, args.claude_json)
     agy_flags_used = args.antigravity_daemon_dir is not None
 
     if args.source == "manual":
         if codex_flags_used or claude_flags_used or agy_flags_used or args.codexbar_cache is not None:
-            parser.error("Source-specific flags (--codex-*, --claude-*, --codexbar-cache, --antigravity-*) cannot be used with --source manual.")
+            parser.error("Source-specific flags (--codex-*, --claude-*, --codexbar-cache, --antigravity-*) "
+                         "cannot be used with --source manual.")
         if not args.provider:
             parser.error("--provider is required with --source manual.")
         if args.five_hour is None and args.weekly is None:
@@ -2626,17 +2108,11 @@ def main(argv=None):
 
         if args.source == "all":
             summary = read_all(
-                now,
-                selected=selected,
-                codex_home=codex_home,
-                explicit_codex_home=explicit_codex_home,
-                codex_account=args.codex_account,
-                codex_pool=args.codex_pool,
+                now, selected=selected, codex_home=codex_home, explicit_codex_home=explicit_codex_home,
+                codex_account=args.codex_account, codex_pool=args.codex_pool,
                 claude_credentials=args.claude_credentials,
-                claude_observation=args.claude_observation,
-                claude_json=args.claude_json,
-                codexbar_cache=args.codexbar_cache,
-                antigravity_daemon_dir=args.antigravity_daemon_dir,
+                claude_observation=args.claude_observation, claude_json=args.claude_json,
+                codexbar_cache=args.codexbar_cache, antigravity_daemon_dir=args.antigravity_daemon_dir,
                 antigravity_home=agy_home,
             )
             any_ok = any(item["ok"] for item in summary["sources"].values())
@@ -2656,7 +2132,7 @@ def main(argv=None):
                         except QuotaError as err:
                             item.update(ok=False, write_ok=False, error=str(err), error_kind=err.kind)
                             summary["warnings"].append(f"[{name}] {err}")
-                            write_errors.append((name, err))
+                            write_errors.append(name)
                         else:
                             item["write_ok"] = True
                             summary["warnings"].extend(f"[{name}] {w}" for w in reading["warnings"][count:])
@@ -2667,19 +2143,12 @@ def main(argv=None):
                         summary["written_pools"] = written
                         share_codex(args.workspace, state, now)
 
-            if args.format == "json":
-                print(json.dumps(summary, indent=2, ensure_ascii=True))
-            else:
-                print(render_all_text(summary))
-            for warning in summary["warnings"]:
-                print(f"read_quota: warning: {warning}", file=sys.stderr)
+            _print_reading(summary, args.format, render_all_text)
             if args.write and summary["written_pools"]:
-                print(
-                    f"read_quota: updated {path} ({', '.join(summary['written_pools'])})",
-                    file=sys.stderr,
-                )
+                pools = ", ".join(summary["written_pools"])
+                print(f"read_quota: updated {path} ({pools})", file=sys.stderr)
             if args.write and write_errors:
-                names = ", ".join(name for name, _err in write_errors)
+                names = ", ".join(write_errors)
                 print(f"read_quota: write failed for {names}.", file=sys.stderr)
                 return 1
             if not any_ok:
@@ -2689,35 +2158,21 @@ def main(argv=None):
 
         if args.source == "manual":
             reading = read_manual(
-                args.provider,
-                five_hour=args.five_hour,
-                weekly=args.weekly,
-                five_hour_resets=args.five_hour_resets,
-                weekly_resets=args.weekly_resets,
-                note=args.note,
-                now=now,
+                args.provider, five_hour=args.five_hour, weekly=args.weekly, five_hour_resets=args.five_hour_resets,
+                weekly_resets=args.weekly_resets, note=args.note, now=now,
             )
         elif args.source == "claude":
             reading = read_claude(
-                now,
-                named_account="claude" in selected,
-                credentials_path=args.claude_credentials,
-                observation=args.claude_observation,
-                claude_json_path=args.claude_json,
+                now, named_account="claude" in selected, credentials_path=args.claude_credentials,
+                observation=args.claude_observation, claude_json_path=args.claude_json,
                 codexbar_cache_path=args.codexbar_cache,
             )
         elif args.source == "antigravity":
             reading = (read_antigravity_usage(agy_home, now) if agy_home and args.antigravity_daemon_dir is None
                        else read_gemini_login(now, args.antigravity_daemon_dir))
         else:
-            reading = read_codex(
-                codex_home,
-                now,
-                account=args.codex_account,
-                codexbar_cache=args.codexbar_cache,
-                explicit_codex_home=explicit_codex_home,
-                pool=args.codex_pool,
-            )
+            reading = read_codex(codex_home, now, account=args.codex_account, codexbar_cache=args.codexbar_cache,
+                                 explicit_codex_home=explicit_codex_home, pool=args.codex_pool)
 
         if selected:
             reading["provider"] = account_scope(reading["provider"], selected)
@@ -2734,12 +2189,7 @@ def main(argv=None):
         print(f"read_quota: {err}", file=sys.stderr)
         return 1
 
-    if args.format == "json":
-        print(json.dumps(reading, indent=2, ensure_ascii=True))
-    else:
-        print(render_text(reading))
-    for warning in reading["warnings"]:
-        print(f"read_quota: warning: {warning}", file=sys.stderr)
+    _print_reading(reading, args.format, render_text)
     if args.write and not reading.get("write_skipped"):
         print(f"read_quota: updated {path}", file=sys.stderr)
     return 0

@@ -36,7 +36,8 @@ def _validate(entries, spares):
         others = spares.get(pool, [])
         if pool not in POOLS or not isinstance(others, list):
             raise ValueError("Invalid account entry.")
-        for entry in [active, *others]:
+        rows = [active, *others]
+        for entry in rows:
             if not isinstance(entry, dict) or entry.keys() - {"name", "home"}:
                 raise ValueError("Invalid account entry.")
             if not isinstance(entry.get("name"), str) or not ALIAS.fullmatch(entry["name"]):
@@ -47,7 +48,7 @@ def _validate(entries, spares):
         if len(others) >= MAX_ACCOUNTS:
             raise ValueError(f"Use at most {MAX_ACCOUNTS} {pool} accounts.")
         for field in ("name", "home"):  # Only one account can use the default login folder.
-            if len({entry.get(field) for entry in [active, *others]}) <= len(others):
+            if len({entry.get(field) for entry in rows}) < len(rows):
                 raise ValueError(f"Each {pool} account needs its own {field}.")
 
 
@@ -97,12 +98,10 @@ def selections(entries):
 
 def home_of(workspace, entry):
     home = entry.get("home")
-    if home:
-        try:
-            return (Path(workspace) / Path(home).expanduser()).absolute()
-        except RuntimeError as error:
-            raise ValueError("Cannot expand the login folder.") from error
-    return None
+    try:
+        return (Path(workspace) / Path(home).expanduser()).absolute() if home else None
+    except RuntimeError as error:
+        raise ValueError("Cannot expand the login folder.") from error
 
 
 def login_env(workspace, pool, entry):
@@ -117,10 +116,9 @@ def _save(workspace, everyone):
     entries = {pool: rows[0] for pool, rows in everyone.items() if rows}
     spares = {pool: rows[1:] for pool, rows in everyone.items() if rows[1:]}
     _validate(entries, spares)
-    data = {"version": 1, "accounts": entries}
-    if spares:
-        data["spares"] = spares
-    _write_json_atomic(Path(workspace) / CONFIG, data)
+    _write_json_atomic(Path(workspace) / CONFIG, {
+        "version": 1, "accounts": entries, **({"spares": spares} if spares else {}),
+    })
 
 
 def _change(workspace, pool, edit):

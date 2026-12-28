@@ -53,14 +53,12 @@ def signed_in(pool, folder):
 
 def default_login(pool, home):
     """The folder of the ordinary login, or None if there is none."""
-    if pool == "codex":
-        folder = Path(os.environ.get("CODEX_HOME") or home / ".codex")
-        return folder if signed_in(pool, folder) else None
     if pool == "gemini":
         folder = read_quota._resolve_antigravity_daemon_dir()
         return folder if read_quota.find_agy() or folder.is_dir() else None
-    folder = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude")
-    known = signed_in(pool, folder) or not os.environ.get("CLAUDE_CONFIG_DIR") and signed_in(pool, home)
+    variable, name = ("CODEX_HOME", ".codex") if pool == "codex" else ("CLAUDE_CONFIG_DIR", ".claude")
+    folder = Path(os.environ.get(variable) or home / name)
+    known = signed_in(pool, folder) or (pool != "codex" and not os.environ.get(variable) and signed_in(pool, home))
     return folder if known else None
 
 
@@ -122,6 +120,7 @@ def add(workspace, logins):
     from resolve_lanes import WORKSPACE_STATE, _write_json_atomic, normalize_state_key
 
     added = []
+    state_path = Path(workspace) / WORKSPACE_STATE
     for pool in POOLS:
         rows = [login for login in logins if login["pool"] == pool]
         if len(rows) < 2 and not any(login["own"] for login in rows):
@@ -132,7 +131,6 @@ def add(workspace, logins):
                 continue
             homes = [{"name": row["name"], "path": short(row["folder"]), "tier": row["tier"], "expires": None}
                      for row in rows]
-            state_path = Path(workspace) / WORKSPACE_STATE
             with state_lock(state_path):
                 state = read_quota.load_state(state_path) if state_path.exists() else {}
                 if state.get("_pending"):
@@ -153,7 +151,6 @@ def add(workspace, logins):
                 continue
             accounts._change(workspace, pool, lambda old: old or entries)
         added += [f"{pool}:{row['name']}" for row in rows]
-    state_path = Path(workspace) / WORKSPACE_STATE
     if added and not state_path.exists():
         with state_lock(state_path):
             if not state_path.exists():
@@ -165,13 +162,14 @@ def main(argv=None):
     _configure_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", type=Path, default=Path("."))
-    parser.add_argument("--add", action="store_true", help="List them in the project, so that the manager can use them.")
+    parser.add_argument("--add", action="store_true",
+                        help="List them in the project, so that the manager can use them.")
     parser.add_argument("--skip", action="append", default=[], metavar="POOL:NAME", help="Leave this login out.")
     args = parser.parse_args(argv)
-    logins = find()
-    names = {f"{login['pool']}:{login['name']}": login for login in logins}
-    if set(args.skip) - names.keys():
-        parser.error("Unknown login: " + ", ".join(sorted(set(args.skip) - names.keys())))
+    names = {f"{login['pool']}:{login['name']}": login for login in find()}
+    unknown = set(args.skip) - names.keys()
+    if unknown:
+        parser.error("Unknown login: " + ", ".join(sorted(unknown)))
     if args.add:
         if not args.workspace.is_dir():
             parser.error("--workspace must be a directory")
@@ -185,8 +183,8 @@ def main(argv=None):
     for name, login in names.items():
         try:
             entry = read(login, now)
-            quota = " ".join(f"{word} {entry[key]:g}%" for word, key in (("5h", "five_hour_pct"), ("week", "weekly_pct"))
-                             if entry.get(key) is not None)
+            counters = (("5h", "five_hour_pct"), ("week", "weekly_pct"))
+            quota = " ".join(f"{word} {entry[key]:g}%" for word, key in counters if entry.get(key) is not None)
         except (OSError, ValueError, LookupError, TypeError, read_quota.QuotaError):
             quota = ""
         print(f"{name}  {short(login['folder'])}  {quota or 'no reading'}")

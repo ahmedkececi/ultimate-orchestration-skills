@@ -1,7 +1,7 @@
 """Multi-seat Codex CODEX_HOME pool manager: status, select, and PID-locked run."""
 
 import argparse
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 import copy
 from datetime import datetime, timedelta, timezone
 import json
@@ -33,6 +33,7 @@ from resolve_lanes import (  # noqa: E402
     WINDOW_MARGINS,
     WORKSPACE_PROFILE,
     WORKSPACE_STATE,
+    _configure_stdio,
     _expired_pending,
     _finished_units,
     _is_unconfigured_placeholder,
@@ -79,29 +80,17 @@ _NO_QUOTA_LOG_RE = re.compile(
 USAGE = """codex_pool.py [--config PATH] [--workspace DIR] status [--json] [--bin CODEX]
 codex_pool.py [--config PATH] [--workspace DIR] select [--tier business|personal] [--json] [--bin CODEX]
 codex_pool.py [--config PATH] [--workspace DIR] probe --home NAME [--bin CODEX]
-codex_pool.py [--config PATH] [--workspace DIR] run [--home NAME] [--bin CODEX] [--unit ID] [--unit-size SIZE] -- <codex args...>"""
+codex_pool.py [--config PATH] [--workspace DIR] run [--home NAME] [--bin CODEX] """ + (
+    "[--unit ID] [--unit-size SIZE] -- <codex args...>"
+)
 
 
 class PoolError(Exception):
     """Configuration or runtime error in codex_pool."""
 
 
-def _configure_stdio():
-    for stream in (sys.stdout, sys.stderr):
-        reconfigure = getattr(stream, "reconfigure", None)
-        if callable(reconfigure):
-            try:
-                reconfigure(encoding="utf-8", errors="replace")
-            except Exception:
-                pass
-
-
 def _valid_pct(value):
-    return (
-        not isinstance(value, bool)
-        and isinstance(value, (int, float))
-        and 0 <= value <= 100
-    )
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and 0 <= value <= 100
 
 
 def _valid_iso_date(value):
@@ -117,8 +106,6 @@ def _valid_iso_date(value):
 
 
 def _expand_home_path(raw_path):
-    if raw_path == "~":
-        return os.path.abspath(os.path.expanduser("~"))
     if raw_path.startswith("~/") or (os.name == "nt" and raw_path.startswith("~\\")):
         return os.path.abspath(os.path.join(os.path.expanduser("~"), raw_path[2:]))
     return os.path.abspath(os.path.expanduser(raw_path))
@@ -136,19 +123,12 @@ def load_config(config_path):
 
     thresholds = raw.get("thresholds")
     homes_raw = raw.get("homes")
-    if (
-        not isinstance(thresholds, dict)
-        or not _valid_pct(thresholds.get("five_hour"))
-        or not _valid_pct(thresholds.get("weekly"))
-        or not isinstance(homes_raw, list)
-    ):
+    windows = ("five_hour", "weekly")
+    if (not isinstance(thresholds, dict) or not all(_valid_pct(thresholds.get(key)) for key in windows)
+            or not isinstance(homes_raw, list)):
         raise PoolError("Config requires valid 'thresholds' (five_hour, weekly in 0-100) and a 'homes' array.")
 
-    norm_thresholds = {
-        "five_hour": float(thresholds["five_hour"]),
-        "weekly": float(thresholds["weekly"]),
-    }
-
+    norm_thresholds = {key: float(thresholds[key]) for key in windows}
     seen_names = set()
     homes = []
     for entry in homes_raw:
@@ -158,25 +138,12 @@ def load_config(config_path):
         raw_path = entry.get("path")
         expires = entry.get("expires", None)
         tier = entry.get("tier")
-        if (
-            not isinstance(name, str)
-            or not CODEX_SEAT_ID.fullmatch(name)
-            or name.lower() in seen_names
-            or not isinstance(raw_path, str)
-            or not raw_path.strip()
-            or not _valid_iso_date(expires)
-            or tier not in TIERS
-        ):
+        if (not isinstance(name, str) or not CODEX_SEAT_ID.fullmatch(name) or name.lower() in seen_names
+                or not isinstance(raw_path, str) or not raw_path.strip() or not _valid_iso_date(expires)
+                or tier not in TIERS):
             raise PoolError(f"Invalid home configuration ({name!r}).")
         seen_names.add(name.lower())
-        homes.append(
-            {
-                "name": name,
-                "path": _expand_home_path(raw_path.strip()),
-                "expires": expires,
-                "tier": tier,
-            }
-        )
+        homes.append({"name": name, "path": _expand_home_path(raw_path.strip()), "expires": expires, "tier": tier})
     return {"thresholds": norm_thresholds, "homes": homes}
 
 
@@ -188,10 +155,7 @@ def _read_busy_record(busy_path, *, clean=True):
         return False, None
     except ValueError:
         if clean:
-            try:
-                busy_path.unlink()
-            except FileNotFoundError:
-                pass
+            busy_path.unlink(missing_ok=True)
         return False, None
 
 
@@ -227,22 +191,13 @@ def check_busy(home_dir, *, is_alive=None, clean=True):
     if not root.is_dir():
         return False, None
     busy_path = root / BUSY_FILENAME
-    mutex_path = root / MUTEX_FILENAME
     try:
-        if not clean:
-            exists, record = _read_busy_record(busy_path, clean=False)
-            return exists and _is_held(record, check_alive), None
-        with _file_mutex(mutex_path):
-            exists, record = _read_busy_record(busy_path)
-            if not exists:
-                return False, None
-            if _is_held(record, check_alive):
-                return True, None
-            try:
-                busy_path.unlink()
-            except FileNotFoundError:
-                pass
-            return False, None
+        with _file_mutex(root / MUTEX_FILENAME) if clean else nullcontext():
+            exists, record = _read_busy_record(busy_path, clean=clean)
+            held = exists and _is_held(record, check_alive)
+            if clean and exists and not held:
+                busy_path.unlink(missing_ok=True)
+            return held, None
     except OSError as err:
         return False, str(err)
 
@@ -257,27 +212,20 @@ def acquire_lock(home_dir, record, *, is_alive=None):
     if not root.is_dir():
         return False, f"home directory does not exist: {root}"
     busy_path = root / BUSY_FILENAME
-    mutex_path = root / MUTEX_FILENAME
     payload = json.dumps(record, ensure_ascii=True) + "\n"
     try:
-        with _file_mutex(mutex_path):
+        with _file_mutex(root / MUTEX_FILENAME):
             exists, current = _read_busy_record(busy_path)
             if exists:
                 if _is_held(current, check_alive):
                     return False, "busy"
-                try:
-                    busy_path.unlink()
-                except FileNotFoundError:
-                    pass
+                busy_path.unlink(missing_ok=True)
             fd = os.open(str(busy_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             try:
                 handle = os.fdopen(fd, "w", encoding="utf-8")
             except BaseException:
                 os.close(fd)
-                try:
-                    busy_path.unlink()
-                except FileNotFoundError:
-                    pass
+                busy_path.unlink(missing_ok=True)
                 raise
             try:
                 with handle:
@@ -285,10 +233,7 @@ def acquire_lock(home_dir, record, *, is_alive=None):
                     handle.flush()
                     os.fsync(handle.fileno())
             except BaseException:
-                try:
-                    busy_path.unlink()
-                except FileNotFoundError:
-                    pass
+                busy_path.unlink(missing_ok=True)
                 raise
             return True, None
     except FileExistsError:
@@ -303,44 +248,38 @@ def release_lock(home_dir, expected_record):
     if not root.is_dir():
         return None
     busy_path = root / BUSY_FILENAME
-    mutex_path = root / MUTEX_FILENAME
     try:
-        with _file_mutex(mutex_path):
+        with _file_mutex(root / MUTEX_FILENAME):
             exists, current = _read_busy_record(busy_path)
             if exists and current == expected_record:
-                try:
-                    busy_path.unlink()
-                except FileNotFoundError:
-                    pass
+                busy_path.unlink(missing_ok=True)
         return None
     except OSError as err:
         return str(err)
 
 
 def _read_quota_cmd(override):
-    if override:
-        resolved = os.path.abspath(override)
-        if not resolved.endswith(".py") and os.access(resolved, os.X_OK):
-            return [resolved]
-        return [sys.executable, "-I", "-B", resolved]
-    sibling = os.path.join(_SCRIPT_DIR, "read_quota.py")
-    return [sys.executable, "-I", "-B", sibling]
+    path = os.path.abspath(override) if override else os.path.join(_SCRIPT_DIR, "read_quota.py")
+    if override and not path.endswith(".py") and os.access(path, os.X_OK):
+        return [path]
+    return [sys.executable, "-I", "-B", path]
+
+
+def _capture(command, **options):
+    return subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          timeout=15, **options)
 
 
 def read_home_quota(home, *, read_quota_override=None):
     """Read quota for one CODEX_HOME via read_quota.py --codex-home."""
     override = read_quota_override or os.environ.get("CODEX_POOL_READ_QUOTA")
     cmd = [*_read_quota_cmd(override), "--codex-home", home["path"], "--format", "json"]
-    empty = {
-        "five_hour_pct": None,
-        "weekly_pct": None,
-        "five_hour_resets_at": None,
-        "weekly_resets_at": None,
-        "quota_stale": False,
-        "quota_error": None,
-    }
+    percentages = ("five_hour_pct", "weekly_pct")
+    keys = (*percentages, "five_hour_resets_at", "weekly_resets_at")
+    empty = dict.fromkeys(keys, None)
+    empty.update(quota_stale=False, quota_error=None)
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
+        proc = _capture(cmd)
     except (OSError, subprocess.TimeoutExpired) as err:
         return {**empty, "quota_error": str(err)}
 
@@ -358,9 +297,8 @@ def read_home_quota(home, *, read_quota_override=None):
 
     try:
         data = json.loads(proc.stdout)
-        five = data.get("five_hour_pct")
-        weekly = data.get("weekly_pct")
-        if (five is not None and not _valid_pct(five)) or (weekly is not None and not _valid_pct(weekly)):
+        windows = {key: data.get(key) for key in keys}
+        if any(windows[key] is not None and not _valid_pct(windows[key]) for key in percentages):
             raise ValueError("invalid percentage")
         stale = data.get("stale") is True or data.get("source_stale") is True
         if data.get("source_time") is not None:
@@ -371,29 +309,17 @@ def read_home_quota(home, *, read_quota_override=None):
             if data.get("origin") != "session_log":
                 stale = stale or age > timedelta(minutes=DEFAULT_STALE_MINUTES)
         observed_at = data.get("observed_at") or datetime.now(timezone.utc).isoformat()
-        return {
-            # The reading as read_quota.py --write would store it for this seat.
-            "reading": {
-                "source": "codex",
-                "origin": data.get("origin"),
-                "account": data.get("account"),
-                "account_inferred": data.get("account_inferred") is True,
-                "five_hour_pct": five,
-                "weekly_pct": weekly,
-                "five_hour_resets_at": data.get("five_hour_resets_at"),
-                "weekly_resets_at": data.get("weekly_resets_at"),
-                "resets_at": data.get("resets_at"),
-                "observed_at": observed_at,
-                "source_time": data.get("source_time") or observed_at,
-                "stale": stale,
-            },
-            "five_hour_pct": float(five) if five is not None else None,
-            "weekly_pct": float(weekly) if weekly is not None else None,
-            "five_hour_resets_at": data.get("five_hour_resets_at"),
-            "weekly_resets_at": data.get("weekly_resets_at"),
-            "quota_stale": stale,
-            "quota_error": None,
+        # Keep the original numeric types for the state writer, and floats for status and selection.
+        reading = {
+            "source": "codex", "origin": data.get("origin"), "account": data.get("account"),
+            "account_inferred": data.get("account_inferred") is True,
+            **windows, "resets_at": data.get("resets_at"), "observed_at": observed_at,
+            "source_time": data.get("source_time") or observed_at, "stale": stale,
         }
+        for key in percentages:
+            if windows[key] is not None:
+                windows[key] = float(windows[key])
+        return {"reading": reading, **windows, "quota_stale": stale, "quota_error": None}
     except (ValueError, TypeError, AttributeError):
         return {**empty, "quota_error": "invalid JSON output from read_quota.py"}
 
@@ -402,8 +328,7 @@ def quota_reasons(thresholds, quota, *, allow_unknown=False):
     reasons = []
     if quota.get("quota_error"):
         reasons.append(f"quota unreadable ({quota['quota_error']})")
-    stale = quota.get("quota_stale", False)
-    if stale and not allow_unknown:
+    if quota.get("quota_stale", False) and not allow_unknown:
         reasons.append("quota stale")
     for window, label, move_pct in QUOTA_LIMITS:
         if window not in quota.get("supported_windows", ("five_hour", "weekly")):
@@ -541,17 +466,13 @@ def evaluate_seat(workspace, thresholds, home, quota, codex_args=(), *,
         reasons.extend(f"shared codex quota: {reason}" for reason in _state_reasons(thresholds, shared, probe=probe))
     if reasons or probe:
         return reasons, None, effective
-    if not launch:
-        # Other units' reservations count for the choice of a seat as they do for its launch.
-        reasons, _ = projected_quota_reasons(
-            workspace, thresholds, home_key, raw, states, (), state_exists=stored is not None, now=eval_now,
-            other=other, effective=effective)
-        return reasons, None, effective
-    reasons, own_unit_id = projected_quota_reasons(
-        workspace, thresholds, home_key, raw, states, codex_args,
-        unit=unit, unit_size=unit_size, state_exists=stored is not None, now=eval_now, additional=additional, other=other,
+    # Other reservations count for both selection and launch. Only a launch may claim a unit.
+    options = {"unit": unit, "unit_size": unit_size, "additional": additional} if launch else {"effective": effective}
+    reasons, matched = projected_quota_reasons(
+        workspace, thresholds, home_key, raw, states, codex_args if launch else (),
+        state_exists=stored is not None, now=eval_now, other=other, **options,
     )
-    return reasons, own_unit_id, effective
+    return reasons, matched if launch else None, effective
 
 
 def _resolve_codex_bin(codex_bin):
@@ -568,22 +489,12 @@ def check_login_status(home, codex_bin):
     env = {**os.environ, "CODEX_HOME": home["path"]}
     resolved_bin = _resolve_codex_bin(codex_bin)
     try:
-        proc = subprocess.run(
-            [resolved_bin, "login", "status"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=15,
-            env=env,
-        )
+        proc = _capture([resolved_bin, "login", "status"], env=env)
     except (OSError, subprocess.TimeoutExpired) as err:
         return False, f"login check failed ({err})"
     combined = f"{proc.stdout}\n{proc.stderr}"
     logged_in = proc.returncode == 0 and not re.search(r"\bnot logged in\b", combined, re.IGNORECASE)
-    if not logged_in:
-        return False, NOT_LOGGED_IN
-    return True, None
+    return logged_in, None if logged_in else NOT_LOGGED_IN
 
 
 def is_signed_out(home):
@@ -593,12 +504,10 @@ def is_signed_out(home):
     counts as signed in.
     """
     root = Path(home["path"])
-    try:
+    with suppress(OSError, ValueError, RecursionError):
         stored = json.loads((root / "auth.json").read_text(encoding="utf-8-sig"))
         if isinstance(stored, dict) and any(stored.get(key) for key in ("tokens", "OPENAI_API_KEY", "account_id")):
             return False
-    except (OSError, ValueError, RecursionError):
-        pass
     try:
         config = (root / "config.toml").read_text(encoding="utf-8-sig", errors="replace")
     except OSError:
@@ -646,7 +555,8 @@ def _authorization_reasons(workspace, unit_id, snapshot):
     if lanes is None:
         return ["project profile declares no authorized lanes"]
     request = snapshot.get("request", {})
-    lane = lanes.get(lane_key(snapshot["model"], snapshot["effort"], normalize_pool(snapshot.get("route_pool") or "codex")))
+    lane = lanes.get(lane_key(snapshot["model"], snapshot["effort"],
+                              normalize_pool(snapshot.get("route_pool") or "codex")))
     if lane is None or request.get("role", lane["roles"][0]) not in lane["roles"]:
         return [f"unit '{unit_id}' uses a lane that the project profile no longer authorizes"]
     if request.get("restricted_data") and not lane["restricted_data"]:
@@ -655,7 +565,8 @@ def _authorization_reasons(workspace, unit_id, snapshot):
 
 
 def projected_quota_reasons(workspace, thresholds, home_key, raw, states, codex_args, *,
-                            unit=None, unit_size=None, state_exists=True, now, additional=False, other=None, effective=None):
+                            unit=None, unit_size=None, state_exists=True, now, additional=False,
+                            other=None, effective=None):
     """Check the next unit's burn against current quota and other active reservations.
 
     additional means a unit without a reservation, so no existing reservation is taken for it.
@@ -673,37 +584,31 @@ def projected_quota_reasons(workspace, thresholds, home_key, raw, states, codex_
     arg_model_id = canonical_model_id(arg_model).lower() if arg_model is not None else None
 
     def matches_args(snapshot):
-        return (
-            canonical_model_id(snapshot["model"]).lower() == arg_model_id and snapshot["effort"] == arg_effort
-        )
+        return canonical_model_id(snapshot["model"]).lower() == arg_model_id and snapshot["effort"] == arg_effort
 
-    own_unit_id = None
+    own_unit_id = unit
     if unit is not None:
         own_snap = pending.get(unit)
         if own_snap is None:
             if unit in _finished_units(raw):
                 return [f"pending unit '{unit}' is already finished"], None
             return [f"pending unit '{unit}' not found or expired"], None
-        else:
-            if home_key != normalize_state_key(own_snap["pool"]) and home_key not in {
-                normalize_state_key(scope) for scope in own_snap.get("reservations", {})
-            }:
-                return [f"pending unit '{unit}' belongs to a different seat ({own_snap['pool']})"], None
-            if own_snap.get("finished_at") is not None:
-                return [f"pending unit '{unit}' is already finished"], None
-            if own_snap.get("started_at") is not None:
-                return [f"pending unit '{unit}' was already started; finish or cancel it and gate a new unit ID"], None
-            if arg_model is None or arg_effort is None:
-                return [f"pending unit '{unit}' requires Codex model (-m) and reasoning effort "
-                        "(-c model_reasoning_effort=...)"], None
-            if not matches_args(own_snap):
-                return [f"unit {unit!r} model or effort does not match Codex arguments"], None
-            if unit_size is not None and unit_size != own_snap["unit_size"]:
-                return [
-                    f"unit '{unit}' is reserved as size '{own_snap['unit_size']}', not '{unit_size}'; "
-                    "cancel it and gate the new size with a new unit ID"
-                ], None
-            own_unit_id = unit
+        if home_key != normalize_state_key(own_snap["pool"]) and home_key not in {
+            normalize_state_key(scope) for scope in own_snap.get("reservations", {})
+        }:
+            return [f"pending unit '{unit}' belongs to a different seat ({own_snap['pool']})"], None
+        if own_snap.get("finished_at") is not None:
+            return [f"pending unit '{unit}' is already finished"], None
+        if own_snap.get("started_at") is not None:
+            return [f"pending unit '{unit}' was already started; finish or cancel it and gate a new unit ID"], None
+        if arg_model is None or arg_effort is None:
+            return [f"pending unit '{unit}' requires Codex model (-m) and reasoning effort "
+                    "(-c model_reasoning_effort=...)"], None
+        if not matches_args(own_snap):
+            return [f"unit {unit!r} model or effort does not match Codex arguments"], None
+        if unit_size is not None and unit_size != own_snap["unit_size"]:
+            return [f"unit '{unit}' is reserved as size '{own_snap['unit_size']}', not '{unit_size}'; "
+                    "cancel it and gate the new size with a new unit ID"], None
     else:
         matching = (
             uid for uid, snapshot in pending.items()
@@ -796,10 +701,10 @@ def _change_unit(workspace, unit_id, change):
     if not isinstance(snapshot, dict):
         raise PoolError(f"pending unit '{unit_id}' not found")
     change(snapshot)
-    if snapshot.get("finished_at"):
-        shared_quota.update(workspace, unit_id, "finished", snapshot["finished_at"])
-    elif snapshot.get("started_at"):
-        shared_quota.update(workspace, unit_id, "started", snapshot["started_at"])
+    for status in ("finished", "started"):
+        if stamp := snapshot.get(status + "_at"):
+            shared_quota.update(workspace, unit_id, status, stamp)
+            break
     _write_json_atomic(Path(workspace) / WORKSPACE_STATE, raw)
 
 
@@ -820,14 +725,18 @@ def _mark_unit_started(workspace, unit_id):
     _change_unit(workspace, unit_id, change)
 
 
+def _warn(message):
+    print(f"codex_pool: warning: {message}", file=sys.stderr)
+
+
 def _mark_unit_finished(workspace, unit_id):
     """Record completion for the next quota observation."""
     finished_at = format_iso_precise(datetime.now(timezone.utc))
     try:
         _update_unit(workspace, unit_id, lambda snapshot: snapshot.setdefault("finished_at", finished_at))
     except (PoolError, OSError, ValueError, RecursionError) as err:
-        print(f"codex_pool: warning: could not record completion of unit '{unit_id}' ({err}). "
-              f"Run resolve_lanes.py --finish-unit {unit_id} --finished-at {finished_at}.", file=sys.stderr)
+        _warn(f"could not record completion of unit '{unit_id}' ({err}). "
+              f"Run resolve_lanes.py --finish-unit {unit_id} --finished-at {finished_at}.")
 
 
 def _confirm_recovery(workspace, home_key, account):
@@ -852,7 +761,8 @@ def _confirm_recovery(workspace, home_key, account):
             _write_json_atomic(path, raw)
 
 
-def inspect_home(home, codex_bin, today, thresholds, workspace, *, read_quota_override=None, is_alive=None, probe=False):
+def inspect_home(home, codex_bin, today, thresholds, workspace, *,
+                 read_quota_override=None, is_alive=None, probe=False):
     logged_in, login_reason = check_login_status(home, codex_bin)
     busy, lock_err = check_busy(home["path"], is_alive=is_alive)
     expired = home["expires"] is not None and home["expires"] < today
@@ -862,25 +772,12 @@ def inspect_home(home, codex_bin, today, thresholds, workspace, *, read_quota_ov
     # Only the local seat alias belongs in status/select output.
     quota = {key: value for key, value in quota.items() if key != "reading"}
 
-    reasons = []
-    if login_reason:
-        reasons.append(login_reason)
-    if expired:
-        reasons.append("expired")
-    if busy:
-        reasons.append("busy")
-    elif lock_err:
-        reasons.append(f"lock check failed ({lock_err})")
-    reasons.extend(quota_blocks)
-
+    lock_reason = "busy" if busy else (f"lock check failed ({lock_err})" if lock_err else None)
+    checks = (login_reason, "expired" if expired else None, lock_reason)
+    reasons = [reason for reason in checks if reason]
     return {
-        **home,
-        "account": _account_key(home),
-        "logged_in": logged_in,
-        "busy": busy,
-        "expired": expired,
-        **quota,
-        "reasons": reasons,
+        **home, "account": _account_key(home), "logged_in": logged_in, "busy": busy, "expired": expired,
+        **quota, "reasons": [*reasons, *quota_blocks],
     }
 
 
@@ -940,19 +837,17 @@ def record_post_run_quota(home, workspace, *, read_quota_override=None):
         if quota.get("quota_error"):
             raise PoolError(quota["quota_error"])
 
-        five, weekly = quota["five_hour_pct"], quota["weekly_pct"]
-        if five is None or weekly is None:
-            # Older overrides may only accept numeric manual percentages.
-            writer = None
-        flags = [
-            "--source", "manual", "--provider", _account_key(home),
-            "--five-hour", "unknown" if five is None else str(five),
-            "--weekly", "unknown" if weekly is None else str(weekly),
-        ]
-        for flag, value in (("--five-hour-resets", quota["five_hour_resets_at"]),
-                            ("--weekly-resets", quota["weekly_resets_at"])):
+        flags = ["--source", "manual", "--provider", _account_key(home)]
+        options = (("five_hour", "--five-hour"), ("weekly", "--weekly"))
+        for window, flag in options:
+            value = quota[window + "_pct"]
+            if value is None:
+                writer = None  # Older overrides may only accept numeric percentages.
+            flags.extend([flag, "unknown" if value is None else str(value)])
+        for window, flag in options:
+            value = quota[window + "_resets_at"]
             if value is not None:
-                flags.extend([flag, str(value)])
+                flags.extend([flag + "-resets", str(value)])
     else:
         flags = ["--source", "codex", "--codex-home", home["path"], "--codex-pool", _account_key(home)]
 
@@ -960,7 +855,7 @@ def record_post_run_quota(home, workspace, *, read_quota_override=None):
     mutex_path = orch_dir / STATE_MUTEX_FILENAME
     args = [*_read_quota_cmd(writer), "--write", "--workspace", str(workspace), *flags]
     with _file_mutex(mutex_path) if override else nullcontext():
-        proc = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
+        proc = _capture(args)
     if proc.returncode != 0:
         raise PoolError((proc.stderr or "").strip() or f"read_quota exit {proc.returncode}")
 
@@ -970,11 +865,8 @@ def _no_eligible_seat(statuses, *, as_json=False):
     if as_json:
         print(json.dumps({"selected": None, "reasons": reasons}, indent=2, ensure_ascii=True))
     else:
-        if reasons:
-            detail = " · ".join(f"{r['name']}: {', '.join(r['reasons'])}" for r in reasons)
-            print(f"codex_pool: no eligible seat ({detail}).", file=sys.stderr)
-        else:
-            print("codex_pool: no eligible seat (no matching homes).", file=sys.stderr)
+        detail = " · ".join(f"{row['name']}: {', '.join(row['reasons'])}" for row in reasons)
+        print(f"codex_pool: no eligible seat ({detail or 'no matching homes'}).", file=sys.stderr)
     return EXIT_NO_SEAT
 
 
@@ -1038,11 +930,7 @@ def run_with_candidates(
 
             five_show = _format_quota_pct(fresh_quota["five_hour_pct"])
             wk_show = _format_quota_pct(fresh_quota["weekly_pct"])
-            print(
-                f"codex_pool: {seat['name']} (5h {five_show}, weekly {wk_show})",
-                file=sys.stderr,
-                flush=True,
-            )
+            print(f"codex_pool: {seat['name']} (5h {five_show}, weekly {wk_show})", file=sys.stderr, flush=True)
 
             env = {**os.environ, "CODEX_HOME": seat["path"]}
             child = None
@@ -1053,22 +941,18 @@ def run_with_candidates(
                 if child is None:
                     early_signals.append(signum)
                 elif child.poll() is None:
-                    try:
+                    with suppress(OSError):
                         if os.name == "nt":
                             child.terminate()
                         else:
                             child.send_signal(signum)
-                    except OSError:
-                        pass
 
             for sig_name in ("SIGINT", "SIGTERM"):
                 sig = getattr(signal, sig_name, None)
                 if sig is not None:
-                    try:
+                    with suppress(ValueError, OSError):
                         prev_handlers[sig] = signal.getsignal(sig)
                         signal.signal(sig, _forward_signal)
-                    except (ValueError, OSError):
-                        pass
 
             try:
                 with TemporaryDirectory() if probe else nullcontext(None) as cwd:
@@ -1086,14 +970,13 @@ def run_with_candidates(
                             try:
                                 _update_unit(workspace, own_unit_id, lambda snapshot: snapshot.pop("started_at", None))
                             except (PoolError, OSError, ValueError, RecursionError) as state_err:
-                                print(f"codex_pool: warning: unit '{own_unit_id}' stays marked as started "
-                                      f"({state_err}).", file=sys.stderr)
+                                _warn(f"unit '{own_unit_id}' stays marked as started ({state_err}).")
                         return 127 if isinstance(err, FileNotFoundError) else 126
                     for signum in early_signals:
                         _forward_signal(signum, None)
                     worker_err = _record_worker(seat["path"], record, child.pid)
                     if worker_err:
-                        print(f"codex_pool: warning: could not record the worker PID ({worker_err}).", file=sys.stderr)
+                        _warn(f"could not record the worker PID ({worker_err}).")
 
                     while True:
                         try:
@@ -1108,10 +991,8 @@ def run_with_candidates(
                     exit_code = (128 + abs(rc)) if rc < 0 else rc
             finally:
                 for sig, handler in prev_handlers.items():
-                    try:
+                    with suppress(ValueError, OSError):
                         signal.signal(sig, handler)
-                    except (ValueError, OSError):
-                        pass
 
             try:
                 record_post_run_quota(seat, workspace, read_quota_override=read_quota_override)
@@ -1122,18 +1003,12 @@ def run_with_candidates(
                         raise PoolError("the Codex login changed during the probe")
                     _confirm_recovery(workspace, _account_key(seat), reading.get("account"))
             except (PoolError, OSError, subprocess.TimeoutExpired) as err:
-                print(
-                    f"codex_pool: warning: failed to record quota for {seat['name']} ({err}).",
-                    file=sys.stderr,
-                )
+                _warn(f"failed to record quota for {seat['name']} ({err}).")
             return exit_code
         finally:
             rel_err = release_lock(seat["path"], record)
             if rel_err:
-                print(
-                    f"codex_pool: warning: failed to release lock for {seat['name']} ({rel_err}).",
-                    file=sys.stderr,
-                )
+                _warn(f"failed to release lock for {seat['name']} ({rel_err}).")
 
     return None
 
@@ -1145,31 +1020,15 @@ def resolve_config_path(workspace):
 
 def _build_parser():
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument(
-        "--config",
-        default=argparse.SUPPRESS,
-        metavar="PATH",
-        help="Path to codex-pool.json (default: $CODEX_POOL_CONFIG or <workspace>/.orchestration/codex-pool.json).",
+    options = (
+        ("--config", "config", "PATH", "Path to codex-pool.json (default: $CODEX_POOL_CONFIG or "
+                                       "<workspace>/.orchestration/codex-pool.json)."),
+        ("--workspace", "workspace", "DIR", "Workspace root for default config and provider-state.json (default: .)."),
+        ("--bin", "codex_bin", "CODEX", "Codex binary path or name (default: codex)."),
+        ("--today", "today", "YYYY-MM-DD", "Override local date for expiration checks (for tests)."),
     )
-    common.add_argument(
-        "--workspace",
-        default=argparse.SUPPRESS,
-        metavar="DIR",
-        help="Workspace root for default config and provider-state.json (default: .).",
-    )
-    common.add_argument(
-        "--bin",
-        dest="codex_bin",
-        default=argparse.SUPPRESS,
-        metavar="CODEX",
-        help="Codex binary path or name (default: codex).",
-    )
-    common.add_argument(
-        "--today",
-        default=argparse.SUPPRESS,
-        metavar="YYYY-MM-DD",
-        help="Override local date for expiration checks (for tests).",
-    )
+    for flag, dest, metavar, description in options:
+        common.add_argument(flag, dest=dest, default=argparse.SUPPRESS, metavar=metavar, help=description)
 
     parser = argparse.ArgumentParser(
         prog="codex_pool.py",
@@ -1183,7 +1042,8 @@ def _build_parser():
 
     p_select = sub.add_parser("select", parents=[common], help="Select the best eligible Codex home.")
     p_select.add_argument("--tier", choices=TIERS, default=None, help="Restrict selection to one tier.")
-    p_select.add_argument("--json", dest="as_json", action="store_true", help="Output JSON with the resolver account key.")
+    p_select.add_argument("--json", dest="as_json", action="store_true",
+                          help="Output JSON with the resolver account key.")
 
     p_probe = sub.add_parser("probe", parents=[common], help="Measure unknown quota with one fixed read-only request.")
     p_probe.add_argument("--home", required=True, metavar="NAME", help="Configured home to measure.")
@@ -1200,18 +1060,11 @@ def main(argv=None):
     _configure_stdio()
     raw_argv = list(sys.argv[1:] if argv is None else argv)
 
-    if "--" in raw_argv:
-        sep = raw_argv.index("--")
-        head_argv = raw_argv[:sep]
-        codex_args = raw_argv[sep + 1 :]
-        has_sep = True
-    else:
-        head_argv = raw_argv
-        codex_args = []
-        has_sep = False
-
+    has_sep = "--" in raw_argv
+    sep = raw_argv.index("--") if has_sep else len(raw_argv)
+    codex_args = raw_argv[sep + 1:]
     parser = _build_parser()
-    args = parser.parse_args(head_argv)
+    args = parser.parse_args(raw_argv[:sep])
 
     if not args.command:
         parser.error("A subcommand is required: status, select, probe, or run.")
@@ -1237,13 +1090,10 @@ def main(argv=None):
     if not codex_bin or not codex_bin.strip():
         parser.error("--bin cannot be empty.")
 
-    raw_today = getattr(args, "today", None)
-    if raw_today is not None:
-        if not _valid_iso_date(raw_today):
-            parser.error(f"Invalid --today date (expected YYYY-MM-DD): {raw_today!r}")
-        today = raw_today
-    else:
-        today = datetime.now().date().isoformat()
+    today = getattr(args, "today", None)
+    if not _valid_iso_date(today):
+        parser.error(f"Invalid --today date (expected YYYY-MM-DD): {today!r}")
+    today = today or datetime.now().date().isoformat()
 
     workspace = Path(getattr(args, "workspace", ".")).resolve()
     raw_config = getattr(args, "config", None)
@@ -1275,17 +1125,13 @@ def main(argv=None):
                 print(format_status_line(seat))
         return 0
 
-    eligible = sort_candidates([s for s in statuses if not s["reasons"]])
-
+    eligible = sort_candidates([seat for seat in statuses if not seat["reasons"]])
     if args.command == "select":
-        if eligible:
-            best = eligible[0]
-            if args.as_json:
-                print(json.dumps(best, indent=2, ensure_ascii=True))
-            else:
-                print(best["name"])
-            return 0
-        return _no_eligible_seat(statuses, as_json=args.as_json)
+        if not eligible:
+            return _no_eligible_seat(statuses, as_json=args.as_json)
+        best = eligible[0]
+        print(json.dumps(best, indent=2, ensure_ascii=True) if args.as_json else best["name"])
+        return 0
 
     # run or probe
     if eligible:
