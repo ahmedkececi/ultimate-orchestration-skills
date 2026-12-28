@@ -196,6 +196,8 @@ class RunnerTests(unittest.TestCase):
         for error, kind in (
             ({"code": "usage_limit_reached", "resets_at": "2026-12-27T12:00Z", "status": 429}, "quota"),
             ({"message": "You've hit your limit · resets 4pm (Europe/London)"}, "quota"),
+            ({"message": "Your workspace is out of credits. Ask your workspace owner to refill in order to continue."},
+             "quota"),
             ({"status": "RESOURCE_EXHAUSTED", "message": "Daily quota exceeded"}, "quota"),
             ({"status": 429}, "rate"), ({"status": 529}, "server"),
             ({"status": 401}, "login"), ({"status": 403}, "denied"),
