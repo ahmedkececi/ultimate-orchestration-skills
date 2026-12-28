@@ -1,6 +1,6 @@
 """Short-lived process locks for local JSON read/modify/replace operations."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import errno
 from functools import wraps
 import os
@@ -57,9 +57,7 @@ def serialized_write(target_for):
         @wraps(func)
         def locked(*args, **kwargs):
             target = target_for(*args, **kwargs)
-            if target is None:
-                return func(*args, **kwargs)
-            with state_lock(target):
+            with (nullcontext() if target is None else state_lock(target)):
                 return func(*args, **kwargs)
 
         return locked

@@ -1,6 +1,7 @@
 """Single-manager claim/lock helper for .orchestration/manager-lock.json (zero dependencies)."""
 
 import argparse
+from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 import hmac
 import json
@@ -68,11 +69,7 @@ def _validate_who(who):
     if not isinstance(who, str):
         raise LockError("--who must be a non-empty single-line string.")
     cleaned = who.strip()
-    if (
-        not cleaned
-        or len(cleaned) > MAX_WHO_LEN
-        or any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned)
-    ):
+    if not cleaned or len(cleaned) > MAX_WHO_LEN or re.search(r"[\x00-\x1f\x7f]", cleaned):
         raise LockError(f"--who must be a non-empty single-line string (<= {MAX_WHO_LEN} chars).")
     return cleaned
 
@@ -158,13 +155,11 @@ def _load_lock(lock_path):
     if type(ttl) is not int or ttl < 1:
         raise LockError(f"Manager lock has invalid 'ttl_minutes': {ttl!r}")
 
-    raw_token = data.get("token")
-    if raw_token is not None:
-        if not isinstance(raw_token, str) or not raw_token.strip():
+    stored_token = data.get("token")
+    if stored_token is not None:
+        if not isinstance(stored_token, str) or not stored_token.strip():
             raise LockError(f"Manager lock has invalid 'token': {lock_path}")
-        stored_token = raw_token.strip()
-    else:
-        stored_token = None
+        stored_token = stored_token.strip()
 
     claim_file = data.get("claim_file")
     if claim_file is not None and (
@@ -180,59 +175,37 @@ def _load_lock(lock_path):
     claimed_dt = parse_iso_utc(claimed_raw, "claimed_at") if claimed_raw else heartbeat_dt
     expires_dt = _expiry(heartbeat_dt, ttl)
 
-    return {
-        "version": data.get("version", LOCK_VERSION),
-        "holder": holder.strip(),
-        "claimed_at": format_iso_precise(claimed_dt),
-        "heartbeat_at": format_iso_precise(heartbeat_dt),
-        "ttl_minutes": ttl,
-        "expires_at": format_iso_precise(expires_dt),
-        "_token": stored_token,
-        "_claim_file": claim_file,
-        "_heartbeat_dt": heartbeat_dt,
-        "_expires_dt": expires_dt,
-    }
+    return dict(version=data.get("version", LOCK_VERSION), holder=holder.strip(),
+                **_lock_times(claimed_dt, heartbeat_dt, ttl, expires_dt),
+                _token=stored_token, _claim_file=claim_file, _heartbeat_dt=heartbeat_dt, _expires_dt=expires_dt)
+
+
+def _lock_times(claimed, heartbeat, ttl, expires):
+    return dict(claimed_at=format_iso_precise(claimed), heartbeat_at=format_iso_precise(heartbeat),
+                ttl_minutes=ttl, expires_at=format_iso_precise(expires))
 
 
 def _evaluate_lock(loaded, now_dt):
     if loaded is None:
-        return {
-            "state": "unlocked",
-            "active": False,
-            "expired": False,
-            "age_minutes": None,
-            "remaining_minutes": None,
-            "lock": None,
-        }
-    hb_dt = loaded["_heartbeat_dt"]
-    exp_dt = loaded["_expires_dt"]
-    age_seconds = max(0.0, (now_dt - hb_dt).total_seconds())
-    rem_seconds = (exp_dt - now_dt).total_seconds()
-    expired = now_dt >= exp_dt
-    age_minutes = round(age_seconds / 60.0, 1)
-    remaining_minutes = round(max(0.0, rem_seconds) / 60.0, 1)
-    public_lock = {k: v for k, v in loaded.items() if not k.startswith("_")}
+        return dict(state="unlocked", active=False, expired=False, age_minutes=None, remaining_minutes=None, lock=None)
+    heartbeat, expiry = loaded["_heartbeat_dt"], loaded["_expires_dt"]
+    age = (now_dt - heartbeat).total_seconds()
+    left = (expiry - now_dt).total_seconds()
+    expired = now_dt >= expiry
     return {
         "state": "expired" if expired else "active",
         "active": not expired,
         "expired": expired,
-        "age_minutes": age_minutes,
-        "remaining_minutes": remaining_minutes,
-        "lock": public_lock,
+        "age_minutes": round(max(0.0, age) / 60.0, 1),
+        "remaining_minutes": round(max(0.0, left) / 60.0, 1),
+        "lock": {key: value for key, value in loaded.items() if not key.startswith("_")},
     }
 
 
 def _build_payload(holder, claimed_dt, heartbeat_dt, ttl_minutes, token, claim_file=None):
     expires_dt = _expiry(heartbeat_dt, ttl_minutes)
-    payload = {
-        "version": LOCK_VERSION,
-        "holder": holder,
-        "token": token,
-        "claimed_at": format_iso_precise(claimed_dt),
-        "heartbeat_at": format_iso_precise(heartbeat_dt),
-        "ttl_minutes": ttl_minutes,
-        "expires_at": format_iso_precise(expires_dt),
-    }
+    payload = dict(version=LOCK_VERSION, holder=holder, token=token,
+                   **_lock_times(claimed_dt, heartbeat_dt, ttl_minutes, expires_dt))
     if claim_file is not None:
         payload["claim_file"] = claim_file
     return payload
@@ -272,10 +245,8 @@ def _remove_claim_file(workspace, name):
     """Remove a claim file named by the lock; the lock itself is already settled."""
     if name is None:
         return
-    try:
+    with suppress(LockError, OSError):
         (_claims_dir(workspace) / name).unlink()
-    except (LockError, OSError):
-        pass
 
 
 def read_claim_file(path):
@@ -302,13 +273,46 @@ def get_status(workspace=".", *, now=None):
     path = lock_path_for(workspace)
     loaded = _load_lock(path)
     info = _evaluate_lock(loaded, now_dt)
-    return {
-        "action": "status",
-        "ok": True,
-        "lock_path": str(path),
-        "evaluated_at": format_iso_utc(now_dt),
-        **info,
-    }
+    return {"action": "status", "ok": True, **_location(path, now_dt), **info}
+
+
+def _location(path, now_dt):
+    return {"lock_path": str(path), "evaluated_at": format_iso_utc(now_dt)}
+
+
+def _refused(action, path, now_dt, info, token):
+    lock = info["lock"]
+    holder = lock["holder"]
+    age = f"age {info['age_minutes']:.1f} min, TTL {lock['ttl_minutes']} min"
+    provided = isinstance(token, str) and bool(token.strip())
+    mismatch = "provided claim file or --token does not match"
+    if action == "claim":
+        reason = mismatch + " active claim" if provided else (
+            "matching --claim-file required to renew (--who alone does not match)"
+        )
+        detail = (f"held by '{holder}' ({age}, expires {lock['expires_at']}); {reason}. "
+                  "Stop and ask the operator; pass --force only with explicit operator approval.")
+    else:
+        reason = mismatch if provided else "missing or removed claim file"
+        prefix = "lock is " if action == "heartbeat" else ""
+        detail = f"{reason}; {prefix}held by '{holder}' ({age})."
+        if action == "release":
+            detail += " Pass --force only with explicit operator approval."
+    result = dict(action=action, ok=False, refused=True)
+    if action == "release":
+        result["released"] = False
+    return 2, {**result, **_location(path, now_dt), "message": f"manager_lock: {action} refused — {detail}", **info}
+
+
+def _active(action, path, now_dt, payload, **details):
+    return 0, dict(action=action, ok=True, refused=False, **details, **_location(path, now_dt),
+                   state="active", active=True, expired=False, age_minutes=0.0,
+                   remaining_minutes=float(payload["ttl_minutes"]), lock=payload)
+
+
+def _released(path, now_dt, released, **details):
+    return 0, dict(action="release", ok=True, refused=False, released=released, **details,
+                   **_location(path, now_dt), state="unlocked", active=False, expired=False, lock=None)
 
 
 def _manager_target(workspace=".", **kwargs):
@@ -344,37 +348,12 @@ def claim_lock(
     token_matches = loaded is not None and _tokens_match(token, stored_token)
 
     if info["active"] and not token_matches and not force:
-        holder = info["lock"]["holder"]
-        age = info["age_minutes"]
-        holder_ttl = info["lock"]["ttl_minutes"]
-        expires = info["lock"]["expires_at"]
-        has_token = isinstance(token, str) and bool(token.strip())
-        reason = (
-            "provided claim file or --token does not match active claim"
-            if has_token
-            else "matching --claim-file required to renew (--who alone does not match)"
-        )
-        message = (
-            f"manager_lock: claim refused — held by '{holder}' "
-            f"(age {age:.1f} min, TTL {holder_ttl} min, expires {expires}); {reason}. "
-            "Stop and ask the operator; pass --force only with explicit operator approval."
-        )
-        return 2, {
-            "action": "claim",
-            "ok": False,
-            "refused": True,
-            "lock_path": str(path),
-            "evaluated_at": format_iso_utc(now_dt),
-            "message": message,
-            **info,
-        }
+        return _refused("claim", path, now_dt, info, token)
 
-    renewed = False
+    renewed = info["active"] and token_matches and not force
     forced = False
     taken_over_from = None
-
-    if info["active"] and token_matches and not force:
-        renewed = True
+    if renewed:
         claimed_dt = parse_iso_utc(loaded["claimed_at"], "claimed_at")
         claim_token = stored_token
     else:
@@ -400,24 +379,9 @@ def claim_lock(
     if old_file != claim_file:
         _remove_claim_file(workspace, old_file)
 
-    return 0, {
-        "action": "claim",
-        "ok": True,
-        "refused": False,
-        "renewed": renewed,
-        "forced": forced,
-        "taken_over_from": taken_over_from,
-        "token": claim_token,
-        "claim_file": str(_claims_dir(workspace) / claim_file) if claim_file else None,
-        "lock_path": str(path),
-        "evaluated_at": format_iso_utc(now_dt),
-        "state": "active",
-        "active": True,
-        "expired": False,
-        "age_minutes": 0.0,
-        "remaining_minutes": float(ttl),
-        "lock": payload,
-    }
+    return _active("claim", path, now_dt, payload, renewed=renewed, forced=forced,
+                   taken_over_from=taken_over_from, token=claim_token,
+                   claim_file=str(_claims_dir(workspace) / claim_file) if claim_file else None)
 
 
 @serialized_write(_manager_target)
@@ -435,24 +399,7 @@ def heartbeat_lock(workspace=".", *, who=None, token=None, ttl_minutes=None, now
     info = _evaluate_lock(loaded, now_dt)
     stored_token = loaded.get("_token")
     if not _tokens_match(token, stored_token):
-        holder = info["lock"]["holder"]
-        age = info["age_minutes"]
-        holder_ttl = info["lock"]["ttl_minutes"]
-        has_token = isinstance(token, str) and bool(token.strip())
-        reason = "provided claim file or --token does not match" if has_token else "missing or removed claim file"
-        message = (
-            f"manager_lock: heartbeat refused — {reason}; lock is held by '{holder}' "
-            f"(age {age:.1f} min, TTL {holder_ttl} min)."
-        )
-        return 2, {
-            "action": "heartbeat",
-            "ok": False,
-            "refused": True,
-            "lock_path": str(path),
-            "evaluated_at": format_iso_utc(now_dt),
-            "message": message,
-            **info,
-        }
+        return _refused("heartbeat", path, now_dt, info, token)
 
     eff_holder = clean_who if clean_who is not None else loaded["holder"]
     eff_ttl = ttl_override if ttl_override is not None else loaded["ttl_minutes"]
@@ -463,20 +410,7 @@ def heartbeat_lock(workspace=".", *, who=None, token=None, ttl_minutes=None, now
     except ValueError as err:
         raise LockError(str(err)) from err
 
-    return 0, {
-        "action": "heartbeat",
-        "ok": True,
-        "refused": False,
-        "token": stored_token,
-        "lock_path": str(path),
-        "evaluated_at": format_iso_utc(now_dt),
-        "state": "active",
-        "active": True,
-        "expired": False,
-        "age_minutes": 0.0,
-        "remaining_minutes": float(eff_ttl),
-        "lock": payload,
-    }
+    return _active("heartbeat", path, now_dt, payload, token=stored_token)
 
 
 @serialized_write(_manager_target)
@@ -488,60 +422,18 @@ def release_lock(workspace=".", *, who=None, token=None, force=False, now=None):
     path = lock_path_for(workspace)
     loaded = _load_lock(path)
     if loaded is None:
-        return 0, {
-            "action": "release",
-            "ok": True,
-            "refused": False,
-            "released": False,
-            "lock_path": str(path),
-            "evaluated_at": format_iso_utc(now_dt),
-            "state": "unlocked",
-            "active": False,
-            "expired": False,
-            "lock": None,
-        }
+        return _released(path, now_dt, False)
 
     info = _evaluate_lock(loaded, now_dt)
     token_matches = _tokens_match(token, loaded.get("_token"))
     if not token_matches and not force:
-        holder = info["lock"]["holder"]
-        age = info["age_minutes"]
-        holder_ttl = info["lock"]["ttl_minutes"]
-        has_token = isinstance(token, str) and bool(token.strip())
-        reason = "provided claim file or --token does not match" if has_token else "missing or removed claim file"
-        message = (
-            f"manager_lock: release refused — {reason}; held by '{holder}' "
-            f"(age {age:.1f} min, TTL {holder_ttl} min). "
-            "Pass --force only with explicit operator approval."
-        )
-        return 2, {
-            "action": "release",
-            "ok": False,
-            "refused": True,
-            "released": False,
-            "lock_path": str(path),
-            "evaluated_at": format_iso_utc(now_dt),
-            "message": message,
-            **info,
-        }
+        return _refused("release", path, now_dt, info, token)
 
     _check_no_symlink(path)
     path.unlink(missing_ok=True)
     _remove_claim_file(workspace, loaded["_claim_file"])
-    return 0, {
-        "action": "release",
-        "ok": True,
-        "refused": False,
-        "released": True,
-        "forced": bool(force and not token_matches),
-        "released_holder": info["lock"]["holder"],
-        "lock_path": str(path),
-        "evaluated_at": format_iso_utc(now_dt),
-        "state": "unlocked",
-        "active": False,
-        "expired": False,
-        "lock": None,
-    }
+    return _released(path, now_dt, True, forced=bool(force and not token_matches),
+                     released_holder=info["lock"]["holder"])
 
 
 def render_text(result):
@@ -550,41 +442,31 @@ def render_text(result):
         if result["state"] == "unlocked":
             return f"manager_lock: unlocked ({result['lock_path']})"
         lock = result["lock"]
-        state_word = "active" if result["active"] else "expired"
-        tail = (
-            f"expires {lock['expires_at']}"
-            if result["active"]
-            else f"expired at {lock['expires_at']}"
-        )
+        state_word, verb = ("active", "expires") if result["active"] else ("expired", "expired at")
+        tail = f"{verb} {lock['expires_at']}"
         return (
             f"manager_lock: {state_word} · holder '{lock['holder']}' · "
             f"age {result['age_minutes']:.1f} min / TTL {lock['ttl_minutes']} min ({tail})"
         )
     if not result["ok"]:
         return result["message"]
-    if action == "claim":
+    if action in ("claim", "heartbeat"):
         lock = result["lock"]
-        extra = ""
+        verb = "claimed by" if action == "claim" else "heartbeat updated for"
+        text = (f"manager_lock: {verb} '{lock['holder']}' · "
+                f"TTL {lock['ttl_minutes']} min (expires {lock['expires_at']})")
+        if action == "heartbeat":
+            return text
         if result.get("renewed"):
-            extra = " · renewed"
+            text += " · renewed"
         elif result.get("taken_over_from"):
             how = "forced takeover" if result.get("forced") else "expired claim replaced"
-            extra = f" · {how} from '{result['taken_over_from']}'"
-        text = (
-            f"manager_lock: claimed by '{lock['holder']}' · "
-            f"TTL {lock['ttl_minutes']} min (expires {lock['expires_at']}){extra}"
-        )
+            text += f" · {how} from '{result['taken_over_from']}'"
         if result.get("claim_file"):
             text += f"\nclaim file: {result['claim_file']}"
         if result.get("token"):
             text += f"\ntoken: {result['token']}"
         return text
-    if action == "heartbeat":
-        lock = result["lock"]
-        return (
-            f"manager_lock: heartbeat updated for '{lock['holder']}' · "
-            f"TTL {lock['ttl_minutes']} min (expires {lock['expires_at']})"
-        )
     if action == "release":
         if not result.get("released"):
             return f"manager_lock: already unlocked ({result['lock_path']})"
@@ -628,57 +510,28 @@ def build_parser():
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    p_claim = subparsers.add_parser("claim", parents=[common], help="Claim or renew manager ownership of the workspace.")
-    p_claim.add_argument(
-        "--who",
-        required=True,
-        help="Human-readable manager label (main loop + short session hint, e.g. opus, opus-s1, sol).",
-    )
-    _add_owner_arguments(p_claim, "Claim file printed by this session's earlier `claim`, to renew it (omit for a new session).")
-    p_claim.add_argument(
-        "--show-token",
-        action="store_true",
-        help="Also print the session token (off by default; the claim file is enough).",
-    )
-    p_claim.add_argument(
-        "--ttl-minutes",
-        type=_parse_positive_int,
-        default=DEFAULT_TTL_MINUTES,
-        help=f"Lock TTL in minutes (default: {DEFAULT_TTL_MINUTES}).",
-    )
-    p_claim.add_argument(
-        "--force",
-        action="store_true",
-        help="Take over an active claim with a new session token (use only when operator approves).",
-    )
+    claim = subparsers.add_parser("claim", parents=[common], help="Claim or renew manager ownership of the workspace.")
+    claim.add_argument("--who", required=True,
+                       help="Human-readable manager label (main loop + short session hint, e.g. opus, opus-s1, sol).")
+    _add_owner_arguments(claim, "Claim file printed by this session's earlier `claim`, to renew it "
+                                "(omit for a new session).")
+    claim.add_argument("--show-token", action="store_true",
+                       help="Also print the session token (off by default; the claim file is enough).")
+    claim.add_argument("--ttl-minutes", type=_parse_positive_int, default=DEFAULT_TTL_MINUTES,
+                       help=f"Lock TTL in minutes (default: {DEFAULT_TTL_MINUTES}).")
+    claim.add_argument("--force", action="store_true",
+                       help="Take over an active claim with a new session token (use only when operator approves).")
 
-    p_hb = subparsers.add_parser("heartbeat", parents=[common], help="Refresh heartbeat on an existing claim.")
-    p_hb.add_argument(
-        "--who",
-        default=None,
-        help="Optional human-readable manager label.",
-    )
-    _add_owner_arguments(p_hb, "Claim file printed by `claim` (must match the lock; exit 2 otherwise).")
-    p_hb.add_argument(
-        "--ttl-minutes",
-        type=_parse_positive_int,
-        default=None,
-        help="Optional new TTL in minutes (default: preserve existing TTL).",
-    )
-
-    p_rel = subparsers.add_parser("release", parents=[common], help="Release the manager claim at handoff/end.")
-    p_rel.add_argument(
-        "--who",
-        default=None,
-        help="Optional human-readable manager label.",
-    )
-    _add_owner_arguments(p_rel, "Claim file printed by `claim` (required unless `--force` with operator approval).")
-    p_rel.add_argument(
-        "--force",
-        action="store_true",
-        help="Release an active claim without a matching token (use only when operator approves).",
-    )
-
+    heartbeat = subparsers.add_parser("heartbeat", parents=[common], help="Refresh heartbeat on an existing claim.")
+    release = subparsers.add_parser("release", parents=[common], help="Release the manager claim at handoff/end.")
+    for command in (heartbeat, release):
+        command.add_argument("--who", help="Optional human-readable manager label.")
+    _add_owner_arguments(heartbeat, "Claim file printed by `claim` (must match the lock; exit 2 otherwise).")
+    heartbeat.add_argument("--ttl-minutes", type=_parse_positive_int,
+                           help="Optional new TTL in minutes (default: preserve existing TTL).")
+    _add_owner_arguments(release, "Claim file printed by `claim` (required unless `--force` with operator approval).")
+    release.add_argument("--force", action="store_true",
+                         help="Release an active claim without a matching token (use only when operator approves).")
     subparsers.add_parser("status", parents=[common], help="Inspect the current manager claim status.")
     return parser
 
@@ -686,10 +539,8 @@ def build_parser():
 def _configure_stdio():
     for stream in (sys.stdout, sys.stderr):
         if stream is not None and hasattr(stream, "reconfigure"):
-            try:
+            with suppress(OSError, ValueError):
                 stream.reconfigure(encoding="utf-8", errors="replace")
-            except (OSError, ValueError):
-                pass
 
 
 def main(argv=None):
@@ -706,34 +557,14 @@ def main(argv=None):
         token = getattr(args, "token", None)
         if getattr(args, "claim_file", None):
             token = read_claim_file(args.claim_file)
+        writers = {"claim": claim_lock, "heartbeat": heartbeat_lock, "release": release_lock}
         if args.command == "status":
             code, result = 0, get_status(args.workspace, now=now_dt)
-        elif args.command == "claim":
-            code, result = claim_lock(
-                args.workspace,
-                who=args.who,
-                ttl_minutes=args.ttl_minutes,
-                token=token,
-                force=args.force,
-                now=now_dt,
-                save_claim=True,
-            )
-        elif args.command == "heartbeat":
-            code, result = heartbeat_lock(
-                args.workspace,
-                who=args.who,
-                token=token,
-                ttl_minutes=args.ttl_minutes,
-                now=now_dt,
-            )
-        elif args.command == "release":
-            code, result = release_lock(
-                args.workspace,
-                who=args.who,
-                token=token,
-                force=args.force,
-                now=now_dt,
-            )
+        elif args.command in writers:
+            options = {key: vars(args)[key] for key in ("who", "ttl_minutes", "force") if key in vars(args)}
+            if args.command == "claim":
+                options["save_claim"] = True
+            code, result = writers[args.command](args.workspace, token=token, now=now_dt, **options)
         else:
             parser.error(f"Unknown command: {args.command}")
     except (LockError, ValueError, OSError) as err:

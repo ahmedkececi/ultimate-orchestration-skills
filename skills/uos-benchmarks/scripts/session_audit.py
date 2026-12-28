@@ -11,6 +11,7 @@ Zero-dependency Python 3.9+ helper (`python3 -I -B`) combining:
 """
 
 import argparse
+from contextlib import suppress
 from datetime import date, datetime, timedelta, timezone
 from graphlib import TopologicalSorter
 import hashlib
@@ -102,18 +103,11 @@ ISO_DATE_PREFIX_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\b")
 GIT_SHA_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 SESSION_ID_RE = re.compile(r"[0-9a-f]{64}")
 
-TRACKED_LOCAL_EXACT = frozenset(
-    {
-        ".claude/settings.local.json",
-        WORKSPACE_STATE.as_posix(),
-        ".orchestration/pool-limits.json",
-        manager_lock.WORKSPACE_LOCK.as_posix(),
-        ".orchestration/update-check.json",
-        SESSION_STAMP_REL.as_posix(),
-        SCHEDULED_REL.as_posix(),
-        CLOSING_REL.as_posix(),
-    }
-)
+TRACKED_LOCAL_EXACT = frozenset({
+    ".claude/settings.local.json", ".orchestration/pool-limits.json", ".orchestration/update-check.json",
+    WORKSPACE_STATE.as_posix(), manager_lock.WORKSPACE_LOCK.as_posix(), SESSION_STAMP_REL.as_posix(),
+    SCHEDULED_REL.as_posix(), CLOSING_REL.as_posix(),
+})
 TRACKED_LOCAL_PREFIXES = (
     PENDING_BACKUPS_REL.as_posix() + "/",
     manager_lock.CLAIMS_DIR.as_posix() + "/",
@@ -122,13 +116,7 @@ TRACKED_LOCAL_PREFIXES = (
 ALLOWED_ENV_SUFFIXES = (".example", ".sample", ".template", ".dist", ".schema")  # Same as the hook's.
 
 
-def _configure_stdio():
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            try:
-                stream.reconfigure(encoding="utf-8", errors="replace")
-            except (OSError, ValueError):
-                pass
+_configure_stdio = reject_tracker._configure_stdio
 
 
 def _non_fenced_line_mask(lines):
@@ -149,10 +137,9 @@ def _safe_rel_path(workspace, raw_path):
     ws_resolved = Path(workspace).resolve()
     full = (ws_resolved / candidate).resolve()
     try:
-        rel = full.relative_to(ws_resolved)
+        return full.relative_to(ws_resolved)
     except ValueError:
         return None
-    return rel
 
 
 LOCAL_LINK_RE = re.compile(
@@ -209,26 +196,18 @@ def discover_configured_docs(workspace, *, profile_text=None):
         except OSError:
             return backlog_rel, verify_rel
 
-    stripped_text = strip_fenced_code_blocks(text)
-    for label, value in PROFILE_ROW_RE.findall(stripped_text):
+    for label, value in PROFILE_ROW_RE.findall(strip_fenced_code_blocks(text)):
         low = label.strip().lower()
         candidates = _paths_in_cell(value, workspace)
-        if not candidates:
-            continue
-        if "backlog" in low or "task tracker" in low:
+        backlog = "backlog" in low or "task tracker" in low
+        if backlog or "verification queue" in low or "deferred verification" in low:
             for cand in candidates:
-                if cand.endswith(".md"):
-                    rel = _safe_rel_path(workspace, cand)
-                    if rel is not None:
+                if cand.endswith(".md") and (rel := _safe_rel_path(workspace, cand)) is not None:
+                    if backlog:
                         backlog_rel = rel
-                        break
-        elif "verification queue" in low or "deferred verification" in low:
-            for cand in candidates:
-                if cand.endswith(".md"):
-                    rel = _safe_rel_path(workspace, cand)
-                    if rel is not None:
+                    else:
                         verify_rel = rel
-                        break
+                    break
 
     return backlog_rel, verify_rel
 
@@ -237,34 +216,25 @@ def _extract_section_zero(text):
     """Return the §0 section from a Markdown backlog, ignoring headings inside fenced code blocks."""
     lines = text.splitlines(keepends=True)
     outside = _non_fenced_line_mask(lines)
-    start_idx = None
-    for idx, line in enumerate(lines):
-        if outside[idx] and SEC0_HEADING_RE.match(line):
-            start_idx = idx
-            break
-    if start_idx is None:
-        for idx, line in enumerate(lines):
-            if outside[idx] and ANY_H2_RE.match(line):
-                start_idx = idx
-                break
-    if start_idx is None:
+
+    def heading(pattern, start=0):
+        return next((i for i in range(start, len(lines)) if outside[i] and pattern.match(lines[i])), len(lines))
+
+    start = heading(SEC0_HEADING_RE)
+    if start == len(lines):
+        start = heading(ANY_H2_RE)
+    if start == len(lines):
         return text
-    end_idx = len(lines)
-    for idx in range(start_idx + 1, len(lines)):
-        if outside[idx] and H1_OR_H2_RE.match(lines[idx]):
-            end_idx = idx
-            break
-    return "".join(lines[start_idx:end_idx])
+    return "".join(lines[start:heading(H1_OR_H2_RE, start + 1)])
 
 
 def _read_regular_file(path):
     if not path.exists() or path.is_symlink() or not path.is_file():
         return None
     try:
-        raw = path.read_bytes()
+        return path.read_bytes()
     except OSError:
         return None
-    return raw
 
 
 def _archive_target_exists(workspace, target):
@@ -311,69 +281,56 @@ def _extract_archive_targets(text, workspace=".", folder=PROFILE_REL.parent):
     return sorted(targets)
 
 
-def _list_orchestration_md_files(workspace):
-    orch_dir = Path(workspace) / ".orchestration"
-    if not orch_dir.is_dir() or orch_dir.is_symlink():
-        return []
-    result = []
+def _markdown_files(directory, relative):
     try:
-        for entry in sorted(orch_dir.iterdir(), key=lambda p: p.name):
-            if entry.name.endswith(".md") and entry.is_file() and not entry.is_symlink():
-                result.append(Path(".orchestration") / entry.name)
+        return [relative / entry.name for entry in sorted(directory.iterdir(), key=lambda path: path.name)
+                if entry.name.endswith(".md") and entry.is_file() and not entry.is_symlink()]
     except OSError:
         return []
-    return result
+
+
+def _list_orchestration_md_files(workspace):
+    directory = Path(workspace) / ".orchestration"
+    if not directory.is_dir() or directory.is_symlink():
+        return []
+    return _markdown_files(directory, Path(".orchestration"))
 
 
 def discover_skill_overrides(workspace):
     """Discover local skill override files in `.orchestration/skill-local/*.md`."""
-    ws = Path(workspace)
-    orch_dir = ws / ".orchestration"
-    local_dir = ws / SKILL_LOCAL_REL
-    if orch_dir.is_symlink() or local_dir.is_symlink() or not local_dir.is_dir():
+    directory = Path(workspace) / SKILL_LOCAL_REL
+    if directory.parent.is_symlink() or directory.is_symlink() or not directory.is_dir():
         return []
-    found = []
-    try:
-        for entry in sorted(local_dir.iterdir(), key=lambda p: p.name):
-            if entry.name.endswith(".md") and entry.is_file() and not entry.is_symlink():
-                found.append((SKILL_LOCAL_REL / entry.name).as_posix())
-    except OSError:
-        return []
-    return found
+    return [path.as_posix() for path in _markdown_files(directory, SKILL_LOCAL_REL)]
 
 
 def _check_checkpoint_header_date(workspace, cp_text, warnings):
-    commit_out = _run_git(
-        workspace,
-        ["log", "-1", "--format=%cs", "--", CHECKPOINT_REL.as_posix()],
-        timeout=4,
-    )
+    path = CHECKPOINT_REL.as_posix()
+    commit_out = _run_git(workspace, ["log", "-1", "--format=%cs", "--", path], timeout=4)
     if not commit_out:
         return
-    commit_str = commit_out.strip()
     try:
-        commit_day = date.fromisoformat(commit_str)
+        commit_day = date.fromisoformat(commit_out.strip())
     except ValueError:
         return
 
-    cleaned = strip_fenced_code_blocks(cp_text)
-    match = CHECKPOINT_DATE_LINE_RE.search(cleaned)
+    match = CHECKPOINT_DATE_LINE_RE.search(strip_fenced_code_blocks(cp_text))
     if not match:
         return
     val = match.group(1).strip()
     iso_m = ISO_DATE_PREFIX_RE.match(val)
     if not iso_m:
-        warnings.append(f"{CHECKPOINT_REL.as_posix()}: unreadable header date ({val!r})")
+        warnings.append(f"{path}: unreadable header date ({val!r})")
         return
     try:
         header_day = date.fromisoformat(iso_m.group(1))
     except ValueError:
-        warnings.append(f"{CHECKPOINT_REL.as_posix()}: invalid header date ({iso_m.group(1)!r})")
+        warnings.append(f"{path}: invalid header date ({iso_m.group(1)!r})")
         return
 
     if (commit_day - header_day).days > 1:
         warnings.append(
-            f"{CHECKPOINT_REL.as_posix()}: stale header date "
+            f"{path}: stale header date "
             f"({header_day.isoformat()}, last git commit {commit_day.isoformat()})"
         )
 
@@ -397,28 +354,26 @@ def check_context_budget(workspace, backlog_rel, verify_rel):
         specs.append((verify_rel, BUDGET_VERIFICATION))
 
     for rel, (max_bytes, max_lines) in specs:
-        full = ws / rel
-        raw = _read_regular_file(full)
+        raw = _read_regular_file(ws / rel)
         if raw is None:
             continue
-        size = len(raw)
         text = raw.decode("utf-8-sig", errors="replace")
-        budgeted = _quota_entry_bytes(raw) if rel == Path(WORKSPACE_STATE) else size
-        line_count = len(text.splitlines())
+        lines = text.splitlines()
         rel_str = rel.as_posix()
-        files_info[rel_str] = {"bytes": size, "lines": line_count}
-        if rel != Path(WORKSPACE_STATE):
+        files_info[rel_str] = {"bytes": len(raw), "lines": len(lines)}
+        if rel == Path(WORKSPACE_STATE):
+            budgeted = _quota_entry_bytes(raw)
+        else:
+            budgeted = len(raw)
             doc_texts[rel_str] = text
 
         if budgeted > max_bytes:
             over.append(f"{rel_str}: {budgeted} B > {max_bytes} B budget")
-        if max_lines is not None and line_count > max_lines:
-            over.append(f"{rel_str}: {line_count} lines > {max_lines} line budget")
+        if max_lines is not None and len(lines) > max_lines:
+            over.append(f"{rel_str}: {len(lines)} lines > {max_lines} line budget")
 
         if rel == CHECKPOINT_REL:
-            long_lines = [
-                idx + 1 for idx, ln in enumerate(text.splitlines()) if len(ln) > MAX_LINE_CHARS
-            ]
+            long_lines = [i for i, line in enumerate(lines, 1) if len(line) > MAX_LINE_CHARS]
             if long_lines:
                 sample = ", ".join(str(n) for n in long_lines[:5])
                 warnings.append(
@@ -464,12 +419,7 @@ def check_context_budget(workspace, backlog_rel, verify_rel):
 
     # Total startup read: CLAUDE.md / AGENTS.md + project-profile.md + checkpoint + backlog §0
     startup_parts = {}
-    for instr in ("CLAUDE.md", "AGENTS.md"):
-        raw = _read_regular_file(ws / instr)
-        if raw is not None:
-            startup_parts[instr] = len(raw)
-
-    for rel in (PROFILE_REL, CHECKPOINT_REL):
+    for rel in (Path("CLAUDE.md"), Path("AGENTS.md"), PROFILE_REL, CHECKPOINT_REL):
         raw = _read_regular_file(ws / rel)
         if raw is not None:
             startup_parts[rel.as_posix()] = len(raw)
@@ -482,18 +432,10 @@ def check_context_budget(workspace, backlog_rel, verify_rel):
     startup_total = sum(startup_parts.values())
     if startup_total > BUDGET_STARTUP_TOTAL_BYTES:
         breakdown = ", ".join(f"{k}={v}B" for k, v in startup_parts.items())
-        over.append(
-            f"startup total: {startup_total} B > {BUDGET_STARTUP_TOTAL_BYTES} B ({breakdown})"
-        )
+        over.append(f"startup total: {startup_total} B > {BUDGET_STARTUP_TOTAL_BYTES} B ({breakdown})")
 
-    return {
-        "over": over,
-        "warnings": warnings,
-        "startup_bytes": startup_total,
-        "startup_budget_bytes": BUDGET_STARTUP_TOTAL_BYTES,
-        "startup_parts": startup_parts,
-        "files": files_info,
-    }
+    return dict(over=over, warnings=warnings, startup_bytes=startup_total,
+                startup_budget_bytes=BUDGET_STARTUP_TOTAL_BYTES, startup_parts=startup_parts, files=files_info)
 
 
 def _quota_entry_bytes(raw):
@@ -613,7 +555,8 @@ def check_lanes(workspace, now, measurements=None, *, scheduled=False):
                 else:
                     reasons = reasons or refused
             else:
-                blocked.append(f"{model}:{effort} ({pool}): {'; '.join(reasons or unmeasured_pool) or 'not dispatchable'}")
+                detail = "; ".join(reasons or unmeasured_pool) or "not dispatchable"
+                blocked.append(f"{model}:{effort} ({pool}): {detail}")
                 continue
             break
         else:
@@ -637,12 +580,10 @@ def _validate_max_age_hours(max_age_hours):
 def _write_pending_backup(workspace, original_bytes, now):
     """Write a 0o600 backup of provider-state.json before pruning stale _pending entries."""
     ws = Path(workspace)
-    orch_dir = ws / ".orchestration"
-    if orch_dir.is_symlink():
-        raise ValueError(f"Refusing to write pending backup through symlink: {orch_dir}")
     backup_dir = ws / PENDING_BACKUPS_REL
-    if backup_dir.is_symlink():
-        raise ValueError(f"Refusing to write pending backup through symlink: {backup_dir}")
+    for directory in (backup_dir.parent, backup_dir):
+        if directory.is_symlink():
+            raise ValueError(f"Refusing to write pending backup through symlink: {directory}")
     backup_dir.mkdir(parents=True, exist_ok=True)
     if backup_dir.is_symlink():
         raise ValueError(f"Refusing to write pending backup through symlink: {backup_dir}")
@@ -657,12 +598,10 @@ def _write_pending_backup(workspace, original_bytes, now):
             fd = os.open(str(backup_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
             if backup_path.is_file() and not backup_path.is_symlink():
-                try:
+                with suppress(OSError):
                     if backup_path.read_bytes() == original_bytes:
                         os.chmod(backup_path, 0o600)
                         return backup_path
-                except OSError:
-                    pass
             continue
         try:
             with os.fdopen(fd, "wb") as handle:
@@ -677,7 +616,8 @@ def _write_pending_backup(workspace, original_bytes, now):
     raise OSError(f"Could not allocate unique pending backup filename in {backup_dir}")
 
 
-def inspect_or_prune_pending(workspace, *, max_age_hours=DEFAULT_PENDING_MAX_AGE_HOURS, prune=False, dry_run=False, now=None):
+def inspect_or_prune_pending(workspace, *, max_age_hours=DEFAULT_PENDING_MAX_AGE_HOURS, prune=False,
+                             dry_run=False, now=None):
     """Inspect pending attempts and prune those whose creation age reaches the threshold."""
     _, age_delta = _validate_max_age_hours(max_age_hours)
     now = now or datetime.now(timezone.utc)
@@ -686,6 +626,12 @@ def inspect_or_prune_pending(workspace, *, max_age_hours=DEFAULT_PENDING_MAX_AGE
         with state_lock(state_path):
             return _inspect_pending_file(workspace, state_path, now, age_delta, apply=True, dry_run=False)
     return _inspect_pending_file(workspace, state_path, now, age_delta, apply=False, dry_run=dry_run)
+
+
+_COUNTERS = ("five_hour_pct", "weekly_pct")
+_TIMESTAMPS = ("observed_at", "source_time", "resets_at")
+_POOL_TIMESTAMPS = (*_TIMESTAMPS, "down_until",
+                    *(f"{window}_{field}" for window in ("five_hour", "weekly") for field in _TIMESTAMPS))
 
 
 def _inspect_pending_file(workspace, state_path, now, age_delta, *, apply, dry_run):
@@ -710,18 +656,10 @@ def _inspect_pending_file(workspace, state_path, now, age_delta, *, apply, dry_r
             continue
         if not isinstance(val, dict):
             return {**empty, "exists": True, "error": f"Quota pool {key!r} must be a JSON object."}
-        pool = {
-            "status": val.get("status", "unknown"),
-            "five_hour_pct": val.get("five_hour_pct"),
-            "weekly_pct": val.get("weekly_pct"),
-            "observed_at": val.get("observed_at"),
-        }
+        pool = {"status": val.get("status", "unknown")}
+        pool.update((field, val.get(field)) for field in (*_COUNTERS, "observed_at"))
         # Stale readings can be refreshed, malformed timestamps need repair.
-        fields = ("observed_at", "source_time", "resets_at")
-        timestamp_fields = [*fields, "down_until"]
-        for window in ("five_hour", "weekly"):
-            timestamp_fields.extend(f"{window}_{field}" for field in fields)
-        for field in timestamp_fields:
+        for field in _POOL_TIMESTAMPS:
             value = val.get(field)
             if value is None or (value == "" and (field.endswith("resets_at") or field == "down_until")):
                 continue
@@ -730,16 +668,14 @@ def _inspect_pending_file(workspace, state_path, now, age_delta, *, apply, dry_r
             except ValueError as exc:
                 return {**empty, "exists": True, "error": str(exc)}
         invalid_fields = []
-        for field in ("five_hour_pct", "weekly_pct"):
+        for field in _COUNTERS:
             try:
                 _optional_pct(val, field)
             except ValueError as exc:
                 # Keep the report JSON-safe (no NaN/Infinity) and render the raw value via repr.
                 pool[field] = None
                 invalid_fields.append(field)
-                pool_errors.append(
-                    {"pool": key, "field": field, "value": repr(val.get(field)), "error": str(exc)}
-                )
+                pool_errors.append(dict(pool=key, field=field, value=repr(val.get(field)), error=str(exc)))
         if invalid_fields:
             pool["invalid_fields"] = invalid_fields
         pools[key] = pool
@@ -760,27 +696,17 @@ def _inspect_pending_file(workspace, state_path, now, age_delta, *, apply, dry_r
                 open_over_24h += 1
             if age is None or age < timedelta(0):
                 unknown_age.append(unit_id)
-                kept.append(unit_id)
             elif age >= age_delta:
                 stale.append(unit_id)
-            else:
-                kept.append(unit_id)
-    pending_to_validate = pending
-    if apply and stale and not pool_errors:
-        pending_to_validate = {uid: pending[uid] for uid in kept}
+                continue
+            kept.append(unit_id)
+    ages = dict(exists=True, open_over_24h=open_over_24h, stale=sorted(stale),
+                kept=sorted(kept), unknown_age=sorted(unknown_age))
+    pruning = apply and stale and not pool_errors
     try:
-        validate_pending_timestamps(pending_to_validate)
+        validate_pending_timestamps({uid: pending[uid] for uid in kept} if pruning else pending)
     except ValueError as exc:
-        return {
-            **empty,
-            "exists": True,
-            "pools": pools,
-            "open_over_24h": open_over_24h,
-            "stale": sorted(stale),
-            "kept": sorted(kept),
-            "unknown_age": sorted(unknown_age),
-            "error": str(exc),
-        }
+        return {**empty, **ages, "pools": pools, "error": str(exc)}
 
     pruned_count = 0
     backup_rel = None
@@ -788,7 +714,7 @@ def _inspect_pending_file(workspace, state_path, now, age_delta, *, apply, dry_r
     measurements = {}
     if not pool_errors:
         try:
-            if apply and stale:
+            if pruning:
                 data, warning = _prepare_pending_prune(data, pending, stale, kept, unknown_age, now)
                 if warning is not None:
                     validation_error["error"] = warning
@@ -803,7 +729,7 @@ def _inspect_pending_file(workspace, state_path, now, age_delta, *, apply, dry_r
         except ValueError as exc:
             validation_error["error"] = str(exc)
         else:
-            if apply and stale:
+            if pruning:
                 backup_path = _write_pending_backup(workspace, original_bytes, now)
                 if state_path.is_symlink() or state_path.read_bytes() != original_bytes:
                     backup_path.unlink(missing_ok=True)
@@ -813,20 +739,8 @@ def _inspect_pending_file(workspace, state_path, now, age_delta, *, apply, dry_r
                     backup_rel = backup_path.relative_to(Path(workspace)).as_posix()
                     pruned_count = len(stale)
 
-    return {
-        "exists": True,
-        "open_over_24h": open_over_24h,
-        "stale": sorted(stale),
-        "kept": sorted(kept),
-        "unknown_age": sorted(unknown_age),
-        "pruned": pruned_count,
-        "dry_run": dry_run,
-        "backup": backup_rel,
-        "pools": pools,
-        "pool_errors": pool_errors,
-        "measurements": measurements,
-        **validation_error,
-    }
+    return dict(**ages, pruned=pruned_count, dry_run=dry_run, backup=backup_rel, pools=pools,
+                pool_errors=pool_errors, measurements=measurements, **validation_error)
 
 
 def _prepare_pending_prune(data, pending, stale, kept, unknown_age, now):
@@ -875,40 +789,36 @@ def _prepare_pending_prune(data, pending, stale, kept, unknown_age, now):
     return candidate, warning
 
 
+def _git_result(workspace, args, timeout):
+    return subprocess.run(["git", *args], cwd=str(workspace), capture_output=True, text=True,
+                          encoding="utf-8", errors="surrogateescape", timeout=timeout,
+                          env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
+
+
 def _run_git(workspace, args, timeout=8):
     try:
-        res = subprocess.run(
-            ["git", *args],
-            cwd=str(workspace),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="surrogateescape",
-            timeout=timeout,
-            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
-        )
+        res = _git_result(workspace, args, timeout)
     except (OSError, subprocess.SubprocessError):
         return None
-    if res.returncode != 0:
-        return None
-    return res.stdout
+    return res.stdout if res.returncode == 0 else None
 
 
-def _is_tracked_local_or_secret(rel_path):
+def _repo_path(rel_path):
     norm = rel_path.replace("\\", "/")
     while norm.startswith("./"):
         norm = norm[2:]
-    norm = norm.lstrip("/")
+    return norm.lstrip("/")
+
+
+def _is_tracked_local_or_secret(rel_path):
+    norm = _repo_path(rel_path)
     if norm in TRACKED_LOCAL_EXACT or norm.startswith(TRACKED_LOCAL_PREFIXES):
         return True
     if norm.startswith(".orchestration/autonomous-") and norm.endswith(".md"):
         if "/" not in norm[len(".orchestration/") :]:
             return True
     basename = norm.rsplit("/", 1)[-1].lower()
-    if basename == ".env" or basename.startswith(".env."):
-        if not any(basename.endswith(suffix) for suffix in ALLOWED_ENV_SUFFIXES):
-            return True
-    return False
+    return (basename == ".env" or basename.startswith(".env.")) and not basename.endswith(ALLOWED_ENV_SUFFIXES)
 
 
 def check_tracked_local_files(workspace):
@@ -926,38 +836,64 @@ def inspect_git_status(workspace):
         return {"available": False, "tracked_local_files": []}
     tracked = 0
     untracked = 0
-    fields = out.split("\0")
-    i = 0
-    while i < len(fields) - 1:
-        rec = fields[i]
-        code = rec[:2]
+    records = iter(out.split("\0")[:-1])
+    for record in records:
+        code = record[:2]
         if code and ("R" in code or "C" in code):
-            i += 1
+            next(records, None)  # A rename or copy has a second path.
         if code == "??":
             untracked += 1
         elif code:
             tracked += 1
-        i += 1
-    tracked_local = check_tracked_local_files(workspace)
-    return {
-        "available": True,
-        "tracked_dirty": tracked,
-        "untracked": untracked,
-        "tracked_local_files": tracked_local,
-    }
+    return dict(available=True, tracked_dirty=tracked, untracked=untracked,
+                tracked_local_files=check_tracked_local_files(workspace))
+
+
+RECORD_PREFIXES = (".orchestration/", "docs/archive/")
+
+
+def _record_files(backlog_rel, verify_rel):
+    files = {"CLAUDE.md", "AGENTS.md", backlog_rel.as_posix()}
+    if verify_rel is not None:
+        files.add(verify_rel.as_posix())
+    return files
 
 
 def _is_records_only_commit(paths, record_files):
     if not paths:
         return False
-    for p in paths:
-        norm = p.replace("\\", "/")
-        if norm in record_files:
+    names = (path.replace("\\", "/") for path in paths)
+    return all(name in record_files or name.startswith(RECORD_PREFIXES) for name in names)
+
+
+def _log_args(message, *, dates=(), revisions=()):
+    return ["log", "--no-color", "--no-show-signature", *dates, f"--format=%x00%H%x00%{message}",
+            "--name-only", "-z", "--diff-merges=first-parent", "--no-renames", *revisions, "--"]
+
+
+def _commit_records(output, *, strict):
+    """The guard rejects malformed history. Health counts complete records it can find."""
+    if not output:
+        return
+    fields = output.split("\0")
+    i = 0
+    while i < len(fields) - 1:
+        if strict and (fields[i] != "" or i + 2 >= len(fields) or not GIT_SHA_RE.match(fields[i + 1])):
+            raise ValueError("Could not parse git log output.")
+        if fields[i] != "":
+            i += 1
             continue
-        if norm.startswith((".orchestration/", "docs/archive/")):
-            continue
-        return False
-    return True
+        if i + 2 >= len(fields):
+            break
+        sha, message = fields[i + 1], fields[i + 2]
+        i += 3
+        paths = []
+        while i < len(fields) and fields[i] != "":
+            entry = fields[i].lstrip("\n") if not paths else fields[i]
+            if entry:
+                paths.append(entry)
+            i += 1
+        yield {"sha": sha, "message": message, "paths": paths}
 
 
 def compute_health_window(workspace, backlog_rel, verify_rel, rejects_reg, *, days=7, now=None):
@@ -971,52 +907,14 @@ def compute_health_window(workspace, backlog_rel, verify_rel, rejects_reg, *, da
     since_day = since.astimezone().strftime("%Y-%m-%d")
     until_day = now.astimezone().strftime("%Y-%m-%d")
 
-    out = _run_git(
-        workspace,
-        [
-            "log",
-            "--no-color",
-            "--no-show-signature",
-            f"--since={since.strftime('%Y-%m-%dT%H:%M:%SZ')}",
-            f"--until={now.strftime('%Y-%m-%dT%H:%M:%SZ')}",
-            "--format=%x00%H%x00%s",
-            "--name-only",
-            "-z",
-            "--diff-merges=first-parent",
-            "--no-renames",
-            "--",
-        ],
-    )
-
-    record_files = {
-        "CLAUDE.md",
-        "AGENTS.md",
-        backlog_rel.as_posix(),
-    }
-    if verify_rel is not None:
-        record_files.add(verify_rel.as_posix())
-
-    total_commits = 0
-    records_only = 0
-    if out:
-        fields = out.split("\0")
-        i = 0
-        while i < len(fields) - 1:
-            if fields[i] != "":
-                i += 1
-                continue
-            if i + 2 >= len(fields):
-                break
-            i += 3
-            paths = []
-            while i < len(fields) and fields[i] != "":
-                cleaned = fields[i].lstrip("\n") if not paths else fields[i]
-                if cleaned:
-                    paths.append(cleaned)
-                i += 1
-            total_commits += 1
-            if _is_records_only_commit(paths, record_files):
-                records_only += 1
+    dates = (f"--since={since.strftime('%Y-%m-%dT%H:%M:%SZ')}", f"--until={now.strftime('%Y-%m-%dT%H:%M:%SZ')}")
+    out = _run_git(workspace, _log_args("s", dates=dates))
+    record_files = _record_files(backlog_rel, verify_rel)
+    total_commits = records_only = 0
+    for commit in _commit_records(out, strict=False):
+        total_commits += 1
+        if _is_records_only_commit(commit["paths"], record_files):
+            records_only += 1
 
     product_commits = total_commits - records_only
     git_available = out is not None
@@ -1058,18 +956,10 @@ def compute_health_window(workspace, backlog_rel, verify_rel, rejects_reg, *, da
     else:
         level = "GREEN"
 
-    return {
-        "days": days,
-        "git_available": git_available,
-        "sample_state": sample_state,
-        "total_commits": total_commits,
-        "product_commits": product_commits,
-        "records_only_commits": records_only,
-        "product_share_pct": product_share,
-        "targets_at_2_rejects": targets_at_2,
-        "reopened_targets": reopened,
-        "level": level,
-    }
+    return dict(days=days, git_available=git_available, sample_state=sample_state,
+                total_commits=total_commits, product_commits=product_commits, records_only_commits=records_only,
+                product_share_pct=product_share, targets_at_2_rejects=targets_at_2, reopened_targets=reopened,
+                level=level)
 
 
 def read_session_stamp(workspace):
@@ -1101,6 +991,19 @@ def manager_session(workspace):
     return hashlib.sha256(lock["_token"].encode("utf-8")).hexdigest(), parse_iso_utc(lock["claimed_at"])
 
 
+def _new_session(previous, session_id, claimed_at):
+    if previous is None:
+        return True
+    if session_id is None:
+        return False
+    previous_id = previous.get("manager_session_id")
+    if previous_id is not None:
+        return previous_id != session_id
+    # Preserve a legacy boundary unless it predates the new claim.
+    start = previous.get("stamped_at")
+    return start is not None and parse_iso_utc(start) < claimed_at
+
+
 def write_session_stamp(workspace, now):
     """Keep the original commit boundary until a new manager claim is established."""
     ws = Path(workspace)
@@ -1112,17 +1015,7 @@ def write_session_stamp(workspace, now):
         with state_lock(manager_lock.lock_path_for(ws)):
             previous = read_session_stamp(ws)
             session_id, claimed_at = manager_session(ws)
-            new_session = previous is None
-            if previous is not None and session_id is not None:
-                previous_id = previous.get("manager_session_id")
-                previous_start = previous.get("stamped_at")
-                if previous_id is not None:
-                    new_session = previous_id != session_id
-                elif previous_start is not None:
-                    # Preserve a legacy boundary unless it predates the new claim.
-                    new_session = parse_iso_utc(previous_start) < claimed_at
-
-            if new_session:
+            if _new_session(previous, session_id, claimed_at):
                 head_out = _run_git(ws, ["rev-parse", "--verify", "HEAD"])
                 if not head_out:
                     return {"status": "unavailable", "reason": "git HEAD unavailable"}
@@ -1141,12 +1034,8 @@ def write_session_stamp(workspace, now):
             _write_json_atomic(stamp_path, payload)
     except (manager_lock.LockError, OSError, ValueError, RecursionError) as exc:
         return {"status": "error", "error": str(exc)}
-    return {
-        "status": "written",
-        "head": payload["head"],
-        "stamped_at": payload.get("stamped_at"),
-        "last_checked_at": payload["last_checked_at"],
-    }
+    return dict(status="written", head=payload["head"], stamped_at=payload.get("stamped_at"),
+                last_checked_at=payload["last_checked_at"])
 
 
 def _plan_units(text):
@@ -1167,12 +1056,9 @@ def _plan_units(text):
 def validate_autonomous_plan(workspace, plan_file):
     """Validate a single-target overnight autonomous plan against `.orchestration/target-rejects.json`."""
     ws = Path(workspace).resolve()
-    raw_plan = Path(plan_file)
-    if raw_plan.is_absolute():
-        plan_path = raw_plan
-    else:
-        ws_candidate = ws / raw_plan
-        plan_path = ws_candidate if ws_candidate.exists() else raw_plan
+    plan_path = Path(plan_file)
+    if not plan_path.is_absolute() and (ws / plan_path).exists():
+        plan_path = ws / plan_path
 
     if plan_path.is_symlink():
         return {"valid": False, "error": f"Refusing symlinked autonomous plan: {plan_path}"}
@@ -1187,10 +1073,8 @@ def validate_autonomous_plan(workspace, plan_file):
     lines = strip_fenced_code_blocks(text).splitlines()
     targets = reject_tracker.extract_field_values(lines, ("Target", "Hedef"))
     if len(targets) != 1 or not targets[0]:
-        return {
-            "valid": False,
-            "error": "Autonomous plan requires exactly one non-empty `Target:` line outside fenced code blocks.",
-        }
+        return {"valid": False,
+                "error": "Autonomous plan requires exactly one non-empty `Target:` line outside fenced code blocks."}
 
     try:
         units = _plan_units(text)
@@ -1213,15 +1097,10 @@ def validate_autonomous_plan(workspace, plan_file):
     entry = reg.get(target)
     # The plan is written by the agent being checked, so only the recorded approval counts.
     if reject_tracker.approval_missing(entry):
-        return {
-            "valid": False,
-            "target": target,
-            "status": entry.get("status"),
-            "error": (
-                f"Autonomous plan target {target!r} is {entry.get('status')}: "
-                "requires operator approval recorded with `reject_tracker.py approve`."
-            ),
-        }
+        status = entry.get("status")
+        error = (f"Autonomous plan target {target!r} is {status}: "
+                 "requires operator approval recorded with `reject_tracker.py approve`.")
+        return dict(valid=False, target=target, status=status, error=error)
 
     return {"valid": True, "target": target, "read_only": False, "units": units}
 
@@ -1335,7 +1214,6 @@ def run_audit(
         end_time = planner.timestamp(end_time, "--end-time")
     backlog_rel, verify_rel = discover_configured_docs(ws)
 
-    lock_report = None
     try:
         lock_report = manager_lock.get_status(ws, now=now)
     except (manager_lock.LockError, ValueError, OSError) as exc:
@@ -1349,38 +1227,32 @@ def run_audit(
                 autonomous = True
 
     # A --dry-run preview must not fetch or write update-check.json; read the cache only.
-    if check_update and not dry_run:
-        update_report = check_updates.check_for_updates(ws, autonomous=autonomous, now=update_now)
-        try:
+    refresh = check_update and not dry_run
+    options = {} if refresh else {"cached_only": True}
+    update_report = check_updates.check_for_updates(ws, autonomous=autonomous, now=update_now, **options)
+    if refresh:
+        with suppress(Exception):  # The audit goes on with the plain notice.
             update_report["notice"] = auto_update.follow(update_report, ws)
-        except Exception:  # The audit goes on with the plain notice.
-            pass
-    else:
-        update_report = check_updates.check_for_updates(
-            ws, cached_only=True, autonomous=autonomous, now=update_now
-        )
     pending = inspect_or_prune_pending(
         ws, max_age_hours=max_age_hours, prune=prune_pending, dry_run=dry_run, now=now
     )
     budget = check_context_budget(ws, backlog_rel, verify_rel)
     budget["document_warnings"] = len(budget["warnings"])
     if pending.get("error"):
-        readiness = {"ready": False, "status": "invalid", "reason": pending["error"]}
+        status, reason = "invalid", pending["error"]
     elif pending.get("pool_errors"):
+        status = "invalid"
         reason = "Invalid quota field(s): " + "; ".join(
             f"{e['pool']}.{e['field']}={e['value']}" for e in pending["pool_errors"]
         )
-        readiness = {"ready": False, "status": "invalid", "reason": reason}
     elif not pending["pools"]:
+        status = "setup_required"
         reason = "provider-state.json has no quota pools." if pending["exists"] else "provider-state.json is missing."
-        readiness = {"ready": False, "status": "setup_required", "reason": reason}
     elif all(m["missing"] for m in pending["measurements"].values()):
-        readiness = {
-            "ready": False, "status": "setup_required",
-            "reason": "No quota pool has readings for all its supported windows.",
-        }
+        status, reason = "setup_required", "No quota pool has readings for all its supported windows."
     else:
-        readiness = {"ready": True, "status": "ready", "reason": None}
+        status, reason = "ready", None
+    readiness = {"ready": status == "ready", "status": status, "reason": reason}
     lanes = check_lanes(ws, now, pending.get("measurements"), scheduled=scheduled)
     budget["warnings"].extend(lanes["unmeasured"])
     if pending["stale"] and not (prune_pending and not dry_run):
@@ -1419,10 +1291,7 @@ def run_audit(
     skill_overrides = discover_skill_overrides(ws)
     health = compute_health_window(ws, backlog_rel, verify_rel, rejects_reg, days=health_days, now=now)
 
-    if write_stamp and not dry_run:
-        stamp_report = write_session_stamp(ws, now)
-    else:
-        stamp_report = {"status": "skipped"}
+    stamp_report = write_session_stamp(ws, now) if write_stamp and not dry_run else {"status": "skipped"}
 
     reason = (readiness["reason"] or lock_report.get("error") or lanes["error"] or rejects_error
               or next(iter(budget["over"]), None))
@@ -1440,41 +1309,22 @@ def run_audit(
             ws, now, plan.pop("units", None), plan.get("error"), readiness, budget["warnings"], closing
         )
 
-    report = {
-        "workspace": str(ws),
-        "environment": environment,
-        **night,
-        "configured_docs": {
-            "backlog": backlog_rel.as_posix(),
-            "verification_queue": verify_rel.as_posix() if verify_rel else None,
-        },
-        "lock": lock_report,
-        "quota": pending,
-        "readiness": readiness,
-        "lanes": lanes,
-        "targets": {
-            "tracked": len(rejects_reg),
-            "locked_or_parked": locked_targets,
-            "error": rejects_error,
-        },
-        "git": git_info,
-        "skill_overrides": skill_overrides,
-        "session_stamp": stamp_report,
-        "context_budget": budget,
-        "health": health,
-        "update": update_report,
-    }
+    docs = dict(backlog=backlog_rel.as_posix(), verification_queue=verify_rel.as_posix() if verify_rel else None)
+    targets = dict(tracked=len(rejects_reg), locked_or_parked=locked_targets, error=rejects_error)
+    report = dict(workspace=str(ws), environment=environment, **night, configured_docs=docs,
+                  lock=lock_report, quota=pending, readiness=readiness, lanes=lanes, targets=targets,
+                  git=git_info, skill_overrides=skill_overrides, session_stamp=stamp_report,
+                  context_budget=budget, health=health, update=update_report)
     path = ws / SCHEDULED_REL
     if write_stamp and not dry_run and path.is_file():
-        try:
+        # An optional notice must not block session startup.
+        with suppress(OSError, ValueError, RecursionError):
             with state_lock(path):
                 last = _read_scheduled(path, _scheduled_counts(report))
                 if last["unseen"]:
                     report["scheduled_check"] = last["problems"]
                     last["unseen"] = False
                     _write_json_atomic(path, last)
-        except (OSError, ValueError, RecursionError):
-            pass  # An optional notice must not block session startup.
     return report
 
 
@@ -1599,6 +1449,19 @@ def _night_lines(report):
     return lines
 
 
+def _pool_text(name, pool):
+    invalid = pool.get("invalid_fields") or []
+
+    def percent(field):
+        if field in invalid:
+            return "invalid"
+        value = pool.get(field)
+        return "?" if value is None else f"{value:g}%"
+
+    hours, week = percent("five_hour_pct"), percent("weekly_pct")
+    return f"{name}={pool['status']}(5h:{hours},wk:{week})"
+
+
 def format_text(report):
     lock = report["lock"]
     lock_line = f"Manager lock: {lock['state']}"
@@ -1609,66 +1472,44 @@ def format_text(report):
     elif lock.get("error"):
         lock_line += f" ({lock['error']})"
 
-    pools = report["quota"].get("pools") or {}
-    if report["quota"].get("error"):
-        quota_line = f"Quota state error: {report['quota']['error']}"
+    quota = report["quota"]
+    pools = quota.get("pools") or {}
+    if quota.get("error"):
+        quota_line = f"Quota state error: {quota['error']}"
     elif pools:
-        pool_parts = []
-        for name, info in sorted(pools.items()):
-            invalid = info.get("invalid_fields") or []
-
-            def _pct(field):
-                if field in invalid:
-                    return "invalid"
-                val = info.get(field)
-                return "?" if val is None else f"{val:g}%"
-
-            fh = _pct("five_hour_pct")
-            wk = _pct("weekly_pct")
-            pool_parts.append(f"{name}={info['status']}(5h:{fh},wk:{wk})")
-        quota_line = "Quota pools: " + " · ".join(pool_parts)
+        quota_line = "Quota pools: " + " · ".join(_pool_text(name, pool) for name, pool in sorted(pools.items()))
         if report["readiness"]["status"] == "setup_required":
             quota_line += f" · Quota setup required: {report['readiness']['reason']}"
     else:
         quota_line = f"Quota setup required: {report['readiness']['reason']}"
 
+    lines = [lock_line, quota_line]
     docs = report["configured_docs"]
-    docs_line = f"Docs: backlog={docs['backlog']}" + (
-        f" · verification_queue={docs['verification_queue']}" if docs["verification_queue"] else ""
-    )
-
+    lines.append(f"Docs: backlog={docs['backlog']}" + (
+        f" · verification_queue={docs['verification_queue']}" if docs["verification_queue"] else ""))
     git = report["git"]
-    git_line = (
-        f"Git: {git['tracked_dirty']} modified tracked, {git['untracked']} untracked"
-        if git.get("available")
-        else "Git: unavailable"
-    )
-
+    lines.append(f"Git: {git['tracked_dirty']} modified tracked, {git['untracked']} untracked"
+                 if git.get("available") else "Git: unavailable")
     cb = report["context_budget"]
-    budget_line = (
-        f"Context budget: {len(cb['over'])} OVER, {len(cb['warnings'])} WARN · "
-        f"startup={cb['startup_bytes']}B/{cb['startup_budget_bytes']}B"
-    )
-
+    lines.append(f"Context budget: {len(cb['over'])} OVER, {len(cb['warnings'])} WARN · "
+                 f"startup={cb['startup_bytes']}B/{cb['startup_budget_bytes']}B")
     targets = report["targets"]
-    locked_txt = ", ".join(targets["locked_or_parked"]) if targets["locked_or_parked"] else "none"
-    targets_line = f"Targets: {targets['tracked']} tracked · locked/parked={locked_txt}"
+    locked = targets["locked_or_parked"]
+    locked_text = ", ".join(locked) if locked else "none"
+    lines.append(f"Targets: {targets['tracked']} tracked · locked/parked={locked_text}")
 
-    h = report["health"]
-    share = h.get("product_share_pct")
-    sample = h.get("sample_state")
+    health = report["health"]
+    share = health.get("product_share_pct")
+    sample = health.get("sample_state")
     share_txt = "n/a" if share is None else f"{share}%"
     if sample in ("no_git", "no_commits", "git_error"):
         share_txt += f" [{sample}]"
-    health_line = (
-        f"HEALTH-{h['days']}D: product_share={share_txt} "
-        f"({h['product_commits']}/{h['total_commits']} commits) · "
-        f"records_only={h['records_only_commits']} · "
-        f"2x_reject_targets={h['targets_at_2_rejects']} · "
-        f"reopened={h['reopened_targets']} -> {h['level']}"
+    lines.append(
+        f"HEALTH-{health['days']}D: product_share={share_txt} "
+        f"({health['product_commits']}/{health['total_commits']} commits) · "
+        f"records_only={health['records_only_commits']} · 2x_reject_targets={health['targets_at_2_rejects']} · "
+        f"reopened={health['reopened_targets']} -> {health['level']}"
     )
-
-    lines = [lock_line, quota_line, docs_line, git_line, budget_line, targets_line, health_line]
     if report.get("scheduled_check"):
         lines.append("Scheduled check: " + _problem_text(report["scheduled_check"]))
     if "plan" in report:
@@ -1688,10 +1529,8 @@ def format_text(report):
         lines.append(
             f"Skills update: v{upd['installed_version']} ({upd.get('status', 'unknown')})"
         )
-    for item in cb["over"]:
-        lines.append(f"  [OVER] {item}")
-    for item in cb["warnings"]:
-        lines.append(f"  [WARN] {item}")
+    for key, label in (("over", "OVER"), ("warnings", "WARN")):
+        lines.extend(f"  [{label}] {item}" for item in cb[key])
     for err in report["quota"].get("pool_errors") or []:
         lines.append(f"  [INVALID] quota pool {err['pool']} field {err['field']}: {err['error']}")
     if report["quota"]["pruned"]:
@@ -1706,46 +1545,32 @@ def build_parser():
         description="One-command orchestration startup, context-budget, and 7-day health audit."
     )
     parser.add_argument("--workspace", default=".", help="Repository workspace root (default: .)")
-    parser.add_argument("--scheduled", action="store_true",
-                        help="Check offline without starting a session. Exit 4 if attention is needed.")
-    parser.add_argument("--notify", action="store_true", help="Send local notifications with --scheduled.")
-    parser.add_argument("--strict", action="store_true",
-                        help="Fail on budget or structural errors and, with --autonomous, a blocked first unit.")
-    parser.add_argument(
-        "--require-ready",
-        action="store_true",
-        help="Require valid quota state and a pool with all supported counters (implied by --autonomous).",
-    )
-    parser.add_argument("--prune-pending", action="store_true", help="Remove stale _pending entries from provider-state.json.")
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help=(
-            "Preview --prune-pending without modifying files: skips the session stamp and "
-            "reads only the cached update-check.json (no network fetch, no cache write)."
-        ),
-    )
-    parser.add_argument("--no-stamp", action="store_true", help="Do not write .orchestration/session-stamp.json.")
+    for flag, description in (
+        ("--scheduled", "Check offline without starting a session. Exit 4 if attention is needed."),
+        ("--notify", "Send local notifications with --scheduled."),
+        ("--strict", "Fail on budget or structural errors and, with --autonomous, a blocked first unit."),
+        ("--require-ready", "Require valid quota state and a pool with all supported counters "
+                            "(implied by --autonomous)."),
+        ("--prune-pending", "Remove stale _pending entries from provider-state.json."),
+        ("--dry-run", "Preview --prune-pending without modifying files: skips the session stamp and "
+                      "reads only the cached update-check.json (no network fetch, no cache write)."),
+        ("--no-stamp", "Do not write .orchestration/session-stamp.json."),
+    ):
+        parser.add_argument(flag, action="store_true", help=description)
     parser.add_argument("--end-time", metavar="ISO", help="Show when to start closing before this ISO end time.")
     parser.add_argument("--record-closing", metavar="MINUTES", type=float,
                         help="Record a measured closing duration and exit.")
-    parser.add_argument(
-        "--autonomous-plan",
-        default=None,
-        help="Validate a single-target overnight plan. Combine with --autonomous or --require-ready for the full audit.",
-    )
-    parser.add_argument(
-        "--max-age-hours",
-        type=float,
-        default=DEFAULT_PENDING_MAX_AGE_HOURS,
-        help="Minimum creation age for pending cleanup in hours (default: %(default)g).",
-    )
-    parser.add_argument("--health-days", type=int, default=7, help="Lookback window in days for HEALTH signal (default: 7).")
-    parser.add_argument("--no-update-check", action="store_true", help="Read cached update status only; do not query GitHub.")
-    parser.add_argument(
-        "--autonomous", action="store_true",
-        help="Require quota readiness and format any update notice for autonomous Morning Queue deferral.",
-    )
+    parser.add_argument("--autonomous-plan", help="Validate a single-target overnight plan. "
+                        "Combine with --autonomous or --require-ready for the full audit.")
+    parser.add_argument("--max-age-hours", type=float, default=DEFAULT_PENDING_MAX_AGE_HOURS,
+                        help="Minimum creation age for pending cleanup in hours (default: %(default)g).")
+    parser.add_argument("--health-days", type=int, default=7,
+                        help="Lookback window in days for HEALTH signal (default: 7).")
+    parser.add_argument("--no-update-check", action="store_true",
+                        help="Read cached update status only; do not query GitHub.")
+    parser.add_argument("--autonomous", action="store_true",
+                        help="Require quota readiness and format any update notice for autonomous "
+                             "Morning Queue deferral.")
     parser.add_argument("--format", choices=("text", "json"), default="text", help="Output format.")
     return parser
 
@@ -1845,9 +1670,8 @@ def main(argv=None):
                 if notice:
                     print(f"\n{notice}")
 
-    if args.strict and report["context_budget"]["over"]:
-        return 1
-    if args.strict and args.autonomous and report["first_unit"]["can_start"] is False:
+    if args.strict and (report["context_budget"]["over"] or
+                        (args.autonomous and report["first_unit"]["can_start"] is False)):
         return 1
     if require_ready and not report["readiness"]["ready"]:
         return 1
@@ -1862,9 +1686,7 @@ def main(argv=None):
         print("ERROR: target-rejects.json is unreadable, so locked targets are unknown; "
               "do not start unattended work.", file=sys.stderr)
         return 1
-    if plan is not None and not plan["valid"]:
-        return 1
-    return 0
+    return 1 if plan is not None and not plan["valid"] else 0
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ Rejection types:
 """
 
 import argparse
+from contextlib import suppress
 from datetime import date, datetime
 import json
 import os
@@ -43,10 +44,8 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 def _configure_stdio():
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
-            try:
+            with suppress(OSError, ValueError):
                 stream.reconfigure(encoding="utf-8", errors="replace")
-            except (OSError, ValueError):
-                pass
 
 
 def local_today():
@@ -126,59 +125,38 @@ def is_locked_entry(entry):
 
 
 def _resolve_cycle_start(entry, rejects):
-    raw_cs = entry.get("cycle_start", 0)
-    if isinstance(raw_cs, bool) or not isinstance(raw_cs, int) or raw_cs < 0 or raw_cs > len(rejects):
-        return 0
-    return raw_cs
+    start = entry.get("cycle_start", 0)
+    return start if _valid_start(start, rejects) else 0
+
+
+def _valid_start(start, rejects):
+    return not isinstance(start, bool) and isinstance(start, int) and 0 <= start <= len(rejects)
+
+
+def _cycle_counts(entry, rejects):
+    cycle_start = _resolve_cycle_start(entry, rejects)
+    active = rejects[cycle_start:]
+    counted = [item for item in active if isinstance(item, dict) and item.get("type") != "env"]
+    return cycle_start, counted, len(active) - len(counted)
 
 
 def evaluate_entry(entry):
     """Compute circuit-breaker state for a single target entry over its active cycle."""
     if not isinstance(entry, dict):
-        return {
-            "status": "open",
-            "counted_rejects": 0,
-            "env_failures": 0,
-            "total_rejects": 0,
-            "cycle_start": 0,
-            "escalation_allowed": False,
-            "escalation_used": False,
-            "park_required": False,
-            "locked": False,
-            "last_counted": None,
-            "last_counted_date": "",
-        }
-
+        entry = {}
     rejects = entry.get("rejects") or []
-    cycle_start = _resolve_cycle_start(entry, rejects)
-    active_rejects = rejects[cycle_start:]
-    counted = [r for r in active_rejects if isinstance(r, dict) and r.get("type") != "env"]
-    env_count = len(active_rejects) - len(counted)
+    cycle_start, counted, env_count = _cycle_counts(entry, rejects)
     last_counted = counted[-1] if counted else None
     locked = is_locked_entry(entry)
-    escalation_obj = entry.get("escalation")
-    escalation_allowed = (
-        len(counted) == 2
-        and last_counted is not None
-        and last_counted.get("type") == "impl"
-        and isinstance(escalation_obj, dict)
-        and not locked
-    )
-    park_required = len(counted) >= 2 and not escalation_allowed
-    return {
-        "status": entry.get("status", "open"),
-        "counted_rejects": len(counted),
-        "env_failures": env_count,
-        "total_rejects": len(rejects),
-        "cycle_start": cycle_start,
-        "escalation_allowed": escalation_allowed,
-        "escalation_used": isinstance(escalation_obj, dict),
-        "park_required": park_required,
-        "locked": locked,
-        "last_counted": last_counted,
-        "last_counted_date": max(
-            (item["date"] for item in counted if isinstance(item.get("date"), str)), default=""),
-    }
+    escalation_used = isinstance(entry.get("escalation"), dict)
+    escalation_allowed = (len(counted) == 2 and last_counted is not None
+                          and last_counted.get("type") == "impl" and escalation_used and not locked)
+    dates = (item["date"] for item in counted if isinstance(item.get("date"), str))
+    return dict(status=entry.get("status", "open"), counted_rejects=len(counted), env_failures=env_count,
+                total_rejects=len(rejects), cycle_start=cycle_start,
+                escalation_allowed=escalation_allowed, escalation_used=escalation_used,
+                park_required=len(counted) >= 2 and not escalation_allowed, locked=locked,
+                last_counted=last_counted, last_counted_date=max(dates, default=""))
 
 
 def blocked_since(entry):
@@ -186,12 +164,10 @@ def blocked_since(entry):
 
     Records can be added with an earlier date, so their order in the file says nothing about time.
     """
-    rejects = entry.get("rejects") or []
-    active = rejects[evaluate_entry(entry)["cycle_start"]:]
-    dates = [item.get("date") for item in active if isinstance(item, dict) and item.get("type") != "env"]
-    dates += [event.get("date") for event in entry.get("events") or []
-              if isinstance(event, dict) and event.get("type") in ("locked", "parked")]
-    return max((day for day in dates if isinstance(day, str)), default="")
+    last_rejection = evaluate_entry(entry)["last_counted_date"]
+    locks = (event.get("date") for event in entry.get("events") or []
+             if isinstance(event, dict) and event.get("type") in ("locked", "parked"))
+    return max(last_rejection, max((day for day in locks if isinstance(day, str)), default=""))
 
 
 def approval_missing(entry):
@@ -223,7 +199,7 @@ def _validate_registry(data):
             raise ValueError(f"rejects for target {target!r} must be a list.")
         if "cycle_start" in entry:
             cs = entry["cycle_start"]
-            if isinstance(cs, bool) or not isinstance(cs, int) or cs < 0 or cs > len(rejects):
+            if not _valid_start(cs, rejects):
                 raise ValueError(f"Invalid cycle_start for target {target!r}: {cs!r}")
         for rec in rejects:
             if not isinstance(rec, dict):
@@ -249,13 +225,18 @@ def _validate_registry(data):
     return data
 
 
-def load_registry(workspace):
-    ws = Path(workspace)
-    orch_dir = ws / ".orchestration"
-    if orch_dir.is_symlink():
-        raise ValueError(f"Refusing symlinked orchestration directory: {orch_dir}")
-    path = ws / REJECTS_REL
+def _checked_path(workspace, *, create=False):
+    path = _registry_path(workspace)
+    if path.parent.is_symlink():
+        raise ValueError(f"Refusing symlinked orchestration directory: {path.parent}")
+    if create:
+        path.parent.mkdir(parents=True, exist_ok=True)
     _check_not_symlink(path)
+    return path
+
+
+def load_registry(workspace):
+    path = _checked_path(workspace)
     if not path.exists():
         return {}
     try:
@@ -267,18 +248,31 @@ def load_registry(workspace):
 
 def save_registry(workspace, data):
     _validate_registry(data)
-    ws = Path(workspace)
-    orch_dir = ws / ".orchestration"
-    if orch_dir.is_symlink():
-        raise ValueError(f"Refusing symlinked orchestration directory: {orch_dir}")
-    orch_dir.mkdir(parents=True, exist_ok=True)
-    path = ws / REJECTS_REL
-    _check_not_symlink(path)
-    _write_json_atomic(path, data)
+    _write_json_atomic(_checked_path(workspace, create=True), data)
 
 
 def _registry_path(workspace, **kwargs):
     return Path(workspace) / REJECTS_REL
+
+
+def _day(value):
+    day = value or local_today()
+    if not is_valid_date(day):
+        raise ValueError(f"Invalid date {day!r}; expected YYYY-MM-DD.")
+    return day
+
+
+def _entry(reg, target, *, create=False):
+    target = resolve_target(reg, target)
+    if create:
+        reg.setdefault(target, dict(status="open", rejects=[], operator_approval=None, escalation=None, events=[]))
+    elif target not in reg:
+        raise ValueError(f"Target {target!r} not found in {REJECTS_REL}.")
+    return reg, target, reg[target]
+
+
+def _summary(entry):
+    return {"entry": entry, "summary": evaluate_entry(entry)}
 
 
 @serialized_write(_registry_path)
@@ -288,44 +282,29 @@ def record_rejection(
 ):
     """Record a rejection or return the current target state for a matching replay."""
     validate_target_name(target)
-    if not unit or not unit.strip():
-        raise ValueError("--unit must be non-empty.")
-    if not reason or not reason.strip():
-        raise ValueError("--reason must be non-empty.")
+    for flag, value in (("--unit", unit), ("--reason", reason)):
+        if not value or not value.strip():
+            raise ValueError(f"{flag} must be non-empty.")
     for flag, value in (("--event-id", event_id), ("--attempt", attempt)):
         if value is not None and (not isinstance(value, str) or not value.strip() or not value.isprintable()):
             raise ValueError(f"{flag} must be a non-empty printable identifier.")
 
-    day = today or local_today()
-    if not is_valid_date(day):
-        raise ValueError(f"Invalid date {day!r}; expected YYYY-MM-DD.")
+    day = _day(today)
 
     evidence_clean = (evidence or "").strip()
     warnings = []
 
+    effective_type = "scope"
     if reject_type is None:
-        effective_type = "scope"
         warnings.append("No --type provided; defaulting conservatively to 'scope'.")
     elif reject_type not in VALID_TYPES:
         raise ValueError(f"Invalid --type {reject_type!r}; choose from {', '.join(VALID_TYPES)}.")
     elif reject_type == "impl" and not evidence_clean:
-        effective_type = "scope"
         warnings.append("Missing --evidence for 'impl' rejection; reclassified conservatively as 'scope'.")
     else:
         effective_type = reject_type
 
-    reg = load_registry(workspace)
-    target = resolve_target(reg, target)
-    entry = reg.setdefault(
-        target,
-        {
-            "status": "open",
-            "rejects": [],
-            "operator_approval": None,
-            "escalation": None,
-            "events": [],
-        },
-    )
+    reg, target, entry = _entry(load_registry(workspace), target, create=True)
 
     record = {
         "date": day,
@@ -344,13 +323,7 @@ def record_rejection(
                 # The default day belongs to the original event, even on an overnight retry.
                 and all(prior.get(key) == value for key, value in record.items() if key != "date" or today is not None)
             ):
-                return {
-                    "target": target,
-                    "entry": entry,
-                    "summary": evaluate_entry(entry),
-                    "warnings": warnings,
-                    "duplicate": True,
-                }
+                return dict(target=target, **_summary(entry), warnings=warnings, duplicate=True)
             if event_id is not None:
                 raise ValueError(
                     f"Rejection event ID {event_id!r} identity conflict for target {target!r}. "
@@ -359,10 +332,9 @@ def record_rejection(
         # Preserve the requested type when classification changed it.
         if reject_type != effective_type:
             record["raw_type"] = reject_type
-        if event_id is not None:
-            record["event_id"] = event_id
-        if attempt is not None:
-            record["attempt"] = attempt
+        for key, value in (("event_id", event_id), ("attempt", attempt)):
+            if value is not None:
+                record[key] = value
 
     was_locked = is_locked_entry(entry)
     if was_locked:
@@ -375,17 +347,13 @@ def record_rejection(
     if effective_type != "env":
         entry["operator_approval"] = None
 
-    cycle_start = _resolve_cycle_start(entry, entry["rejects"])
-    active_rejects = entry["rejects"][cycle_start:]
-    counted = [r for r in active_rejects if r.get("type") != "env"]
-    env_count = len(active_rejects) - len(counted)
-
+    _, counted, env_count = _cycle_counts(entry, entry["rejects"])
     if effective_type == "env":
         if env_count >= 2:
             warnings.append(
                 f"Target {target!r} hit {env_count} environment failures; switch to a fallback lane."
             )
-    elif not is_locked_entry(entry):
+    elif not was_locked:
         if len(counted) == 2 and effective_type == "impl" and entry.get("escalation") is None:
             entry["escalation"] = {"date": day, "unit": unit.strip()}
             entry["events"].append({"date": day, "type": "escalation_opened", "unit": unit.strip()})
@@ -401,13 +369,7 @@ def record_rejection(
             )
 
     save_registry(workspace, reg)
-    return {
-        "target": target,
-        "entry": entry,
-        "summary": evaluate_entry(entry),
-        "warnings": warnings,
-        "duplicate": False,
-    }
+    return dict(target=target, **_summary(entry), warnings=warnings, duplicate=False)
 
 
 @serialized_write(_registry_path)
@@ -415,22 +377,9 @@ def set_lock_status(workspace, *, target, status, reason="", today=None):
     validate_target_name(target)
     if status not in LOCKED_STATUSES:
         raise ValueError(f"Lock status must be one of {', '.join(LOCKED_STATUSES)}.")
-    day = today or local_today()
-    if not is_valid_date(day):
-        raise ValueError(f"Invalid date {day!r}; expected YYYY-MM-DD.")
+    day = _day(today)
 
-    reg = load_registry(workspace)
-    target = resolve_target(reg, target)
-    entry = reg.setdefault(
-        target,
-        {
-            "status": "open",
-            "rejects": [],
-            "operator_approval": None,
-            "escalation": None,
-            "events": [],
-        },
-    )
+    reg, target, entry = _entry(load_registry(workspace), target, create=True)
     entry["status"] = status
     entry["operator_approval"] = None
     ev = {"date": day, "type": "locked", "status": status}
@@ -438,41 +387,28 @@ def set_lock_status(workspace, *, target, status, reason="", today=None):
         ev["reason"] = reason.strip()
     entry["events"].append(ev)
     save_registry(workspace, reg)
-    return {"target": target, "entry": entry, "summary": evaluate_entry(entry)}
+    return {"target": target, **_summary(entry)}
 
 
 @serialized_write(_registry_path)
 def approve_target(workspace, *, target, approval_date=None):
     validate_target_name(target)
-    day = approval_date or local_today()
-    if not is_valid_date(day):
-        raise ValueError(f"Invalid date {day!r}; expected YYYY-MM-DD.")
-    reg = load_registry(workspace)
-    target = resolve_target(reg, target)
-    if target not in reg:
-        raise ValueError(f"Target {target!r} not found in {REJECTS_REL}.")
-    entry = reg[target]
-    if day < blocked_since(entry):
-        raise ValueError(
-            f"The approval date {day} is before the latest rejection or lock of {target!r} ({blocked_since(entry)})."
-        )
+    day = _day(approval_date)
+    reg, target, entry = _entry(load_registry(workspace), target)
+    blocked = blocked_since(entry)
+    if day < blocked:
+        raise ValueError(f"The approval date {day} is before the latest rejection or lock of {target!r} ({blocked}).")
     entry["operator_approval"] = day
     entry["events"].append({"date": day, "type": "approved"})
     save_registry(workspace, reg)
-    return {"target": target, "entry": entry, "summary": evaluate_entry(entry)}
+    return {"target": target, **_summary(entry)}
 
 
 @serialized_write(_registry_path)
 def reopen_target(workspace, *, target, approval_date=None):
     validate_target_name(target)
-    day = approval_date or local_today()
-    if not is_valid_date(day):
-        raise ValueError(f"Invalid date {day!r}; expected YYYY-MM-DD.")
-    reg = load_registry(workspace)
-    target = resolve_target(reg, target)
-    if target not in reg:
-        raise ValueError(f"Target {target!r} not found in {REJECTS_REL}.")
-    entry = reg[target]
+    day = _day(approval_date)
+    reg, target, entry = _entry(load_registry(workspace), target)
     if approval_missing(entry):
         raise ValueError(
             f"Target {target!r} is {entry['status']} without a recorded operator approval. "
@@ -486,7 +422,7 @@ def reopen_target(workspace, *, target, approval_date=None):
     entry["status"] = "open"
     entry["events"].append({"date": day, "type": "reopened"})
     save_registry(workspace, reg)
-    return {"target": target, "entry": entry, "summary": evaluate_entry(entry)}
+    return {"target": target, **_summary(entry)}
 
 
 def format_status_text(reg, target=None):
@@ -524,12 +460,9 @@ def build_parser():
     p_rec.add_argument("--type", dest="reject_type", choices=VALID_TYPES, default=None, help="env | impl | scope")
     p_rec.add_argument("--evidence", default="", help="Concrete failing test/build/log evidence.")
     p_rec.add_argument("--date", default=None, help="Override date YYYY-MM-DD (default: local today).")
-    p_rec.add_argument(
-        "--event-id", help="Target-scoped event ID. Reuse it with the same payload on retry.",
-    )
-    p_rec.add_argument(
-        "--attempt", help="Attempt ID. Without an event ID, repeats of the same rejection on that attempt are ignored.",
-    )
+    p_rec.add_argument("--event-id", help="Target-scoped event ID. Reuse it with the same payload on retry.")
+    p_rec.add_argument("--attempt", help="Attempt ID. Without an event ID, repeats of the same rejection "
+                       "on that attempt are ignored.")
 
     p_lock = sub.add_parser("lock", help="Explicitly mark a target PARKED or LOCKED.")
     p_lock.add_argument("--target", required=True)
@@ -537,13 +470,13 @@ def build_parser():
     p_lock.add_argument("--reason", default="")
     p_lock.add_argument("--date", default=None)
 
-    p_appr = sub.add_parser("approve", help="Record explicit operator approval date for a target.")
-    p_appr.add_argument("--target", required=True)
-    p_appr.add_argument("--date", default=None, help="Approval date YYYY-MM-DD (default: local today).")
-
-    p_reopen = sub.add_parser("reopen", help="Reopen a PARKED or LOCKED target that has a recorded `approve`.")
-    p_reopen.add_argument("--target", required=True)
-    p_reopen.add_argument("--date", default=None, help="Reopen date YYYY-MM-DD (default: local today).")
+    for name, help_text, label in (
+        ("approve", "Record explicit operator approval date for a target.", "Approval"),
+        ("reopen", "Reopen a PARKED or LOCKED target that has a recorded `approve`.", "Reopen"),
+    ):
+        command = sub.add_parser(name, help=help_text)
+        command.add_argument("--target", required=True)
+        command.add_argument("--date", help=f"{label} date YYYY-MM-DD (default: local today).")
 
     return parser
 
@@ -560,61 +493,37 @@ def main(argv=None):
                 args.target = resolve_target(reg, args.target)
                 if args.target not in reg:
                     raise ValueError(f"Target {args.target!r} not found.")
-                payload = {args.target: {"entry": reg[args.target], "summary": evaluate_entry(reg[args.target])}}
+                payload = {args.target: _summary(reg[args.target])}
             else:
-                payload = {
-                    name: {"entry": entry, "summary": evaluate_entry(entry)}
-                    for name, entry in sorted(reg.items())
-                }
-            if args.format == "json":
-                print(json.dumps(payload, indent=2, ensure_ascii=False))
-            else:
-                print(format_status_text(reg, args.target))
-            return 0
-
-        if args.command == "record":
-            res = record_rejection(
-                args.workspace,
-                target=args.target,
-                unit=args.unit,
-                reason=args.reason,
-                reject_type=args.reject_type,
-                evidence=args.evidence,
-                today=args.date,
-                event_id=args.event_id,
-                attempt=args.attempt,
-            )
-            if args.format == "json":
-                print(json.dumps(res, indent=2, ensure_ascii=False))
-            else:
-                s = res["summary"]
-                message = (
-                    "Already recorded rejection" if res["duplicate"]
-                    else f"Recorded {res['entry']['rejects'][-1]['type']} rejection"
-                )
-                print(
-                    f"{message} for {args.target}: "
-                    f"status={s['status']} counted={s['counted_rejects']} env={s['env_failures']}"
-                )
-                for warn in res["warnings"]:
-                    print(f"WARNING: {warn}")
-            return 0
-
-        if args.command == "lock":
-            res = set_lock_status(
-                args.workspace, target=args.target, status=args.status, reason=args.reason, today=args.date
-            )
-        elif args.command == "approve":
-            res = approve_target(args.workspace, target=args.target, approval_date=args.date)
-        elif args.command == "reopen":
-            res = reopen_target(args.workspace, target=args.target, approval_date=args.date)
+                payload = {name: _summary(entry) for name, entry in sorted(reg.items())}
+        elif args.command == "record":
+            payload = record_rejection(args.workspace, target=args.target, unit=args.unit, reason=args.reason,
+                                       reject_type=args.reject_type, evidence=args.evidence, today=args.date,
+                                       event_id=args.event_id, attempt=args.attempt)
+        elif args.command == "lock":
+            payload = set_lock_status(args.workspace, target=args.target, status=args.status,
+                                      reason=args.reason, today=args.date)
+        elif args.command in ("approve", "reopen"):
+            change = approve_target if args.command == "approve" else reopen_target
+            payload = change(args.workspace, target=args.target, approval_date=args.date)
         else:
             raise ValueError(f"Unknown command: {args.command}")
 
         if args.format == "json":
-            print(json.dumps(res, indent=2, ensure_ascii=False))
+            print(json.dumps(payload, indent=2, ensure_ascii=False))
+        elif args.command == "status":
+            print(format_status_text(reg, args.target))
+        elif args.command == "record":
+            summary = payload["summary"]
+            message = ("Already recorded rejection" if payload["duplicate"]
+                       else f"Recorded {payload['entry']['rejects'][-1]['type']} rejection")
+            print(f"{message} for {args.target}: status={summary['status']} "
+                  f"counted={summary['counted_rejects']} env={summary['env_failures']}")
+            for warn in payload["warnings"]:
+                print(f"WARNING: {warn}")
         else:
-            print(f"{args.target}: status={res['summary']['status']} approval={res['entry'].get('operator_approval') or 'none'}")
+            approval = payload["entry"].get("operator_approval") or "none"
+            print(f"{args.target}: status={payload['summary']['status']} approval={approval}")
         return 0
     except (ValueError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

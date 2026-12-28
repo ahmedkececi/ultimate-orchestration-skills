@@ -68,6 +68,14 @@ _CODE_STRINGS = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')""")
 _NODE_FS = re.compile(r"""\brequire\(\s*["'](?:node:)?fs(?:/promises)?["']\s*\)""")
 
 
+_INLINE_ACTIONS = {
+    "mongo": (("--eval",), r"(?:dropDatabase|drop)", "live-db", "drop"),
+    "python": (("-c",), r"(?:shutil\s*\.\s*rmtree|os\s*\.\s*(?:remove|unlink))", "delete", "file removal"),
+    "node": (("-e", "--eval"), r"fs\s*\.\s*(?:promises\s*\.\s*)?(?:rm|unlink)\w*", "delete", "file removal"),
+}
+_INLINE_ACTIONS.update(mongosh=_INLINE_ACTIONS["mongo"], python3=_INLINE_ACTIONS["python"])
+
+
 def _sql_action(args):
     rest = iter(args)
     for arg in rest:
@@ -86,9 +94,7 @@ def _sql_action(args):
                     depth -= 1
                 elif depth == 0:
                     words.append(word)
-            if not words:
-                continue
-            verb = words[0]
+            verb = words[0] if words else ""
             if verb == "WITH":
                 verb = next((w for w in words if w in ("SELECT", "INSERT", "DELETE", "UPDATE")), "")
             if verb in ("DROP", "TRUNCATE", "ALTER", "GRANT", "REVOKE"):
@@ -382,8 +388,7 @@ def classify(program, args, *, workspace=".", directory="", xargs=False, stdin=(
         if words[:1] == (command,) and _skip_options(words[1:], ("--workspace",))[:1] == ("off",):
             return [("review-off", "turn off independent review")]
     options = args[:args.index("--")] if "--" in args else args
-    if any(a in ("--help", "--dry-run", "--dry-run=true", "--dry-run=client", "--dry-run=server")
-           for a in options):
+    if any(arg in ("--help", "--dry-run", "--dry-run=true", "--dry-run=client", "--dry-run=server") for arg in options):
         return []
     if program in ("curl", "wget"):
         return [("message", program + " remote write")] if _writes_remote(program, args) else []
@@ -394,17 +399,11 @@ def classify(program, args, *, workspace=".", directory="", xargs=False, stdin=(
         command = _skip_options(args, ("-h", "-p", "-n", "-s", "-a", "-u", "--user", "--pass"))
         if command and command[0].upper() in ("FLUSHALL", "FLUSHDB"):
             return [("live-db", command[0].upper())]
-    if program in ("mongo", "mongosh"):
-        for code in _inline_code(args, ("--eval",)):
-            if re.search(r"\b(?:dropDatabase|drop)\s*\(", code):
-                return [("live-db", program + " drop")]
-    if program in ("python", "python3", "node"):
-        flags = ("-e", "--eval") if program == "node" else ("-c",)
-        pattern = (r"fs\s*\.\s*(?:promises\s*\.\s*)?(?:rm|unlink)\w*" if program == "node"
-                   else r"(?:shutil\s*\.\s*rmtree|os\s*\.\s*(?:remove|unlink))")
+    if program in _INLINE_ACTIONS:
+        flags, pattern, kind, reason = _INLINE_ACTIONS[program]
         for code in _inline_code(args, flags):
             if re.search(r"\b" + pattern + r"\s*\(", code):
-                return [("delete", program + " file removal")]
+                return [(kind, program + " " + reason)]
     if program not in ("ssh", "dd", "truncate"):
         args = _command_args(program, args)
     if program == "docker" and args[:1] == ("compose",):
@@ -450,9 +449,8 @@ def classify_tool(tool_name, args):
         return [("publish", name)]
     if name in ("merge_pull_request", "merge_pr", "merge_merge_request", "merge_mr"):
         return [("merge", name)]
-    if re.fullmatch(r"(?:send|post)_(?:[a-z]+_)?(?:message|mail|email|sms)", name):
-        return [("message", name)]
-    if re.fullmatch(r"(?:post|create|add)_(?:(?:issue|pr|pull_request)_)?comment", name):
+    if (re.fullmatch(r"(?:send|post)_(?:[a-z]+_)?(?:message|mail|email|sms)", name)
+            or re.fullmatch(r"(?:post|create|add)_(?:(?:issue|pr|pull_request)_)?comment", name)):
         return [("message", name)]
     return []
 

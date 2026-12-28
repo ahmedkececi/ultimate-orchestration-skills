@@ -32,6 +32,14 @@ from session_audit import (  # noqa: E402
     AUTONOMOUS_ACTIVE_RE,
     CHECKPOINT_REL,
     GIT_SHA_RE,
+    RECORD_PREFIXES,
+    _commit_records,
+    _configure_stdio,
+    _git_result,
+    _log_args,
+    _new_session,
+    _record_files,
+    _repo_path,
     LEDGER_REL,
     PROFILE_REL,
     SESSION_STAMP_REL,
@@ -42,17 +50,7 @@ from session_audit import (  # noqa: E402
 )
 
 
-RECORD_PREFIXES = (".orchestration/", "docs/archive/")
 ATTEMPTS_NAME = "orchestration-records-attempts.json"
-
-
-def _configure_stdio():
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            try:
-                stream.reconfigure(encoding="utf-8", errors="replace")
-            except (OSError, ValueError):
-                pass
 
 
 def build_record_files(workspace):
@@ -60,68 +58,22 @@ def build_record_files(workspace):
     # Judge a commit by the profile it contains, not by unstaged edits.
     staged = _git_bytes(workspace, "show", f":./{PROFILE_REL.as_posix()}")
     profile_text = staged.stdout.decode("utf-8-sig", "replace") if staged.returncode == 0 else ""
-    backlog_rel, verify_rel = discover_configured_docs(workspace, profile_text=profile_text)
-    record_files = {
-        "CLAUDE.md",
-        "AGENTS.md",
-        backlog_rel.as_posix(),
-    }
-    if verify_rel is not None:
-        record_files.add(verify_rel.as_posix())
-    return record_files
+    return _record_files(*discover_configured_docs(workspace, profile_text=profile_text))
 
 
 def is_records_only(paths, record_files):
     """Return True iff paths is non-empty and every path is an orchestration/records file."""
-    if not paths:
-        return False
-    for raw in paths:
-        norm = raw.replace("\\", "/")
-        while norm.startswith("./"):
-            norm = norm[2:]
-        norm = norm.lstrip("/")
-        if norm in record_files:
-            continue
-        if norm.startswith(RECORD_PREFIXES):
-            continue
-        return False
-    return True
+    return bool(paths) and all(name in record_files or name.startswith(RECORD_PREFIXES)
+                               for name in map(_repo_path, paths))
 
 
 def parse_commit_records(git_output):
-    """Parse `git log --format=%x00%H%x00%B --name-only -z` into list of {sha, message, paths}."""
-    if not git_output:
-        return []
-    fields = git_output.split("\0")
-    commits = []
-    i = 0
-    while i < len(fields) - 1:
-        if fields[i] != "" or i + 2 >= len(fields) or not GIT_SHA_RE.match(fields[i + 1]):
-            raise ValueError("Could not parse git log output.")
-        sha = fields[i + 1]
-        message = fields[i + 2]
-        paths = []
-        i += 3
-        while i < len(fields) and fields[i] != "":
-            entry = fields[i].lstrip("\n") if not paths else fields[i]
-            if entry:
-                paths.append(entry)
-            i += 1
-        commits.append({"sha": sha, "message": message, "paths": paths})
-    return commits
+    """Parse Git log records with full messages and NUL-separated paths."""
+    return list(_commit_records(git_output, strict=True))
 
 
 def _run_git(cwd, args):
-    res = subprocess.run(
-        ["git", *args],
-        cwd=str(cwd),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="surrogateescape",
-        timeout=10,
-        env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
-    )
+    res = _git_result(cwd, args, 10)
     if res.returncode != 0:
         err = (res.stderr or "").strip().splitlines()
         detail = err[0] if err else f"exit {res.returncode}"
@@ -356,42 +308,17 @@ def check_records_commit(workspace=".", *, env=None, now=None):
     except (manager_lock.LockError, OSError, ValueError, RecursionError) as exc:
         return 1, f"ERROR: could not verify the session manager claim ({exc})."
 
-    if current_session is not None:
-        stamped_session = stamp.get("manager_session_id")
-        if stamped_session is not None:
-            needs_stamp = current_session != stamped_session
-        else:
-            # Match the audit: a legacy boundary is replaced only if it predates the claim.
-            stamped_at = stamp.get("stamped_at")
-            needs_stamp = stamped_at is not None and parse_iso_utc(stamped_at) < claimed_at
-        if needs_stamp:
-            return 1, "BLOCKED: run session_audit.py to stamp the current manager session."
+    if _new_session(stamp, current_session, claimed_at):
+        return 1, "BLOCKED: run session_audit.py to stamp the current manager session."
 
     head = stamp["head"]
     try:
-        log_out = _run_git(
-            root,
-            [
-                "log",
-                "--no-color",
-                "--no-show-signature",
-                "--format=%x00%H%x00%B",
-                "--name-only",
-                "-z",
-                "--diff-merges=first-parent",
-                "--no-renames",
-                f"{head}..HEAD",
-                "--",
-            ],
-        )
+        log_out = _run_git(root, _log_args("B", revisions=(f"{head}..HEAD",)))
         commits = parse_commit_records(log_out)
     except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
         return 1, f"ERROR: could not inspect session git history ({exc})."
 
-    if not any(is_records_only(c["paths"], record_files) for c in commits):
-        return 0, None
-
-    if _closes_autonomous_run(root, staged):
+    if not any(is_records_only(c["paths"], record_files) for c in commits) or _closes_autonomous_run(root, staged):
         return 0, None
 
     reason = " ".join(str(env_map.get("RECORDS_COMMIT_REASON", "")).split())
