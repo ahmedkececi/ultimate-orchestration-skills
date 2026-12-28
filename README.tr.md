@@ -166,7 +166,7 @@ Bu komutları **projenin terminalinde** çalıştır. Her işin (*unit*) bir ad�
 | **Sonucun kanıtlanması** | |
 | [Öncesi ve sonrası kontrol](skills/uos-benchmarks/references/unit-workflow.md) | Kontrollerini UOS kendisi çalıştırır. İşten önce de geçen kontrolü, zayıflatılmış testin bilinen işaretlerini ve güncelliğini yitiren sonucu söyler. |
 | [Yalnızca anlaşılan dosyalar](skills/uos-benchmarks/references/unit-workflow.md) | Her iş değiştireceği dosyaları bildirir. Bunların dışındaki bir değişiklik kabulü engeller, iki iş aynı dosyayı alamaz. |
-| [Bağımsız inceleme](skills/uos-benchmarks/references/run.md#bir-birimi-kanıtlanmış-sonuca-götürün) | Riskli diye işaretlediğin veya yolunda `auth`, `payments`, `migrations` gibi adlar geçen işin kabulü için başka bir aileden modelin olumlu incelemesi gerekir. `uos review off` bu kuralı projede kapatır. |
+| [Bağımsız inceleme](skills/uos-benchmarks/references/run.md#bir-birimi-kanıtlanmış-sonuca-götürün) | Riskli diye işaretlediğin veya dosya ya da klasör adında login, payment, migration gibi kelimeler geçen işin kabulü için başka bir aileden modelin olumlu incelemesi gerekir. `uos review off` bu kuralı projede kapatır. |
 | [Tekrarlanan hataya sınır](skills/uos-opus/references/delegation-and-verification.md) | Birkaç kez reddedilen iş, hangi model denemiş olursa olsun sen karar verene kadar bekletilir. |
 | [Proje kontrol tarifi](skills/uos-benchmarks/scripts/recipe.py) | `recipe.py draft` projenin nasıl başlatılacağını, kullanılacağını, bir değişikliğin nasıl kanıtlanacağını ve sonunda nasıl temizlik yapılacağını önerir. İnceleyen model kısa bir bölümünü alır. |
 | **Hesaplar ve paylaşım** | |

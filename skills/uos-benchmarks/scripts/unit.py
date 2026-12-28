@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import sys
 
@@ -34,8 +35,14 @@ LOG = ".orchestration/units.jsonl"
 REVIEW_MODE = ".orchestration/review-mode.json"
 FRESH_READING = timedelta(minutes=5)
 SENSITIVE_PARTS = {"auth", "security", "permissions", "migrations", "payments", "billing", "hooks", ".githooks"}
+SENSITIVE_WORDS = {"login", "logins", "logout", "signin", "signup", "signout", "auth", "oauth", "authn", "authz",
+                   "authentication", "authenticate", "authenticator", "authorization", "authorize", "sso",
+                   "jwt", "rbac", "password", "passwords", "passwd", "credential", "credentials", "security",
+                   "permission", "permissions", "payment", "payments", "checkout", "billing", "refund", "refunds",
+                   "migrate", "migration", "migrations"}
 SENSITIVE_PATHS = {(".github", "workflows"), (".claude", "settings.json"), (".claude", "settings.local.json"),
                    (".codex", "config.toml"), (".gemini", "settings.json"), (".agents", "settings.json")}
+PATH_WORD = re.compile(r"A?a+|A+(?!a)|0+")
 # Another account cannot help with these.
 NOT_QUOTA = {"not_authorized", "restricted_data", "pool_not_allowed", "pool_closed", "pool_up", "protected", "no_score"}
 
@@ -456,11 +463,24 @@ def record_review(ws, uid, *, by, scope, quality, note=None):
         return append_event(path, uid, "review", review=review)
 
 
+def has_sensitive_word(part):
+    # Use A for uppercase letters, a for other letters and 0 for digits so the regex handles Unicode.
+    classes = "".join(
+        ("A" if char.isupper() or char.istitle() else "a") if char.isalpha()
+        else "0" if char.isdigit() else " " for char in part
+    )
+    words = [part[match.start():match.end()].lower() for match in PATH_WORD.finditer(classes)]
+    return bool(SENSITIVE_WORDS.intersection(words)) or any(
+        first + second in SENSITIVE_WORDS for first, second in zip(words, words[1:]))
+
+
 def sensitive_file(changes):
     for name in changes:
-        path = Path(name.lower())
-        if (SENSITIVE_PARTS.intersection((*path.parts, path.stem))
-                or any(pair in SENSITIVE_PATHS for pair in zip(path.parts, path.parts[1:]))):
+        path = Path(name)
+        lower_parts = tuple(part.lower() for part in path.parts)
+        if (SENSITIVE_PARTS.intersection((*lower_parts, path.stem.lower()))
+                or any(pair in SENSITIVE_PATHS for pair in zip(lower_parts, lower_parts[1:]))
+                or any(has_sensitive_word(part) for part in path.parts)):
             return name
     return None
 

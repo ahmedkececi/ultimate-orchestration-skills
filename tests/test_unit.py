@@ -260,6 +260,35 @@ class UnitTests(UnitWorkspace):
             self.assertLess(git.call_count, 15)
             self.assertNotIn("large", [call.args[1] for call in read.call_args_list])
 
+    def test_sensitive_file_matches_words_within_path_parts(self):
+        import unit
+        cases = {
+            True: ("src/login.py", "src/payment.py", "src/LoginForm.tsx", "lib/payment_service.rb",
+                   "db/migration.sql", "db/migrate/1_users.rb", "src/signOut.ts", "lib/paymentService.rb", "src/OAuthCallback.tsx", "src/JWTAuth.ts",
+                   "src/oauth2.py", "src/signIn.ts", "src/sign-up/form.tsx", "src/log_in.py", "src/sign.in",
+                   "src/éLogin form.tsx", "src/réglage login.py", "src/hooks/pre-commit", "src/hooks.py",
+                   ".githooks/pre-commit", ".githooks.py", ".GitHub/Workflows/check.yml", ".claude/settings.local.json",
+                   "db/MiGRaTions/read.sql"),
+            False: ("src/author.py", "authors/list.py", "src/tokenizer.py", "src/blogin.py", "src/paymentless.py",
+                    "db/immigrations.py", "src/useHooks.ts", "src/ui-hooks/index.ts", "src/use.hooks",
+                    "src/token/session/secret.py", "src/sign/in.ts", "src/prélogin.py"),
+        }
+        for sensitive, paths in cases.items():
+            for name in paths:
+                with self.subTest(name=name):
+                    self.assertEqual(unit.sensitive_file([name]), name if sensitive else None)
+
+    def test_finish_requires_independent_review_for_login_changes(self):
+        self.cli(*START, "--owns", "src")
+        path = self.ws / "src/login.py"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("new")
+        result = subprocess.run([sys.executable, "-I", "-B", str(SCRIPTS_DIR / "unit.py"),
+                                 *FINISH, "accepted", "--check", CHECK],
+                                cwd=self.ws, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Sensitive file 'src/login.py' needs independent review.", result.stderr)
+
     def test_dirty_sensitive_file_changed_again_is_reported(self):
         draft = self.ws / "auth.py"
         draft.write_text("mine")

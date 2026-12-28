@@ -166,7 +166,7 @@ In **chat**, `/uos-protect claude` saves Claude for work other accounts can’t 
 | **Proving the result** | |
 | [Checks before and after](skills/uos-benchmarks/references/unit-workflow.md) | UOS runs your checks itself. It names a check that already passed before the work, common signs of weakened tests and results that are out of date. |
 | [Agreed files only](skills/uos-benchmarks/references/unit-workflow.md) | Each task names its files. A change outside them blocks acceptance, and two tasks cannot hold the same file. |
-| [Independent review](skills/uos-benchmarks/references/run.md) | Work marked high-stakes, or in paths with names such as `auth`, `payments` or `migrations`, needs a passing review by a model of another family. `uos review off` turns this rule off for a project. |
+| [Independent review](skills/uos-benchmarks/references/run.md) | Work marked high-stakes, or in files or folders with names such as login, payment or migration, needs a passing review by a model of another family. `uos review off` turns this rule off for a project. |
 | [Limit on repeated failure](skills/uos-opus/references/delegation-and-verification.md) | After repeated rejections a task is parked until you decide, whichever model tried it. |
 | [Project check recipe](skills/uos-benchmarks/scripts/recipe.py) | `recipe.py draft` suggests how to start the project, use it, prove a change and clean up. Reviewers get a short part of it. |
 | **Accounts and sharing** | |

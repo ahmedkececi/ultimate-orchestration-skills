@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- The rule that risky work needs an independent review now also sees names such as `login.py`, `payment.py`, `LoginForm.tsx` and `payment_service.rb`. Before, only exact names such as `auth` and `payments` counted. It still goes by names, so mark other risky work with `--high-stakes`.
+
 ## [4.7.1] - 2026-12-28
 
 ### Changed
