@@ -6,6 +6,55 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [4.7.0] - 2026-12-28
+
+### Added
+
+- `uos run start` takes one task from the brief to the checked result: it picks the model, saves an undo point, starts the worker, runs your checks and gives the worker one correction round. You accept the result yourself, unless you pass `--accept`. `uos run resume` goes on after a crash.
+- `uos undo --unit X` puts the files of a unit back to how they were before the work, and `--redo` reverses that. If a file changed after the checks, it stops and names the file. Files that Git ignores are not covered.
+- `uos todo` shows the open tasks of the project and `uos todo "text"` adds one. Postponed work goes to the same single task file. In both panels you can add, start, finish and drop tasks, so the browser panel is no longer read only there.
+- When enough new conversation has built up, UOS offers a memory review by itself, at most once a day. One "ok" starts it on the Claude subscription, and `uos memory undo` takes its changes back. `uos memory auto off` stops the offers, and `uos memory ask on` asks you about each proposal.
+- `uos queue` works through a list of tasks, one at a time or up to four with `--max`. A task starts only when the tasks it waits for are accepted and its files are free. `uos queue work --until 07:00` starts nothing new after that time.
+- `uos why` shows why a unit got its model: score, quota left, reasons and up to three alternatives. With `--role` and `--unit-size` it previews the choice for new work. Units from older versions have no recorded reason.
+- `uos doctor` checks the setup, for example logins, hooks, old quota readings and possible keys in files. It gives a repair step for each problem and changes nothing itself.
+- `uos run start --copy` lets a worker work in a separate folder. Your project files stay as they are until `uos run land --unit X`. `uos run combine` tests several such copies together first and names the files that conflict.
+- `uos review off` lets you accept risky work without an independent review in this project, and UOS says so each time. `uos review on` brings the rule back. It is on by default.
+- `uos phone` sets up notifications on your phone through ntfy. They are off by default and contain only counts, no names or texts of your work. Anyone who knows the topic can read them.
+- `uos budget` shows how much of each API budget is used, and `uos budget --pool lab --set 75` changes the amount without a new trial. A budget can be monthly or a fixed total, in dollars or tokens, and several projects on one computer can share it.
+- API connections get a short name such as `Claude-1` in the panels. `uos rename lab "My name"` changes it.
+- Both panels show how much of the weekly quota you can use per day until it restarts. They write large numbers short, such as 84.2K and 1.2M. The browser shows the exact number when you point at it.
+- The Units tab of the browser panel can show the units as a board, with columns from Reserved to Done today. It remembers your choice.
+- A project check recipe in the project profile says how to start the project, use it, prove a change and clean up. `recipe.py draft` suggests one from the project files, and reviewers get a short part of it.
+
+### Changed
+
+- `uos run` reacts to the kind of error. Rate limits, network and server errors are tried again up to three times, then another allowed model takes over. Used-up quota or a failed login moves the work at once, and a denied permission asks you.
+- `uos run` stops a stuck worker: ten minutes without output, or the same step or error again and again. The next model gets the half-finished files and the last message instead of starting from zero. Antigravity and API connections only have the time limit.
+- Risky work, such as login, payment or migration files, needs a passing review by a model of another family before it is accepted. If a file changes after the review, a new review is needed.
+- The reviewer answers two questions separately: was the requested work done and nothing else, and is it good. Both must pass. A second review looks only at the corrections.
+- `uos run` runs each check once before the work. A check that already passed then is named, because it proves no change.
+- Among equally good models, the one whose weekly quota restarts within 48 hours goes first, if enough of it is left. This now covers all providers. Before, only the choice between Codex accounts looked at the restart time.
+- At 90% of an API budget new work prefers other models, and at 95% nothing new starts there. A Codex job that is already running can still go over the budget.
+- `uos plan` names units that want to change the same files and says which one runs after the other. Units without a file list are named as not checked.
+- `/uos-memory` reads your conversations in Claude Code, Codex and Antigravity. `--client` limits it to one of them.
+- `/uos-benchmarks` records the official API price of each model together with new benchmark results, or says why there is none. The Spend tab uses these prices.
+
+### Fixed
+
+- A unit that has only reserved its quota is shown as reserved. Before, it looked like a running one.
+- Git commands that throw away changes, such as `git checkout -f` and `git checkout folder/`, now ask first. On Windows, paths with backslashes are protected like all others.
+- An automatic update keeps your edits in a skill that you added after the installation.
+- A quota window whose restart time has passed counts as unknown in every reader. A second Claude login never shows the quota of the first one.
+- Accepting risky work without a review asks you first. A cancelled unit no longer hides files that were changed outside the agreed paths.
+- `uos plan` and reserved work follow the API budgets and the closed or protected subscriptions again at the start.
+- Work that starts through the Codex account pool counts the reservations of your other projects and computers when they share a subscription. Finished work stays counted until a newer reading includes it.
+- The preview of `/uos-benchmarks` shows the same number of usable models as the project has after saving.
+- Finished units record their size, so later estimates can use it.
+- A check with shell syntax, such as `--check "test && build"`, is refused before the work. Before, everything after the first command could be ignored and the work still counted as proven. Repeat `--check` for each command or use `sh -c '...'`.
+- Files that you had already changed before a unit started no longer block its acceptance, as long as they stay the same.
+- The result of a cloud unit no longer includes commits that others made on the branch in the meantime.
+- A failed check shows its last lines, with credentials hidden. `unit.py start` says what to do when the profile or the first commit is missing.
+
 ## [4.6.1] - 2026-12-27
 
 ### Fixed
