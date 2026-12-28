@@ -119,7 +119,8 @@ def main(argv=None):
                 updated = contents + draft + "\n"
                 if not _section(updated):
                     raise ValueError("The profile ends inside a code block.")
-                write_atomic(profile, updated)
+                crlf = profile.exists() and b"\r\n" in profile.read_bytes()
+                write_atomic(profile, updated, newline="\r\n" if crlf else "\n")
         print(draft)
     except (OSError, ValueError, TimeoutError) as exc:
         print(exc, file=sys.stderr)

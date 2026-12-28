@@ -371,6 +371,7 @@ class WorkcopyTests(unittest.TestCase):
         self.assertIn(b"refs/other/keep", self.git("for-each-ref", "refs/other"))
 
     def test_symlink_changes_do_not_follow_targets(self):
+        self.git("config", "core.symlinks", "true")  # Git for Windows turns it off.
         outside = self.root / "outside"
         outside.mkdir()
         secret = self.write("secret", "keep", outside)

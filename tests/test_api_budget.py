@@ -94,9 +94,10 @@ class BudgetTests(unittest.TestCase):
         self.cli("budget", "--pool", "lab", "--set", "30000")
         self.assertEqual(connect_ai.budgets(other)[0]["limit"], 30000)
         private = self.root / "private"
-        self.assertEqual(private.stat().st_mode & 0o777, 0o700)
+        posix = os.name != "nt"  # Windows has no such mode bits.
+        self.assertTrue(not posix or private.stat().st_mode & 0o777 == 0o700)
         for path in private.glob("*.json"):
-            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertTrue(not posix or path.stat().st_mode & 0o777 == 0o600)
             self.assertNotIn(str(self.root), path.read_text())
         self.assertFalse((other / connect_ai.LEDGER).exists())
 

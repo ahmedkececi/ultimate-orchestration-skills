@@ -106,7 +106,7 @@ class ImportPreviewTests(unittest.TestCase):
         data = refresh.normalize({"models": [
             {"model": model, "provider": "lab", "released": "2026-11-20", "url": "https://example.invalid"},
         ], "measurements": [score(model)]})
-        self.output.write_text(refresh.render(refresh.BASELINE.read_text(), data, None))
+        self.output.write_text(refresh.render(refresh.BASELINE.read_text(encoding="utf-8"), data, None), encoding="utf-8")
         ledger = self.ws / ".orchestration/ai-spend.json"
         before = self.files()
         preview = self.command("--preview", rows=[score(model, value=80)])

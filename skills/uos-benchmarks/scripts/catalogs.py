@@ -149,10 +149,10 @@ def _default_file_mode():
     return 0o666 & ~mask
 
 
-def write_atomic(path, contents):
+def write_atomic(path, contents, newline=None):
     path.parent.mkdir(exist_ok=True)
     mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else _default_file_mode()
-    file = NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
+    file = NamedTemporaryFile(mode="w", encoding="utf-8", newline=newline, dir=path.parent, delete=False)
     temp = Path(file.name)
     try:
         with file:  # Windows can neither replace nor delete a file that is still open.

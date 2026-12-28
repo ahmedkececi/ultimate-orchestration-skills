@@ -155,13 +155,24 @@ def record(version, skills=SKILLS, names=None):
     return {"version": version, "sha256": fingerprint(skills, names, hashes), "skills": names, "hashes": hashes}
 
 
+def _native(path):
+    """A path that install.sh wrote. In Git for Windows it has the form /c/folder."""
+    if os.name != "nt" or not path.startswith("/") or not (found := tools()):
+        return Path(path)
+    result = subprocess.run([found[0], "-c", 'cygpath -m -l -- "$1"', "sh", path], env=found[2],
+                            stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8")
+    return Path(result.stdout.strip() or path)
+
+
 def _original(skills, name):
     """The local source used by install.sh, if still available."""
     backups = home(skills).parent / "by-target" / skills.name
     for manifest in sorted(backups.glob("[0-9]*/manifest"), reverse=True):
         lines = manifest.read_text(encoding="utf-8").splitlines()
-        if len(lines) >= 2 and lines[0] == f"target={skills.as_posix()}" and lines[1].startswith("source="):
-            source = Path(lines[1][7:]) / "skills"
+        if len(lines) < 2 or not lines[0].startswith("target=") or not lines[1].startswith("source="):
+            continue
+        if _native(lines[0][7:]) == skills:
+            source = _native(lines[1][7:]) / "skills"
             if source.is_absolute() and source.resolve() != skills.resolve() and (source / name / "SKILL.md").is_file():
                 return fingerprint(source, [name])
     return None

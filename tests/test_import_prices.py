@@ -59,8 +59,8 @@ class PriceImports(unittest.TestCase):
         saved = self.run_import(payload, "--model", MODEL)
         self.assertEqual(saved.returncode, 0, saved.stderr)
         self.assertIn(f"{MODEL}: 2 / 10 USD per million tokens", saved.stdout)
-        self.assertIn(f"2 / 10 · 2026-12-27 · <{SOURCE}>", self.document.read_text())
-        data = json.loads(self.prices.read_text())
+        self.assertIn(f"2 / 10 · 2026-12-27 · <{SOURCE}>", self.document.read_text(encoding="utf-8"))
+        data = json.loads(self.prices.read_text(encoding="utf-8"))
         self.assertEqual(data["unit"], "USD per million tokens")
         self.assertEqual(data["models"][MODEL], {k: v for k, v in PRICE.items() if k != "model"})
 
@@ -90,12 +90,12 @@ class PriceImports(unittest.TestCase):
         self.assertIn("unselected", unknown.stderr)
         saved = self.run_import({"prices": [PRICE]})
         self.assertEqual(saved.returncode, 0, saved.stderr)
-        self.assertIn("2 / 10", self.document.read_text())
+        self.assertIn("2 / 10", self.document.read_text(encoding="utf-8"))
         missing = {key: PRICE[key] for key in ("model", "date", "url")}
         saved = self.run_import({"prices": [dict(missing, unavailable="No public API price")]})
         self.assertEqual(saved.returncode, 0, saved.stderr)
         self.assertIn(f"{MODEL}: No public API price", saved.stdout)
-        self.assertRegex(self.document.read_text(), r"\| `gpt-7-astra` \| high \|[^\n]* \| - \|\n")
+        self.assertRegex(self.document.read_text(encoding="utf-8"), r"\| `gpt-7-astra` \| high \|[^\n]* \| - \|\n")
         self.assertIsNone(spend.price_of(spend.load_prices(workspaces=[self.ws]), MODEL)[0])
 
     def test_catalog_and_provider_choices_need_every_price(self):
@@ -147,7 +147,7 @@ class PriceImports(unittest.TestCase):
         payload = {**self.observations, "prices": [PRICE]}
         saved = self.run_import(payload)
         self.assertEqual(saved.returncode, 0, saved.stderr)
-        before = self.prices.read_text()
+        before = self.prices.read_text(encoding="utf-8")
         pending = self.prices.with_suffix(".pending")
         pending.write_text(json.dumps(["<!-- absent commit marker -->\n", before]))
         data = json.loads(before)
@@ -156,7 +156,7 @@ class PriceImports(unittest.TestCase):
         self.assertEqual(spend.load_prices(workspaces=[self.ws])[MODEL]["input"], PRICE["input"])
         saved = self.run_import(self.observations)
         self.assertEqual(saved.returncode, 0, saved.stderr)
-        self.assertEqual(self.prices.read_text(), before)
+        self.assertEqual(self.prices.read_text(encoding="utf-8"), before)
         self.assertFalse(pending.exists())
 
     def test_spend_uses_newest_and_warns_once_on_damage(self):
@@ -170,7 +170,7 @@ class PriceImports(unittest.TestCase):
         prices = spend.load_prices(workspaces=[self.ws])
         self.assertEqual(prices[old["model"]]["input"], spend.load_prices()[old["model"]]["input"])
         self.assertEqual(prices[recent["model"]]["input"], 99)
-        self.assertIn("| `claude-opus-5-6` | 99 / 10", self.document.read_text())
+        self.assertIn("| `claude-opus-5-6` | 99 / 10", self.document.read_text(encoding="utf-8"))
         self.assertEqual(spend.cost(prices[MODEL], (1, 1, 1, 1, 1)), 18 / 1e6)
         now = datetime.now().astimezone()
         with patch.object(spend, "logins", return_value={("codex", self.ws): ""}), patch.object(
@@ -246,10 +246,10 @@ class PriceImports(unittest.TestCase):
         self.assertEqual(connect_ai.prices_for(card, model)["output_usd"], 0.42)
 
     def test_shipped_prices_cover_measured_models_and_default_lanes(self):
-        data = json.loads((REFS_DIR / "api-prices.json").read_text())
-        lanes = json.loads((REFS_DIR / "default-lanes.json").read_text())["lanes"]
+        data = json.loads((REFS_DIR / "api-prices.json").read_text(encoding="utf-8"))
+        lanes = json.loads((REFS_DIR / "default-lanes.json").read_text(encoding="utf-8"))["lanes"]
         measured = {row["model"].lower() for row in lanes}
-        text = (REFS_DIR / "model-measurements.md").read_text()
+        text = (REFS_DIR / "model-measurements.md").read_text(encoding="utf-8")
         for _, headers, rows in resolve_lanes.extract_markdown_tables(text):
             if headers[0] in ("Model (effort)", "Model / effort", "Model"):
                 for row in rows:

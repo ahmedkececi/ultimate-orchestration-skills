@@ -263,7 +263,7 @@ def _send_input(pipe, data):
     try:
         with pipe:
             pipe.write(data)
-    except BrokenPipeError:
+    except OSError:  # The worker ended without reading its input.
         pass
 
 

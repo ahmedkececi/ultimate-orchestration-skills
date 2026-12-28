@@ -87,7 +87,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(runners.classify(result)[0], "ok")
         self.assertIn("notice", lines)
         self.assertIn("trailing bytes", lines)
-        self.assertIn(b"notice\n", log.read_bytes())
+        self.assertIn(b"notice\n", log.read_bytes().replace(b"\r\n", b"\n"))
         self.assertIn(b"trailing bytes", log.read_bytes())
         if os.name != "nt":
             self.assertEqual(stat.S_IMODE(log.stat().st_mode), 0o600)

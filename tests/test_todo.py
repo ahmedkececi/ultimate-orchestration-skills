@@ -25,7 +25,7 @@ class TodoTests(unittest.TestCase):
     def cli(self, *args):
         return subprocess.run([sys.executable, "-I", "-B", str(SCRIPTS / "todo.py"),
                                "--workspace", str(self.root), "--lang", "tr", *args],
-                              capture_output=True, text=True)
+                              capture_output=True, encoding="utf-8")
 
     def profile(self, value):
         self.orch.mkdir(exist_ok=True)

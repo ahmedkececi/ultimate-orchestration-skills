@@ -56,6 +56,13 @@ class RecipeTests(unittest.TestCase):
         self.assertEqual(self.profile.read_bytes(), saved)
         self.assertFalse((self.ws / "ran").exists())
 
+    def test_windows_line_ends_stay(self):
+        self.profile.parent.mkdir()
+        self.profile.write_bytes(b"# Profile\r\n")
+        self.assertEqual(self.cli("draft", "--write").returncode, 0)
+        saved = self.profile.read_bytes()
+        self.assertEqual(saved.count(b"\n"), saved.count(b"\r\n"))
+
     def test_even_an_empty_existing_recipe_is_kept(self):
         self.profile.parent.mkdir()
         original = "# Profile\n\n## Doğrulama tarifi\n\n## Other\n"
