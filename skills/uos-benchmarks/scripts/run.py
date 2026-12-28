@@ -45,6 +45,8 @@ CLIENTS = {pool: client for client, pool in cloud_unit.POOLS.items()}
 REQUEST = ("role", "unit_size", "difficulty", "high_stakes", "restricted_data", "author_family", "candidate", "account")
 # These failures concern the whole account. The others concern one lane.
 ACCOUNT_KINDS = {"quota", "rate", "login", "server", "network"}
+# Decision codes that allow a lane.
+APPROVALS = {"ready", "easy_trial", "easy_floor_off", "good_enough", "expires_soon"}
 OWN_KEYS = {"claude": ("ANTHROPIC_", "CLAUDE_"), "codex": ("OPENAI_", "CODEX_"),
             "agy": ("GEMINI_", "GOOGLE_", "ANTIGRAVITY_")}
 KEY_NAME = re.compile(r"(?:^|_)(?:API_?KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)(?:_|$)", re.I)
@@ -187,9 +189,13 @@ def choose(ws, request, tried=(), *, write=True, copy=False, avoid=(), note=lamb
         else:
             ready = (lanes.dispatch_ok(row, authorized=not report["advisory"]) and (row["cross_family"] or not strict)
                      and not runners.resting(ws, account_of(row), time.time()))
-        known = write and not copy if "connection" in row else row["pool"] in CLIENTS
-        return (ready and known and row["family"] not in avoid and account_of(row) not in tried
-                and [row["model"], row["effort"], row["pool"]] not in tried)
+        return ready and known(row) and row["family"] not in avoid and not failed(row)
+
+    def known(row):
+        return write and not copy if "connection" in row else row["pool"] in CLIENTS
+
+    def failed(row):
+        return account_of(row) in tried or [row["model"], row["effort"], row["pool"]] in tried
 
     report = resolve()
     rows = report["ranked"] + report["excluded"]
@@ -212,11 +218,20 @@ def choose(ws, request, tried=(), *, write=True, copy=False, avoid=(), note=lamb
         if row and usable(row, report):
             seat = row["account"] if row["pool"] == "codex" else None
             return row, spec_of(row) if explicit or seat or row is not best else None, seat, decision
-    chosen = report["candidate"] or best or {}
-    reasons = " ".join([*(why.reason(code, "en") for code in decision["reason_codes"] if code != "ready"),
-                        *(["An author is from the same family."] if chosen.get("family") in avoid else []),
-                        *(["It already failed here."] if tried else []),
-                        *(["A real start reads the quota first."] if dry and unread else [])])
+    chosen = report["candidate"] or best
+    # The codes of an allowed lane say why it was picked. They do not explain a refusal.
+    blocking = [] if decision["can_start"] else [code for code in decision["reason_codes"] if code not in APPROVALS]
+    reasons = [why.reason(code, "en") for code in blocking]
+    if chosen:
+        reasons += [text for true, text in (
+            (chosen["family"] in avoid, "An author is from the same family."),
+            (failed(chosen), "It already failed here."),
+            (not known(chosen), "UOS cannot start it for this work."),
+            (not explicit and runners.resting(ws, account_of(chosen), time.time()),
+             "It failed repeatedly and rests for up to 15 minutes.")) if true]
+    if dry and unread:
+        reasons.append("A real start reads the quota first.")
+    reasons = " ".join(reasons)
     raise Stop(3, f"{explicit or 'No lane'} can{'not' if explicit else ''} start now. {reasons}")
 
 

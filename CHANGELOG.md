@@ -12,8 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- Codex reports a used-up workspace plan as "Your workspace is out of credits". UOS now treats this as used-up quota, so another allowed model takes over the files. Before, the task stopped.
-- The note about a model that was replaced no longer says that this model can start.
+- Codex reports a used-up workspace plan as "Your workspace is out of credits". UOS now treats this and similar messages of the other providers as used-up quota, so another allowed model takes over the files. Before, the task stopped.
+- When a model cannot start, the note names the real cause. Before, it could say at the same time that this model can start, or give no reason.
 
 ## [4.7.0] - 2026-12-28
 

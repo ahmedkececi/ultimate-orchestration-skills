@@ -544,6 +544,18 @@ class RunTests(unittest.TestCase):
         self.assertIn("cannot start now. It already failed here.", text)
         self.assertEqual([call["client"] for call in self.calls()], ["claude"])
 
+    def test_refusal_names_the_cause_and_no_approval(self):
+        (self.bin / "codex").write_text("#!/does/not/exist\n")
+        self.plan(writes("good"))
+        text = self.start("--candidate", CODEX, "--or-other", "--difficulty", "easy")
+        self.assertIn("cannot start now. It already failed here. Another", text)
+
+    def test_resting_lane_is_named_as_the_cause(self):
+        self.lanes(CODEX)
+        self.write(run.runners.REST_FILE, json.dumps({"codex": {"failures": 2, "until": time.time() + 600}}))
+        self.assertIn("No lane can start now. It failed repeatedly and rests", self.start(code=3))
+        self.assertEqual(self.calls(), [])
+
     def test_shell_syntax_in_a_check_is_refused_before_the_work(self):
         text = self.cli(*self.arguments(check="true && false"), code=2)
         self.assertIn("Repeat --check for each command", text)

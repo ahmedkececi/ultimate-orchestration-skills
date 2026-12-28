@@ -511,7 +511,8 @@ _CODES = {
 _MESSAGES = {
     "quota": r"\b(?:usage|weekly|daily|five.hour|5.hour|model.specific) (?:usage )?limit (?:has been )?(?:reached|exceeded)"
              r"|\b(?:hit|reached) (?:your|the) (?:\w+[ -])?(?:usage )?limit\b"
-             r"|\b(?:(?:daily|weekly|usage) quota (?:is )?(?:exceeded|exhausted)|insufficient quota|balance depleted|out of credits)\b",
+             r"|\b(?:(?:daily|weekly|usage) quota (?:is )?(?:exceeded|exhausted)|insufficient (?:quota|credits)|balance depleted"
+             r"|credit balance is too low|exceeded your current quota|out of (?:AI |extra )?(?:credits|usage))\b",
     "rate": r"\brate.limit(?:ed| exceeded| reached| error)?\b|too many requests|temporarily limiting requests|slow down and try again",
     "login": r"\b(?:not logged in|please (?:log|sign) in|unauthori[sz]ed|invalid api key|authentication failed)\b",
     "network": r"\b(?:connection (?:reset|refused|failed|timed out)|econnreset|econnrefused|"
