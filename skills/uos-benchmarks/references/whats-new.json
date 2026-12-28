@@ -1,4 +1,11 @@
 {
+  "4.7.1": {
+    "automatic": [
+      "When a provider says that credits or usage are used up, another allowed model takes over the files.",
+      "When a model cannot start, UOS names the real cause."
+    ],
+    "optional": []
+  },
   "4.7.0": {
     "automatic": [
       "The manager starts work with `uos run`, which saves an undo point and runs the checks before and after the work.",
