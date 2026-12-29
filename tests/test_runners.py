@@ -254,7 +254,7 @@ class RunnerTests(unittest.TestCase):
         spec = self.fake("""
             import json, sys
             prompt = json.load(sys.stdin)["message"]["content"][0]["text"]
-            assert prompt == "private prompt"
+            assert prompt.startswith("private prompt")  # Outside macOS a hint follows.
             print(json.dumps({"result": "done", "conversationId": "agy-id"}, indent=2))
         """, "agy")
         result = runners.run(spec, timeout=3)
