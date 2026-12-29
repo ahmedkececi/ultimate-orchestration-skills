@@ -107,11 +107,30 @@ class RunnerTests(unittest.TestCase):
             ("agy", {"response": "done", "conversation_id": "agy-id",
                      "usage": {"input_tokens": 10, "output_tokens": 2}}, "agy-id", (10, 2)),
             ("agy", {"response": "done"}, None, None),
+            ("agy", {"event": "result", "result": {"conversation_id": "agy-id", "status": "SUCCESS", "response": "done",
+                     "usage": {"input_tokens": 10, "output_tokens": 2}}}, "agy-id", (10, 2)),
         ):
             with self.subTest(client=client, session=session):
                 result = self.events([event], client)
                 self.assertEqual((result.message, result.session, result.usage), ("done", session, tokens))
                 self.assertEqual(runners.classify(result)[0], "ok")
+
+    def test_agy_event_stream(self):
+        """Version 1.6 wraps every line in an event. Only the result counts."""
+        step = {"event": "step_update", "step_update": {"state": "ERROR", "tool_info": {"error": {"message": "no"}}}}
+        ending = {"conversation_id": "agy-id", "status": "ERROR", "response": "", "error": "RESOURCE_EXHAUSTED (code 429): Your quota will reset after 6h16m42s."}
+        result = self.events([step, {"event": "result", "result": ending}], "agy")
+        self.assertEqual((result.completed, result.session, runners.classify(result)[0]), (False, "agy-id", "quota"))
+        refused = {"status": "SUCCESS", "response": "", "denied_actions": [{"action": "command"}]}
+        self.assertEqual(runners.classify(self.events([{"event": "result", "result": refused}], "agy"))[0], "denied")
+        command = runners.command("agy", "gemini-4-neon-high", "high", "Go", ".", write=False)
+        settings = json.loads(command.argv[command.argv.index("--settings") + 1])
+        self.assertEqual(settings.keys(), {"permissions", "toolPermission"})  # agy refuses an unknown key.
+        self.assertEqual(settings["toolPermission"], "proceed-in-sandbox")
+        self.assertEqual(json.loads(command.stdin)["event"], "user")
+        self.assertNotIn("command(*)", " ".join(command.argv))  # That would let commands leave the sandbox.
+        canceled = self.events([{"status": "CANCELED", "response": ""}], "agy")
+        self.assertNotEqual(runners.classify(canceled)[0], "ok")
 
     def test_completed_calls_repeat_or_alternate(self):
         def call(i, cmd, output="same"):

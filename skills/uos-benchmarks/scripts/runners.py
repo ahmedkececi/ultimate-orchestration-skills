@@ -41,6 +41,10 @@ class Command:
         return iter((self.argv, self.env, self.stdin))
 
 
+# No git diff, log or show: their --output writes files. An allowed command may also run outside the sandbox.
+AGY_READS = ("ls", "pwd", "cat", "head", "tail", "wc", "grep", "git status")
+
+
 def command(client, model, effort, prompt, cwd, *, write=True, env=None, session=None):
     """Build a worker command. Pass a session ID from the same client and account."""
     if not model or model.startswith("-") or not effort or effort.startswith("-"):
@@ -74,7 +78,13 @@ def command(client, model, effort, prompt, cwd, *, write=True, env=None, session
         argv.extend([session, "-"] if session else ["-"])
     elif client == "agy":
         # The CLI has no switch to turn off subagents. Treat output as a batch.
-        settings = {"mcpServers": {}, "permissions": {"deny": ["mcp__*"]}}
+        # One refused command, even ls, ends the whole turn. Inside the sandbox commands run freely: no network,
+        # nothing in the home folder or .git (tried on macOS). An unknown key stops the CLI.
+        settings = {"toolPermission": "proceed-in-sandbox", "permissions": {"deny": ["mcp(*)"]}}
+        if sys.platform != "darwin":
+            settings["permissions"]["allow"] = [f"command({name})" for name in AGY_READS]
+            prompt += ("\n\nIf you use the terminal, prefer these commands, because a refused one ends your work: "
+                       + ", ".join(AGY_READS) + ". Your file tools remain available.")
         argv = ["agy", "--no-server", "--sandbox", "--disable-slash-commands",
                 "--model", model, "--effort", effort, "--mode", "accept-edits" if write else "plan",
                 "--settings", json.dumps(settings), "--input-format", "stream-json",
@@ -82,7 +92,8 @@ def command(client, model, effort, prompt, cwd, *, write=True, env=None, session
         if session:
             argv.extend(["--conversation", session])
         argv.extend(["-p", ""])
-        data = (json.dumps({"type": "user", "message": {"role": "user",
+        # Version 1.6 reads "event". Earlier drafts of the format used "type".
+        data = (json.dumps({"event": "user", "type": "user", "message": {"role": "user",
                            "content": [{"type": "text", "text": prompt}]}}, ensure_ascii=False) + "\n").encode("utf-8")
     else:
         raise ValueError("Unknown worker client.")
@@ -217,6 +228,12 @@ class _Events:
 
     def agy(self, event, kind):
         result = self.result
+        if event.get("event") == "result" and isinstance(event.get("result"), dict):
+            event, kind = event["result"], "result"
+        elif event.get("event"):
+            return  # Progress of a tool or a piece of text. The result repeats what counts.
+        if event.get("status") not in (None, "SUCCESS") and not event.get("error"):
+            event = dict(event, error=event["status"])
         result.denied = result.denied or bool(event.get("denied_actions"))
         if kind == "result" or event.keys() & {"response", "result", "denied_actions"}:
             message = event.get("response", event.get("result", event.get("message")))
@@ -236,7 +253,9 @@ class _Events:
             return
         if not isinstance(event, dict):
             return
-        session = event.get("session_id") or event.get("conversation_id") or event.get("conversationId")
+        nested = event.get("result") if isinstance(event.get("result"), dict) else {}
+        session = (event.get("session_id") or event.get("conversation_id") or event.get("conversationId")
+                   or nested.get("conversation_id"))
         if isinstance(session, str) and session:
             self.result.session = session
         kind = event.get("type")

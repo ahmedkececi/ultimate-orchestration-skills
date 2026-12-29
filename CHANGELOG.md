@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Antigravity 1.6 refused to start as a worker because of a setting it no longer knows, and UOS could not read its answers. Both work again. Its commands now run only inside its sandbox, without network and without access to write in your home folder or `.git`.
+
 ## [4.7.2] - 2026-12-28
 
 ### Changed

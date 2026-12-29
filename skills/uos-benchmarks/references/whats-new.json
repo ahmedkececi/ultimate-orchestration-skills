@@ -1,4 +1,10 @@
 {
+  "4.7.3": {
+    "automatic": [
+      "Antigravity 1.6 works as a worker again. Its commands run only inside its sandbox."
+    ],
+    "optional": []
+  },
   "4.7.2": {
     "automatic": [
       "Files named after login, payment or migration, such as `login.py` or `PaymentForm.tsx`, now need a review by a model of another family before the work is accepted."
