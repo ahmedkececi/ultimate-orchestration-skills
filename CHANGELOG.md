@@ -6,6 +6,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [4.8.0] - 2026-12-30
+
+### Added
+
+- When the quota of your chat ends, another AI can take over the whole project. Turn it on under Managers in the browser or terminal panel, or with `uos relay on`, and set the order yourself. The new manager gets a handover note, starts workers, checks results and commits accepted files. It never writes files itself. Off by default.
+- The Chat tab shows what each manager does and takes your messages. The steps between two messages are one line that opens. "Hand over now" changes the manager at once, and you can take the project back at any time.
+- The panel continues your own chat too. A message from the browser or your phone goes into the same Claude Code, Codex or Antigravity chat, in the app or in a terminal, and its answer comes back. With the app closed, UOS continues the chat in the background with the same permissions.
+- When Claude Code or Codex asks for permission, you can allow or deny that one step in the panel. Tried with Claude Code. Antigravity still asks only in its own window.
+- `/uos-awake`, or telling your manager that you are leaving, keeps the computer awake so that messages from your phone arrive.
+- Select text in an answer to quote it in your next message.
+- Tap the pencil under a message you sent to edit it. The chat goes on from the new version, and what came after the old one is folded. File changes stay as they are.
+- You choose when a manager asks you. "Ask me" is the default. With "Approve for me" it decides and commits by itself and asks only before a push or release. "Full access" allows these too and ends after eight hours. A request shows the target, commits, files and checks. Your yes counts once, only for that content. After three handovers without finished work everything stops and you get a notice.
+- The panel can be an app on your phone with notices. You pair it once with a QR code. It uses Tailscale between your own devices, so nothing is open to the internet. Notices pass through the push service without text. On Android you can answer a question with the buttons in the notice. The buttons were not yet tried on a real Android phone.
+- Press the model name in Chat to change the manager's model and thinking level, to use Codex fast mode, and to see the context and the quota left in every account. Our recommended level stays the default. The levels are called Low, Mid, High, X High and Max in both languages. If you allow it, the manager changes its level by itself.
+- A manager whose context gets full goes on in a fresh session with its handover note: at 300K tokens, or at 80% of a smaller window.
+- Managers and the workers they start use your subscriptions. API keys in your environment never reach them, unless you connected that key to UOS.
+- The Codex hook template also works on Windows. Existing copies get the new command by themselves. Codex asks you once to trust it (`/hooks`).
+- `uos relay forget` deletes the stored chat and notes of a project.
+
+### Changed
+
+- The browser and phone panels have a new design with light and dark themes, the quota that is left and a Settings page.
+- Notices on the phone come from the UOS app. `uos phone` and the ntfy notices are gone. A notice has at most 120 characters and starts with the point. The whole text is in the chat.
+- The panel in the browser, on the phone and in the terminal refreshes every second instead of every five. It only reads files on your computer, so this uses no AI quota. The page gets only the parts that changed, about 1 KB a second in our test. A slow computer refreshes less often by itself, at least every five seconds.
+- The quota is close to live. Codex is now asked directly, so an account you have not used for hours no longer shows an old percentage. An account is read as soon as it is used on your computer. In our trial Codex and a Claude worker of UOS showed the new percentage within a second and Gemini after six seconds. With the plugin, Claude Code 2.1.286 or newer passes on its percentage about a second after each answer and whenever it changes during work. Without the plugin Claude's number changes about every two minutes in long work. Unused accounts are checked every one or two minutes. Several panels and projects share each reading. No model is asked.
+- The context hints in your own chat come at 200K and 300K tokens instead of 120K and 250K.
+
+### Fixed
+
+- Claude Code could not load the UOS plugin and reported conflicting manifests, so its skills and hooks were missing. It loads again. If you installed the plugin before, run `claude plugin marketplace update ultimate-orchestration-skills` and `claude plugin update ultimate-orchestration-skills@ultimate-orchestration-skills` in a terminal, then restart Claude Code. GitHub now checks on Linux and Windows that the plugin loads.
+- On Windows, UOS could fail to save a file while a panel was reading it. It now waits for the reader.
+- On Windows a check that ran out of time left its child programs running, and `npm` could not be started as a check.
+- The context hint never appeared in Codex, because UOS could not read the size from its session files. It also uses the window that Codex reports.
+
 ## [4.7.3] - 2026-12-29
 
 ### Fixed
