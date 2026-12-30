@@ -6,6 +6,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [4.8.1] - 2026-12-30
+
+This release only fixes errors. You do not need to do anything. Projects and records from older versions keep working.
+
+### Changed
+
+- A result says "Fixed" when a check failed before the work and passes after it. If it passed before too, it says "Kept", and a bug fix is then not accepted by itself.
+- Login, payment, database and publishing files, such as `session.ts`, `stripe.ts`, migrations and CI settings, always need an independent review before the work is accepted. Harmless names such as `useCart.ts` no longer ask for one. For `package.json` and similar files the review is only a recommendation.
+- Jobs that run at the same time from the queue or a handover get their own copy of the project, so they cannot break each other's tests. For jobs you start by hand, use `--copy --accept`. A job whose files have unsaved Git changes runs alone.
+- Checks no longer see keys and tokens from your environment. If a check needs one, UOS names it and you allow that name once.
+- Workers on a subscription no longer get paid API keys. You can still allow a key for a project.
+- Scores use a fixed scale for each benchmark edition. A strong new model gets more than 100 points and takes none from the others. At the next refresh, UOS recalculates scores you imported yourself using this scale.
+
+### Fixed
+
+- **Speed.** The hook that runs before and after each tool call takes about half as long, 0.10 instead of 0.19 seconds on our Mac. At the start of a session it takes 0.18 instead of 0.55 seconds.
+- **Checks and acceptance.** Files changed after the check no longer slip into the project from a copy. A weakened test is noticed in more cases. A failing check with long output runs only once, and an interrupted check no longer waits for ever. A change to files of another job is shown. After a handover the family of the first author cannot review its own work.
+- **Queue.** A job that moved to another model starts the jobs that wait for it. The queue ends with an error code when a job failed, refuses jobs that wait for each other, passes on "restricted data" and "high stakes", and stops its workers when it is stopped.
+- **Action checks.** `--dry-run` or `--help` in a command no longer switches the check off. More deleting, publishing and database commands ask first, also through `npx`, `pnpm exec` and `bunx`. Reading `.env` from inline Python, Node, Perl or Ruby is blocked. Antigravity's other tools are checked too. Agents cannot change UOS's own guard files or your Git hooks.
+- **Private data.** The memory review hides many more kinds of keys and leaves dates alone. A handover never gives key files to a worker. The panel's address no longer keeps its key. Messages you send from the panel to an open Codex or Antigravity chat no longer appear on a command line, where other programs could read them.
+- **Accounts and quota.** The first call to a newly connected API works. A lost budget file no longer stops all work. A new Google sign-in keeps the name of the account. An AI whose quota is unknown does not become the manager. Work that passed only after a correction no longer counts as passed at the first try.
+- **Handover and phone.** A push runs your own `pre-push` hook, so Git LFS works. A notice opens the right project. Wrong pairing attempts no longer break the pairing, and a paired phone works only with the Tailscale login that paired it. UOS tells you when the hooks for the handover are missing.
+- **Updates.** An update is undone when its hook fails while running, and going back also removes the skills that came with it.
+- **Windows.** `./gradlew` and `gradlew.bat` in the project work as checks.
+- `uos queue` and `uos plan` without more words show help. The guides, `SECURITY.md` and the manager texts agree with each other again.
+
+The tests pass on macOS, Windows and Linux. We did not try real AI jobs on Windows and Linux.
+
 ## [4.8.0] - 2026-12-30
 
 ### Added
