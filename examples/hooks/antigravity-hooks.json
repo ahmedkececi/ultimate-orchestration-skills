@@ -11,7 +11,7 @@
   "orchestration-safety-gate": {
     "PreToolUse": [
       {
-        "matcher": "run_command|read_file|write_file|edit_file|view_file|replace_file_content|multi_replace_file_content|apply_patch|grep_search|find_by_name|invoke_subagent|mcp[_.:/].*",
+        "matcher": "run_command|read_file|write_file|edit_file|view_file|replace_file_content|multi_replace_file_content|apply_patch|grep_search|find_by_name|invoke_subagent|mcp[_.:/].*|write_to_file|call_mcp_tool|manage_task|schedule",
         "hooks": [
           {
             "type": "command",
@@ -27,6 +27,13 @@
       {
         "type": "command",
         "command": "python3 -I -B ./skills/uos-benchmarks/scripts/orchestration_hook.py --client antigravity --event user-prompt-submit",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 -I -B ./skills/uos-benchmarks/scripts/orchestration_hook.py --client antigravity --event stop",
         "timeout": 10
       }
     ]

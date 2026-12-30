@@ -39,7 +39,7 @@ Add `--workspace ../other` to watch another project. The panel asks no model and
 - **Units** shows running, waiting and finished units. Press `enter` for changed files, checks, tokens and cost.
 - **Spend** is described below.
 
-The panel reads the quota when it opens and then every ten minutes. This asks no model. `r` reads it at once.
+While a panel is open, it reads the quota of all accounts by itself, as soon as one is used on this computer. In our trial Codex and a Claude worker of UOS showed the new percentage within a second. While you watch, the panel checks Gemini at once and again one and three seconds after use. Google can take a few seconds to update the number. An unused account is checked every one or two minutes. With the UOS plugin, Claude Code passes on its percentage after every answer and whenever it changes during work, about a second later in our trial. This needs Claude Code 2.1.286 or newer. Without the plugin UOS has to ask, and Claude refuses frequent questions, so in long work the number changes about every two minutes. Use on claude.ai or another computer also shows only when UOS asks. This asks no model. `r` reads all at once.
 For accounts of the project the reading goes to `.orchestration/provider-state.json`. It turns gray after 15 minutes.
 In a project without a UOS profile the panel finds the logins of this computer and shows them. It writes nothing there. Codex reports its quota only when it runs, so that value can stay old.
 
@@ -61,9 +61,17 @@ With `--background` it does not need the terminal, like `uos`.
 Use `--port 8765` to choose a port or `--no-open` to open the printed link yourself.
 Keep the link private. It contains the access token. Stop the server with `Ctrl-C`.
 
-The panel reads the quota by itself, like the terminal panel. The page is updated every five seconds. Spend uses the same local logs and cache as the terminal.
-Select a provider for account resets or a unit for files, checks, tokens and cost.
-Use the language button to switch between English and Turkish. The to-do list is the only thing you can change there.
+The panel reads the quota by itself, like the terminal panel. The page is updated every second while you look at it, without using AI quota. A slow computer updates less often, at least every five seconds. Spend uses the same local logs and cache as the terminal.
+Tabs are at the top on a computer and at the bottom on a phone. They hide while you type on a phone. The number keys from `1` to `9` open the tabs in order, then the provider accounts and other pages. Use the arrow keys on the tabs and `Escape` to close a menu or go back.
+
+- **General** shows the quota left after reservations. Select a provider to see each account’s share in its own color and when it resets. Only accounts with readings count toward each average. Look here for full accounts, late jobs and weekly quota about to expire.
+- Tap a manager’s question to open it in **Chat**. In **Managers**, choose **Change order** to show or hide the arrows. These two tabs appear when the relay is available.
+- In **To-do**, choose **Start** beside a task. Open **•••** to finish or drop it.
+- Switch between the list and board in **Jobs**. Open a job for files, checks, tokens and estimated cost.
+- Open **Settings** with the sliders button to change the language or choose System, Light or Dark. The browser remembers both choices in cookies. Pair a phone here on the computer. On your phone you can switch projects and turn on notices.
+
+The clock follows the server’s time. If the connection drops or eight seconds pass without a new reading, **Last update** shows the time of the last reading.
+
 For screenshots, add `--demo`. It shows only invented data and skips your project and logs.
 
 ## Spend
@@ -152,7 +160,7 @@ Başka bir proje için `--workspace ../other` ekle. Panel model kullanmaz ve tok
 - **İşler** çalışan, bekleyen ve biten işleri gösterir. `enter` ile değişen dosyalar, testler, token ve maliyet açılır.
 - **Harcama** aşağıda anlatılıyor.
 
-Panel açılınca ve sonra on dakikada bir kotayı kendisi okur. Bunun için model kullanmaz. `r` hemen okur.
+Panel açıkken bütün hesapların kotasını kendiliğinden, hesap bu bilgisayarda kullanılır kullanılmaz okur. Denememizde Codex ve UOS'un çalıştırdığı Claude yeni yüzdeyi bir saniye içinde gösterdi. Sen bakarken panel Gemini kotasını hemen, ardından kullanımdan bir ve üç saniye sonra yeniden okur. Google'ın sayıyı güncellemesi birkaç saniye sürebilir. Kullanılmayan hesaba bir iki dakikada bir bakılır. UOS eklentisi kuruluysa Claude Code yüzdesini her yanıttan sonra ve çalışırken her değiştiğinde iletir. Denememizde bu yaklaşık bir saniye sürdü. Bunun için Claude Code 2.1.286 veya daha yenisi gerekir. Eklenti yoksa UOS sormak zorundadır. Claude sık soruları reddettiği için uzun işte sayı yaklaşık iki dakikada bir değişir. claude.ai'deki veya başka bir bilgisayardaki kullanım da yalnızca UOS sorunca görünür. Bunun için model kullanmaz. `r` hepsini hemen okur.
 Projedeki hesapların ölçümü `.orchestration/provider-state.json` dosyasına yazılır. 15 dakikadan eskiyse rengi solar.
 UOS profili olmayan bir projede panel, bu bilgisayardaki girişleri bulup gösterir. O projeye hiçbir şey yazmaz. Codex kotasını yalnızca çalışırken bildirir, bu yüzden o değer eski kalabilir.
 
@@ -174,9 +182,17 @@ Panel tarayıcında açılır. Yalnızca `127.0.0.1` adresinde dinler ve boş bi
 Bağlantı noktasını seçmek için `--port 8765`, yazdırılan bağlantıyı kendin açmak için `--no-open` kullan.
 Bağlantı erişim anahtarını içerir. Kimseyle paylaşma. Sunucuyu `Ctrl-C` ile durdur.
 
-Panel, terminal paneli gibi kotayı kendisi okur. Sayfa beş saniyede bir yenilenir. Harcama için terminalle aynı yerel kayıtları ve önbelleği kullanır.
-Hesapların yenilenme süreleri için sağlayıcıyı, dosyalar, kontroller, token ve maliyet için işi seç.
-Dil düğmesiyle Türkçe ve İngilizce arasında geçiş yapabilirsin. Orada yalnızca yapılacaklar listesini değiştirebilirsin.
+Panel, terminal paneli gibi kotayı kendisi okur. Sayfa sen bakarken her saniye yenilenir ve bunun için yapay zekâ kotası harcamaz. Yavaş bir bilgisayarda aralık en fazla beş saniyeye çıkar. Harcama için terminalle aynı yerel kayıtları ve önbelleği kullanır.
+Sekmeler bilgisayarda üstte, telefonda altta durur. Telefonda yazarken gizlenir. `1` ile `9` arasındaki tuşlar sırayla sekmeleri ve ardından sağlayıcı hesapları gibi sayfaları açar. Sekmeler arasında ok tuşlarıyla gez. Geri dönmek veya menüyü kapatmak için `Escape` tuşuna bas.
+
+- **Genel**, ayrılan miktar düşüldükten sonra kalan kotayı gösterir. Sağlayıcıyı seçince her hesabın payını kendi renginde ve yenilenme süresini görürsün. Her dönem için yalnızca ölçümü olan hesaplar ortalamaya girer. Dolu hesaplar, geciken işler ve yakında silinecek haftalık kota ilgili bilginin yanında gösterilir.
+- Yöneticinin sorusuna dokununca **Sohbet** o soruda açılır. **Yöneticiler** sayfasında okları göstermek veya gizlemek için **Sırayı değiştir**’i seç. Bu iki sekme devir özelliği varsa görünür.
+- **Yapılacaklar** bölümünde görevin yanındaki **Başlat**’ı seç. Bitirmek veya bırakmak için **•••** menüsünü aç.
+- **İşler**’i liste veya pano olarak görebilirsin. Dosyalar, kontroller, token ve tahmini maliyet için işi aç.
+- Dil ve görünüm için sağ üstteki düğmeyle **Ayarlar**’ı aç. Sistem, Açık veya Koyu seçebilirsin. Tarayıcı iki tercihini de çerezlerde saklar. Bilgisayardan telefonunu burada bağla. Telefonda proje değiştirebilir ve bildirimleri açabilirsin.
+
+Saat sunucunun saatine göre işler. Bağlantı kesilirse veya sekiz saniye boyunca yeni ölçüm gelmezse **Son güncelleme** son ölçümün saatini gösterir.
+
 Ekran görüntüsü için `--demo` ekle. Bu mod yalnızca örnek verileri gösterir, projeni ve kayıtlarını okumaz.
 
 ## Harcama

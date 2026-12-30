@@ -1,229 +1,481 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>UOS</title>
+<meta name="theme-color" id="theme-color">
+<!-- app -->
 <style nonce="NONCE">
+* { box-sizing:border-box; margin:0; min-width:0 }
 :root {
-  color-scheme:light dark;
-  --page:#f2f4f8; --card:#fff; --ink:#131a26; --text:#3a4556; --dim:#5b6678; --rule:#e6eaf1;
-  --track:#e6eaf1; --hover:#f4f6fa; --good:#12643f; --bad:#ad2924; --warn:#875100; --focus:#185ac5;
-  --nav:#e6eaf1; --tab:#fff; --lift:0 1px 2px #1a22330d,0 6px 20px #1a22330a;
+  color-scheme:dark; --page:#0d0f13; --card:#15181e; --hover:#1c2028; --on:#292f39; --track:#282e38;
+  --rule:#252a33; --edge:#333a46; --nav:#101318; --ink:#f3f5f8; --dim:#a2aec0; --sub:#949fb2;
+  --good:#7fdca4; --bad:#fc9998; --warn:#f5c768; --alert:#2a2213; --focus:#88beff; --full:#ffab6a;
+  --claude:#e39b74; --codex:#5fc4a4; --gemini:#8d8bf5; --other:#9facbf;
+  background:var(--page); color:var(--ink); font:100%/1.4 system-ui,sans-serif; -webkit-font-smoothing:antialiased;
+  font-variant-numeric:tabular-nums; overflow-wrap:anywhere
 }
-@media (prefers-color-scheme:dark) {
-  :root {
-    --page:#0d0f13; --card:#16191f; --ink:#f3f5f8; --text:#c3cad5; --dim:#97a2b4; --rule:#242932;
-    --track:#282e38; --hover:#1e222a; --good:#7fdca4; --bad:#ff8a80; --warn:#f4c95d; --focus:#80bcff;
-    --nav:#16191f; --tab:#2c323d; --lift:none;
-  }
+:root[data-theme=light] {
+  color-scheme:light; --page:#f2f4f8; --card:white; --hover:#e9edf4; --on:#dce3ed; --track:#e3e8ef;
+  --rule:#dce2ea; --edge:#c9d0dc; --nav:#fdfdff; --ink:#141924; --dim:#515f74; --sub:#5b697e;
+  --good:#187344; --bad:#b13938; --warn:#885300; --alert:#fff0cf; --focus:#1a62a8; --full:#a84e0b;
+  --claude:#cd7342; --codex:#209b7d; --gemini:#7772de; --other:#68758b
 }
-* { box-sizing:border-box; min-width:0 }
-body {
-  max-width:1080px; margin:auto; padding:0 32px 64px; background:var(--page); color:var(--text);
-  font:15px/1.5 system-ui,sans-serif; font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
-  -webkit-font-smoothing:antialiased;
-}
-button {
-  background:none; border:0; padding:0; color:inherit; font:inherit; font-variant-numeric:inherit;
-  text-align:left; cursor:pointer; border-radius:10px; overflow-wrap:anywhere;
-}
-button:hover { background:var(--hover); color:var(--ink) }
-:focus-visible { outline:3px solid var(--focus); outline-offset:2px }
-b,strong,h1,h2 { color:var(--ink); font-weight:600 }
-small,.dim { font-size:.87rem; color:var(--dim) }
-.good { color:var(--good) }
-.bad { color:var(--bad) }
-.warn { color:var(--warn) }
-.mono,code { font-family:ui-monospace,"SFMono-Regular",Consolas,monospace; font-size:.87rem }
-header,nav,.line,.label,.meter,.summary,.caption,.brand,h2 { display:flex; align-items:center; gap:12px }
-header { padding:28px 0 20px; flex-wrap:wrap }
-.brand { margin-right:auto; color:var(--dim) }
-.brand b { font-size:1.2rem; font-weight:750; letter-spacing:-.03em }
-#demo,.pill { border-radius:99px; padding:2px 10px; font-size:.78rem; font-weight:600; background:color-mix(in srgb,currentColor 12%,transparent) }
-#status::before,.dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:currentColor }
-#status::before { content:""; margin-right:7px }
-#status { font-size:.85rem }
-#language,.back { background:var(--card); box-shadow:var(--lift); padding:5px 12px; font-weight:600; font-size:.84rem }
-#language:hover,.back:hover { background:var(--hover) }
-#alert { color:var(--bad); font-weight:600; position:sticky; top:0; background:var(--page); z-index:1 }
-#alert:not(:empty) { padding:10px 0 }
-nav,.views { gap:2px; padding:4px; width:fit-content; max-width:100%; background:var(--nav); border-radius:14px; flex-wrap:wrap }
-.views { display:flex; margin-top:24px }
-nav button,.views button { padding:6px 14px; font-weight:550; color:var(--dim); display:flex; align-items:center; justify-content:center; gap:7px }
-nav button:hover,.views button:hover { background:none }
-nav button[aria-current],.views button[aria-pressed=true] { background:var(--tab); color:var(--ink); box-shadow:0 1px 3px #0b101a24 }
-nav small { font-size:.82rem; font-weight:500 }
-.summary { margin:36px 0 0; flex-wrap:wrap; justify-content:space-between; gap:8px 20px }
-h1 { margin:0; font-size:clamp(1.45rem,3.4vw,2rem); letter-spacing:-.022em; word-spacing:.04em; line-height:1.2 }
-.counts { display:flex; align-items:center; gap:12px }
-.summary + .dim { margin-top:8px; font-size:.95rem }
-section { margin-top:32px }
-h2 { margin:0 4px 10px; font-size:.95rem; gap:8px }
-h2.warn { color:var(--warn) }
-.card { background:var(--card); border-radius:18px; box-shadow:var(--lift); padding:8px }
-.line,.quota,.job,.money { padding:10px 14px; width:100% }
-.line,.caption { justify-content:space-between }
-.line > :last-child { text-align:right }
-.label { gap:10px; font-weight:600; color:var(--ink) }
-.dot { flex:none }
-.dot,.track > span,.chart span { --fill:var(--c,currentColor) }
-.dot { background:var(--fill); margin-right:1px }
-.diamond { width:10px; height:10px; border-radius:3px }
-.quota,.job,.money { display:grid; gap:36px; align-items:center }
-.quota { grid-template-columns:1fr 2fr 2fr; padding-block:18px }
-.quota + .quota { position:relative }
-.quota + .quota::before { content:""; position:absolute; inset:0 14px auto; border-top:1px solid var(--rule) }
-.note { margin-top:6px; display:block; font-size:.81rem; line-height:1.4 }
-.caption { margin-bottom:7px; font-size:.85rem; color:var(--dim) }
-.amount { font-weight:600; color:var(--ink); text-align:right }
-.caption .amount { font-size:1.2rem; letter-spacing:-.02em; line-height:1.2 }
-.amount.bad { color:var(--bad) }
-.amount.warn { color:var(--warn) }
-.track { display:flex; flex:1; gap:2px; overflow:hidden; height:8px; background:var(--track); border-radius:99px }
-.track > span { background:var(--fill); transition:width .5s ease }
-.track > :last-child { border-radius:0 99px 99px 0 }
-.track > .held { background:repeating-linear-gradient(135deg,var(--dim) 0 2px,transparent 2px 5px) }
-.job { grid-template-columns:1fr 1.2fr 1.4fr; gap:16px }
-.job .meter { grid-column:3 }
-.job .track { height:6px }
-.job .status { grid-column:2/-1 }
-.job .time { min-width:12ch; text-align:right }
-.name { display:flex; gap:10px; align-items:baseline; font-weight:550; color:var(--ink) }
-.name > :first-child { flex:none; width:10px; text-align:center; font-weight:700 }
-.name > .dot { width:8px; align-self:center }
-.columns { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:0 20px; align-items:start }
-.columns .job { grid-template-columns:1fr; gap:1px }
-.columns .job > :not(.name) { grid-column:1; padding-left:20px }
-.board { grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:0 14px }
-.board .time { min-width:0 }
-.budget { grid-template-columns:1fr 4fr }
-.copy { user-select:all }
-.line > button { flex:none }
-.empty { padding:10px 14px; color:var(--dim) }
-.todo-form,.todo-row,.todo-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
-.todo-form,.todo-item,.todo-closed { padding:10px 14px }
-.todo-item,.todo-closed { border-top:1px solid var(--rule) }
-.todo-form input { flex:1 1 12ch; min-width:8ch; padding:8px 10px; border:1px solid var(--dim);
-  border-radius:8px; background:var(--page); color:var(--ink); font:inherit }
-.todo-actions button,.todo-form button,.todo-more { padding:6px 10px; background:var(--page) }
-.todo-actions button:hover,.todo-form button:hover,.todo-more:hover { background:var(--hover) }
-.todo-row > :first-child { flex:1 1 12em }
-.todo-meta { display:block }
-.todo-ask { margin-top:10px; padding:10px; background:var(--page); border-radius:10px }
-.todo-ask p { margin:0 0 8px }
-.todo-ask .todo-actions button { background:var(--hover) }
-.todo-closed summary { cursor:pointer; color:var(--dim) }
-.todo-closed .todo-item { padding-inline:0 }
-.todo-feedback:not(:empty),.todo-more { margin:4px 14px 10px }
-.periods { display:grid; grid-template-columns:repeat(3,1fr); gap:14px; margin-top:32px }
-.periods button { padding:16px 20px; border-radius:18px; color:var(--dim); font-size:.87rem }
-.periods [aria-pressed=true] { background:var(--card); box-shadow:var(--lift) }
-.periods strong { display:block; font-size:1.7rem; letter-spacing:-.03em; line-height:1.3; color:var(--dim) }
-.periods [aria-pressed=true] strong { color:var(--ink) }
-.periods + .dim { margin:12px 4px 0 }
-.money { grid-template-columns:1fr 3fr 6em 3em; gap:20px }
-.money > .dim { text-align:right }
+[hidden],nav:empty,main > :empty { display:none !important }
+body { display:flex; flex-direction:column; overflow:hidden; position:relative; top:var(--shift,0px);
+  height:100vh; height:calc(100dvh - var(--keyboard,0px)); font-size:.9375rem;
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left) }
+body > * { flex:none }
+main { flex:1; min-height:0; overflow:auto; padding:20px max(24px, (100% - 1120px)/2) 32px }
+main > * + *, .stack > * + * { margin-top:14px }
+main:is(.details,.accounts,.settings,.todo,.spend) { padding-inline:max(24px,(100% - 760px)/2) }
+button,select,input,summary { min-height:44px; min-width:44px; font:inherit; color:inherit; cursor:pointer }
+button { padding:0; background:none; border:0; border-radius:12px; text-align:left; overflow-wrap:anywhere }
+select,input { background:transparent; border:1px solid var(--edge); border-radius:12px; padding:6px 10px; max-width:100% }
+* { touch-action:manipulation }  /* No zoom on a double tap. */
+[data-app], [data-app] * { touch-action:pan-x pan-y }  /* The app on the home screen does not zoom, as other apps. */
+[data-app] :is(button,nav,header) { -webkit-touch-callout:none; -webkit-user-select:none; user-select:none }
+select { font-size:.875rem }
+option { color:var(--ink); background:var(--card) }
+input { font-size:max(1rem,16px); background:var(--page); cursor:text }
+a { color:var(--focus) }
+:focus-visible { outline:2px solid var(--focus); outline-offset:2px }
+[aria-disabled=true] { opacity:.42 }
+b,strong,h1,h2 { font-weight:650 }
+h1 { font-size:1.3125rem; letter-spacing:-.4px; line-height:1.25; font-weight:700 }
+h2 { font-size:1rem; letter-spacing:-.15px }
+small,.dim,.note { font-size:.8125rem; color:var(--dim) }
+.note { display:block; margin-top:3px }
+.good { color:var(--good) }.warn { color:var(--warn) }.bad,#alert { color:var(--bad) }
+code,.mono { font:.8125rem/1.5 ui-monospace,Consolas,monospace }
+header,nav,.brand,.line,.label,.caption,.controls,.setting,.end,.edit,.back,.subhead,.tools,.job,.todo-row,.todo-form { display:flex; align-items:center; gap:8px }
+.label,.controls,.setting,.line { flex-wrap:wrap }
+.line,.caption,.setting,.subhead { justify-content:space-between }
+.line { padding-block:11px }
+.line+.line,.setting+.setting,.provider+.provider,.job+.job,.manager+.manager,.todo-item,.todo-closed,.choice { border-top:1px solid var(--rule) }
+.end { margin-left:auto; gap:3px }
+.card { background:var(--card); border-radius:20px; padding:14px 16px }
+button.card,button.caption { width:100% }
+section > h2 { margin:0 5px 7px; color:var(--dim); font-size:.875rem }
+section > h2 small { font-weight:450; margin-left:8px }
+section > .card { padding-block:4px }
+.empty { color:var(--dim); padding-block:12px }
+.big,.icon { background:var(--hover); font-weight:600; font-size:.875rem; padding:7px 14px; text-align:center }
+.icon { flex:none; display:grid; place-items:center; width:44px; padding:0; color:var(--dim) }
+.big.primary { background:var(--ink); color:var(--page) }
+.sign { width:18px; height:18px; flex:none }
+.pill { background:var(--on); border-radius:9px; padding:3px 8px; font-size:.75rem; font-weight:600 }
+.pill.warn,.alert { background:var(--alert) }
+.pill.good { background:color-mix(in srgb,var(--good) 14%,var(--card)) }
+.pill.bad { background:color-mix(in srgb,var(--bad) 17%,var(--card)) }
+button.pill { background:var(--hover); font-size:.8125rem; padding-inline:12px }
+.dot { flex:none; display:inline-block; width:8px; height:8px; background:var(--c,currentColor); border-radius:50% }
+.square { width:10px; height:10px; border-radius:3px }
+header { padding:12px max(23px,(100% - 1120px)/2); border-bottom:1px solid var(--rule); gap:16px; flex-wrap:wrap }
+.barline { display:contents }
+.brand { font-weight:720; font-size:1.1875rem; letter-spacing:-.4px; flex:0 1 auto; max-width:21% }
+#demo { flex:none }
+#project { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+#project select { font:inherit; border:none; padding:0 }
+#settings { order:3; color:var(--ink); border-radius:14px }
+#settings svg { width:21px; height:21px }
+#status,.chat-clock { display:flex; align-items:center; gap:6px; font-size:.8125rem; order:2; margin-left:auto }
+#status::before,.chat-clock::before { content:""; width:7px; height:7px; background:currentColor; border-radius:50%; flex:none }
+.chat-clock { display:none }
+#alert:not(:empty) { padding:6px 16px; font-size:.8125rem; text-align:center }
+#toast { position:fixed; top:calc(12px + env(safe-area-inset-top)); left:50%; transform:translateX(-50%); z-index:2; width:max-content; max-width:calc(100% - 28px) }
+#toast:not(:empty) { padding:10px 16px; border-radius:12px; background:var(--card); border:1px solid; box-shadow:0 6px 24px #0b101a40; font-weight:600 }
+nav { gap:3px }
+nav button { position:relative; display:flex; align-items:center; justify-content:center; gap:6px; font-size:.875rem; padding:0 11px; color:var(--dim) }
+nav [aria-current] { background:var(--hover); color:var(--ink); font-weight:650 }
+nav .pill.warn { background:#f5c768; color:#1d1503; font-size:.6875rem; text-align:center; line-height:1.0625rem; min-width:17px; padding:0 4px }
+.back,.edit { color:var(--dim); font-size:.875rem; gap:4px }
+.overview { display:grid; grid-template-columns:1.6fr 1fr; align-items:start; gap:16px }
+.no-hint { display:none }
+.no-hint+.summary { grid-column:1/-1 }
+.budgets .budget:last-child { padding-bottom:2px }
+.summary { color:var(--dim); padding-inline:4px; font-size:.8125rem; line-height:1.55 }
+.summary :is(h1,h2) { color:var(--ink); font-size:1.3125rem; line-height:1.25; letter-spacing:-.4px; margin-bottom:4px }
+.hint { display:flex; align-items:center; gap:10px; padding:13px 16px; border-radius:18px; width:100% }
+.hint b { display:block; color:var(--warn); font-size:.8125rem }
+.hint .dot { color:var(--warn); width:9px; height:9px }
+.hint svg { margin-left:auto; color:var(--dim) }
+.question { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden }
+.quota { padding:17px 19px 4px }
+.quota > .dim,.quick .caption { font-weight:610 }
+.provider { padding-block:16px; display:block; width:100%; border-radius:0 }
+.provider .label { margin-bottom:10px }
+.two { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px }
+.track { display:flex; height:6px; background:var(--track); border-radius:10px; overflow:hidden; margin-top:4px }
+.track span,.bars span { background:var(--c) }
+.track span:only-child { border-radius:inherit }
+.gauge .caption,.budget .caption { font-size:.8125rem; color:var(--dim) }
+.gauge b:not(.bad) { color:var(--ink); font-size:.9375rem }
+.gauge .note,.expiry { color:var(--sub); margin-top:6px }
+.gauge .warn,.expiry { color:var(--warn) }
+.quick { padding-block:6px 10px }
+.quick .job { min-height:51px }
+.quick .job b { font-weight:450 }
+.job { width:100%; min-height:64px; border-radius:0; padding-block:9px; gap:10px }
+.job-title { flex:1 }
+.job small { display:block; margin-top:3px }
+.job > :nth-child(3) { max-width:50%; text-align:right; font-size:.8125rem }
+.job svg { color:var(--dim); width:16px }
+.metrics b { display:block; margin-top:4px; font-size:.875rem }
+.choice { margin-top:16px; padding-top:6px }
+.groups { display:grid; gap:13px; align-items:start }
+.groups section .card { padding:0 13px }
+.board { grid-template-columns:repeat(auto-fit,minmax(min(100%,206px),1fr)) }
+.board section .card { padding:0; background:none }
+.board .job { display:grid; grid-template-columns:10px 1fr 18px; background:var(--card); border-radius:20px; padding:16px; border:none; margin-bottom:12px }
+.board .job-title { display:contents }
+.board .job-title b { grid-column:1/3; grid-row:1 }
+.board .job-title small { grid-column:2/4 }
+.board .job:not(:has(.job-title small)) .dot { display:none }
+.board .job svg { grid-area:1/3 }
+.board .job > :nth-child(3) { grid-column:1/-1; max-width:none; text-align:left }
+.board .job small { margin:0 }
+.tasks { padding-block:9px }
+.todo-form { margin:8px 0 14px }
+.todo-form input { flex:1 }
+.todo-row { min-height:72px; gap:6px; font-size:.875rem }
+.todo-row .big { font-size:.8125rem; padding-inline:10px }
+.task { flex:1 }
+.circle { flex:none; width:19px; height:19px; border:1.5px solid var(--sub); border-radius:50%; margin-right:4px }
+.todo-item .icon { background:none; letter-spacing:1px }
+.todo-ask,.todo-item > .controls { margin-bottom:10px }
+.todo-ask p { margin-bottom:7px }
+.todo-closed summary,.todo-more { line-height:44px; color:var(--dim) }
+.todo-closed .todo-item { padding:10px 0; display:grid; gap:4px }
+.todo-feedback:not(:empty) { margin-bottom:10px }
+.setting { min-height:54px; padding-block:5px }
+.setting > :first-child { flex:1 }
+.preferences { padding-block:4px }
+.preferences select { text-align:right; border:0; color:var(--dim) }
+.preferences .setting > :last-child { max-width:56% }
+.preferences svg { color:var(--dim) }
+.intro { padding-block:10px }
+.intro > * + * { margin-top:12px }
+.devices h2 { margin-bottom:9px }
+.devices .setting { padding-block:10px }
+.devices .setting + .pairing { border-top:1px solid var(--rule); margin-top:6px; padding-top:16px }
+.devices .controls { font-size:.8125rem }
+.devices .big { font-size:inherit; padding-inline:11px }
+.devices .choice { font-size:.875rem; color:var(--dim) }
+.choice summary { display:flex; align-items:center; justify-content:space-between; gap:8px }
+.choice[open] .open { transform:rotate(90deg) }
+.pairing ol { padding-left:22px }
+.pairing a { display:block; min-height:44px; padding-block:8px }
+.pairing li + li { margin-top:6px }
+.pairing input { flex:1 }
+.pairing svg { display:block; width:min(100%,265px); height:auto; background:white; border-radius:8px; margin-inline:auto }
+.pairing h2 { font-size:1.2rem; letter-spacing:.1em }
+.handover { display:grid; grid-template-columns:1fr 1fr; gap:24px; align-items:center; padding:13px 22px }
+.handover > :nth-child(2) { border-left:1px solid var(--rule); padding-left:24px; border-top:0 }
+.queue { padding:0 15px }
+.manager { display:grid; grid-template-columns:34px 1fr 188px 174px 62px; align-items:center; gap:0 20px; min-height:74px; padding:9px 0 }
+.manager.titles { min-height:42px; font-weight:610 }
+.manager .edit { display:none }
+.manager .note { margin-left:18px }
+.manager.off strong,.rank { color:var(--dim) }
+.rank,.manager.titles > :last-child { text-align:center }
+.tools { grid-column:2/-1; margin-top:6px }
+.switch { display:grid; place-items:center; width:46px; justify-self:center }
+.switch span { width:46px; height:27px; padding:3px; border-radius:18px; background:#515d71 }
+.switch span::before { content:""; display:block; width:21px; height:21px; border-radius:50%; background:white }
+.switch[aria-checked=true] span { background:#3e956a }
+.switch[aria-checked=true] span::before { margin-left:auto }
+main:has(.chat) { display:flex; flex-direction:column; padding-block:0; overflow:hidden }
+div.chat { display:flex; flex-direction:column; flex:1; min-height:0; width:100%; max-width:720px; margin-inline:auto }
+.chat .top { flex:none; border-bottom:1px solid var(--rule); max-height:35%; overflow:auto }
+.flow { flex:1; min-height:0; display:flex; flex-direction:column; overflow-y:auto; overflow-anchor:none; overscroll-behavior:contain; padding-bottom:10px }
+.flow > * { flex:none }
+.head { display:flex; align-items:center; gap:10px; padding:14px 0 }
+.head > div { flex:1 }
+.head h1 { font-size:.9375rem; letter-spacing:0 }
+.head small { display:block; line-height:1.35 }
+.head .icon { background:none; letter-spacing:1px; order:3 }
+.more { padding:4px 0 10px }
+.log,.live,.ask { width:100%; margin-inline:auto }
+.message.theirs { line-height:1.6 }
+.log { flex:1 0 auto; display:flex; flex-direction:column; justify-content:flex-end; gap:10px; padding:10px 0 }
+.message { color:var(--ink) }
+.message small { display:block; font-size:.78rem }
+.message .when { text-align:center; margin-bottom:12px }
+.message.mine > .text { width:fit-content; max-width:82%; margin-left:auto; padding:10px 15px; border-radius:17px; background:var(--on); white-space:pre-wrap }
+.message.mine > small:last-child { text-align:right; padding:3px 6px 0 }
+.message.notice { display:flex; justify-content:center; flex-wrap:wrap; gap:0 6px; text-align:center; color:var(--dim); font-size:.84rem }
+.message.notice small { align-self:center }
+.divider { display:flex; align-items:center; gap:10px; color:var(--dim); font-size:12px }
+.divider::before,.divider::after { content:""; height:1px; flex:1; background:var(--rule) }
+.quote-slot { position:relative; flex:none; align-self:center; height:0 }
+.quote-action { position:absolute; bottom:10px; left:50%; transform:translateX(-50%); display:flex; align-items:center; gap:8px;
+  padding:10px 20px; border-radius:99px; font-size:.9375rem; font-weight:650; white-space:nowrap;
+  box-shadow:0 6px 24px #0004; -webkit-user-select:none; user-select:none }
+.quote-action,.quote-action:hover { background:var(--ink); color:var(--page) }
+.quote-action svg.sign { width:17px; height:17px; fill:currentColor; stroke:none }
+.quote { display:block; border-left:3px solid var(--focus); padding:1px 0 1px 10px; font-size:.8125rem; line-height:1.4; color:var(--dim) }
+.quote b { display:block; color:var(--focus); font-size:.8rem }
+.mine .quote { width:100%; min-height:44px; margin-bottom:7px; border-radius:0; white-space:pre-wrap }
+.box .quote { position:relative; background:var(--hover); border-radius:0 12px 12px 0; padding:8px 44px 8px 10px; margin:0 6px 11px }
+.box .quote span { display:block; max-height:4.2em; overflow:auto; white-space:pre-wrap }
+.quote .icon { position:absolute; top:0; right:0; font-size:20px }
+.flow [data-marked] { border-radius:12px; background:color-mix(in srgb,var(--focus) 18%,transparent) }
+.flow .mine[data-marked] > .text { box-shadow:0 0 0 2px var(--focus) }
+.text p,.text ul,.text ol,.text pre { margin:0 0 8px; white-space:pre-wrap }
+.text > :last-child { margin-bottom:0 }
+.text ul,.text ol { padding-left:22px; white-space:normal }
+.text li { margin:2px 0; white-space:pre-wrap }
+.text code,.ask code { padding:1px 5px; border-radius:5px; background:var(--track) }
+.chat pre { padding:9px 12px; border:1px solid var(--rule); border-radius:12px; background:var(--card); color:var(--ink);
+  font:.8rem/1.5 ui-monospace,"SFMono-Regular",Consolas,monospace; white-space:pre-wrap; max-height:40vh; overflow:auto }
+.steps { color:var(--dim); font-size:.9rem; border:1px solid var(--rule); border-radius:12px }
+.steps summary,.steps .plain { display:flex; flex-wrap:wrap; align-items:center; gap:8px; min-height:44px; padding:6px 12px; list-style:none }
+.steps summary { cursor:pointer; border-radius:12px }
+.steps summary::-webkit-details-marker { display:none }
+.steps summary:hover { background:var(--hover) }
+.changed { margin-left:auto } .steps .changed+.open { margin-left:0 }
+.steps .subject { flex:0 1 auto; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--ink) }
+.steps .open { margin-left:auto; font-size:1.1rem; transition:transform .15s }
+.steps[open] > summary .open,.step[open] > summary .open { transform:rotate(90deg) }
+.steps .inside { padding:0 0 6px }
+.edited > .inside { display:grid; gap:14px; padding:4px 12px 12px; opacity:.75 }
+.edited > summary .sign { width:15px; height:15px }
+.icon.edit { display:inline-grid; width:40px; height:40px; min-height:0; margin:-12px -10px -12px 0; background:none; vertical-align:middle }
+.icon.edit .sign { width:15px; height:15px } .edited .icon.edit { display:none }
+.steps .inside .step summary,.steps .inside .plain { padding-block:3px }
+.steps .step > pre,.steps.step > pre { margin:2px 12px 8px 34px }
+.live { display:flex; align-items:center; gap:9px; padding:0 4px 16px; color:var(--dim); font-size:.9rem }
+.spin { flex:none; width:13px; height:13px; border-radius:50%; border:2px solid var(--focus); border-right-color:transparent; animation:spin 1s linear infinite }
+@keyframes spin { to { transform:rotate(1turn) } }
+.ask { max-width:480px; padding:14px; border-radius:17px; background:var(--card); border:1px solid #766038 }
+.ask p { margin:0; color:var(--ink); font-weight:600; white-space:pre-wrap }
+.options { display:grid; gap:7px; margin-top:10px }
+.option { display:flex; align-items:center; gap:10px; min-height:44px; padding:8px 12px; border:1px solid var(--track); border-radius:12px; color:var(--ink) }
+.option:hover { border-color:var(--focus) }
+.option > :last-child { flex:1 }
+.number { flex:none; width:22px; border-radius:6px; background:var(--track); color:var(--dim); font-size:.78rem; text-align:center }
+.composer { position:relative; flex:none; margin-bottom:20px }
+.box { padding:6px 10px 9px; border:1px solid var(--edge); border-radius:22px; background:var(--card); max-height:45dvh; overflow:auto }
+.box:focus-within { border-color:var(--dim) }
+.composer textarea { display:block; width:100%; max-height:22dvh; min-height:44px; padding:10px 5px; border:0; outline:0; resize:none;
+  background:none; color:var(--ink); font:inherit; font-size:max(16px,1rem); field-sizing:content }
+.bar,.bar .end { display:flex; align-items:center; gap:6px }
+.bar .end { margin-left:auto; flex:none }
+.chip { display:flex; align-items:center; gap:6px; justify-content:center; min-height:44px; padding:4px 13px; font-size:.8125rem; font-weight:550; color:var(--dim) }
+.bar > .chip { flex:none }
+.bar > .chip:first-child { flex:0 1 auto }
+.ring { width:16px; height:16px; border-radius:50%; background:conic-gradient(var(--focus) var(--used),var(--dim) 0); mask:radial-gradient(circle,transparent 4.6px,#000 5px) }
+.choices { padding:2px 12px 12px; margin-bottom:6px; border-bottom:1px solid var(--track) }
+.choices .caption { display:flex; align-items:baseline; justify-content:space-between; gap:12px; margin:14px 0 6px }
+.sheet .choices h2 { margin:0 }
+.choices .note { margin:6px 0 0; font-size:.78rem; color:var(--dim) }
+.choices .line { padding:0; min-height:44px; font-size:.9rem }
+.choices .line .note { margin:0 }
+.context { height:5px; border-radius:9px; background:linear-gradient(90deg,var(--focus) var(--used),var(--track) 0) }
+.segments { display:flex; flex-wrap:wrap; padding:3px; border-radius:14px; background:var(--card) }
+.sheet .segments { background:var(--page) }
+.views { width:190px }
+.segments button { flex:1; padding:4px 2px; border-radius:11px; color:var(--dim); font-size:.8125rem; text-align:center }
+.views button { display:flex; align-items:center; gap:6px; justify-content:center; font-size:.875rem }
+.choices .option-line { display:flex; gap:10px; align-items:center; margin-block:6px }
+.option-line .segments { flex:1 }
+.option-line:first-child { margin-right:32px }
+.segments [aria-pressed=true] { background:var(--on); color:var(--ink); font-weight:600 }
+.chip > span:last-child { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.chip,.chip[aria-expanded=true] { background:var(--hover) }
+.chip:hover { background:var(--track) }
+.composer:not(.typed) .urgent { display:none }
+.urgent { color:var(--focus); white-space:nowrap }
+.round { flex:none; display:grid; place-items:center; width:44px; height:44px; border-radius:50%; background:var(--track); color:var(--ink) }
+.round.send { background:var(--ink); color:var(--page) }
+.round.send .sign { width:24px; height:24px }
+.composer:not(.typed) .round:not([hidden]) + .send { display:none }
+.halt { width:12px; height:13px; border:solid; border-width:0 4px }
+.play { width:12px; height:14px; margin-left:3px; background:currentColor; clip-path:polygon(0 0,100% 50%,0 100%) }
+.sheet { position:absolute; inset:auto 0 calc(100% + 8px); max-height:min(var(--room,60dvh),40rem); overflow:auto; overscroll-behavior:contain; padding:6px; border:1px solid var(--track); border-radius:18px; background:var(--card); box-shadow:0 8px 30px #0b101a30 }
+.sheet .provider { width:auto; margin-inline:8px; padding-block:9px }
+.sheet h2 { margin:10px 12px 2px; font-size:.875rem }
+.sheet > .line { padding:5px 8px }
+.sheet > .line .pill { color:var(--dim); background:none; font-weight:450; padding:4px }
+.sheet .choices .line { gap:5px; color:var(--dim) }
+.sheet .choices .line button { flex:none }
+.sheet .line { flex-wrap:nowrap }
+.sheet.menu { width:min(100%,27rem) }
+.sheet > .close { position:sticky; top:0; float:right; z-index:1; background:var(--card); font-size:1.3rem }
+.mode { display:grid; grid-template-columns:22px 1fr 18px; gap:12px; align-items:center; width:100%; min-height:56px; padding:9px 12px; border-radius:14px }
+.mode[aria-checked=true] { background:var(--hover) }
+.mode small { display:block; line-height:1.4 }
+.mode.full strong,.chip.full { color:var(--full) }
+.mode.full svg:first-child { color:var(--full) }
+.mode svg { width:20px; height:20px }
+.chip svg { flex:none; width:15px; height:15px }
+svg.sign { fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round }
+.confirm { padding:12px }
+.confirm p { margin:0 0 12px; color:var(--ink) }
+.facts { display:grid; grid-template-columns:auto 1fr; gap:4px 14px; margin:9px 0 12px; font-size:.9rem; color:var(--ink) }
+.facts > :nth-child(odd) { color:var(--dim) }
+.facts > * { max-height:7.5em; overflow:auto; white-space:pre-wrap }
+.pair { display:grid; grid-template-columns:1fr 1fr; gap:9px }
+.pair .big { background:none; border:1px solid var(--track); box-shadow:none; color:var(--ink) }
+.pair .big:hover { background:var(--hover) }
+.pair .big.primary,.pair .big.primary:hover { background:var(--ink); color:var(--page); border-color:var(--ink) }
+.periods button { display:flex; flex-direction:column; align-items:center; gap:1px; padding:8px 0 }
+.periods strong { font-size:1.125rem }
+.spend section { background:var(--card); padding:14px 16px; border-radius:20px }
+.spend section > h2 { margin:0 0 6px; display:flex; justify-content:space-between; font-size:1rem; color:var(--ink) }
+.spend section > h2 small { font:inherit }
+.spend section .card { padding:0 }
+.money { display:grid; grid-template-columns:minmax(5.25em,1fr) 2fr 5em 3em; gap:8px; align-items:center; padding:6px 0; font-size:.875rem }
+.money .track { margin:0; height:8px }
+.amount,.money > .dim { text-align:right }
+.amount { font-weight:610 }
 .stats { text-align:right; display:grid; grid-template-columns:repeat(4,1fr); gap:5px }
-.model { grid-template-columns:1.35fr 1fr 6em 2.7fr }
-.chart { height:170px; display:flex; gap:clamp(2px,.5vw,6px); margin:14px 14px 6px }
-.chart button { flex:1; display:flex; flex-direction:column-reverse; gap:2px; border-radius:6px; opacity:.72; transition:opacity .15s }
-.chart button:hover,.chart button[aria-pressed=true],.chart button:focus-visible { opacity:1 }
-.chart span { width:100%; background:var(--fill); border-radius:2px }
-.chart span:last-child { border-radius:5px 5px 2px 2px }
-#day { text-align:center; padding:4px 14px 10px; font-size:.87rem }
-/* The provider colors are made for a dark screen. A light page needs them a little deeper. */
-@media (prefers-color-scheme:light) {
-  @supports (color:oklch(from red l c h)) {
-    .dot,.track > span,.chart span { --fill:oklch(from var(--c,currentColor) calc(l*.9) calc(c*1.2) h) }
-  }
+.model { grid-template-columns:1.35fr 1fr 5em 2.7fr }
+.chart { display:flex; justify-content:center; margin:18px -10px 8px; background:repeating-linear-gradient(var(--rule) 0 1px,transparent 1px 54px) }
+.chart button { flex:1; text-align:center; color:var(--dim); font-size:.75rem; max-width:90px }
+.bars { height:108px; display:flex; flex-direction:column-reverse; width:20px; margin:0 auto 4px; opacity:.62 }
+.bars span { box-shadow:inset 0 1px var(--card) }
+.bars span:last-child { border-radius:5px 5px 0 0 }
+.chart [aria-pressed=true] .bars,.chart button:hover .bars { opacity:1 }
+.chart [aria-pressed=true] { font-weight:700; color:var(--ink) }
+.daily .caption:nth-of-type(3) .icon:first-child svg { transform:rotate(180deg) }
+.daily .controls { margin-top:8px; justify-content:space-between; font-size:.75rem }
+.daily .label { gap:4px }
+@media (hover:hover) {
+  button:hover:not([aria-pressed=true],[aria-current],[aria-disabled=true],.primary,.quote-action,.switch,.round) { background-color:var(--on); color:var(--ink) }
 }
-@media (min-width:801px) { .mobile { display:none } }
-@media (max-width:800px) {
-  body { padding-inline:20px }
-  .quota,.job,.money { gap:14px }
-  .quota { gap:24px }
-  .model { grid-template-columns:1.5fr 1fr 6em }
-  .stats { grid-column:1/-1; text-align:left }
+@media (min-width:851px) and (pointer:fine) { .mobile { display:none } }
+@media (max-width:850px), (max-width:1000px) and (pointer:coarse) {
+  header { display:contents }
+  .barline { display:grid; grid-template-columns:1fr auto; align-items:center; padding:12px 18px 13px; column-gap:10px }
+  .brand { max-width:100%; font-size:1.4375rem; line-height:1.16 }
+  #status { margin:0 }
+  #settings { grid-area:1/2/3/3 }
+  nav { order:4; padding:7px 6px max(8px,env(safe-area-inset-bottom)); background:var(--nav); border-top:1px solid var(--rule); gap:0; align-items:stretch }
+  nav button { flex:1; flex-direction:column; border-radius:13px; padding:0; gap:3px; font-size:.71875rem }
+  nav .sign { height:22px; width:22px }
+  nav button > span:first-of-type { max-width:100%; text-align:center; hyphens:auto }
+  nav:has(button:nth-child(5)) button:nth-child(3) { flex:1.18 }
+  nav .pill { position:absolute; left:calc(50% + 6px); top:-2px }
+  [data-typing] nav,body:has(div.chat) .barline { display:none }
+  body:has(.subhead) .barline { display:flex; padding-block:8px 0 }
+  body:has(.subhead) :is(.brand,#settings) { display:none }
+  main,main:is(.details,.accounts,.settings,.todo,.spend) { padding:0 14px 22px }
+  main > * + *, .stack > * + * { margin-top:12px }
+  main:has(.chat) { padding:0 }
+  body:has(header[hidden]) main { padding-top:20px; padding-bottom:calc(22px + env(safe-area-inset-bottom)) }
+  .overview { display:flex; flex-direction:column; align-items:stretch; gap:10px }
+  .overview .stack { display:contents }
+  .overview .stack > * { margin-top:0 }
+  .budgets { order:1 }
+  .hint { padding:11px; font-size:.875rem }
+  .summary h2,.subhead h1 { font-size:1.25rem }
+  .quota { padding:12px 16px 6px }
+  .provider { padding:10px 0 9px }
+  .provider .label { margin-bottom:6px }
+  .gauge .note,.manager .note { margin-top:3px; font-size:.75rem }
+  .quick { padding:2px 16px }
+  .quick .job { min-height:44px; font-size:.90625rem }
+  .quick .job small { margin:0; font-size:.8125rem }
+  .job small,.job > :nth-child(3) { font-size:.78125rem }
+  .board { grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr)) }
+  .handover { display:block; padding:5px 16px }
+  .handover > :nth-child(2) { border-left:none; border-top:1px solid var(--rule); padding:8px 0 5px; margin-top:6px }
+  .managers > * + * { margin-top:6px }
+  .manager { grid-template-columns:12px 1fr 46px; gap:0 8px; padding:7px 0; min-height:74px }
+  .manager .edit { display:flex; margin:-10px 0 -8px 18px; font-size:.8125rem; color:var(--ink); width:calc(100% - 18px) }
+  .manager .switch { grid-area:1/3 }
+  .manager.titles,.manager:not(:has([aria-expanded=true])) select { display:none }
+  .manager select { grid-column:2/-1; margin-top:6px; font-size:max(16px,1rem) }
+  .manager select+select { margin-bottom:6px }
+  .manager .note { margin-top:2px }
   .titles { display:none }
-  .job { grid-template-columns:1fr 1fr }
-  .job .meter { grid-column:1/-1 }
-  .board { grid-template-columns:1fr }
+  .model,.money:has(.stats) { grid-template-columns:1.6fr 1fr auto }
+  .stats { grid-column:1/-1; text-align:left }
+  .stats:empty { display:none }
+  .stats .mobile { display:block; font-size:.75rem }
+  .chat-clock { display:flex; order:0; flex-shrink:0; max-width:40% }
+  .head { padding:8px 10px 12px 18px }
+  .head .dot { width:10px; height:10px }
+  .more { padding-inline:14px }
+  .flow { padding:0 16px 12px }
+  .log { padding:12px 0; gap:12px }
+  .composer { margin:0 12px 10px }
+  .chip { font-size:.75rem; padding:4px 9px; gap:5px }
+  .bar > .chip:first-child { max-width:48% }
+  .typed .bar > .used,.typed .bar .word { display:none }
+  .typed .bar:has(.urgent:not([hidden])) { flex-wrap:wrap }
+  .typed .urgent { max-width:9em }
+  .sheet .two { gap:12px }
 }
-@media (max-width:600px) {
-  body { padding:0 14px 40px }
-  header { padding:18px 0 14px; gap:8px; flex-wrap:nowrap }
-  .brand { gap:8px; flex:1 }
-  .brand > * { flex:none }
-  #project { flex:0 1 auto; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
-  #demo:not([hidden]) { font-size:.72rem; padding-inline:8px }
-  .brand:has(#demo:not([hidden])) #project { display:none }
-  #status { font-size:.78rem; text-align:right }
-  #language { padding-inline:10px }
-  nav { display:grid; grid-template-columns:repeat(3,1fr); width:100% }
-  nav button { padding:7px 2px }
-  .summary { margin-top:26px }
-  section { margin-top:26px }
-  .card { padding:5px; border-radius:16px }
-  .line,.quota,.job,.money,.empty { padding-inline:11px }
-  .quota { grid-template-columns:1fr 1fr; gap:12px 20px; align-items:start; padding-block:15px }
-  .quota + .quota::before { inset-inline:11px }
-  .budget { grid-template-columns:1fr }
-  .quota > :first-child { grid-column:1/-1; display:flex; align-items:center; gap:10px; flex-wrap:wrap }
-  .quota > :first-child .note { margin:0 }
-  .periods { gap:4px; margin-top:22px }
-  .periods button { padding:12px }
-  .periods strong { font-size:1.2rem }
-  .money { grid-template-columns:5.5em 1fr 4em 2.6em; gap:10px }
-  .model { grid-template-columns:1.6fr 1fr 4em }
-  .stats .mobile { display:block; font-size:.78rem }
-  .line { flex-wrap:wrap; gap:4px 10px }
+@media (max-width:359px) {
+  .two { gap:10px }
+  .card { padding-inline:12px }
+  .label,.bar,.bar .end { gap:4px }
+  .chip { padding-inline:5px }
+  .chip .word { display:none }
+  .todo-row .circle { display:none }
+  .segments button { padding-inline:0 }
+  .edit { font-size:.8125rem }
+  .head { padding-left:12px; gap:5px }
+  .head .dot { display:none }
+  .brand { font-size:1.25rem }
+  .preferences select { font-size:1rem }
+  nav button { font-size:clamp(.7rem,3.5vw,.8rem) }
+  .money { gap:5px }
+  .sheet .provider { padding-inline:4px }
 }
-@media (prefers-reduced-motion:reduce) {
-  * { scroll-behavior:auto; animation:none; transition:none !important }
+@media (max-height:450px) {
+  .head { padding-block:0 }
+  .composer { margin-bottom:4px }
+  .box { padding-block:2px }
+  .box .quote { margin:0 }
+  .box .quote span { max-height:1.4em }
+  .box textarea { max-height:44px }
+  [data-typing] :is(.barline,.chat .top) { display:none }
+  nav { padding-top:3px }
+  nav button { flex-direction:row; flex-wrap:wrap }
 }
+@media (prefers-reduced-motion:reduce) { .spin { animation:none } .steps .open { transition:none } }
 </style>
 <header>
-  <div class="brand"><b>UOS</b><span id="project"></span><span id="demo" class="warn" hidden></span></div>
-  <span id="status" class="good"></span>
-  <button id="language"></button>
+  <div class="barline">
+    <div class="brand"><span id="project"></span><span id="demo" class="pill warn" hidden>Demo</span></div>
+    <span id="status"></span>
+    <button id="settings" class="icon" hidden></button>
+  </div>
+  <nav></nav>
 </header>
 <div id="alert" role="alert"></div>
-<nav></nav>
+<div id="toast" role="status"></div>
 <main></main>
 <script nonce="NONCE">
 "use strict";
 const $ = selector => document.querySelector(selector);
-let lang = location.hash.slice(1) || navigator.language.toLowerCase();
+const phone = document.documentElement.hasAttribute("data-phone");
+const installed = phone && (navigator.standalone || matchMedia("(display-mode:standalone)").matches);
+if (installed) {
+  // An app does not zoom. iOS needs the events, the others follow the viewport.
+  document.documentElement.setAttribute("data-app","");
+  $("meta[name=viewport]")?.setAttribute("content","width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content");
+  for (const kind of ["gesturestart","dblclick"]) document.addEventListener(kind,event=>event.preventDefault(),{passive:false});
+}
+let lang = location.hash.match(/^#(en|tr)$/)?.[1] || document.cookie.match(/(?:^|; )uos_lang=(en|tr)(?:;|$)/)?.[1]
+  || navigator.language.toLowerCase();
+const keep = (name, value) => {document.cookie = name+"="+value+"; path=/; max-age=31536000; samesite=strict"};
 lang = lang.startsWith("tr") ? "tr" : "en";
-let data, tab = "general", opened = null, period = 30, day = null, problem = "";
-let previousScroll = 0, previousKey, copied = "";
-let todoDraft = "", todoAsk = null, todoSending = false, todoFeedback = "";
-// A cookie, because each start has another port and local storage belongs to one port.
-let board = /(?:^|; )uos_view=board(?:;|$)/.test(document.cookie);
 const local = (en, tr) => lang === "tr" ? tr : en;
-const number = (v, digits=0) => v.toLocaleString(lang, {minimumFractionDigits:digits, maximumFractionDigits:digits});
-// 84230 -> 84.2K. The terminal has the same rule. Money has an exact text, which stays below 10,000.
-function short(value, exact) {
-  if (exact != null && value < 10000) return exact;
-  let unit = "";
-  for (const bigger of "KMB") if (value >= 999.95) [value,unit] = [value/1000,bigger];
-  return String(Math.floor(value*10+.5)/10).replace(".", local(".", ",")) + unit;
+const root = document.documentElement;
+let theme = document.cookie.match(/(?:^|; )uos_theme=(light|dark)(?:;|$)/)?.[1] || "system";
+const dark = matchMedia("(prefers-color-scheme:dark)");
+function appearance() {
+  const mode = theme==="system" ? (dark.matches ? "dark" : "light") : theme;
+  root.setAttribute("data-theme",mode);
+  $("#theme-color").setAttribute("content",mode==="dark" ? "#0d0f13" : "#f2f4f8");
 }
-const dollars = v => v == null ? "–" : "$" + number(v, v < 10 ? 2 : 0);
-const usd = v => v == null ? "–" : "$" + short(v, dollars(v).slice(1));
-const pct = v => local(number(v) + "%", "%" + number(v));
-const t = (word, values={}) => (data.words[lang][word] || word).replace(/\{(\w+)\}/g, (_, k) => values[k]);
-const label = p => ({claude:"Claude", codex:"Codex", gemini:"Gemini"})[p] || t(p);
-const name = a => a.name || t("main");
-const sum = values => values.reduce((a,b) => a + b, 0);
-const rgb = color => "rgb(" + color.map(Number).join(",") + ")";
-function duration(value) {
-  if (value == null) return "–";
-  const seconds = Math.max(0, Math.floor(value)), minutes = Math.floor(seconds/60);
-  if (seconds >= 172800) return t("days", {n:Math.round(seconds/86400)});
-  if (minutes >= 60) return Math.floor(minutes/60) + t("h") + " " + String(minutes%60).padStart(2,"0") + t("m");
-  return minutes ? minutes + t("m") : seconds + t("s");
-}
+appearance();
+dark.addEventListener?.("change",appearance);
 
 function el(tag, cls="", ...children) {
   const node = document.createElement(tag);
@@ -239,197 +491,287 @@ function el(tag, cls="", ...children) {
   }
   return node;
 }
+const span = (cls, ...children) => el("span", cls, ...children);
+const div = (cls, ...children) => el("div", cls, ...children);
+function button(key, action, cls, ...children) {
+  const node = el("button", cls, ...children);
+  node.type = "button";
+  node.key = key;
+  node.onclick = action;
+  return node;
+}
+function section(title, rows, detail="") {
+  return el("section","",el("h2","",title,detail ? el("small","",detail) : null),div("card",...rows));
+}
+async function request(route, options={}) {
+  const controller=new AbortController(), timeout=setTimeout(()=>controller.abort(),route==="phone" ? 30000 : 6000);
+  try {
+    if (request.prefix && (["relay","todo","data"].includes(route) || route.startsWith("history?"))) route=request.prefix+route;
+    const response=await fetch(route,{cache:"no-store",signal:controller.signal,redirect:"error",...options});
+    if (request.prefix && [401,404].includes(response.status)) location.replace("/");
+    if (!response.headers.get("Content-Type")?.includes("application/json")) return [response,null];
+    const result=await response.json().catch(error=>{
+      if (response.ok) throw error;
+      return null;
+    });
+    return [response,result];
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+const post = (route,fields) => request(route,{method:"POST",headers:{"Content-Type":"application/json","Accept-Language":lang},body:JSON.stringify(fields)});
+const retry = () => local("The computer cannot be reached. Try again.","Bilgisayara ulaşılamıyor. Tekrar dene.");
+async function showPairing() {
+  const secret = location.hash.match(/^#pair=([\w-]{32})$/)?.[1];
+  if (location.hash) history.replaceState(null,"",location.pathname+location.search);
+  document.documentElement.lang=lang;
+  $("header").hidden=true;
+  const input=el("input");
+  input.inputMode="numeric";
+  input.autocomplete="one-time-code";
+  input.maxLength=8;
+  input.placeholder=local("Code","Kod");
+  input.setAttribute("aria-label",input.placeholder);
+  const message=div("warn");
+  async function pair(value) {
+    const name=/iPhone|iPad|Android/.exec(navigator.userAgent)?.[0] || local("Phone","Telefon");
+    try {
+      const [response,result]=await post("/pair",{secret:value,name});
+      if (response.ok) return location.replace("/");
+      message.textContent=result?.error?.[lang] || retry();
+    } catch { message.textContent=retry() }
+  }
+  // A Strict cookie may have been omitted on an incoming link. Check again from this origin.
+  try {
+    const [response]=await request("/projects");
+    if (response.ok) return location.reload();
+    if (secret) await pair(secret);
+  } catch { message.textContent=retry() }
+  $("main").append(section(local("Connect my phone","Telefonu bağla"),[div("intro pairing",
+    el("p","",local("On the computer, open Settings and scan the QR code.",
+                    "Bilgisayarda Ayarlar’ı aç ve QR kodunu okut.")),
+    el("p","",local("If the icon opened here, choose “Get a code” next to your phone on the computer. Enter it once.",
+                    "Simge bu sayfayı açtıysa bilgisayarda telefonunun yanındaki “Kod al”ı seç. Kodu bir kez gir.")),
+    div("controls",input,button("pair",()=>pair(input.value.trim()),"big primary",local("Connect","Bağlan"))),message)]));
+}
+
+// Panel only
+let data, tab = phone ? "chat" : "general", opened = null, period = 7, day = null, problem = "";
+let previousScroll = 0, previousKey, copied = "";
+let reordering = false, todoMenu = null;
+let todoDraft = "", todoAsk = null, todoSending = false, todoFeedback = "";
+let relaySending = false, relayMore = false, relayQuota = false, relayModes = false, askFull = false;
+let relayDraft = "", draftFor = null, draftQuote = null, draftEdit = null, draftBefore = "";
+// A tapped notice can load another project into this window. This window keeps an unsent text for each project.
+const draftKey = () => "uos-draft-"+(phone ? current : location.pathname);
+function readDraft() {
+  try { [relayDraft,draftFor,draftQuote=null,draftEdit=null,draftBefore=""] = JSON.parse(sessionStorage.getItem(draftKey())) || ["",null] } catch {}
+}
+function keepDraft(text) {
+  relayDraft = text;
+  try {
+    if (draftEdit) sessionStorage.setItem(draftKey(),JSON.stringify([text,draftFor,draftQuote,draftEdit,draftBefore]));
+    else if (text || draftQuote) sessionStorage.setItem(draftKey(),JSON.stringify(draftQuote ? [text,draftFor,draftQuote] : [text,draftFor]));
+    else sessionStorage.removeItem(draftKey());
+  } catch {}
+}
+let toEnd = phone, wasAtEnd = false, toastTimer;
+// A cookie, because each start has another port and local storage belongs to one port.
+let board = /(?:^|; )uos_view=board(?:;|$)/.test(document.cookie);
+const number = (v, digits=0) => v.toLocaleString(lang, {minimumFractionDigits:digits, maximumFractionDigits:digits});
+// 84230 -> 84.2K. The terminal has the same rule. Money has an exact text, which stays below 10,000.
+function short(value, exact) {
+  if (exact != null && value < 10000) return exact;
+  let unit = "";
+  for (const bigger of "KMB") if (value >= 999.95) [value,unit] = [value/1000,bigger];
+  return String(Math.floor(value*10+.5)/10).replace(".", local(".", ",")) + unit;
+}
+const price = (v,compact=false) => {
+  if (v==null) return "–";
+  const exact = number(v,v<10 && !Number.isInteger(v) ? 2 : 0), text = compact ? short(v,exact) : exact;
+  return local("$"+text,text+" $");
+};
+const usd = v => price(v,true);
+const pct = v => local(number(v) + "%", "%" + number(v));
+const t = (word, values={}) => (data.words[lang][word] || word).replace(/\{(\w+)\}/g, (_, k) => values[k]);
+const label = p => ({claude:"Claude", codex:"Codex", gemini:"Gemini", chat:local("Chat","Sohbet"),
+  managers:local("Managers","Yöneticiler"), settings:local("Settings","Ayarlar")})[p] || t(p);
+const name = a => a.name || t("main");
+const sample = text => data.demo && lang==="tr" && data.samples?.[text] || text;
+const sum = values => values.reduce((a,b) => a + b, 0);
+function duration(value) {
+  if (value == null) return "–";
+  const seconds = Math.max(0, Math.floor(value)), minutes = Math.floor(seconds/60);
+  if (seconds >= 172800) return t("days", {n:Math.round(seconds/86400)});
+  const unit = (n,k) => n+local(""," ")+t(k);
+  if (minutes >= 60) return unit(Math.floor(minutes/60),"h")+(minutes%60 ? " "+unit(minutes%60,"m") : "");
+  return minutes ? unit(minutes,"m") : unit(seconds,"s");
+}
+
 // The tooltip has the exact number when the text is short.
 function precise(node, text) {
   if (!node.textContent.includes(text)) node.title = text;
   return node;
 }
-const money = (tag, cls, v) => precise(el(tag, cls, usd(v)), dollars(v));
-const span = (cls, ...children) => el("span", cls, ...children);
-const div = (cls, ...children) => el("div", cls, ...children);
-function button(key, action, cls, ...children) {
-  const node = el("button", cls, ...children);
-  node.key = key;
-  node.onclick = action;
-  return node;
-}
-function section(title, rows, detail="", cls="") {
-  return el("section", "", el("h2", cls, title, detail ? el("small",cls,detail) : null), div("card", ...rows));
-}
+const money = (tag, cls, v) => precise(el(tag, cls, usd(v)), price(v));
 const empty = message => div("empty", message || t("nothing"));
+const providerColor = p => "var(--"+(["claude","codex","gemini"].includes(p) ? p : "other")+")";
 function fill(node, color) {
-  node.style.setProperty("--c", rgb(color));
+  node.style.setProperty("--c",color);
   return node;
 }
-const marker = (color, diamond=false) => fill(span(diamond ? "dot diamond" : "dot"), color);
-function track(parts, held=0) {
+const marker = (color, square=false) => fill(span(square ? "dot square" : "dot"),color);
+function track(parts) {
   const bar = span("track");
-  for (const [value, color] of parts) {
-    const part = fill(span(""), color);
-    part.style.width = Math.min(100, Math.max(0,value)) + "%";
-    bar.append(part);
-  }
-  if (held) {
-    const part = span("held");
-    part.style.width = Math.min(held, Math.max(0,100-sum(parts.map(p=>p[0])))) + "%";
+  for (const [value,color] of parts) {
+    const part = fill(span(""),color);
+    part.style.width = Math.min(100,Math.max(0,value))+"%";
     bar.append(part);
   }
   return bar;
 }
-
 const level = value => value >= data.full ? "bad" : value >= 75 ? "warn" : "";
+const left = w => Math.max(0,100-w.pct-w.held);
 function budgetRow(budget) {
-  const tokens = budget.unit === "tokens", unit = tokens ? t("unit tokens") : budget.unit;
-  const exact = v => number(v, Number.isInteger(v) ? 0 : 2);
-  const amounts = show => `${show(budget.spent)} / ${show(budget.limit)} ${unit}`;
-  const shown = amounts(v => short(v, tokens ? null : exact(v)));
-  return div("quota budget",span("",span("label",marker(data.colors.other,true),budget.name)),
-    span("",span("caption",t(budget.period),precise(span("amount "+level(budget.pct),`${shown}, ${pct(budget.pct)}`),amounts(exact))),
-      span("meter",track([[budget.pct,data.colors.other]]))));
+  const tokens = budget.unit==="tokens", unit = tokens ? t("unit tokens") : budget.unit;
+  const exact = v => number(v,Number.isInteger(v) ? 0 : 2);
+  const amounts = show => show(Math.max(0,budget.limit-budget.spent))+" / "+show(budget.limit)+" "+unit;
+  const shown = amounts(v=>short(v,tokens ? null : exact(v))), free = Math.max(0,100-budget.pct);
+  return div("provider budget",span("label",marker(providerColor("other"),true),budget.name,el("small","",t(budget.period))),
+    span("caption",precise(span("",shown),amounts(exact)),span(level(budget.pct),pct(free))),track([[free,providerColor("other")]]));
 }
-function windowMeter(group, key, color, daily) {
-  const known = group.filter(a => a.windows[key].pct != null);
-  const readings = known.map(a => a.windows[key]);
-  const held = sum(group.map(a => a.windows[key].held)) / group.length;
-  const used = sum(readings.map(w=>w.pct)) / readings.length;
-  const resets = readings.map(w=>w.reset).filter(v=>v != null);
-  const age = Math.max(...readings.map(w=>w.age));
-  const parts = color ? [[known.length ? used : 0, color]]
-                      : known.map(a=>[a.windows[key].pct/known.length,a.color]);
-  const total = used + held;
-  const reset = group.length > 1 ? local("Next reset","İlk yenileme") : local("Reset","Yenileme");
-  const notes = [known.length ? pct(Math.max(0,100-total)) + local(" left"," kaldı") : t("no reading")];
-  if (held) notes.push("+" + pct(held) + local(" reserved"," ayrıldı"));
-  if (resets.length) notes.push(reset + " " + duration(Math.min(...resets)));
-  if (age > data.old) notes.push(t("read", {t:duration(age)}));
-  const windowName = key === "weekly" ? local("Week","Hafta") : t("5h");
-  return span("", span("caption", windowName, span("", span("amount " + level(total), known.length ? pct(used) : "–"),
-      known.length ? local(" used"," kullanıldı") : null)),
-    span("meter", track(parts, held)),
-    span("note " + (age > data.old ? "warn" : "dim"), notes.join(" · ")),
-    key === "weekly" && daily ? span("note dim", t(daily[0], {p:pct(daily[1])})) : null);
+// Each known account contributes its remaining share to the same average on both pages.
+function windowMeter(group, key, color) {
+  const known = group.filter(a=>a.windows[key].pct!=null), readings = known.map(a=>a.windows[key]);
+  const parts = known.map(a=>[left(a.windows[key])/known.length,a.tint]);
+  const free = sum(parts.map(part=>part[0])), held = sum(readings.map(w=>w.held))/(known.length || 1);
+  const resets = readings.map(w=>w.reset).filter(v=>v!=null), age = Math.max(...readings.map(w=>w.age));
+  const notes = [];
+  if (!known.length) notes.push(t("no reading"));
+  else if (known.length<group.length) notes.push(known.length+"/"+group.length+local(" read"," ölçüldü"));
+  if (held) notes.push(pct(held)+local(" reserved"," ayrıldı"));
+  if (resets.length) {
+    const time = duration(Math.min(...resets));
+    notes.push(group.length>1 ? local("First reset","İlk yenileme")+" · "+time : local("Resets in "+time,time+" sonra yenilenir"));
+  }
+  if (age>data.old) notes.push(t("read",{t:duration(age)}));
+  return span("gauge",span("caption",key==="weekly" ? local("Week","Hafta") : t("5h"),
+    el("b",known.length && !free ? "bad" : "",known.length ? pct(free) : "–")),
+    track(color ? [[free,color]] : parts),span("note "+(age>data.old ? "warn" : "dim"),notes.join(" · ")));
 }
-function quotaRow(p, group, mode) {
-  const a = group[0], account = mode === "account", color = account ? a.color : data.colors[p];
-  const first = span("", span("label", marker(color,!account), account ? name(a) : label(p)));
-  if (account) {
-    const state = a.flag || (!a.known ? "no reading" : a.full ? "is full" : a.used ? "in use" : a.next ? "next" : "");
-    if (state) first.append(span("note " + (a.full ? "bad" : a.flag ? "warn" : "dim"), t(state)));
-  } else {
-    const full = group.filter(a=>a.full).length;
-    const used = group.filter(a=>a.used && a.name);
-    if (used.length) first.append(span("note dim", t("now") + " ", ...used.map(a => span("",marker(a.color)," ",name(a)," "))));
-    if (full) first.append(span("note bad", t("full",{n:full})));
-    if (group.length === 1 && a.flag) first.append(span("note warn", t(a.flag)));
-  }
-  const cells = ["five_hour","weekly"].map(k=>windowMeter(group,k,mode==="combined" ? null : color,account ? a.daily : data.daily[p]));
-  return mode === "general" ? button("pool-"+p,()=>go(p),"quota",first,...cells) : div("quota",first,...cells);
+const meters = (group,color) => span("two",...["five_hour","weekly"].map(k=>windowMeter(group,k,color)));
+function ending(a) {
+  const w = a.windows.weekly, time = duration(w.reset), rest = pct(left(w));
+  return span("note expiry",name(a)," · ",local(rest+" of the weekly quota expires in "+time+".","Haftalık kotada "+rest+" kaldı. "+time+" sonra silinir."));
 }
-function quota() {
-  const groups = Object.entries(data.groups);
-  const budgets = data.budgets.map(budgetRow), unread = data.unread.map(word=>div("warn",t(word)));
-  if (!groups.length) return [...unread,section(t("quota"), [empty(data.hints[lang]),...budgets])];
-  const general = tab === "general", nodes = [];
-  const [headline, ending, dot] = data.advice[lang][tab];
-  const summary = div("summary", el("h1","",headline || (general ? t("quota") : label(tab))));
-  if (general) {
-    const count = key => data.jobs.filter(j=>j.kind===key).length;
-    summary.append(span("counts dim",t("running")+" "+count("running"),
-      span(count("waiting") ? "pill warn" : "", t("waiting")+" "+count("waiting"))));
-  }
-  nodes.push(summary);
-  if (ending) nodes.push(div("dim",dot ? marker(dot) : null,dot ? " " : null,ending));
-  if (general && data.hints[lang]) nodes.push(div("dim",data.hints[lang]));
-  if (general && data.away[lang]) nodes.push(div("",data.away[lang]));
-  if (general) nodes.push(...unread,section(t("quota"),[...groups.map(([p,g])=>quotaRow(p,g,"general")),...budgets]));
-  else {
-    const group = data.groups[tab];
-    if (group.length > 1) nodes.push(section(t("all",{p:label(tab)}),[quotaRow(tab,group,"combined")]));
-    nodes.push(section(t("accounts"),group.map(a=>quotaRow(tab,[a],"account")),group.length));
-  }
-  return nodes;
+function quotaRow(p, group, combined=false) {
+  const full = group.filter(a=>a.full).length, color = providerColor(p);
+  const count = group.length===1 ? local("1 account","1 hesap") : t("count",{n:group.length});
+  const head = span("label",marker(color,true),el("b","",label(p)),full ? span("pill bad",t("full",{n:full})) : null,
+    el("small","end",count,combined ? null : chevron()));
+  if (combined) return div("provider",head,meters(group));
+  const row = button("pool-"+p,()=>go(p),"provider",head,meters(group,color),...group.filter(a=>a.ending).map(ending));
+  row.title = group.filter(a=>a.used && a.name).map(a=>name(a)+" · "+t("in use")).join(", ");
+  return row;
+}
+const accountKey = key => key.replace(/:main$/,"").replace("codex:","codex-");
+function accountRow(a) {
+  const candidates = data.relay?.candidates || [];
+  const row = candidates.find(r=>r.pool===a.key) || candidates.find(r=>accountKey(r.pool)===accountKey(a.key));
+  const manages = row && data.relay.phase==="running" && row.pool===data.relay.manager?.pool;
+  const model = row?.models.find(([id])=>id===row.model)?.[1];
+  const state = manages ? local("Managing","Yönetiyor") : a.used ? t("in use") : a.next ? t("next") : "";
+  const node = div("provider",span("label",marker(a.tint),el("b","",name(a)),
+    a.full ? span("pill bad",local("Full","Dolu")) : null,a.flag ? span("pill warn",t(a.flag)) : null,
+    state ? span(manages ? "pill good" : "pill",state) : null,model ? el("small","end",model) : null),
+    meters([a]),a.ending ? ending(a) : null);
+  node.key = "account-"+a.key;
+  return node;
+}
+function accounts() {
+  const group = data.groups[tab];
+  return [subhead(t("accounts"),"accounts-back",()=>go("general"),t("general")),
+    div("summary",el("h2","",t("quota")),data.advice[lang][tab]),
+    div("card",quotaRow(tab,group,true),...group.map(accountRow)),...jobs(tab)];
+}
+function overview() {
+  const groups = Object.entries(data.groups), running = data.jobs.filter(j=>j.kind==="running");
+  const late = running.filter(j=>overdue(j)).length, waiting = data.jobs.filter(j=>j.kind==="waiting").length;
+  const summary = div("summary",el("h2","",data.advice[lang].general || t("general")),
+    div("",local(running.length+(running.length===1 ? " job running" : " jobs running"),running.length+" iş çalışıyor"),
+      late ? span("warn"," · ",local(late+" late",late+" iş gecikti")) : null,
+      waiting ? span("warn"," · ",local(waiting+" waiting for you",waiting+" iş seni bekliyor")) : null),
+    groups.length && data.hints[lang] ? div("",data.hints[lang]) : null,data.away[lang] || null);
+  const quota = div("card quota",div("dim",t("quota")),groups.length ? null : empty(data.hints[lang]),
+    ...groups.map(([p,g])=>quotaRow(p,g)),...data.unread.map(word=>div("warn",t(word))));
+  const budgets = data.budgets.length ? div("card budgets",el("h2","",local("API budget left","Kalan API bütçesi")),...data.budgets.map(budgetRow)) : null;
+  const quick = div("card quick",button("running",()=>go("jobs"),"caption dim",local("Running jobs","Çalışan işler"),chevron()),
+    ...running.slice(0,4).map(job=>jobRow(job,true)),running.length ? null : empty(data.jobs.length ? local("No jobs running.","Çalışan iş yok.") : t("no units")),
+    running.length>4 ? button("more-running",()=>go("jobs"),"line",t("more",{n:running.length-4})) : null);
+  const relay = data.relay, next = relay?.candidates?.find(r=>r.pool===relay.following);
+  const manager = relay && !relay.error ? button("current-manager",()=>go("managers"),"card caption",
+    span("",el("b","",relayNow()[0]),next ? span("note",local("Next account","Sıradaki hesap")+" · "+next.label) : null),chevron()) : null;
+  return [div("overview",relayHint(),summary,div("stack",quota,budgets),div("stack",quick,todoSection(),manager))];
 }
 
 const accountOf = job => Object.values(data.groups).flat().find(a=>a.key===job.account);
 const phrase = job => job.words.filter(Boolean).map(w=>Array.isArray(w) ? t(w[0])+" "+w[1] : t(w)).join(" · ");
-function jobRow(job, detail=false) {
-  const a = accountOf(job), color = a?.color || data.colors[job.provider] || data.colors.other;
-  const running = job.kind === "running", waiting = job.kind === "waiting", bad = job.words.includes("rejected");
-  const mark = running ? marker(color) : waiting ? span("warn","!") : job.kind==="reserved" ? span("dim","–")
-                     : ["check","review"].includes(job.kind) ? span("dim","○")
-                     : bad ? span("bad","×") : span("good","✓");
-  const fields = [span("name",mark,span("",job.id))];
-  const place = [job.model, job.connection || a?.name].filter(Boolean).join(" · ");
-  if (running) {
-    const late = job.expected && job.elapsed > 2*job.expected;
-    const timing = [duration(job.elapsed)];
-    if (job.expected) timing.push(duration(job.expected));
-    fields.push(span("dim",place || "–"),span("meter",track([[job.expected ? 100*job.elapsed/job.expected : 0,color]]),
-      span("time " + (late ? "warn" : "dim"),timing.join(" / "),late ? local(" late"," gecikti") : "")));
-  } else {
-    const text = [phrase(job)];
-    text.push(detail || tab==="jobs" ? place : job.connection);
-    if (detail && job.elapsed != null && job.kind!=="reserved") text.push(t("took",{t:duration(job.elapsed)}));
-    if (!detail && tab==="jobs" && job.cost) text.push(usd(job.cost.usd));
-    fields.push(span(waiting ? "status warn" : "status dim",text.filter(Boolean).join(" · ")));
-  }
-  if (detail) return div("job",...fields);
+const overdue = job => job.kind==="running" && job.expected && job.elapsed>job.expected;
+function delay(job) {
+  const time = duration(job.elapsed-job.expected);
+  return local(time+" late",time+" gecikti");
+}
+const timing = job => el("small","",duration(job.elapsed),job.expected ? " · "+t("expected",{t:duration(job.expected)}) : null);
+const place = job => [job.model,job.connection || accountOf(job)?.name].filter(Boolean).join(" · ");
+function jobRow(job, quick=false) {
+  const running = job.kind==="running", bad = job.words.includes("rejected");
+  const dot = marker(providerColor(job.provider)), text = phrase(job), where = place(job);
+  const info = span("job-title",el("b","",job.id),quick || !where ? null : el("small","",where));
+  let detail;
+  if (quick) {
+    const late = overdue(job), time = late ? delay(job) : duration(job.elapsed);
+    detail = el("small",late ? "warn" : "",[job.model || job.connection,time].filter(Boolean).join(" · "));
+  } else if (running) detail = span("timing",overdue(job) ? span("warn",delay(job)) : null,timing(job));
+  else detail = span(bad ? "bad" : job.kind==="waiting" ? "warn" : job.kind==="done" ? "good" : "dim",
+    job.elapsed!=null ? span("note",duration(job.elapsed)) : null,text);
   return button("job-"+job.id,()=>{
-    previousScroll = scrollY;
+    previousScroll = $("main").scrollTop;
     previousKey = "job-"+job.id;
     opened = job.id;
     copied = "";
     render();
-    window.scrollTo(0,0);
-    $(".back").focus({preventScroll:true});
-  },"job",...fields);
-}
-function show(next) {
-  board = next;
-  document.cookie = "uos_view="+(board ? "board" : "list")+"; path=/; max-age=31536000; samesite=strict";
-  render();
+    $("main").scrollTop=0;
+    focusKey("back");
+  },"job",dot,info,detail,quick ? null : chevron());
 }
 function views() {
-  const choice = (key, title, on) => {
-    const node = button("view-"+key,()=>show(key==="board"),"",title);
+  const choice = (key,title,on) => {
+    const node = button("view-"+key,()=>{
+      board = key==="board";
+      keep("uos_view",board ? "board" : "list");
+      render();
+    },"",sign(icons[key]),title);
     node.setAttribute("aria-pressed",on);
     return node;
   };
-  return div("views",choice("list",local("List","Liste"),!board),choice("board",local("Board","Pano"),board));
-}
-function stages() {
-  const columns = [];
-  for (const kind of ["reserved","running","check","review","waiting","done"]) {
-    const found = data.jobs.filter(j=>j.kind===kind);
-    if (found.length) columns.push(section(t(kind),found.map(j=>jobRow(j)),String(found.length),kind==="waiting" ? "warn" : ""));
-  }
-  return div("columns board",...columns);
+  return div("segments views",choice("list",local("List","Liste"),!board),choice("board",local("Board","Pano"),board));
 }
 const more = count => count > 0 ? [div("line dim",t("more",{n:count}))] : [];
-function queue(most) {
-  const rows = data.queue.slice(0,most).map(({id,after})=>div("line",id,after.length ? span("dim",t("after",{u:after.join(", ")})) : null));
-  return section(t("queue"),[...rows,...more(data.queue.length-most)],String(data.queue.length));
-}
-function jobs() {
-  const nodes = [], columns = [], provider = data.groups[tab], staged = tab==="jobs" && board && data.jobs.length;
-  if (tab==="jobs" && data.jobs.length) nodes.push(views());
-  if (staged) nodes.push(stages());
-  for (const kind of staged ? [] : ["running","reserved","check","review","waiting","done"]) {
-    if (provider && kind!=="running") continue;
-    const found = data.jobs.filter(j=>j.kind===kind && (!provider || j.provider===tab || provider.includes(accountOf(j))));
-    if (!found.length && kind!=="running") continue;
-    const shown = tab==="general" && kind!=="waiting" ? found.slice(0,4) : found;
-    const rows = shown.map(j=>jobRow(j));
-    if (!rows.length) rows.push(empty(data.jobs.length ? local("No units running.","Çalışan iş yok.") : t("no units")));
-    if (found.length>shown.length) rows.push(button("more-"+kind,()=>go("jobs"),"line",t("more",{n:found.length-shown.length})));
-    (tab==="general" && kind!=="running" ? columns : nodes).push(section(t(provider ? "on these" : kind),rows,String(found.length),kind==="waiting" ? "warn" : ""));
+function jobs(provider) {
+  const nodes = provider ? [] : [div("caption",title(label("jobs")),views())], groups = [];
+  for (const kind of provider ? ["running"] : ["waiting","running","reserved","check","review","done"]) {
+    const found = data.jobs.filter(j=>j.kind===kind && (!provider || j.provider===provider || data.groups[provider].includes(accountOf(j))));
+    if (!found.length) continue;
+    const group = section(t(provider ? "on these" : kind),found.map(job=>jobRow(job)),String(found.length));
+    group.key = kind;
+    groups.push(group);
   }
-  if (data.queue.length && !provider) (tab==="general" ? columns : nodes).push(queue(tab==="general" ? 4 : 15));
-  if (columns.length) nodes.push(div("columns",...columns));
-  if (tab==="jobs") {
-    nodes.push(section(t("manager"),data.managers.map(([,holder,expired,auto])=>
-      div("line",holder || t("unlocked"),span(expired?"warn":"good",[expired?t("expired"):"",auto?t("autonomous"):""].filter(Boolean).join(" · "))))));
-  }
+  if (groups.length) nodes.push(div(!provider && board ? "groups board" : "groups",...groups));
+  else nodes.push(empty(provider ? local("No jobs running here.","Bu hesaplarda çalışan iş yok.") : t("no units")));
+  if (provider) return nodes;
+  if (data.queue.length) nodes.push(section(t("queue"),data.queue.map(({id,after})=>div("line",id,after.length ? span("dim",t("after",{u:after.join(", ")})) : null)),String(data.queue.length)));
+  nodes.push(section(t("manager"),data.managers.map(([,holder,expired,auto])=>
+    div("line",holder || t("unlocked"),span(expired?"warn":"good",[expired?t("expired"):"",auto?t("autonomous"):""].filter(Boolean).join(" · "))))));
   return nodes;
 }
 function todoChoices() {
@@ -447,27 +789,44 @@ function todoRow(row, open) {
   const status = t("todo state "+(row.asked ? "asked" : row.state));
   const author = data.words[lang]["todo by "+row.by] || row.by || t("todo unknown");
   const meta = [status,row.date || "–",author,row.when].filter(Boolean).join(" · ");
-  const actions = div("todo-actions");
-  const item = div("todo-item",div("todo-row",span("",span("mono",row.number+". "),row.text,
-    span("dim todo-meta",meta)),open ? actions : null));
+  const text = lang==="tr" && row.tr || row.text;
+  const item = div("todo-item"), task = span("task",text);
   item.key = key;
-  if (!open) return item;
-  for (const action of ["start","done","drop"]) {
-    const control = button(key+"-"+action,()=>{
-      if (action!=="start") return changeTodo({action,number:row.number},key+"-"+action);
-      todoAsk=row.number;
-      render();
-      focusKey(key+"-cancel");
-    },"",t("todo "+action));
-    control.setAttribute("aria-label",t("todo "+action)+" "+row.number);
-    actions.append(control);
+  if (!open) {
+    item.append(task,span("dim",meta));
+    return item;
+  }
+  if (row.asked || row.state!=="ready" || row.by==="manager") task.append(span("note",row.by==="manager" ? author+" · " : "",status));
+  const start = button(key+"-start",()=>{
+    todoMenu=null;
+    todoAsk=row.number;
+    render();
+    focusKey(key+"-cancel");
+  },"big",t("todo start"));
+  start.setAttribute("aria-label",t("todo start")+" "+row.number);
+  const more = button(key+"-more",()=>{
+    todoMenu=todoMenu===row.number ? null : row.number;
+    todoAsk=null;
+    render();
+  },"icon","•••");
+  more.setAttribute("aria-label",local("More actions","Diğer işlemler")+" "+row.number);
+  more.setAttribute("aria-expanded",todoMenu===row.number);
+  item.append(div("todo-row",span("circle"),task,start,more));
+  if (todoMenu===row.number) {
+    const actions = div("controls",span("dim",row.number+" · "+meta));
+    for (const action of ["done","drop"]) {
+      const control = button(key+"-"+action,()=>changeTodo({action,number:row.number},key+"-more"),"big",t("todo "+action));
+      control.setAttribute("aria-label",t("todo "+action)+" "+row.number);
+      actions.append(control);
+    }
+    item.append(actions);
   }
   if (todoAsk===row.number) {
     const [message,choices] = todoChoices();
-    const question = div("todo-ask",el("p","",el("strong","",t("todo confirm"))," ",row.text),
-      el("p","",message),div("todo-actions",...choices.map(([action,client,label])=>
+    const question = div("todo-ask",el("p","",el("strong","",t("todo confirm"))," ",text),
+      el("p","",message),div("controls",...choices.map(([action,client,label])=>
         button(key+"-choose-"+(client || action),()=>changeTodo({action,number:row.number,...(client ? {client} : {})},
-          key+"-start"),"",label)),
+          key+"-start"),"big",label)),
       button(key+"-cancel",closeTodoAsk,"",t("todo cancel"))));
     question.setAttribute("role","group");
     question.setAttribute("aria-label",t("todo confirm"));
@@ -491,7 +850,7 @@ function todoSection() {
   input.placeholder = t("todo text");
   input.setAttribute("aria-label",t("todo text"));
   input.oninput = event => {todoDraft=event.target.value};
-  const add = el("button","",t("todo add"));
+  const add = el("button","big primary",t("todo add"));
   add.key = "todo-add";
   const form = el("form","todo-form",input,add);
   form.onsubmit = event => {
@@ -507,23 +866,12 @@ function todoSection() {
   summary.key = "todo-finished";
   const folded = el("details","todo-closed",summary,...closed.map(row=>todoRow(row,false)));
   folded.hidden = !closed.length;
-  const sectionNode = section(t("todo"),[form,feedback,rows,folded]);
+  const count = el("small","",open.length+local(" open"," açık"));
+  const heading = tab==="todo" ? div("caption",el("h2","",local("Tasks","Görevler")),count)
+    : button("todo-list",()=>go("todo"),"caption",el("h2","",t("todo")),span("end",count,chevron()));
+  const sectionNode = div("card tasks",heading,form,feedback,rows,folded);
   sectionNode.key = "todo";
   return sectionNode;
-}
-async function request(route, options={}) {
-  const controller=new AbortController(), timeout=setTimeout(()=>controller.abort(),6000);
-  try {
-    const response=await fetch(route,{cache:"no-store",signal:controller.signal,redirect:"error",...options});
-    if (!response.headers.get("Content-Type")?.includes("application/json")) return [response,null];
-    const result=await response.json().catch(error=>{
-      if (response.ok) throw error;
-      return null;
-    });
-    return [response,result];
-  } finally {
-    clearTimeout(timeout);
-  }
 }
 async function changeTodo(fields, key) {
   if (todoSending) return;
@@ -540,6 +888,7 @@ async function changeTodo(fields, key) {
         if (input) input.value="";
       }
       if (todoAsk===fields.number) todoAsk=null;
+      if (todoMenu===fields.number) todoMenu=null;
       setTimeout(load,600);
     }
   } catch {
@@ -553,36 +902,41 @@ async function changeTodo(fields, key) {
 }
 function back() {
   opened = null;
+  toEnd = tab==="chat";
   render();
-  window.scrollTo(0,previousScroll);
+  $("main").scrollTop=previousScroll;
   focusKey(previousKey);
 }
 function details() {
   const job = data.jobs.find(j=>j.id===opened);
-  const rows = [div("summary",el("h1","",opened),button("back",back,"back","← ",local("Back","Geri")))];
-  if (!job) return [...rows,empty(local("This unit is no longer listed.","Bu iş artık listede yok."))];
+  const rows = [subhead(local("Job details","İş ayrıntısı"),"back",back,label(tab)),title(opened)];
+  if (!job) return [...rows,empty(local("This job is no longer listed.","Bu iş artık listede yok."))];
   if (job.target) rows.push(div("dim",job.target));
-  if (job.goal) rows.push(div("",span("dim",t("goal")+": "),job.goal));
+  if (job.goal) rows.push(div("dim",data.demo ? local(job.goal,job.id+" için örnek hedef") : job.goal));
   const cost = job.cost;
   const used = show => t("tokens",{n:cost ? show(cost.tokens) : "–"});
-  const usage = div("line",precise(span("",used(v=>short(v))),used(v=>number(v))),
-    span("",t("as api")," ",cost?.shared ? t("about")+" " : "",money("b","",cost?.usd)));
-  rows.push(section(t(job.kind),[jobRow(job,true),usage]));
-  if (job.choice[lang].length) rows.push(section(t("choice"),job.choice[lang].map(text=>div("line",text))));
+  const fact = (label,value) => div("",el("small","",label),el("b","",value));
+  const usage = div("card",div("two metrics",fact(local("Model and account","Model ve hesap"),place(job) || "–"),
+    fact(local("Time","Süre"),job.kind==="running" ? timing(job) : duration(job.elapsed)),
+    fact(local("Usage","Kullanım"),precise(span("",used(v=>short(v))),used(v=>number(v)))),
+    fact(local("Estimated API cost","Tahmini API tutarı"),span("",cost?.shared ? t("about")+" " : "",money("span","",cost?.usd)))));
+  if (job.choice[lang].length) usage.append(foldable("choice","choice",[local("Why this model?","Neden bu model?")],job.choice[lang].map(text=>div("line",text))));
+  rows.push(div("card caption"+(job.kind==="waiting" || overdue(job) ? " alert" : ""),el("b","",t(job.kind)),
+    overdue(job) ? span("warn",delay(job)) : phrase(job)));
   const files = job.files.map(([file,added,removed])=>div("line",el("code","",file),
     span("mono",span("good",added ? "+"+added : t("new")),Number(removed) ? span("bad"," −"+removed) : null)));
-  rows.push(section(t("files"),files.length ? [...files,...more(job.count.files-files.length)] : [empty(t("no files"))],
-    String(job.count.files)));
+
   const checks = job.checks.map(c=>div("line",el("code",c.ok?"good":"bad",c.ok?"✓ ":"× ",c.command),duration(c.seconds)));
   for (const [kind,file,line,ok] of job.flags) checks.push(div("line",span(ok?"good":"warn",ok?"✓ ":"! ",kind),file+":"+line));
   checks.push(...more(job.count.checks+job.count.flags-checks.length));
   rows.push(section(local("Checks","Kontroller"),checks.length ? checks : [empty(t("no proof"))],t(job.verdict)));
+  rows.push(section(t("files"),files.length ? [...files,...more(job.count.files-files.length)] : [empty(t("no files"))],String(job.count.files)),usage);
   const review = job.review, word = verdict => t(verdict==="pass" ? "passed" : "failed");
   if (review) rows.push(section(t("independent"),[
     review.by ? div("line",review.by,span("dim",t("verdicts",{s:word(review.scope),q:word(review.quality)}))) :
       div("line",t(review.state==="required" ? "review due" : review.state)),
-    ...(review.note ? [div("line",review.note)] : [])],review.by ? t(review.state) : ""));
-  if (job.notes.length) rows.push(section(t("notes"),[...job.notes.map(text=>div("line",text)),...more(job.count.notes-job.notes.length)]));
+    ...(review.note ? [div("line",sample(review.note))] : [])],review.by ? t(review.state) : ""));
+  if (job.notes.length) rows.push(section(t("notes"),[...job.notes.map(text=>div("line",sample(text))),...more(job.count.notes-job.notes.length)]));
   if (job.next) rows.push(section(t("next command"),[div("line",el("code","copy",job.next),
     button("copy",()=>navigator.clipboard?.writeText(job.next).then(()=>{copied=job.next; render()},()=>{}),"dim",
       copied===job.next ? local("Copied","Kopyalandı") : local("Copy","Kopyala")))]));
@@ -590,47 +944,56 @@ function details() {
 }
 
 function chart(daily) {
-  const most = Math.max(...Object.values(daily).map(row=>sum(Object.values(row))));
+  const dates = Object.keys(daily).slice(-period);
+  const total = date => sum(Object.values(daily[date]));
+  const selected = daily[day] && dates.includes(day) ? day : dates.at(-1);
+  const at = dates.indexOf(selected), width = innerWidth<360 ? 5 : 7;
+  const start = Math.max(0,Math.min(at-3,dates.length-width)), shown = dates.slice(start,start+width);
+  const most = Math.max(...dates.map(total));
   if (!most) return section(t("by day"),[empty()]);
-  const bars = div("chart"), dates = Object.keys(daily);
-  const selected = daily[day] ? day : dates[dates.length-1];
-  let caption;
-  for (const [date,row] of Object.entries(daily)) {
-    const describe = show => [date,show(sum(Object.values(row))),...Object.entries(row).map(([p,v])=>label(p)+" "+show(v))].join(" · ");
-    const text = describe(dollars);
-    const bar = button("day-"+date,()=>{day=date; render()}, "");
-    bar.title = text;
-    bar.setAttribute("aria-label",text);
+  const bars = div("chart");
+  const format = date => new Date(date+"T12:00").toLocaleDateString(lang,{day:"numeric",month:"short"});
+  const choose = date => {day=date; render()};
+  for (const date of shown) {
+    const row = daily[date], stack = span("bars");
+    const bar = button("day-"+date,()=>choose(date),"",stack,Number(date.slice(-2)));
+    bar.title = [date,price(total(date)),...Object.entries(row).map(([p,v])=>label(p)+" "+price(v))].join(" · ");
+    bar.setAttribute("aria-label",bar.title);
     bar.setAttribute("aria-pressed",date===selected);
-    if (date===selected) caption=describe(usd);
     for (const [provider,value] of Object.entries(row)) {
       if (!value) continue;
-      const segment = fill(span(""), data.colors[provider] || data.colors.other);
+      const segment = fill(span(""),providerColor(provider));
       segment.style.height = value*100/most+"%";
-      bar.append(segment);
+      stack.append(segment);
     }
     bars.append(bar);
   }
-  const line = div("",caption);
-  line.id = "day";
-  return section(t("by day"),[bars,div("line dim",span("",dates[0]),span("",t("today"))),line],money("span","",most));
+  const arrow = by => {
+    const date = dates[at+by], node = button("day-step-"+by,()=>date && choose(date),"icon",chevron());
+    node.setAttribute("aria-label",by<0 ? local("Previous day","Önceki gün") : local("Next day","Sonraki gün"));
+    node.setAttribute("aria-disabled",!date);
+    return node;
+  };
+  const legend = Object.entries(daily[selected]).map(([p,v])=>span("label",marker(providerColor(p)),label(p)," ",usd(v)));
+  return div("card daily",div("caption",el("h2","",local("Daily amounts","Günlük tutarlar")),el("small","",usd(most),local(" peak"," en yüksek"))),
+    bars,div("caption",arrow(-1),el("b","",format(selected)+" · "+usd(total(selected))),arrow(1)),div("controls dim",...legend));
 }
 function spending() {
   if (!data.spend) return [empty(t("counting long"))];
   const {periods,daily,unpriced,unread} = data.spend;
-  const title = n => n===1 ? t("today") : t("last",{n});
-  const tabs = div("periods");
+  const periodName = n => n===1 ? t("today") : t("last",{n});
+  const tabs = div("periods segments");
   for (const n of [1,7,30]) {
-    const item = button("period-"+n,()=>{period=n; render()},"",title(n),money("strong","",periods[n].total));
+    const item = button("period-"+n,()=>{period=n; day=null; render()},"",periodName(n),money("strong","",periods[n].total));
     item.setAttribute("aria-pressed",period===n);
     tabs.append(item);
   }
   const {total,providers,models} = periods[period];
-  const rows = providers.map(([p,value])=>div("money",span("label",marker(data.colors[p],true),label(p)),
-    track([[100*value/(providers[0][1]||1),data.colors[p]]]),money("span","amount",value),span("dim",pct(100*value/(total||1)))));
-  const nodes = [tabs,div("dim",local("Estimated API value across local projects. This is not a bill.",
-                                              "Yerel projelerin tahmini API karşılığı. Bu bir fatura değildir.")),
-    section(title(period),rows.length?rows:[empty(local("No priced usage in local logs.","Yerel kayıtlarda fiyatlı kullanım yok."))],t("as api")),
+  const rows = providers.map(([p,value])=>div("money",span("label",marker(providerColor(p),true),label(p)),
+    track([[100*value/(total||1),providerColor(p)]]),money("span","amount",value),span("dim",pct(100*value/(total||1)))));
+  const nodes = [div("summary",title(label("spend")),local("Estimated API cost across local projects.","Tüm yerel projelerin tahmini API maliyeti."),
+    span("note",local("This is not a bill.","Bu bir fatura değildir."))),tabs,
+    section(periodName(period),rows.length?rows:[empty(local("No priced usage in local logs.","Yerel kayıtlarda fiyatlı kullanım yok."))],money("span","",total)),
     chart(daily)];
   const headings = ["first","per unit","time","units"].map(k=>t(k));
   const cards = models.some(m=>m[3]?.total);
@@ -639,8 +1002,8 @@ function spending() {
   for (const [p,model,value,card] of models) {
     const values = card?.total ? [pct(card.passed*100/card.total),usd(card.usd),duration(card.seconds),card.total] : [];
     const stats = span("stats",...values.map((v,i)=>span("",el("small","mobile",headings[i]," "),v)));
-    list.push(div("money"+(cards?" model":""),span("label",marker(data.colors[p]),model),
-      track([[100*value/(models[0][2]||1),data.colors[p]]]),money("span","amount",value),stats));
+    list.push(div("money"+(cards?" model":""),span("label",marker(providerColor(p)),model),
+      track([[100*value/(models[0][2]||1),providerColor(p)]]),money("span","amount",value),stats));
   }
   if (!cards) list.push(empty(t("no cards")));
   nodes.push(section(t("models"),list));
@@ -649,17 +1012,1042 @@ function spending() {
   return nodes;
 }
 
+const translated = (row, text=row.text) => lang==="tr" && row.tr?.[text] || text;
+function clock(value, timeOnly=false) {
+  const at = new Date(value), today = at.toDateString()===new Date().toDateString();
+  return at.toLocaleString(lang,{...(today || timeOnly ? {} : {day:"numeric",month:"short"}),hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+}
+function toast(text, bad=false) {
+  const node = $("#toast");
+  node.textContent = text;
+  node.className = bad ? "bad" : "good";
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(()=>{node.textContent=""},bad ? 12000 : 4000);
+}
+let waitingForChat = false;
+async function followReply() {
+  const relay = data?.relay, last = relay?.chat?.at(-1);
+  if (waitingForChat || tab!=="chat" || document.hidden || data?.demo || relay?.phase!=="watching" ||
+      last?.place!=="panel" || last.kind!=="message" || last.id<=relay.read || seconds(last.at,data.time)>60) return;
+  waitingForChat = true;
+  try {
+    const [response,next] = await request("data",{headers:{"X-UOS-Chat":String(last.id)}});
+    if (!response.ok) return;
+    if (next?.relay?.at>=data.relay.at && next.relay.chat) {
+      rememberChat(next.relay.chat);
+      data.relay = next.relay;
+      delete marks.relay;
+      render();
+    }
+    setTimeout(followReply,50);
+  } catch {
+    // The normal refresh also handles a lost connection.
+  } finally {
+    waitingForChat = false;
+  }
+}
+async function changeRelay(fields, done) {
+  if (relaySending) return toast(local("One moment, the last step is still being saved.","Bir saniye, önceki adım hâlâ kaydediliyor."));
+  relaySending = true;
+  try {
+    const [response,result] = await request("relay",{method:"POST",body:JSON.stringify(fields),
+      headers:{"Content-Type":"application/json","Accept-Language":lang}});
+    if (result?.relay && !(result.relay.at<data.relay?.at)) {
+      rememberChat(result.relay.chat);
+      data.relay = result.relay;
+      delete marks.relay;
+    }
+    toast(result?.message || local("This did not work. Try again.","Olmadı. Yeniden dene."),!response.ok);
+    if (response.ok) done?.();
+    if (response.ok && fields.action==="say") followReply();
+  } catch {
+    toast(local("No answer from the panel. Check whether it worked before you try again.",
+                "Panelden yanıt gelmedi. Yeniden denemeden önce olup olmadığına bak."),true);
+  } finally {
+    relaySending = false;
+    render();
+  }
+}
+const controlWord = text => ({fresh:local("Refresh the context","Bağlamı tazele"), handover:local("Hand over now","Şimdi devret"), pause:local("Pause","Duraklat"),
+  resume:local("Go on","Devam et"), stop:local("Stop the work","İşi durdur"),
+  back:local("Back to my own chat","Kendi sohbetime dön"), stay:local("Stay with this manager","Bu yöneticiyle kal")})[text] || text;
+const control = text => button("control-"+text,()=>changeRelay({action:"control",text}),"big",controlWord(text));
+function toggle(key, on, title, action) {
+  const node = button(key,action,"switch",span(""));
+  node.setAttribute("role","switch");
+  node.setAttribute("aria-checked",on);
+  node.setAttribute("aria-label",title);
+  return node;
+}
+const setting = (title, detail, action) => div("setting",span("",el("strong","",title),span("note dim",detail)),action);
+// A pause that the manager has not seen yet.
+const pausing = () => data.relay.chat.filter(row=>row.kind==="control" && row.id>data.relay.read).at(-1)?.text==="pause";
+// Who manages, and what happens at the moment.
+function relayNow() {
+  const {phase,manager,question,approval,chat,read,until,reason} = data.relay;
+  const running = data.jobs.filter(job=>job.kind==="running").length;
+  if (phase==="running") return [
+    local(`${manager?.label || "Another AI"} manages now.`,`${manager?.label || "Başka bir yapay zekâ"} yönetiyor.`),
+    pausing() ? local("Stops after this step.","Bu adımdan sonra duracak.")
+      : approval ? local("Waits for your permission.","İznini bekliyor.") : question ? local("Waits for your answer.","Yanıtını bekliyor.")
+      : chat.some(row=>row.from==="user" && row.kind==="message" && row.id>read) ? local("Reads your message next.","Sırada senin mesajın var.")
+      : running ? local(running===1 ? "1 job is running." : `${running} jobs are running.`,`${running} iş çalışıyor.`)
+      : local("Works on the next step.","Sonraki adım üzerinde çalışıyor.")];
+  if (phase==="waiting" && reason) return [local("Work waits.","İş bekliyor."),reason[lang]];
+  if (phase==="waiting") return [local("All accounts are full.","Bütün hesaplar dolu."),
+    until ? local(`Work goes on by itself at ${clock(until)}.`,`İş kendiliğinden devam edecek: ${clock(until)}.`)
+      : local("Work goes on by itself when one is free.","Biri boşalınca iş kendiliğinden devam edecek.")];
+  if (phase==="stopped" && reason?.en==="Paused.") return [local("Paused.","Duraklatıldı."),
+    local("Write a message or press Go on.","Mesaj yaz ya da Devam et’e bas.")];
+  if (phase==="stopped") return [local("The work has stopped.","İş durdu."),reason ? reason[lang] : local("It needs you.","Sana ihtiyacı var.")];
+  if (phase==="finished") return [local("The work is finished.","İş bitti."),""];
+  const delivery = data.relay.delivery;
+  const app = {claude:"Claude Code",codex:"Codex",antigravity:"Antigravity"}[delivery?.client];
+  if (phase==="watching" && app) return [
+    local(`Your chat in ${app} manages this project.`,{claude:"Claude Code'daki sohbetin yönetiyor.",
+      codex:"Codex'teki sohbetin yönetiyor.",antigravity:"Antigravity'deki sohbetin yönetiyor."}[delivery.client]),
+    delivery.background ? local("UOS is continuing this chat in the background.","UOS aynı sohbete arka planda devam ediyor.")
+      : local("Write here or in the app.","Buradan da uygulamadan da yazabilirsin.")];
+  return [local("Your own chat manages now.","Şu an kendi sohbetin yönetiyor."),
+    phase==="off" ? local("Turn on automatic handover to write here.","Buradan yazmak için otomatik devri aç.")
+      : local("Write in the project chat once so UOS can find it.","UOS'un bulabilmesi için proje sohbetine bir kez yaz.")];
+}
+function relayWarnings() {
+  const {health,enabled,candidates} = data.relay, texts = [];
+  if (health==="starting") texts.push(local("Automatic handover is starting…","Otomatik devir başlatılıyor…"));
+  if (health==="failed") texts.push(local("Automatic handover does not run. Turn it off and on again under Managers.",
+    "Otomatik devir çalışmıyor. Yöneticiler ekranında kapatıp yeniden aç."));
+  if (enabled && !candidates.some(row=>row.on)) texts.push(local("Nobody can take over. Switch on at least one account under Managers.",
+    "Devralacak kimse yok. Yöneticiler ekranında en az bir hesabı aç."));
+  return div("",...texts.map(text=>div("line warn",text)));
+}
+function managerStatus(row) {
+  const words = {ready:local("ready","hazır"), full:row.reset ? local("full until ","dolu, açılış ")+clock(row.reset) : local("full","dolu"),
+    unknown:local("quota not known yet","kotası henüz bilinmiyor"), login:local("sign in needed","giriş gerekli"), closed:local("closed","kapalı"),
+    protected:local("protected, used last","korumalı, en son kullanılır"), restricted:local("cannot manage this project","bu projeyi yönetemez"),
+    missing:local("its app is not installed","uygulaması kurulu değil")};
+  const free = row.pct==null ? "" : pct(Math.max(0,100-row.pct))+local(" left"," kaldı");
+  return [row.status==="ready" && free ? null : words[row.status] || row.status,free].filter(Boolean).join(" · ");
+}
+// The same names in every language, as the model makers write them.
+const levels = {low:"Low",medium:"Mid",high:"High",xhigh:"X High",max:"Max"};
+const levelName = id => levels[id] || id;
+function picker(key, value, items, title, change) {
+  const node = el("select","",...items.map(([id,text])=>{
+    const option = el("option","",text);
+    option.value = id;
+    return option;
+  }));
+  node.key = key;
+  node.value = value;
+  node.setAttribute("aria-label",title);
+  node.oninput = event => change(event.target.value);
+  return node;
+}
+function managerRow(row, i, rows) {
+  const [client,shade] = {claude:["Claude","claude"],codex:["Codex","codex"],agy:["Antigravity","gemini"]}[row.client] || [row.client,"other"];
+  const {pool,on} = row, manages = data.relay.phase==="running" && data.relay.manager?.pool===pool;
+  const tone = row.status==="ready" ? "" : row.status==="full" ? "bad" : "warn";
+  const choice = picker("model-"+pool,row.model,row.models,local("Model of ","Model: ")+row.label,model=>changeRelay({action:"model",pool,model}));
+  const level = picker("effort-"+pool,row.effort,row.efforts.map(id=>[id,levelName(id)]),local("Thinking level of ","Düşünme seviyesi: ")+row.label,
+    effort=>changeRelay({action:"effort",pool,effort}));
+  const step = (by, sign, title) => {
+    const end = !rows[i+by], node = button((by<0 ? "up-" : "down-")+pool,()=>end || changeRelay({action:"move",pool,step:by}),"big",sign);
+    node.setAttribute("aria-label",title+": "+row.label);
+    node.setAttribute("aria-disabled",end);
+    return node;
+  };
+  const model = row.models.find(([id])=>id===row.model)?.[1];
+  const edit = button("edit-"+pool,()=>{
+    editing=editing===pool ? null : pool;
+    render();
+  },"edit",[model,levelName(row.effort)].join(" · "),chevron());
+  edit.setAttribute("aria-expanded",editing===pool);
+  edit.setAttribute("aria-label",row.label+" · "+edit.textContent);
+  const node = div("manager"+(on ? "" : " off"),span("rank",on ? rows.slice(0,i+1).filter(r=>r.on).length : "–"),
+    span("who",span("label",marker(providerColor(shade),true),el("strong","",row.label),
+      manages ? span("pill good",local("Managing","Yönetiyor"))
+        : data.relay.following===pool ? span("pill",local("Next","Sıradaki"))
+        : row.status==="full" ? span("pill bad",local("Full","Dolu")) : null),
+      span("note",client," · ",span(on ? tone : "",managerStatus(row))),edit),
+    choice,level,toggle("use-"+pool,on,row.label,()=>changeRelay({action:"use",pool,on:!on})),
+    reordering ? span("tools",step(-1,"↑",local("Move up","Yukarı al")),step(1,"↓",local("Move down","Aşağı al"))) : null);
+  node.key = "manager-"+pool;
+  return node;
+}
+function sign(...paths) {
+  const make = (tag, fields) => {
+    const node = document.createElementNS("http://www.w3.org/2000/svg",tag);
+    for (const [name,value] of Object.entries(fields)) node.setAttribute(name,value);
+    return node;
+  };
+  const node = make("svg",{class:"sign",viewBox:"0 0 24 24","aria-hidden":"true"});
+  node.append(...paths.map(d=>make("path",{d})));
+  return node;
+}
+const icons = {
+  general:"M4 11.5 12 5l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5h-5v5H5a1 1 0 0 1-1-1z",
+  chat:"M5 5h14a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 16h-7l-4.5 4v-4H5A1.5 1.5 0 0 1 3.5 14.5v-8A1.5 1.5 0 0 1 5 5z",
+  managers:"M12 4v4M12 16v4M5 8h14v8H5zM9 12h.1M15 12h.1",
+  jobs:"M9 6h11M9 12h11M9 18h11M4 6h.1M4 12h.1M4 18h.1",
+  spend:"M5 20V11M12 20V4M19 20v-6",
+  settings:"M4 7h9M17 7h3M4 17h3M11 17h9M15 4.8v4.4M9 14.8v4.4",
+  project:"M3 6h7l2 2h9v12H3z", language:"M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M3 12h18M12 3c-5 5-5 13 0 18 5-5 5-13 0-18",
+  theme:"M20 14a9 9 0 0 1-10-11 9 9 0 1 0 10 11Z",
+  notice:"M5 17h14l-2-4V9a5 5 0 0 0-10 0v4zM10 20q2 2 4 0",
+  order:"M6 20V4L2 8M6 4l4 4M18 4v16l-4-4M18 20l4-4",
+  list:"M5 6h14M5 12h14M5 18h14", board:"M4 5h6v14H4zM14 5h6v9h-6z"
+};
+const chevron = () => sign("m9 6 6 6-6 6");
+const title = text => el("h1","",text);
+const subhead = (text, key, action, caption) => div("subhead",button(key,action,"back",sign("m15 6-6 6 6 6"),caption),title(text));
+const shield = "M12 3.2 19 5.8v5.4c0 4.5-2.9 7.9-7 9.6-4.1-1.7-7-5.1-7-9.6V5.8z";
+const modes = {
+  ask:[["Ask me","Bana sor"],["Asks about decisions and before it commits, uploads or publishes","Karar gerekince, commit’ten, yüklemeden ve yayından önce sorar"],
+    ["M8 12.5V6a1.6 1.6 0 0 1 3.2 0v5M11.2 11V4.6a1.6 1.6 0 0 1 3.2 0V11M14.4 11V6.2a1.6 1.6 0 0 1 3.2 0V14c0 4-2.6 6.6-6 6.6-2.7 0-4.3-1.3-5.6-3.6L3.9 13.4a1.5 1.5 0 0 1 2.6-1.5L8 14"]],
+  auto:[["Approve for me","Benim yerime onayla"],["Decides by itself and asks only before it uploads or publishes","Kendi karar verir, yalnızca yüklemeden ve yayından önce sorar"],
+    [shield,"m9 12 2.2 2.2L15.2 10"]],
+  full:[["Full access","Tam yetki"],["Never asks. For 8 hours it also uploads and publishes by itself","Hiç sormaz, 8 saat boyunca kendisi yükler ve yayınlar"],
+    [shield,"M12 8.3v4.2M12 15.7v.1"]]};
+function modeChip() {
+  const {mode,until_full:until} = data.relay, minutes = Math.max(1,Math.ceil((new Date(until)-Date.now())/60000));
+  return mode==="ask" ? local("Ask me","Bana sor") : mode==="auto" ? local("Approve for me","Benim yerime")
+    : local("Full","Tam")+" · "+(minutes>60 ? Math.round(minutes/60)+local(" h"," sa") : minutes+local(" min"," dk"));
+}
+// The three choices are the same in the chat and under Managers.
+function modeRows() {
+  const {mode,branch} = data.relay;
+  const choose = id => changeRelay({action:"mode",mode:id,branch:branch || ""},()=>{askFull=relayModes=false});
+  if (askFull) return [div("confirm",el("p","",el("strong","",local("Turn on full access?","Tam yetki açılsın mı?"))," ",
+    local("For 8 hours it uploads and publishes without asking you.","8 saat boyunca sana sormadan yükler ve yayınlar."),
+    branch ? local(" Branch: "," Dal: ")+branch+"." : ""),div("pair",
+      button("mode-cancel",()=>{askFull=false; render(); focusKey("mode-full")},"big",local("Cancel","Vazgeç")),
+      button("mode-confirm",()=>choose("full"),"big primary",local("Turn it on","Aç"))))];
+  const rows = Object.entries(modes).map(([id,[title,detail,icon]])=>{
+    const node = button("mode-"+id,()=>{
+      if (id!=="full") return id===mode ? (relayModes=false,render()) : choose(id);
+      askFull=true;
+      render();
+      focusKey("mode-cancel");
+    },"mode"+(id==="full" ? " full" : ""),sign(...icon),span("",el("strong","",local(...title)),el("small","",local(...detail))),id===mode ? sign("m5 12.5 4.5 4.5L19 7.5") : null);
+    node.setAttribute("role","radio");
+    node.setAttribute("aria-checked",id===mode);
+    return node;
+  });
+  const group = div("",...rows);
+  group.setAttribute("role","radiogroup");
+  group.setAttribute("aria-label",local("When should it ask you?","Sana ne zaman sorsun?"));
+  return [group];
+}
+// What a yes would do.
+function approvalCard(row) {
+  const {do:what,target,branch,commits,count,lines,files=[],message,version,notes,checked} = row.approve, rows = [];
+  const fact = (en, tr, ...value) => rows.push(span("",local(en,tr)),span("",...value));
+  if (target) fact("Where","Nereye",[target,branch].filter(Boolean).join(" · "));
+  if (version) fact("Version","Sürüm",version);
+  if (message) fact("What","Ne",message);
+  if (count!=null) {
+    const size = [commits ? local(commits+(commits===1 ? " commit" : " commits"),commits+" commit") : null,
+      local(count+(count===1 ? " file" : " files"),count+" dosya")].filter(Boolean).join(", ");
+    fact(...(message ? ["Files","Dosyalar"] : ["What","Ne"]),size," ",changed(lines));
+  }
+  if (files.length) fact("","",files.join("\n")+(count>files.length ? "\n…" : ""));
+  if (notes) fact("Notes","Notlar",notes);
+  if (checked!=null) fact("Checks","Kontroller",checked ? span("good",local("passed","geçti"))
+    : span("warn",local("Some changes were not checked by UOS.","Bazı değişiklikler UOS’ta kontrol edilmedi.")));
+  const permission = what==="permission";
+  const answer = text => () => changeRelay({action:"answer",to:row.id,text,
+    ...(permission ? {request:row.approve.request} : {})},()=>{toEnd=true});
+  return [passage(el("p","",translated(row)),row),div("facts",...rows),div("pair",
+    button(`approve-${row.id}-no`,answer(permission ? "Deny" : "No"),"big",permission ? local("Deny","Reddet") : local("No","Hayır")),
+    button(`approve-${row.id}-yes`,answer("Allow"),"big primary",local("Allow","İzin ver")))];
+}
+const relayError = title => [div("summary",el("h1","",title)),div("line warn",data.relay.error[lang])];
+let editing = null;
+function managers() {
+  const relay = data.relay, heading = label("managers");
+  if (relay.error) return relayError(heading);
+  const {enabled,candidates} = relay, nodes = [title(heading)];
+  const order = button("reorder",()=>{reordering=!reordering; render()},"edit",sign(icons.order),local("Change order","Sırayı değiştir"));
+  order.setAttribute("aria-expanded",reordering);
+  const head = div("caption",el("h2","",local("Handover order","Devir sırası")),candidates.length>1 ? order : null);
+  const headings = ["#",local("Account and quota","Hesap ve kota"),"Model",local("Thinking level","Düşünme seviyesi"),local("On","Açık")];
+  const columns = div("manager titles dim",...headings.map(text=>span("",text)));
+  const list = div("card queue",...(candidates.length ? [columns,...candidates.map(managerRow)] : [empty(local(
+    "No AI account was found. Sign in to Claude, Codex or Antigravity on this computer. This page looks again by itself.",
+    "Yapay zekâ hesabı bulunamadı. Bu bilgisayarda Claude, Codex veya Antigravity’de oturum aç. Bu sayfa kendiliğinden yeniden bakar."))]));
+  const goOn = local("Hand over automatically when quota runs out","Kota bitince otomatik devret");
+  const action = () => enabled ? changeRelay({action:"off"}) : candidates.some(row=>row.on) ? changeRelay({action:"on"})
+    : toast(local("Switch on at least one account first.","Önce en az bir hesabı aç."),true);
+  const handover = div("card handover",setting(goOn,local("The first account with quota takes over.","Kotası olan ilk hesap devralır."),
+    toggle(enabled ? "relay-off" : "relay-on",enabled,goOn,action)));
+  const next = candidates.find(r=>r.pool===relay.following);
+  if (!enabled) handover.append(div("dim",local("When your quota ends, follow the work in Chat.","Kotan bitince işi Sohbet’ten takip et.")));
+  else if (["watching","running"].includes(relay.phase)) {
+    const who = relay.phase==="running" ? relay.manager?.label : local("Your chat","Kendi sohbetin");
+    handover.append(div("setting",el("b","",[who,next?.label].filter(Boolean).join(" → ") || relayNow()[0]),control("handover")));
+  } else handover.append(div("dim",relayNow().join(" ")));
+  nodes.push(handover,relayWarnings(),head,list);
+  if (enabled) nodes.push(section(local("When should it ask you?","Sana ne zaman sorsun?"),modeRows()));
+  return nodes;
+}
+let phones={}, phoneBusy="", phoneRead=0;
+async function managePhone(action="status", id) {
+  if (phoneBusy && (phoneBusy!=="status" || action==="status")) return;
+  const read=++phoneRead;
+  phoneBusy=action;
+  if (action!=="status") render();
+  try {
+    const [response,next]=await post("phone",{action,id});
+    if (read!==phoneRead) return;
+    if (!response.ok) throw Error();
+    if (action==="status" && next.pending) Object.assign(next,{code:phones.code,svg:phones.svg});
+    if (action==="status" && phones.approval && !next.approval && next.pending)
+      Object.assign(next,{approval:phones.approval,error:phones.error});
+    if (!next.devices) next.devices=phones.devices;
+    phones=next;
+  } catch {
+    if (read===phoneRead) phones.error={en:"Try again.",tr:"Tekrar dene."};
+  } finally {
+    if (read===phoneRead) {
+      phoneBusy="";
+      if (tab==="settings") render();
+    }
+  }
+}
+function phoneSettings() {
+  const {devices=[],ready,shared,serving,svg,code,error,approval}=phones;
+  const last=svg || code ? null : devices.at(-1);
+  const step=(done,en,tr)=>el("li","",done ? span("good","✓ ") : null,local(en,tr));
+  const steps=el("ol","",
+    step(ready,"Install Tailscale on this computer and your phone. Sign in to both with the same account.",
+               "Bu bilgisayara ve telefona Tailscale kur. İkisinde de aynı hesapla giriş yap."),
+    step(last,"Scan the QR with your phone’s camera.","QR kodunu telefonun kamerasıyla okut."),
+    step(last?.installed,"Add to Home Screen and open UOS.","Ana ekrana ekle ve UOS’u aç."),
+    step(last?.notices,"Turn on notices.","Bildirimleri aç."));
+  const act=(key,en,tr,cls="")=>button("phone-"+key,()=>managePhone(key),"big "+cls,local(en,tr));
+  const actions=div("controls",act("pair","Show QR","QR göster","primary"));
+  if (devices.length && !shared) actions.append(act("share","Add this project","Bu projeyi ekle"));
+  const box=div("intro pairing",div("caption",el("b","",local("Add a phone","Telefon ekle")),actions));
+  if (phoneBusy && phoneBusy!=="status") box.append(div("dim",local("Checking…","Kontrol ediliyor…")));
+  if (error) {
+    const warning=div("warn",error[lang].replace(approval || "",""));
+    if (approval) {
+      const link=el("a","",approval);
+      link.href=approval;
+      link.target="_blank";
+      link.rel="noopener noreferrer";
+      warning.append(link);
+    }
+    box.append(warning);
+  }
+  if (svg) box.append(new DOMParser().parseFromString(svg,"image/svg+xml").documentElement);
+  if (code) box.append(el("p","",local("Enter this in the app to move access from the browser.",
+    "Erişimi tarayıcıdan taşımak için bu kodu uygulamaya gir.")),el("h2","mono",code));
+  if (svg || code) box.append(div("dim",local("Use once within 5 minutes.","5 dakika içinde bir kez kullan.")));
+  box.append(devices.length ? foldable("phone-steps","choice",[local("Connection steps","Bağlantı adımları")],[steps]) : steps);
+  box.append(el("p","dim",local(
+    "Every paired phone can open and control all connected projects and projects with the relay on. It can also allow uploads. After restarting the computer, open the panel or start the relay. UOS does not start at login.",
+    "Eşleşen her telefon bağlı projelerin ve devrin açık olduğu projelerin hepsini açıp yönetebilir, yükleme izni de verebilir. Bilgisayar yeniden başlayınca paneli aç veya devri başlat. UOS oturum açınca kendiliğinden başlamaz.")));
+  const rows=devices.map(d=>setting(d.name,[d.installed ? local("Home Screen","Ana ekran") : local("Browser","Tarayıcı"),
+    d.notices ? local("Notices on","Bildirimler açık") : local("Notices off","Bildirimler kapalı")].join(" · "),
+    div("controls",d.installed ? null : button("code-"+d.id,()=>managePhone("code",d.id),"big",local("Get a code","Kod al")),
+      button("remove-"+d.id,()=>managePhone("remove",d.id),"big",local("Remove","Kaldır")))));
+  if (serving || devices.length) box.append(act("off","Turn off phone access","Telefon erişimini kapat","bad"));
+  return div("card devices",el("h2","",local("Connected phones","Bağlı telefonlar")),...rows,box);
+}
+
+let choices={}, current="", subscribed=false, pushBusy=false, pushError="";
+function chooseProject(id) {
+  if (id!==current) location.replace("/?chat="+id);
+}
+function projectPicker(key) {
+  const projects = Object.entries(choices), name = local("Project","Proje");
+  if (projects.length>1) return picker(key,current,projects,name,chooseProject);
+  return span("",data.demo ? local(data.project,"Örnek mağaza") : data.project);
+}
+function settings() {
+  const row = (icon,text,action) => div("setting",span("label",sign(icons[icon]),text),action);
+  const language = local("Language","Dil"), look = local("Appearance","Görünüm"), alerts = local("Notices","Bildirimler");
+  const list = div("card preferences",
+    row("project",local("Project","Proje"),projectPicker("settings-project")),
+    row("language",language,picker("language",lang,[["en","English"],["tr","Türkçe"]],language,id=>{
+      lang=id;
+      keep("uos_lang",lang);
+      render();
+    })),
+    row("theme",look,picker("appearance",theme,[["system",local("System","Sistem")],["light",local("Light","Açık")],["dark",local("Dark","Koyu")]],look,id=>{
+      theme=id;
+      keep("uos_theme",theme);
+      appearance();
+    })));
+  const nodes = [subhead(label("settings"),"settings-back",()=>go(returnTab),label(returnTab)),list];
+  if (phone) {
+    const info = [];
+    if (!installed) info.push(div("line dim",local(
+      "Connected. Open Share on iPhone or ⋮ on Android. Choose Add to Home Screen, then open the UOS icon.",
+      "Bağlandı. iPhone’da Paylaş’ı, Android’de ⋮ menüsünü aç. Ana Ekrana Ekle’yi seç ve UOS simgesini aç.")));
+    let control = span("dim",local("Not supported in this browser.","Bu tarayıcı desteklemiyor."));
+    if ("Notification" in window && "PushManager" in window && navigator.serviceWorker) {
+      control = Notification.permission==="denied" ? span("warn",local("Allow notices in the phone settings.","Telefon ayarlarından bildirimlere izin ver."))
+        : subscribed ? toggle("notices",true,alerts,()=>notices(true))
+        : button("notices",()=>notices(true),"big primary",pushBusy ? "…" : local("Turn on notices","Bildirimleri aç"));
+    }
+    list.append(row("notice",alerts,control),...info);
+    if (pushError) list.append(div("line warn",pushError));
+  } else if (!data.demo) {
+    list.append(row("notice",alerts,span("dim",local("Turn on notices in UOS on your phone.","Telefonunda UOS’u açıp bildirimleri etkinleştir."))));
+    nodes.push(phoneSettings());
+  } else list.append(row("notice",alerts,span("dim",local("Unavailable in demo","Demoda kapalı"))));
+  if (data.demo) nodes.push(div("card",setting("Demo",local("Showing sample data.","Örnek veriler gösteriliyor."),null)));
+  return nodes;
+}
+async function notices(tap) {
+  if (pushBusy) return;
+  pushBusy=true;
+  try {
+    if (tap && subscribed) {
+      const [response]=await post("/push",{endpoint:null});
+      if (!response.ok) throw Error();
+      keep("uos_notices","off");
+      subscribed=false;
+      pushError="";
+      return;
+    }
+    if (tap && await Notification.requestPermission()!=="granted") return;
+    const registration=await navigator.serviceWorker.ready;
+    const channel=new MessageChannel();
+    const result=await new Promise(resolve=>{
+      channel.port1.onmessage=e=>resolve(e.data);
+      registration.active.postMessage("subscribe",[channel.port2]);
+      setTimeout(()=>resolve(false),12000);
+    });
+    channel.port1.close();
+    if (result!==true) throw Error(result || "");
+    if (tap) keep("uos_notices","on");
+    subscribed=true;
+    pushError="";
+    if (tap) toast(local("Notices are on.","Bildirimler açık."));
+  } catch (error) {
+    pushError=error.message || retry();
+  } finally {
+    pushBusy=false;
+    render();
+  }
+}
+function syncNotices() {
+  if (window.Notification?.permission==="granted" && !/(?:^|; )uos_notices=off(?:;|$)/.test(document.cookie)) notices(false);
+  else if (window.Notification?.permission==="denied") {
+    subscribed=false;
+    post("/push",{endpoint:null}).catch(()=>{});
+  }
+}
+async function openPhone() {
+  try {
+    const [response,projects]=await request("/projects");
+    if (response.status===401) return location.replace("/");
+    if (!response.ok) throw Error();
+    choices=projects;
+    let id=new URLSearchParams(location.search).get("chat");
+    if (id==="last") id=(await request("/notice"))[1]?.project;
+    current=Object.hasOwn(choices,id) ? id : Object.keys(choices)[0];
+    if (!current) {
+      $("#status").textContent=local("Connect a project on the computer.","Bilgisayardan bir proje bağla.");
+      return setTimeout(openPhone,5000);
+    }
+    request.prefix="/p/"+current+"/";
+    readDraft();
+    update();
+  } catch {
+    $("#status").textContent=retry();
+    setTimeout(openPhone,5000);
+  }
+}
+
+// Only the marks that the managers use. Everything stays text, links too.
+const inline = text => text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/).map((part,i)=>
+  i%2===0 ? part : part[0]==="`" ? el("code","",part.slice(1,-1)) : el("strong","",part.slice(2,-2)));
+function markdown(text) {
+  const nodes = [];
+  let words = [], list = null, code = null;
+  const flush = () => {
+    if (words.length) nodes.push(el("p","",...inline(words.join("\n"))));
+    words = [];
+  };
+  for (const line of text.split("\n")) {
+    if (/^\s*```/.test(line)) {
+      if (code) nodes.push(el("pre","",code.join("\n")));
+      else flush();
+      code = code ? null : [];
+      list = null;
+      continue;
+    }
+    if (code) {
+      code.push(line);
+      continue;
+    }
+    const item = line.match(/^\s*(?:[-*•]|(\d+)[.)])\s+(.+)/), title = line.match(/^#{1,6}\s+(.+)/);
+    if (item) {
+      flush();
+      const tag = item[1] ? "ol" : "ul";
+      if (list?.nodeName!==tag.toUpperCase()) {
+        nodes.push(list=el(tag));
+        if (item[1]) list.setAttribute("start",item[1]);
+      }
+      list.append(el("li","",...inline(item[2])));
+    } else if (list && /^\s+\S/.test(line)) list.lastChild.append(document.createTextNode("\n"),...el("span","",...inline(line.trim())).childNodes);
+    else {
+      if (title || !line.trim()) flush();
+      if (title) nodes.push(el("p","",el("strong","",title[1])));
+      else if (line.trim()) words.push(line);
+      list = null;
+    }
+  }
+  flush();
+  if (code) nodes.push(el("pre","",code.join("\n")));
+  return nodes;
+}
+const stepWords = {start:["Started a job","İş verdi"], resume:["Went on with a job","İşi sürdürdü"], review:["Asked for a review","İnceleme istedi"],
+  report:["Got a report","Rapor geldi"], accept:["Accepted","Kabul etti"], reject:["Sent back","Geri gönderdi"],
+  effort:["Changed its thinking level","Düşünme seviyesini değiştirdi"], check:["Ran a check","Kontrol etti"], commit:["Saved","Kaydetti"], push:["Uploaded","Yükledi"], release:["Published","Yayınladı"]};
+const seconds = (from, to) => (new Date(to)-new Date(from))/1000;
+const changed = ([more,less]) => span("changed",span("good","+"+number(more))," ",span("bad","−"+number(less)));
+function foldable(key, cls, line, inside) {
+  const node = inside.length ? el("details",cls,el("summary","",...line,span("open","›")),...inside) : div(cls,div("plain",...line));
+  node.key = key;
+  return node;
+}
+function stepRow(row) {
+  const [en,tr] = stepWords[row.do] || [row.do,row.do];
+  return foldable("step-"+row.id,"step",[span(row.ok ? "good" : "bad",row.ok ? "✓" : "×"),span("",local(en,tr)),
+    row.text===row.do ? null : span("mono subject",row.do==="effort" ? levelName(row.text) : sample(row.text)),row.lines ? changed(row.lines) : null,
+    row.ok ? null : span("bad",local("did not work","olmadı"))],row.detail ? [el("pre","",sample(row.detail))] : []);
+}
+// The steps between two messages are one line. It opens to show each step.
+function stepsRow(rows, since) {
+  let node;
+  if (rows.length===1) node = stepRow(rows[0]);
+  else {
+    const failed = rows.filter(row=>!row.ok).length, lines = rows.flatMap(row=>row.lines ? [row.lines] : []);
+    const time = seconds(since,rows.at(-1).at);
+    node = foldable("steps-"+rows[0].id,"",[span(failed ? "warn" : "good",failed ? "!" : "✓"),
+      span("",[local(rows.length+" steps",rows.length+" adım"),time>=1 ? duration(time) : null].filter(Boolean).join(" · ")),
+      lines.length ? changed([0,1].map(i=>sum(lines.map(line=>line[i])))) : null,
+      failed ? span("warn",local(failed+" did not work",failed+" olmadı")) : null],[div("inside",...rows.map(stepRow))]);
+  }
+  node.className = "message steps "+node.className;
+  return node;
+}
+// iOS can clear the selection between touching the button and its click.
+let selectedQuote, picking = false, markTimer;
+const elementOf = node => node?.nodeType===Node.TEXT_NODE ? node.parentElement : node;
+function chatSelection() {
+  const selection = window.getSelection();
+  if (selection?.rangeCount && !selection.isCollapsed && elementOf(selection.anchorNode)?.closest(".flow")) return selection;
+}
+function setQuote(quote) {
+  draftQuote = quote;
+  if (!relayDraft.trim()) draftFor = asked();
+  keepDraft(relayDraft);
+  render();
+  focusKey("relay-text");
+}
+// An edited message starts again from that place. The text that was in the field comes back afterwards.
+function setEdit(row) {
+  if (row && !draftEdit) draftBefore = relayDraft;
+  const text = row ? translated(row) : draftBefore;
+  draftEdit = row && {id:row.id,at:row.at};
+  draftQuote = row?.quote ? {...row.quote,from:row.source?.from,at:row.source?.at} : null;
+  draftFor = asked();
+  keepDraft(text);
+  render();
+  const field = $(".composer textarea");
+  if (field) field.value = text;
+  fit();
+  focusKey("relay-text");
+}
+function editCard() {
+  const read = draftEdit.id<=Math.max(data.relay.read,data.relay.delivery?.delivered || 0);
+  const close = button("remove-edit",()=>setEdit(null),"icon","×");
+  close.setAttribute("aria-label",local("Cancel editing","Düzenlemeyi bırak"));
+  return div("quote",el("b","",local("Editing","Düzenleniyor")+" · "+clock(draftEdit.at,true)),
+    span("",read ? local("The chat goes on from the new version. Files stay as they are.","Sohbet yeni hâlinden devam eder. Dosyalar olduğu gibi kalır.")
+      : local("Not delivered yet. Only the new version is sent.","Henüz iletilmedi. Yalnızca yeni hâli gider.")),close);
+}
+const quoteButton = button("relay-quote",()=>{
+  if (!selectedQuote) return;
+  picking = false;
+  quoteButton.hidden = true;
+  window.getSelection()?.removeAllRanges();
+  setQuote(selectedQuote);
+}, "quote-action",sign("M4 12c0-3.6 1.9-6 5.2-7l.8 1.7C8.2 7.5 7.3 8.7 7.2 10H10v7H4zm10 0c0-3.6 1.9-6 5.2-7l.8 1.7c-1.8.8-2.7 2-2.8 3.3H20v7h-6z"),span(""));
+quoteButton.hidden = true;
+
+quoteButton.onpointerdown = event=>{
+  picking = true;
+  quoteButton.setPointerCapture(event.pointerId);
+  event.preventDefault();
+};
+quoteButton.onpointercancel = ()=>{picking=false; selectionChanged()};
+quoteButton.onpointerup = ()=>setTimeout(quoteButton.onpointercancel,400);
+function selectionChanged() {
+  if (picking) return;
+  const selection = chatSelection();
+  quoteButton.hidden = true;
+  if (!selection || selection.rangeCount!==1) return;
+  const part = node=>elementOf(node)?.closest("[data-message]");
+  const source = part(selection.anchorNode);
+  if (!source || source!==part(selection.focusNode)) return;
+  let text = selection.toString().trim();
+  if (!text) return;
+  const chars = Array.from(text);
+  if (chars.length>1000) {
+    const head = chars.slice(0,999).join("");
+    text = (head.replace(/\s+\S*$/u,"") || head)+"…";
+  }
+  selectedQuote = {id:Number(source.getAttribute("data-message")),text,
+    from:source.getAttribute("data-from"),at:source.getAttribute("data-at")};
+  quoteButton.lastChild.textContent = local("Quote","Alıntıla");
+  quoteButton.hidden = false;
+
+}
+document.addEventListener("selectionchange",selectionChanged);
+function passage(node, row) {
+  node.setAttribute("data-message",row.id);
+  node.setAttribute("data-at",row.at);
+  node.setAttribute("data-from",row.from);
+  return node;
+}
+function quoteCard(quote, source, reply) {
+  const who = source?.from==="user" ? local("You","Sen") : local("Manager","Yönetici");
+  const title = el("b","",source ? who+" · "+clock(source.at,true) : local("Quote","Alıntı"));
+  const text = span("",sample(quote.text));
+  if (reply) return button("quote-"+reply,()=>showOriginal(quote.id),"quote",title,text);
+  const close = button("remove-quote",()=>setQuote(null),"icon","×");
+  close.setAttribute("aria-label",local("Remove quote","Alıntıyı kaldır"));
+  return div("quote",title,text,close);
+}
+function deliveryState(row) {
+  const {delivery,read,phase,reason} = data.relay;
+  if (row.id<=Math.max(read,delivery?.delivered || 0)) return local("delivered","iletildi");
+  const why = {
+    busy:local("the chat is working","sohbet çalışıyor"),
+    quota:local("the chat ran out of quota","sohbetin kotası bitti"),
+    wake:local("reaching Claude Code","Claude Code'a bağlanıyor"),
+    queue:local("Codex has yet to open it","Codex henüz açmadı"),
+    antigravity:local("can’t reach the open Antigravity chat","açık Antigravity sohbetine ulaşılamıyor"),
+    client:local("the app could not start","uygulama başlatılamadı"),
+    version:local("this Antigravity version can’t reopen the chat","bu Antigravity sürümü sohbeti yeniden açamıyor"),
+    uncertain:local("delivery couldn’t be confirmed","iletildiği doğrulanamadı"),
+    unknown:local("can’t confirm the app is closed","uygulamanın kapandığı doğrulanamadı")
+  };
+  const detail = phase==="watching" ? delivery?.client ? why[delivery.wait] : local("no project chat yet","henüz proje sohbeti yok")
+    : reason?.[lang] || (phase==="waiting" ? local("no quota","kota yok") : local("the next step","sonraki adım"));
+  return [local("waiting","bekliyor"),detail].filter(Boolean).join(" · ");
+}
+function editedRow(nodes, id) {
+  const count = nodes.filter(node=>node.number).length;
+  const node = foldable("edited-"+id,"message steps edited",[sign("M4 20l4-1L19 8l-3-3L5 16z"),
+    span("",local("Edited · "+count+(count===1 ? " earlier message" : " earlier messages"),"Düzenlendi · önceki "+count+" mesaj"))],[div("inside",...nodes)]);
+  node.edited = nodes;
+  return node;
+}
+function messageRow(row, before) {
+  const mine = row.from==="user", quiet = ["notice","control"].includes(row.kind), about = [];
+  const key = "message-"+row.id;
+  if (row.kind==="notice") {
+    const title = row.text==="Context refreshed. The manager goes on from its handover note." ? local("Context refreshed","Bağlam tazelendi")
+      : row.text.match(/^(.+) is managing the project now\.$/)?.[1];
+    if (title) {
+      const divider = div("message divider",title+" · "+clock(row.at,true));
+      divider.key = key;
+      return divider;
+    }
+  }
+  if (quiet) about.push(clock(row.at));
+  else if (mine) about.push(row.place==="chat" ? local("in your own chat","kendi sohbetinde") : deliveryState(row));
+  const text = row.kind==="control" ? [controlWord(row.text)] : mine || quiet ? inline(translated(row)) : markdown(translated(row));
+  const body = row.quote ? div("text",quoteCard(row.quote,row.source,row.id),passage(span("",...text),row)) : div("text",...text);
+  if (!quiet && !row.quote) passage(body,row);
+  const node = div("message "+(quiet ? "notice" : mine ? "mine" : "theirs"),
+    !quiet && (!before || seconds(before,row.at)>600) ? el("small","when",clock(row.at)) : null,
+    body,about.some(Boolean) ? el("small","",about.filter(Boolean).join(" · ")) : null);
+  if (mine && row.kind==="message" && data.relay.phase!=="off") {
+    const edit = button("edit-"+row.id,()=>setEdit(row),"icon edit",sign("M4 20l4-1L19 8l-3-3L5 16z"));
+    edit.setAttribute("aria-label",local("Edit this message","Bu mesajı düzenle"));
+    edit.title = local("Edit","Düzenle");
+    node.lastChild.append(edit);
+  }
+  if (row.approve) node.append(el("small","",row.approve.message || [row.approve.version,row.approve.target,row.approve.branch].filter(Boolean).join(" · ")));
+  node.title = [row.who,clock(row.at)].filter(Boolean).join(" · ");
+  node.key = key;
+  return node;
+}
+function messageRows(rows) {
+  const nodes = [];
+  let steps = [], before = null;
+  const flush = () => {
+    if (steps.length) nodes.push(stepsRow(steps,before || steps[0].at));
+    if (steps.length) before = steps.at(-1).at;
+    steps = [];
+  };
+  for (const row of rows) {
+    if (row.kind==="step") {
+      steps.push(row);
+      continue;
+    }
+    flush();
+    if (row.edit) {
+      // What came after the edited message is over. It stays readable behind one line.
+      const start = nodes.findIndex(node=>node.number>=row.edit), old = start<0 ? [] : nodes.splice(start);
+      if (nodes.at(-1)?.edited) old.unshift(...nodes.pop().edited);
+      if (old.length) nodes.push(editedRow(old,row.id));
+    }
+    nodes.push(messageRow(row,before));
+    nodes.at(-1).number = row.id;
+    before = row.at;
+  }
+  flush();
+  return nodes;
+}
+// How much is left in each account, under the button with the model.
+function segments(key, name, value, items, change, again=false) {
+  const node = div("segments",...items.map(([id,text,title=text])=>{
+    const item = button(key+"-"+id,()=>(again || id!==value) && change(id),"",text);
+    item.setAttribute("aria-pressed",id===value);
+    item.setAttribute("aria-label",title);
+    return item;
+  }));
+  node.setAttribute("role","group");
+  node.setAttribute("aria-label",name);
+  return node;
+}
+const caption = (title, detail) => div("caption",el("h2","",title),detail ? span("note dim",detail) : null);
+const filled = (node, share) => {
+  node.style.setProperty("--used",(share || 0)+"%");
+  return node;
+};
+function managerSettings() {
+  const {context,manager,candidates,adapt,phase} = data.relay, row = candidates.find(row=>row.pool===manager?.pool);
+  if (!row || ["off","watching"].includes(phase)) return [];
+  const {pool,model,effort,fast} = row, [,name] = row.models.find(([id])=>id===model);
+  const later = name!==manager.model || !adapt && effort!==manager.effort;
+  const nodes = [div("option-line",el("h2","","Model"),row.models.length===1 ? name :
+    segments("pick-model","Model",model,row.models,model=>changeRelay({action:"model",pool,model}))),
+    caption(local("Thinking level","Düşünme seviyesi"),(adapt && effort!==manager.effort ? local("now: ","şu an: ")+levelName(manager.effort)+" · " : "")
+      +local("recommended: ","önerilen: ")+levelName(row.recommended)),
+    segments("pick-effort",local("Thinking level","Düşünme seviyesi"),effort,row.efforts.map(id=>[id,levelName(id)]),effort=>changeRelay({action:"effort",pool,effort}),effort!==manager.effort),
+    later ? el("p","note",local("Counts from the manager's next step.","Yöneticinin sonraki adımında geçerli olur.")) : null,
+    div("line",span("",local("The manager may change it when needed","Gerekince yönetici değiştirebilsin")),
+      toggle("relay-adapt",adapt,local("The manager may change its thinking level","Yönetici düşünme seviyesini değiştirebilsin"),()=>changeRelay({action:"adapt",on:!adapt})))];
+  if (row.client==="codex") nodes.push(div("option-line",el("h2","",local("Speed","Hız")),
+    segments("pick-speed",local("Speed","Hız"),fast ? "fast" : "normal",[["normal",local("Normal","Normal")],["fast",local("Fast","Hızlı")]],id=>changeRelay({action:"fast",pool,on:id==="fast"}))),
+    el("p","note",local("Fast mode uses twice the quota. It stops at 10% left.","Hızlı mod iki kat kota harcar. %10 kalınca durur.")));
+  if (context) {
+    const {used,window,limit} = context, whole = value => short(Math.round(value/1000)*1000), share = window ? Math.min(100,used/window*100) : null;
+    nodes.push(caption(local("Context","Bağlam"),whole(used)+(window ? ` / ${whole(window)} · ${pct(share)}` : "")),
+      share===null ? null : filled(div("context"),share),
+      div("line",span("note dim",local(`Refreshed by itself at ${whole(limit)}.`,`${whole(limit)} olunca kendiliğinden tazelenir.`)),
+        phase!=="running" ? null : button("relay-fresh",()=>changeRelay({action:"control",text:"fresh"}),"pill",local("Refresh now","Şimdi tazele"))));
+  }
+  return [div("choices",...nodes)];
+}
+function quotaSheet() {
+  const pool = data.relay.manager?.pool;
+  const groups = Object.entries(data.groups);
+  const now = p => pool?.split(/[:-]/)[0]===p;
+  const current = a => Boolean(pool && accountKey(a.key)===accountKey(pool));
+  const rows = groups.sort((a,b)=>now(b[0])-now(a[0])).flatMap(([p,group])=>[el("h2","",label(p)),
+    ...[...group].sort((a,b)=>current(b)-current(a)).map(accountRow)]);
+  return [...managerSettings(),div("line",el("strong","",local("Quota left","Kalan kota")),
+    button("relay-order",()=>go("managers",true),"pill",local("Change the order","Sırayı değiştir"))),
+    ...(rows.length ? rows : [empty(data.hints[lang])])];
+}
+// Which question the text field answers. An open permission is answered with its own buttons only.
+const asked = () => data.relay.approval ? null : data.relay.question?.id ?? null;
+function sheet(name) {
+  const open = name==="modes" ? !relayModes : !relayQuota;
+  relayModes = open && name==="modes";
+  relayQuota = open && name!=="modes";
+  askFull = false;
+  if (open && document.activeElement?.matches("textarea")) document.activeElement.blur();  // The keyboard would cover it.
+  render();
+  if (open) focusKey(name==="modes" ? "mode-"+data.relay.mode : "relay-close");
+}
+function closeSheet() {
+  const key = relayModes ? "relay-asks" : "relay-models";
+  relayQuota=relayModes=askFull=false;
+  render();
+  return key;
+}
+function sendText(now=false) {
+  const sent = relayDraft, text = sent.trim(), question = draftEdit ? null : asked();
+  if (!text) return toast(local("Write a message first.","Önce bir mesaj yaz."),true);
+  if (new TextEncoder().encode(JSON.stringify(text)).length>16000)
+    return toast(local("This message is too long. Send it in parts.","Bu mesaj çok uzun. Bölerek gönder."),true);
+  if (!draftEdit && draftFor!==question) {
+    draftFor = question;
+    keepDraft(sent);
+    return toast(question===null ? local("The question is closed. Send again to send this as a message.","Soru kapandı. Bunu mesaj olarak göndermek için yeniden gönder.")
+      : local("There is a new question. Read it, then send again.","Yeni bir soru geldi. Önce onu oku, sonra yeniden gönder."),true);
+  }
+  sendChat(question!==null ? {action:"answer",to:question,text} : {action:"say",text,now:now || Boolean(draftEdit) && data.relay.phase==="running"},sent);
+}
+function sendChat(fields, sent) {
+  const quote = draftQuote, edit = fields.action==="say" ? draftEdit : null;
+  if (edit) fields.edit = edit.id;
+  if (quote) fields.quote = {id:quote.id,text:quote.text};
+  changeRelay(fields,()=>{
+    toEnd = true;
+    if (draftQuote!==quote || edit && draftEdit!==edit || sent!==undefined && relayDraft!==sent) return;
+    draftQuote = null;
+    if (sent===undefined) return keepDraft(relayDraft);
+    const next = edit ? draftBefore : "";
+    if (edit) [draftEdit,draftBefore] = [null,""];
+    keepDraft(next);
+    const field = $(".composer textarea");
+    if (field) field.value = next;
+  });
+}
+// Only the last 200 rows travel with an update. Older pages stay in this window.
+let transcript = [], moreRows = false, loadingRows;
+function rememberChat(rows) {
+  if (!rows) return;
+  const last = transcript.at(-1)?.id, first = rows[0]?.id;
+  if (!last || rows.length<200 || rows.at(-1).id<last) {
+    transcript = rows;
+    moreRows = rows.length===200 && first>1;
+    return;
+  }
+  transcript = transcript.filter(row=>row.id<first).concat(rows);
+  if (first>last+1) readEarlier(first,last);  // More than a page arrived while the tab slept.
+}
+async function readEarlier(before, after=0) {
+  try {
+    do {
+      const [response,page] = await request("history?before="+before);
+      if (!response.ok || !page) throw new Error();
+      const rows = page.chat.filter(row=>row.id>after && row.id<before);
+      if (!after) moreRows = page.more && rows.length>0;
+      if (!rows.length) break;
+      const index = transcript.findIndex(row=>row.id===before);
+      if (index<0) return false;
+      transcript = [...transcript.slice(0,index),...rows,...transcript.slice(index)];
+      render();
+      before = rows[0].id;
+      if (!after || !page.more || rows.length<page.chat.length) break;
+    } while (before>after+1);
+    return true;
+  } catch {
+    toast(local("Could not load earlier messages. Try again.","Önceki mesajlar yüklenemedi. Yeniden dene."),true);
+    return false;
+  }
+}
+function earlier() {
+  if (!loadingRows && moreRows) loadingRows = readEarlier(transcript[0].id).finally(()=>{loadingRows=null});
+  return loadingRows;
+}
+async function showOriginal(id) {
+  while (moreRows && id<transcript[0]?.id) {
+    if (!await earlier() || tab!=="chat" || chatSelection()) return;
+  }
+  const target = Array.from(document.querySelectorAll("[data-message]")).find(node=>Number(node.getAttribute("data-message"))===id);
+  if (!target) return toast(local("This message is no longer available.","Bu mesaj artık yok."),true);
+  target.closest("details.edited")?.setAttribute("open","");
+  const message = target.closest(".message,.ask");
+  clearTimeout(markTimer);
+  $(".flow [data-marked]")?.removeAttribute("data-marked");
+  message.setAttribute("data-marked","");
+  target.scrollIntoView({block:"center"});
+  markTimer = setTimeout(()=>message.removeAttribute("data-marked"),1600);
+}
+// The parts always exist in this order, so a refresh never replaces the text field.
+function chat() {
+  const relay = data.relay;
+  if (relay.error) return relayError(label("chat"));
+  const {approval,phase,manager} = relay, question = approval ? null : relay.question, off = phase==="off", running = phase==="running";
+  let [headline,detail] = relayNow();
+  const jobs = data.jobs.filter(job=>job.kind==="running"), waits = running && !question && !approval;
+  if (problem) detail = local("No connection. Last news: ","Bağlantı yok. Son haber: ")+clock(data.time);
+  // The report before a question belongs to the conversation. Only the question itself is in the box.
+  const words = question ? translated(question).trimEnd() : "", cut = words.lastIndexOf(questionText(words));
+  // A clock tick need not rebuild thousands of old messages.
+  const log = div("log"), previous = $(".log");
+  log.setAttribute("role","log");
+  log.shows = [transcript,lang,relay.read,question?.id,approval?.id,phase,relay.delivery?.delivered,relay.delivery?.wait,relay.reason?.[lang]];
+  if (transcript.length && log.shows.every((value,i)=>value===previous?.shows?.[i])) log.unchanged = true;
+  else {
+    const chatRows = transcript.filter(row=>![question?.id,approval?.id].includes(row.id));
+    if (cut>0) chatRows.push({...question,kind:"message",text:words.slice(0,cut),tr:null});
+    for (const node of messageRows(chatRows)) log.append(node);
+    if (!log.childNodes.length) log.append(empty(off ? detail : local("Write what should be done.","Ne yapılmasını istediğini yaz.")));
+  }
+  const live = div("live");
+  live.hidden = !waits || Boolean(problem) || relay.health==="failed";
+  if (!live.hidden) {
+    const time = jobs.length ? Math.max(...jobs.map(job=>job.elapsed || 0)) : relay.chat.length ? seconds(relay.chat.at(-1).at,data.time) : 0;
+    live.append(span("spin"),span("",[detail.replace(/\.$/,""),...jobs.slice(0,2).map(job=>job.id),time>=1 ? duration(time) : null].filter(Boolean).join(" · ")));
+  }
+  const ask = div("ask");
+  ask.hidden = !question && !approval;
+  if (approval) ask.append(...approvalCard(approval));
+  if (question) ask.append(passage(el("p","",...inline(words.slice(cut))),question),div("options",...(question.options || []).map((text,i)=>
+    button(`option-${question.id}-${i}`,()=>sendChat({action:"answer",to:question.id,text}),"option",
+      span("number",i+1),span("",translated(question,text))))));
+
+  const provider = pool => ({agy:"gemini"})[pool.split(/[:-]/)[0]] || pool.split(/[:-]/)[0];
+  const dot = manager && !off ? marker(providerColor(provider(manager.pool))) : null;
+  const choices = {running:["pause","handover","stop","back"],waiting:["stop","back"],stopped:["resume","back"],finished:["back"],
+    watching:["handover"]}[phase] || [];
+  const options = button("relay-more",()=>{relayMore=!relayMore; render()},"icon","•••");
+  options.setAttribute("aria-label",local("More","Seçenekler"));
+  options.setAttribute("aria-expanded",relayMore);
+  options.hidden = off;
+  const more = div("more",div("controls",...choices.map(control),button("chat-settings",()=>go("settings"),"big",label("settings"))),...jobs.map(job=>jobRow(job)));
+  more.hidden = !relayMore || off;
+  const top = div("top",div("head",dot,div("",title(headline.replace(/\.$/,"")),el("small","",detail)),
+    span("chat-clock"),off ? button("relay-open",()=>go("managers"),"big primary",label("managers")) : null,options),more,relayWarnings());
+
+  const field = el("textarea");
+  field.key = "relay-text";
+  field.rows = 1;
+  field.value = relayDraft;
+  field.placeholder = question && !draftEdit ? local("Write your own answer","Kendi yanıtını yaz") : local("Write to the manager","Yöneticiye yaz");
+  field.setAttribute("aria-label",field.placeholder);
+  const typed = () => "composer"+(relayDraft.trim() ? " typed" : "");
+  field.oninput = event => {
+    if (!relayDraft.trim()) draftFor = asked();
+    keepDraft(event.target.value);
+    event.target.closest(".composer").className = typed();
+  };
+  const model = button("relay-models",()=>sheet("quota"),"chip",dot && marker(providerColor(provider(manager.pool))),
+    span("",dot && [manager.model.replace(/ \(.*/,""),levels[manager.effort] && levelName(manager.effort)].filter(Boolean).join(" · ") || local("Quotas","Kotalar")));
+  model.setAttribute("aria-expanded",relayQuota);
+  model.title = local("Model, thinking level and quota left","Model, düşünme seviyesi ve kalan kota");
+  const used = relay.context?.window && !off ? Math.min(100,relay.context.used/relay.context.window*100) : null;
+  const ring = button("relay-context",()=>sheet("quota"),"chip used",filled(span("ring"),used));
+  ring.hidden = used===null;
+  ring.title = local("Context used: ","Dolan bağlam: ")+pct(used || 0);
+  ring.setAttribute("aria-label",ring.title);
+  const asks = button("relay-asks",()=>sheet("modes"),"chip"+(relay.mode==="full" ? " full" : ""),sign(...modes[relay.mode][2]),span("word",modeChip()));
+  asks.title = local(...modes[relay.mode][0])+". "+local(...modes[relay.mode][1])+".";
+  asks.setAttribute("aria-label",asks.title);
+  asks.setAttribute("aria-expanded",relayModes);
+  asks.hidden = phase==="watching";  // The app has its own permissions.
+  const interrupt = button("relay-now",()=>sendText(true),"chip urgent",local("Stop and send","Durdur ve gönder"));
+  interrupt.hidden = !waits;
+  const goesOn = phase==="stopped";
+  const hold = button("relay-hold",()=>changeRelay({action:"control",text:goesOn ? "resume" : "pause"}),"round",span(goesOn ? "play" : "halt"));
+  hold.setAttribute("aria-label",controlWord(goesOn ? "resume" : "pause"));
+  hold.title = controlWord(goesOn ? "resume" : "pause");
+  hold.hidden = !waits && !goesOn;
+  const send = button("relay-send",()=>sendText(),"round send",sign("M12 21V3M4 11l8-8 8 8"));
+  send.setAttribute("aria-label",question ? local("Send answer","Yanıtı gönder") : local("Send","Gönder"));
+  const close = button("relay-close",()=>focusKey(closeSheet()),"icon close","×");
+  close.setAttribute("aria-label",local("Close","Kapat"));
+  const panel = div("sheet"+(relayModes ? " menu" : ""),...(relayModes ? modeRows() : [close,...quotaSheet()]));
+  panel.hidden = !relayQuota && !relayModes;
+  panel.setAttribute("role","dialog");
+  panel.setAttribute("aria-label",relayModes ? local("When should it ask you?","Sana ne zaman sorsun?") : model.title);
+  const card = draftQuote ? quoteCard(draftQuote,draftQuote) : div("");
+  card.hidden = !draftQuote;
+  const edits = draftEdit ? editCard() : div("");
+  edits.hidden = !draftEdit;
+  const composer = div(typed(),panel,div("box",edits,card,field,div("bar",model,ring,asks,span("end",interrupt,hold,send))));
+  composer.hidden = off && !relayDraft && !draftQuote && !draftEdit;
+  const flow = div("flow",log,live,ask);
+  flow.tabIndex = 0;
+  // The button floats above the message box and takes no row of its own.
+  const slot = div("quote-slot");
+  if ($(".quote-slot")) slot.unchanged=true;
+  else slot.append(quoteButton);
+  return [div("chat",top,flow,slot,composer)];
+}
+function questionText(text) {
+  const lines = text.trim().split("\n").filter(line=>line.trim());
+  const line = lines.filter(line=>line.includes("?")).at(-1) || lines.at(-1) || "";
+  const last = line.lastIndexOf("?");
+  if (last<0) return line.trim();
+  return line.slice(0,last+1).split(/(?<=[.!?])\s+/).at(-1).trim();
+}
+function relayHint() {
+  const row = data.relay?.approval || data.relay?.question;
+  if (!row && data.relay?.phase!=="stopped") return div("no-hint");
+  const text = row ? questionText(translated(row)).replace(/\[([^\]]+)\]\([^)]*\)/g,"$1")
+    .replace(/^\s*(?:(?:#+|>|[-•]|\d+[.)])\s*)+|[`*~]|(?<!\w)_|_(?!\w)/g,"") : relayNow().join(" ");
+  return button("relay-hint",()=>go("chat"),"alert hint",span("dot"),span("",el("b","",row ? local("Manager asks","Yönetici soruyor") : label("chat")),
+    span("question",text)),chevron());
+}
+const hiddenPart = flow => flow.scrollHeight-flow.clientHeight;
+const atEnd = () => { const flow=$(".flow"); return Boolean(flow) && flow.scrollTop>=hiddenPart(flow)-1 };
+// The room for messages changes with the keyboard, the draft and the screen. A reader at the end stays there.
+function fit() {
+  const flow = $(".flow"), composer = $(".composer");
+  if (!flow) return;
+  const available = composer.getBoundingClientRect().top-flow.getBoundingClientRect().top-16;
+  root.style.setProperty("--room",Math.max(88,Math.floor(available))+"px");
+  if (chatSelection()) selectionChanged();
+  else if (wasAtEnd && hiddenPart(flow)-flow.scrollTop>1) flow.scrollTop=hiddenPart(flow);
+}
+const room = window.ResizeObserver && new ResizeObserver(fit);
+let watched;
+let keyboardHeight=0, raised=false;
+const writing = node => node?.matches("textarea,input");
+function keyboard() {
+  // Android resizes the page itself. iOS resizes and sometimes moves the visual viewport.
+  const zoom = visualViewport?.scale>1, height = zoom ? innerHeight : visualViewport?.height ?? innerHeight;
+  root.style.setProperty("--keyboard",Math.max(0,innerHeight-height)+"px");
+  root.style.setProperty("--shift",(zoom ? 0 : visualViewport?.offsetTop || 0)+"px");
+  if (writing(document.activeElement) && !zoom) {
+    if (keyboardHeight-height>80 || innerHeight-height>80) {
+      raised=true;
+      root.setAttribute("data-typing","");
+    } else if (raised) {
+      raised=false;
+      root.removeAttribute("data-typing");
+    }
+  }
+  if (!zoom) fit();
+}
+document.addEventListener("focusin",event=>{
+  if (!writing(event.target)) return;
+  keyboardHeight=innerHeight;
+  raised=false;
+  root.setAttribute("data-typing","");
+  keyboard();
+});
+document.addEventListener("focusout",event=>{
+  if (writing(event.target)) root.removeAttribute("data-typing");
+});
+addEventListener("resize",keyboard);
+
 // Patch changed text and bars in place. Keep focus when a unit moves between sections.
 function patch(parent, children) {
+  // Insert older messages around the same nodes, including any open groups of steps.
+  if (parent.matches(".log")) {
+    const keep = new Set(children.map(node=>node.key)), known = new Set();
+    for (const node of Array.from(parent.childNodes)) {
+      if (keep.has(node.key)) known.add(node.key);
+      else node.remove();
+    }
+    children.forEach((node,i)=>{
+      if (!known.has(node.key)) parent.insertBefore(node,parent.childNodes[i] || null);
+    });
+  }
+  const start = children[0]?.key;
+  if (start!==undefined && parent.firstChild?.key!==start && Array.from(parent.childNodes).some(node=>node.key===start)) {
+    while (parent.firstChild.key!==start) parent.firstChild.remove();
+  }
   children.forEach((next,i)=>{
     const old = parent.childNodes[i];
+    if (old===next || next.unchanged) return;
     if (!old) parent.append(next);
     else if (old.nodeName!==next.nodeName || old.key!==next.key) old.replaceWith(next);
     else if (old.nodeType===Node.TEXT_NODE) {
       if (old.data!==next.data) old.data=next.data;
     } else {
       for (const name of old.getAttributeNames()) {
-        if (!next.hasAttribute(name) && !(name==="open" && old.nodeName==="DETAILS")) old.removeAttribute(name);
+        if (!next.hasAttribute(name) && name!=="data-marked" && !(name==="open" && old.nodeName==="DETAILS")) old.removeAttribute(name);
       }
       for (const {name,value} of next.attributes) {
         if (old.getAttribute(name)===value) continue;
@@ -669,78 +2057,188 @@ function patch(parent, children) {
       old.onclick=next.onclick;
       old.oninput=next.oninput;
       old.onsubmit=next.onsubmit;
+      if (next.shows) old.shows=next.shows;
+      const value = next.nodeName==="SELECT" ? next.value : null;
       patch(old, Array.from(next.childNodes));
+      if (value!==null && old.value!==value) old.value=value;
     }
   });
   while (parent.childNodes.length>children.length) parent.lastChild.remove();
 }
 function focusKey(key, fallback) {
-  const nodes = Array.from(document.querySelectorAll("button,input,summary"));
+  const nodes = Array.from(document.querySelectorAll("button,input,textarea,select,summary"));
   const found = nodes.find(node=>node.key===key) || (fallback && nodes.find(node=>node.key===fallback));
   (found || $("nav [aria-current]"))?.focus({preventScroll:true});
 }
-function go(next) {
+const tabs = () => ["general",...(data.relay ? ["chat","managers"] : []),"jobs","spend"];
+const shortcuts = () => [...tabs(),...Object.keys(data.groups),"todo","settings"];
+const activeTab = () => tabs().includes(tab) ? tab : tab==="settings" && tabs().includes(returnTab) ? returnTab : "general";
+const linkedTab = () => {
+  const key = location.hash.slice(1).toLowerCase();
+  return ({overview:"general",units:"jobs",spending:"spend",relay:"managers","to-do":"todo"})[key] || key;
+};
+let returnTab="general", reading=0, received=0, clockTimer;
+function go(next,order=false) {
+  if (next==="settings" && tab!=="settings") returnTab=tab;
   tab=next;
-  opened=null;
-  todoAsk=null;
+  if (tab==="settings" && !phone && !data.demo) managePhone();
+  opened=todoAsk=todoMenu=editing=null;
+  toEnd=tab==="chat";
+  relayQuota=relayModes=relayMore=askFull=false;
+  reordering=order;
+  if (tab!=="chat") quoteButton.hidden=true;
+  root.removeAttribute("data-typing");
   render();
-  window.scrollTo(0,0);
-  focusKey("tab-"+tab);
+  if (tab!=="chat") $("main").scrollTop=0;
+  focusKey(tab==="settings" ? "settings-back" : data.groups[tab] ? "accounts-back" : tab==="todo" ? "todo-back" : "tab-"+tab);
 }
-const tabs = () => ["general",...Object.keys(data.groups),"jobs","spend",...(data.todo.open.length>data.todo.limit ? ["todo"] : [])];
+// Only a new snapshot restarts the eight seconds. A successful poll can return the same marks.
+function tickClock() {
+  if (!data) return;
+  clearTimeout(clockTimer);
+  const age=Math.max(0,Date.now()-received), live=!problem && age<8000;
+  const now=reading+(live ? age : 0);
+  const time=new Date(now).toLocaleTimeString(lang,{hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"});
+  const text=(live ? t("live") : local("Last update","Son güncelleme"))+" "+time;
+  for (const node of [$("#status"),$(".chat-clock")]) {
+    if (!node) continue;
+    node.className=(node.id==="status" ? "" : "chat-clock ")+(live ? "good" : "warn");
+    if (node.textContent!==text) node.textContent=text;
+  }
+  if (live) clockTimer=setTimeout(tickClock,Math.min(1000-now%1000,8000-age));
+}
 function render() {
   document.documentElement.lang=lang;
-  $("#language").textContent=local("TR","EN");
-  $("#language").title=local("Türkçe","English");
   $("#alert").textContent=problem==="offline" ? local("Server stopped or unreachable. Updates paused.","Sunucu durdu veya bağlantı kesildi. Güncellemeler duraklatıldı.")
     : problem==="invalid" ? local("Cannot read the project. Updates paused.","Proje okunamadı. Güncellemeler duraklatıldı.") : "";
   if (!data) {
     $("#status").textContent=problem ? "" : local("Loading…","Yükleniyor…");
     return;
   }
-  $("#project").textContent=data.project;
-  $("#demo").hidden=!data.demo;
-  $("#demo").textContent=local("DEMO · Sample data","DEMO · Örnek veriler");
-  const stamp=new Date(data.time).toLocaleTimeString(lang,{hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false});
-  $("#status").className=problem ? "bad" : "good";
-  $("#status").textContent=(problem ? local("Last update","Son güncelleme") : t("live"))+" "+stamp;
+  if (tab==="chat" && opened===null && chatSelection()) return tickClock();
   const active=document.activeElement, focus=active?.key;
-  const selection=focus==="todo-input" ? [active.selectionStart,active.selectionEnd,active.selectionDirection] : null;
-  if (!tabs().includes(tab)) tab="general";
+  const selection=focus && writing(active) ? [active.selectionStart,active.selectionEnd,active.selectionDirection] : null;
+  if (!shortcuts().includes(tab)) tab="general";
+  if (data.projects) choices=data.projects;
+  patch($("#project"),[projectPicker("project")]);
+  $("#demo").hidden=!data.demo;
+  $("#demo").title=local("Sample data","Örnek veriler");
+  const settingsButton=$("#settings");
+  settingsButton.hidden=false;
+  settingsButton.setAttribute("aria-label",label("settings"));
+  settingsButton.title=label("settings");
+  $("nav").setAttribute("aria-label",local("Pages","Sayfalar"));
   patch($("nav"),tabs().map((p,i)=>{
-    const group=data.groups[p];
-    const node=button("tab-"+p,()=>go(p),"",group ? marker(data.colors[p]) : null,label(p),group ? el("small","",group.length) : null);
+    const asks=p==="chat" ? [data.relay.question,data.relay.approval].filter(Boolean).length : 0;
+    const node=button("tab-"+p,()=>go(p),"",sign(icons[p]),span("",label(p)),asks ? span("pill warn",asks) : null);
     node.setAttribute("aria-keyshortcuts",i+1);
-    if (tab===p) node.setAttribute("aria-current","page");
+    if (activeTab()===p) node.setAttribute("aria-current","page");
     return node;
   }));
-  const body = opened!==null ? details() : tab==="spend" ? spending() : tab==="todo" ? [todoSection()]
-    : [...(tab==="jobs" ? [] : quota()),...(tab==="general" ? [todoSection()] : []),...jobs()];
+  const body = opened!==null ? details() : tab==="spend" ? spending() : tab==="jobs" ? jobs() :
+    tab==="todo" ? [subhead(t("todo"),"todo-back",()=>go("general"),t("general")),todoSection()] :
+    tab==="chat" ? chat() : tab==="managers" ? managers() : tab==="settings" ? settings() :
+    tab==="general" ? overview() : accounts();
+  $("main").className=opened!==null ? "details" : data.groups[tab] ? "accounts" : tab;
+  // A reader at the end of the chat stays there. For all others the message on top keeps its place.
+  const top=node=>node.getBoundingClientRect().top, textTop=node=>top(node.querySelector(".text") || node);
+  const before=$(".flow"), end=atEnd(), length=before && hiddenPart(before);
+  // At a page boundary the first group of steps can grow and the first time label can disappear.
+  const first=before && !end && $(".log")?.shows?.[0]!==transcript && Array.from(document.querySelectorAll(".message"))
+    .find((node,i)=>(i || !node.matches(".steps")) && top(node)>=top(before));
+  const held=first && textTop(first)-top(before);
   patch($("main"),body);
+  tickClock();
+  const flow=$(".flow");
+  if (flow) {
+    // Every write stops a finger's scroll, so nothing is written when nothing moved.
+    const moved=first?.parentElement ? textTop(first)-top(flow)-held : 0;
+    const ask=$(".ask");
+    if (toEnd && !ask.hidden && ask.offsetHeight>flow.clientHeight) ask.scrollIntoView({block:"start"});
+    else if (toEnd || end && hiddenPart(flow)!==length) flow.scrollTop=hiddenPart(flow);
+    else if (!end && moved) flow.scrollTop+=moved;
+    if (moreRows && !hiddenPart(flow)) earlier();
+  }
+  toEnd=false;
+  if (room && flow!==watched) {
+    room.disconnect();
+    if (flow) room.observe(flow);
+    watched=flow;
+    fit();
+  }
+  wasAtEnd=atEnd();
   if (focus && document.activeElement.key!==focus) {
     focusKey(focus,focus.startsWith("todo-") ? "todo-input" : null);
     if (selection && document.activeElement.key===focus) document.activeElement.setSelectionRange(...selection);
   }
 }
-$("#language").onclick=()=>{lang=local("tr","en"); render()};
+$("#settings").append(sign(icons.settings));
+$("#settings").onclick=()=>go(tab==="settings" ? returnTab : "settings");
+addEventListener("hashchange",()=>{if (data && shortcuts().includes(linkedTab())) go(linkedTab())});
 document.addEventListener("keydown",event=>{
   if (!data || event.altKey || event.metaKey || event.ctrlKey) return;
   const key=event.key, list=tabs();
   if (key==="Escape" && opened!==null) back();
   else if (key==="Escape" && todoAsk!==null) closeTodoAsk();
-  else if (event.target.closest("input")) return;
-  else if (/^[1-9]$/.test(key) && list[key-1]) go(list[key-1]);
+  else if (key==="Escape" && (relayQuota || relayModes)) focusKey(closeSheet());
+  else if (key==="Escape" && askFull) { askFull=false; render(); focusKey("mode-full") }
+  else if (key==="Escape" && tab==="chat" && draftEdit) setEdit(null);
+  else if (key==="Escape" && tab==="chat" && draftQuote) setQuote(null);
+  else if (key==="Escape" && (editing || reordering || todoMenu!==null || relayMore)) {
+    editing=todoMenu=null;
+    reordering=relayMore=false;
+    render();
+  }
+  else if (key==="Escape" && !list.includes(tab)) go(tab==="settings" ? returnTab : "general");
+  else if (event.target.matches(".composer textarea") && key==="Enter" && !event.shiftKey && !event.isComposing
+           && matchMedia("(pointer:fine)").matches) {
+    event.preventDefault();
+    sendText();
+  }
+  else if (event.target.closest("input,textarea,select")) return;
+  else if (/^[1-9]$/.test(key) && shortcuts()[key-1]) go(shortcuts()[key-1]);
   else if (event.target.closest("nav") && ["ArrowLeft","ArrowRight"].includes(key)) {
     event.preventDefault();
-    go(list[(list.indexOf(tab)+(key==="ArrowRight"?1:-1)+list.length)%list.length]);
+    go(list[(list.indexOf(activeTab())+(key==="ArrowRight"?1:-1)+list.length)%list.length]);
   }
 });
+document.addEventListener("click",event=>{
+  if ((relayQuota || relayModes) && !event.target.closest(".composer")) closeSheet();
+},true);  // Before the button's own action, which can replace that button.
+let marks={}, phonesRead=0;
 async function load() {
   try {
-    const [response,next]=await request("data");
+    const have=Object.entries(marks).map(row=>row.join("=")).join(",");
+    const [response,next]=await request("data",{headers:{"X-UOS-Have":have}});
     if (response.ok) {
-      data=next;
-      problem="";
+      if (next.time && Date.parse(next.time)<reading) return;
+      if (data?.relay && next.relay?.at<data.relay.at) {  // It was read before the last change.
+        delete next.relay;
+        if (next.marks) delete next.marks.relay;
+      }
+      if (next.time && next.time!==data?.time) {
+        problem="";
+        reading=Date.parse(next.time);
+        const server=Date.parse(response.headers.get("Date"));
+        received=Date.now()-Math.max(0,(server || reading)-reading);
+      }
+      if (!data && location.hash && !/^#(en|tr)$/.test(location.hash)) {
+        tab=linkedTab();
+        toEnd=tab==="chat";
+      }
+      if (next.groups) for (const group of Object.values(next.groups)) {
+        const seen=new Set();
+        group.forEach((a,i)=>{
+          const color="rgb("+a.color.join(",")+")";
+          a.tint=seen.has(color) ? "hsl("+i*137.5+" 60% 60%)" : color;
+          seen.add(color);
+        });
+      }
+      marks=next.marks || {};
+      if (next.relay) rememberChat(next.relay.chat);
+      data={...data,...next};  // Parts that did not change are not sent again.
+      followReply();
+      for (const job of data.jobs) if (job.since) job.elapsed=seconds(job.since,data.time);
     } else problem=response.status===503 ? "invalid" : "offline";
   } catch {
     problem="offline";
@@ -749,9 +2247,38 @@ async function load() {
 }
 async function update() {
   await load();
-  setTimeout(update,5000);
+  if (data && tab==="settings" && !phone && !data.demo && (!phones.ready || phones.pending || phones.devices?.length) && Date.now()-phonesRead>4500) {
+    phonesRead=Date.now();
+    managePhone();
+  }
+  setTimeout(update,document.hidden ? 5000 : 1250-Date.now()%1000);
 }
+addEventListener("scroll",event=>{
+  const flow = $(".flow");
+  if (!flow || event.target!==flow) return;
+  wasAtEnd = atEnd();
+  if (chatSelection()) selectionChanged();
+  else if (flow.scrollTop<60) earlier();
+},{passive:true,capture:true});
+visualViewport?.addEventListener("resize",keyboard);
+visualViewport?.addEventListener("scroll",keyboard);
+// Back from the background: the last picture can be hours old.
+addEventListener("offline",()=>{problem="offline"; render()});
+document.addEventListener("visibilitychange",()=>{if (!document.hidden && (!phone || current)) {tickClock(); load()}});
 render();
-update();
+if (phone) {
+  if (/^#(en|tr)$/.test(location.hash)) history.replaceState(null,"",location.pathname+location.search);
+  if (installed) post("/installed",{}).catch(()=>{});
+  navigator.serviceWorker?.register("/worker.js").then(syncNotices).catch(()=>{pushError=retry(); render()});
+  document.addEventListener("visibilitychange",()=>{if (!document.hidden) syncNotices()});
+  // The worker asks before it opens a notice, so that a draft in this chat is not lost.
+  navigator.serviceWorker?.addEventListener("message",event=>{
+    if (event.data?.type==="uos-chat") event.ports[0].postMessage(current===event.data.project && tab==="chat" && opened===null);
+  });
+  openPhone();
+} else {
+  readDraft();
+  update();
+}
 </script>
 </html>

@@ -1,0 +1,155 @@
+# Manager relay and phone
+
+The AI in your chat manages the project. When its quota ends, the chat stops. With the relay on, another AI from a different quota takes over with the handover note, starts workers, checks their results and goes on. You can talk to it in the panel, also from your phone.
+
+## Turn it on
+
+1. Open the panel with `uos` and choose **Managers**. The project must be set up with UOS first.
+2. Turn on **Hand over automatically when quota runs out**. Choose **Change order** to show the arrows, move the accounts and choose it again to hide the arrows. Switch off accounts you do not want.
+3. Choose when it asks you:
+
+| | Ask me | Approve for me | Full access |
+| --- | --- | --- | --- |
+| Decisions about the work | asks | decides itself | decides itself |
+| Commit | asks | does it | does it |
+| Push, release | asks | asks | does it, for eight hours |
+
+**Ask me** is the default. You can change it at any time in **Chat**, next to the model name. It stays when another manager takes over. After eight hours **Full access** goes back to **Approve for me** by itself. It counts only for the branch you are on, which must be connected to an online repository.
+
+Before a push you see the target, the number of commits and files, and whether UOS checked all changes. A yes counts once and only for exactly that content. If a file, the branch or the online copy changes meanwhile, it asks again. Meanwhile the manager goes on with work that does not depend on your answer.
+
+The terminal panel has the same page. Commands work too: `uos relay on`, `order`, `move POOL up`, `use POOL off`, `model POOL MODEL`, `effort POOL high`, `fast POOL on`, `adapt on`, `mode ask`, `mode auto`, `mode full --hours 8`, `handover`, `fresh`, `pause`, `resume`, `stop`, `back`, `off`.
+
+## Continue the same chat from your phone
+
+With automatic handover on, write once in the app chat that manages the project. **Chat** shows its name, the latest answer and each new answer. You can leave your desk and keep writing here, including replies to a quote. **Hand over now** is for switching to another account.
+
+- **Waiting** tells you why the message is still here. **Delivered** means the chat received the message. If its quota runs out before it finishes, the next manager gets the unfinished request.
+- During work the chat reads your messages at its next tool call, model request or stopping point. Idle Claude Code listens in the background without asking a model. An idle Codex or Antigravity chat takes the message in the app as if you had typed it there. Codex looks for such messages only every ten seconds. In the ChatGPT app on macOS, UOS asks it to look at once (0.3 to 1.1 seconds in our trial). That link is not documented by OpenAI. If it stops working, the message arrives up to ten seconds later, as in a terminal and on Windows. For Antigravity, UOS adds a small helper named **UOS panel** on the app's **Automations** page. If you turn it off there, it stays off, and the message waits until the chat works again.
+- When the app is closed, UOS goes on with the same conversation in the background, with the same account, model, thinking level and project hooks. You find everything in the app when you open it again. UOS first makes sure that the app has gone. If it cannot tell, or if Antigravity cannot open the conversation, the message waits. The computer must stay on.
+- A chat in a terminal works the same way in Claude Code and Codex. Antigravity runs its helper only in the app, so UOS asks an `agy` chat to keep a small command (`.orchestration/panel-listen.py`) running in the background. It ends when you write in the panel, and that wakes the chat. If you refuse or stop it, the message waits until you write in the chat or close it.
+- When Claude Code or Codex asks for permission, tap the phone notice and check the app, tool and command or file in **Chat**. **Allow** or **Deny** applies once to that call. UOS hides common secrets and marks shortened text. A chat message cannot give permission. After ten minutes without an answer, background work gets a refusal.
+- With the app open, UOS waits only after a message from the panel or while `/uos-awake` is on. Otherwise use the app as usual. Codex shows its own prompt after hooks finish. Background runs keep the chat’s permissions or stricter limits. A rule or managed check can still block the call. Antigravity does not tell its hook when it would ask, so its permissions stay in the app.
+
+The panel can show an answer as soon as the app saves it in the transcript, even while the turn is still open. UOS reads only assistant text from the main conversation. It skips private reasoning, tool output and other agents. The panel marks shortened answers. Some clients save only the final answer. UOS uses that answer when the transcript is missing or late. Codex may ask you to trust new project hooks in `/hooks`.
+
+## Model, thinking level and context
+
+Press the model name under the message field in **Chat**. The choices belong to that account and count from the manager's next step. They do not change the workers, whose model UOS picks for each job.
+
+- **Thinking level** starts at the level we recommend for the model. Lower it to save quota, raise it for harder work. The manager can change it by itself if you allow that.
+- **Speed** is only there for Codex. [Fast uses twice the quota](https://learn.chatgpt.com/docs/pricing#speed-multipliers) with Astra 6.3 and Sol 6.2. It is off by default and pauses when 10% of the quota is left. Claude's fast mode is not offered, because on subscriptions [it needs paid usage credits](https://code.claude.com/docs/en/fast-mode).
+- **Context** shows how full the manager's memory of this session is. At 300K tokens, or at 80% if the model has less room, the same manager goes on in a fresh session with its handover note. Running jobs are not touched. **Refresh now** does it earlier. The size for Antigravity comes from Google's documents, because the program does not report it.
+- Codex "ultra" and Claude "ultracode" are not offered. They start their own helpers, which UOS could neither see nor count.
+
+The same sheet shows the quota left in every account.
+
+## What happens
+
+- With 10% of the quota left, your manager saves a handover note and starts nothing new. With 5% left, at a limit message or when it hangs, the next manager in your order takes over. If you stop the chat yourself, nothing takes over.
+- A long command, a subagent or an open permission question does not count as a hang in Claude Code and Codex.
+- **Hand over now** does it at once.
+- In **Chat** you see what each manager says and can write to it. The steps in between are one line that opens. Your old chat only reads until you take the project back.
+- Scroll up to read earlier messages, even after a context refresh or a change of manager. Select a passage, tap **Quote** and write your reply, then tap the sent quote to return to the original.
+- Tap the pencil under one of your messages to edit it. If nobody has read it yet, only the new version is sent. Otherwise the chat is told to ignore what was said after it and to go on from the new version, and the panel folds that part. The app itself still shows the old messages. File changes stay as they are.
+- The new manager never changes files itself. It asks a program on your computer to start workers, run checks and commit accepted files. That program asks you first where your choice says so. If a Git hook of your project changes files during a commit, it does not commit and tells the manager.
+- When the work is finished it tells you, and asks who should manage the project from now on: your own chat, which then takes over from the new state, or the present manager. You can also skip the question and write the next job. If your own chat still has no quota, it says when that renews and asks then. It never interrupts the work for this question. With **Approve for me** or **Full access** it does not stop for questions.
+- After three handovers without finished work, or when every quota is full, it stops or waits and tells you.
+
+The computer must stay on. UOS keeps it from falling asleep by itself while a manager works or waits. While your own chat manages, write `/uos-awake` before you leave, or tell the chat that you are leaving. Closing the lid of a laptop still stops everything. Managers and workers use your own subscriptions. UOS never buys credits. It also keeps API keys such as `ANTHROPIC_API_KEY` away from them, unless you connected that key to UOS yourself. Checks and Git hooks never get a key.
+
+## Phone
+
+The panel becomes an app on your phone, with notices. It uses [Tailscale](https://tailscale.com), a private connection between your own devices. Nothing is open to the internet.
+
+1. Install Tailscale on the computer and the phone and sign in to both with the same account.
+2. On the computer open **Settings**, then **Connected phones**. Choose **Show QR** and scan it with the phone’s camera.
+3. Add the page to the home screen and open UOS there. If it asks for a code, choose **Get a code** beside your phone on the computer. On your phone, open **Settings** and tap **Turn on notices**. Choose the project here if you have several.
+
+You do this once. A paired phone opens and controls every project where the relay is on or that you shared. It can also allow a push or release. Remove a phone in the same place. After a restart of the computer, open the panel or start the relay once.
+
+## What is stored and sent
+
+While the relay is on, your messages to the manager, its answers, the handover note and session names are kept in your user folder (`~/.config/uos/relay/`), with common secrets hidden. They are not in the project and not in Git. At a handover the note and the latest messages go to the next manager's provider, so turn off the managers that must not see them. Read messages are deleted after 30 days unless a saved quote still links to them. `uos relay off` and then `uos relay forget` deletes everything at once.
+
+Phone notices go through the push service of Apple, Google or Mozilla without any text. The phone reads the text from your computer.
+
+When a manager asks a question, tap the notice to open it in Chat. On Android you can also answer with the buttons in the notice, if there are not more options than the browser can show (usually two). iPhone does not allow buttons in the notices of web apps. For a push or release there are no buttons, so that you see the details first. The buttons were not yet tried on a real Android phone.
+
+# Yönetici devri ve telefon
+
+Projeyi sohbetindeki yapay zekâ yönetir. Kotası bitince sohbet durur. Devir açıksa başka kotadan bir yapay zekâ devir notuyla yönetimi alır, işleri başlatır, sonuçları kontrol eder ve devam eder. Onunla panelden, telefonundan da konuşabilirsin.
+
+## Açmak için
+
+1. `uos` ile paneli aç ve **Yöneticiler** sekmesine geç. Önce projede UOS kurulu olmalı.
+2. **Kota bitince otomatik devret** ayarını aç. **Sırayı değiştir**’i seçip oklarla hesapları sırala. Tekrar seçince oklar gizlenir. İstemediğin hesapları kapat.
+3. Sana ne zaman soracağını seç:
+
+| | Bana sor | Benim yerime onayla | Tam yetki |
+| --- | --- | --- | --- |
+| İşle ilgili kararlar | sorar | kendi karar verir | kendi karar verir |
+| Commit | sorar | kendisi yapar | kendisi yapar |
+| Yükleme, yayın | sorar | sorar | sekiz saat boyunca kendisi yapar |
+
+Başta **Bana sor** seçilidir. Bunu istediğin zaman **Sohbet**'te, model adının yanından değiştirebilirsin. Yönetici değişse de seçimin kalır. **Tam yetki** sekiz saat sonra kendiliğinden **Benim yerime onayla**'ya döner. Yalnızca o anki dalın için geçerlidir ve dalın çevrimiçi bir depoya bağlı olması gerekir.
+
+Yüklemeden önce hedefi, commit ve dosya sayısını ve UOS'un bütün değişiklikleri kontrol edip etmediğini görürsün. İzin bir kez ve yalnızca o içerik için geçerlidir. Bu arada bir dosya, dal veya çevrimiçi kopya değişirse yeniden sorulur. Yönetici bu sırada yanıtına bağlı olmayan işlere devam eder.
+
+Terminal panelinde de aynı sayfa var. Komutlar da çalışır: `uos relay on`, `order`, `move HAVUZ up`, `use HAVUZ off`, `model HAVUZ MODEL`, `effort HAVUZ high`, `fast HAVUZ on`, `adapt on`, `mode ask`, `mode auto`, `mode full --hours 8`, `handover`, `fresh`, `pause`, `resume`, `stop`, `back`, `off`.
+
+## Aynı sohbete telefondan devam etmek
+
+Otomatik devir açıkken uygulamada projeyi yöneten sohbete bir kez yaz. **Sohbet** ekranında uygulamanın adını, son yanıtı ve yeni yanıtları görürsün. Masadan kalkınca buradan yazmaya devam edebilir, bir bölümü alıntılayıp yanıtlayabilirsin. Başka bir hesaba geçmek için **Şimdi devret** seçeneğini kullan.
+
+- **Bekliyor** yazısının yanında mesajın neden beklediğini görürsün. **İletildi** yazıyorsa mesaj sohbete ulaşmıştır. İş bitmeden kota tükenirse sıradaki yönetici yarım kalan isteği de alır.
+- Çalışan sohbet, bir araç kullandığında, modele yeniden sorduğunda ya da duracağı sırada mesajlarını okur. Boştaki Claude Code, modele sormadan arka planda bekler. Boştaki Codex ve Antigravity sohbeti mesajı, uygulamaya sen yazmışsın gibi alır. Codex bu mesajlara yalnızca on saniyede bir bakar. macOS'teki ChatGPT uygulamasında UOS hemen bakmasını ister (denememizde 0,3 ile 1,1 saniye). OpenAI bu bağlantıyı belgelemiyor. Çalışmazsa mesaj, terminalde ve Windows'ta olduğu gibi, en geç on saniye sonra ulaşır. UOS, Antigravity'nin **Automations** sayfasına **UOS panel** adlı küçük bir yardımcı ekler. Oradan kapatırsan kapalı kalır ve mesaj, sohbet yeniden çalışana kadar bekler.
+- Uygulama kapalıysa UOS aynı sohbete arka planda devam eder. Hesap, model, düşünme seviyesi ve proje kancaları aynı kalır. Uygulamayı yeniden açtığında konuşulan her şeyi orada bulursun. UOS önce uygulamanın kapandığından emin olur. Emin olamazsa veya Antigravity sohbeti açamıyorsa mesaj bekler. Bilgisayar açık kalmalı.
+- Terminalde açtığın Claude Code ve Codex sohbetleri de aynı şekilde çalışır. Antigravity yardımcıyı yalnızca uygulamada çalıştırır. Bu yüzden UOS, `agy` sohbetinden arka planda küçük bir komut (`.orchestration/panel-listen.py`) çalıştırmasını ister. Panelden yazdığında bu komut biter ve sohbet uyanır. Komuta izin vermezsen veya onu durdurursan mesaj, sen sohbete yazana ya da sohbeti kapatana kadar bekler.
+- Claude Code veya Codex izin istediğinde telefon bildirimine dokun. **Sohbet**’te uygulamayı, aracı ve komutu veya dosyayı kontrol et. **İzin ver** veya **Reddet** yalnızca o işlem için bir kez geçerlidir. UOS yaygın gizli bilgileri maskeler, kısalttığı metni belirtir. Sohbet mesajıyla izin veremezsin. On dakika yanıt gelmezse arka plandaki istek reddedilir.
+- Uygulama açıksa UOS yalnızca son mesajını panelden gönderdiğinde veya `/uos-awake` açıkken bekler. Diğer durumlarda uygulamadan yanıtla. Codex kendi sorusunu kancalar bittikten sonra gösterir. Arka planda sohbetin izinleri ya da daha dar izinler geçerlidir. Kurallar ve kurum politikaları işlemi engelleyebilir. Antigravity ne zaman izin isteyeceğini kancaya bildirmediği için izinler uygulamada kalır.
+
+Uygulama yanıtı sohbet kaydına yazar yazmaz, adım henüz bitmemiş olsa bile panel yanıtı gösterebilir. UOS yalnızca ana sohbetteki yanıt metinlerini alır. Düşünme adımlarını, araç çıktılarını ve diğer ajanların yazdıklarını atlar. Kısaltılan yanıtları panelde belirtir. Bazı uygulamalar yalnızca son yanıtı kaydeder. Sohbet kaydı yoksa veya geç gelirse UOS son yanıtı kullanır. Codex yeni proje kancalarına `/hooks` üzerinden izin vermeni isteyebilir.
+
+## Model, düşünme seviyesi ve bağlam
+
+**Sohbet**'te mesaj kutusunun altındaki model adına bas. Seçimler o hesaba aittir ve yöneticinin sonraki adımında geçerli olur. Çalışanları etkilemez, onların modelini her iş için UOS seçer.
+
+- **Düşünme seviyesi**, model için önerdiğimiz seviyeyle başlar. Kota kazanmak için düşür, zor iş için yükselt. İzin verirsen yönetici de kendisi değiştirebilir.
+- **Hız** yalnızca Codex'te var. [Hızlı mod](https://learn.chatgpt.com/docs/pricing#speed-multipliers) Astra 6.3 ve Sol 6.2'de iki kat kota harcar. Kapalı gelir ve kotanın yüzde 10’u kalınca durur. Claude'un hızlı modu yok, çünkü üyeliklerde [ücretli kullanım kredisi istiyor](https://code.claude.com/docs/en/fast-mode).
+- **Bağlam**, yöneticinin bu oturumdaki belleğinin ne kadar dolduğunu gösterir. 300 bin tokenda, modelin yeri daha azsa yüzde 80'inde, aynı yönetici devir notuyla temiz bir oturumda devam eder. Çalışan işlere dokunulmaz. **Şimdi tazele** bunu daha erken yapar. Antigravity'nin sınırı Google'ın belgelerinden alınır, çünkü program bunu bildirmiyor.
+- Codex "ultra" ve Claude "ultracode" sunulmaz. Kendi yardımcılarını başlatırlar ve UOS bunları göremez, kotalarını sayamaz.
+
+Aynı yerde her hesabın kalan kotasını da görürsün.
+
+## Neler olur
+
+- Kotan yüzde 10’a düşünce yöneticin devir notunu kaydeder ve yeni işe başlamaz. Yüzde 5 kalınca, limit mesajında veya takıldığında sıradaki yönetici devralır. Sohbeti sen durdurduysan kimse devralmaz.
+- Claude Code ve Codex'te uzun süren bir komut, çalışan bir alt ajan veya açık kalan bir izin sorusu takılma sayılmaz.
+- **Şimdi devret** bunu hemen yapar.
+- **Sohbet** sekmesinde her yöneticinin yazdıklarını görür, ona yazabilirsin. Aradaki adımlar tek satırdır, dokununca açılır. Projeyi geri alana kadar eski sohbetin yalnızca okur.
+- Bağlam tazelense veya yönetici değişse de yukarı kaydırarak eski mesajları okuyabilirsin. Bir bölümü seçip **Alıntıla**'ya dokun ve yanıtını yaz, gönderdikten sonra alıntıya dokunarak asıl mesaja dön.
+- Bir mesajını düzenlemek için altındaki kaleme dokun. Mesajı henüz kimse okumadıysa yalnızca yeni hâli gider. Okunduysa sohbete, ondan sonra konuşulanları yok sayıp yeni hâlinden devam etmesi söylenir ve panel o bölümü katlar. Uygulamanın kendisi eski mesajları göstermeyi sürdürür. Dosya değişiklikleri olduğu gibi kalır.
+- Yeni yönetici dosyaları kendisi değiştirmez. İşleri başlatmayı, kontrolleri ve kabul edilen dosyaların commit edilmesini bilgisayarındaki bir programdan ister. O program, seçimine göre gereken yerde önce sana sorar. Projendeki bir Git kancası commit sırasında dosyaları değiştirirse commit etmez ve bunu yöneticiye bildirir.
+- İş bitince haber verir ve projeyi bundan sonra kimin yönetmesini istediğini sorar: son durumdan devam edecek olan kendi sohbetin mi, şimdiki yönetici mi? Soruyu geçip yeni bir iş de yazabilirsin. Kendi sohbetinin kotası hâlâ doluysa ne zaman yenileneceğini söyler ve o zaman sorar. Bu soru için çalışmayı hiç bölmez. **Benim yerime onayla** ve **Tam yetki** seçiliyken soru için durmaz.
+- Biten iş olmadan üç devir yapılırsa veya tüm kotalar doluysa durur ya da bekler ve sana haber verir.
+
+Bilgisayar açık kalmalı. Bir yönetici çalışırken veya beklerken UOS bilgisayarın kendiliğinden uyumasını önler. Projeyi kendi sohbetin yönetiyorsa çıkmadan önce `/uos-awake` yaz veya sohbete çıktığını söyle. Dizüstü bilgisayarın kapağını kapatırsan yine her şey durur. Yöneticiler ve işler kendi üyeliklerini kullanır. UOS hiçbir zaman kredi satın almaz. `ANTHROPIC_API_KEY` gibi API anahtarlarını da onlara vermez. Yalnızca UOS'a kendin bağladığın anahtarlar kullanılır. Kontrollere ve Git kancalarına hiçbir anahtar verilmez.
+
+## Telefon
+
+Panel, telefonunda bildirim gönderen bir uygulama olur. Kendi cihazların arasında özel bağlantı kuran [Tailscale](https://tailscale.com) kullanılır. İnternete açık bir şey yoktur.
+
+1. Bilgisayara ve telefona Tailscale kur. İkisinde de aynı hesapla giriş yap.
+2. Bilgisayarda **Ayarlar**’ı aç. **Bağlı telefonlar** bölümünde **QR göster**’i seç ve kodu telefonun kamerasıyla okut.
+3. Sayfayı ana ekrana ekle ve UOS’u oradan aç. Kod isterse bilgisayarda telefonunun yanındaki **Kod al**’ı seç. Telefonda **Ayarlar**’ı açıp **Bildirimleri aç**’a dokun. Birden fazla proje varsa buradan seçebilirsin.
+
+Bunu bir kez yaparsın. Eşleşen telefon, devrin açık olduğu veya paylaştığın tüm projeleri açıp yönetir. Yükleme ve yayın izni de verebilir. Telefonu aynı yerden kaldırabilirsin. Bilgisayar yeniden başlarsa paneli bir kez aç veya devri başlat.
+
+## Neler saklanır ve gönderilir
+
+Devir açıkken yöneticiye yazdıkların, cevapları, devir notu ve oturum adları kullanıcı klasöründe (`~/.config/uos/relay/`) tutulur. Bilinen gizli bilgi türleri gizlenir. Bunlar projede ve Git'te yer almaz. Devirde not ve son mesajlar sıradaki yöneticinin sağlayıcısına gider. Bunları görmemesi gereken yöneticileri kapat. Okunan mesajlar 30 gün sonra silinir, ancak alıntılanan mesajlar alıntı durdukça saklanır. Önce `uos relay off`, sonra `uos relay forget` yazarsan hepsi hemen silinir.
+
+Telefon bildirimleri Apple, Google veya Mozilla'nın bildirim hizmetinden metin olmadan geçer. Telefon metni bilgisayarından okur.
+
+Yönetici soru sorunca bildirime dokun, soru Sohbet'te açılır. Android'de bildirimdeki düğmelerle de yanıtlayabilirsin. Bunun için seçenek sayısı tarayıcının gösterebildiğini (genelde iki) geçmemeli. iPhone, web uygulamalarının bildirimlerinde düğmeye izin vermiyor. Yükleme ve yayın için düğme çıkmaz, çünkü önce ayrıntıları görmen gerekir. Düğmeler gerçek bir Android telefonda henüz denenmedi.

@@ -1,5 +1,7 @@
 """The local browser panel serves snapshots and accepts to-do changes."""
 
+from datetime import timedelta
+import gzip
 from http.client import HTTPConnection
 import json
 from pathlib import Path
@@ -9,7 +11,7 @@ import subprocess
 import sys
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -20,7 +22,12 @@ import web_panel
 
 
 class WebPanelTests(unittest.TestCase):
-    setUp = base.PanelTests.setUp
+    def setUp(self):
+        base.PanelTests.setUp(self)
+        relay = patch.object(web_panel, "relay_state", None)  # test_relay_panel.py tests it.
+        relay.start()
+        self.addCleanup(relay.stop)
+
     log_unit = base.PanelTests.log_unit
     proof = base.PanelTests.proof
 
@@ -47,7 +54,8 @@ class WebPanelTests(unittest.TestCase):
                 connection.putheader(name, value)
             connection.endheaders(body)
             response = connection.getresponse()
-            return response.status, response.headers, response.read().decode()
+            body = response.read()
+            return response.status, response.headers, body if response.headers["Content-Encoding"] else body.decode()
         finally:
             connection.close()
 
@@ -185,6 +193,7 @@ class WebPanelTests(unittest.TestCase):
         page = self.request(self.path)[2]
         self.assertNotIn(name, page)
         self.assertIn("textContent", page)
+        page = page.replace("http://www.w3.org/2000/svg", "")  # The name of a format. Nothing is loaded from there.
         self.assertNotRegex(page, r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|https?://|(?:src|href)=['\"]//")
         _, headers, body = self.request(self.path + "data")
         self.assertEqual(headers.get_content_type(), "application/json")
@@ -237,6 +246,73 @@ class WebPanelTests(unittest.TestCase):
         self.assertEqual(data["spend"]["periods"][1]["total"], 2)
         self.assertNotIn("output_tail", json.dumps(data))
 
+    def test_history_is_private_read_only_and_paged(self):
+        self.serve()
+        relay = self.reader.relay
+        for i in range(408):
+            relay.add("manager", "message", str(i), unknown="private")
+        path = self.path + "history?before=220"
+        self.assertEqual(self.request(path, hosts=("outside.invalid",))[0], 403)
+        self.assertEqual(self.request("/wrong/history?before=220")[0], 404)
+        self.assertEqual(self.post({}, path="history?before=220")[0], 405)
+        for bad in ("", "-1", "0", "2&before=1", "2/"):
+            self.assertEqual(self.request(self.path + "history?before=" + bad)[0], 404)
+        status, headers, body = self.request(path)
+        self.assertEqual((status, headers["Cache-Control"]), (200, "no-store"))
+        self.assertNotIn("private", body)
+        page = json.loads(body)
+        self.assertEqual([row["id"] for row in page["chat"]], list(range(20, 220)))
+        self.assertTrue(page["more"])
+        page = json.loads(self.request(self.path + "history?before=20")[2])
+        self.assertFalse(page["more"])
+        self.assertEqual(page["chat"][0]["id"], 1)
+        self.assertEqual(len(self.reader.relay_snapshot()["chat"]), 200)
+
+    def test_only_changed_parts_are_sent_and_packed(self):
+        self.serve()
+        _, headers, body = self.request(self.path + "data")
+        state = json.loads(body)
+        marks = state.pop("marks")
+        self.assertEqual(state.keys(), marks.keys())
+        have = ("X-UOS-Have", ",".join("=".join(row) for row in marks.items()))
+        self.assertEqual(json.loads(self.request(self.path + "data", headers=[have])[2]), {"marks": marks})
+        data = self.reader.snapshot(base.NOW + timedelta(seconds=1))
+        data["queue"] = [{"id": "new", "after": []}]
+        self.server.publish(data)
+        self.assertEqual(json.loads(self.request(self.path + "data", headers=[have])[2])["queue"], data["queue"])
+        self.assertNotIn("words", json.loads(self.request(self.path + "data", headers=[have])[2]))
+        _, headers, packed = self.request(self.path + "data", headers=[("Accept-Encoding", "gzip, br"), ("X-UOS-Have", "odd,=,a=b=c")])
+        self.assertEqual(headers["Content-Encoding"], "gzip")
+        self.assertEqual(json.loads(gzip.decompress(packed))["queue"], data["queue"])
+
+    def test_idle_browser_does_not_request_a_live_session(self):
+        reader = web_panel.Reader(self.ws, False)
+        with patch.object(reader.screen, "poll") as poll, patch.object(reader, "snapshot"):
+            reader.read(looking=False)
+            self.assertFalse(poll.call_args.args[1])
+            reader.due = 0
+            reader.read(looking=True)
+            self.assertTrue(poll.call_args.args[1])
+
+    def test_reading_is_live_but_never_a_burden(self):
+        reader, clock = web_panel.Reader(None, True), Mock(side_effect=lambda: clock.now, now=100.0)
+        def slow(now):
+            clock.now += took
+            return {"n": clock.now}
+        with patch.object(web_panel.time, "monotonic", clock), patch.object(reader, "snapshot", side_effect=slow) as snapshot:
+            for took, pause in ((.02, 1), (.3, 3), (4, 5)):
+                before = reader.pause
+                for expected in (min(before, pause), pause):  # One slow reading alone does not count.
+                    clock.now += 10
+                    reader.read()
+                    self.assertAlmostEqual(reader.pause, expected)
+                count = snapshot.call_count
+                reader.read()  # A second phone asks at the same time.
+                self.assertEqual(snapshot.call_count, count)
+            reader.due = 0.0  # A change by the user.
+            reader.read()
+            self.assertEqual(snapshot.call_count, count + 1)
+
     def test_details_are_cut_and_the_facts_of_an_ended_unit_are_kept(self):
         self.log_unit("open")
         self.log_unit("ended", "accepted")
@@ -247,6 +323,9 @@ class WebPanelTests(unittest.TestCase):
                 patch.object(dashboard, "job_details", return_value=([("a", "1", "0")] * 40, None)):
             for _ in range(2):
                 data = reader.snapshot(base.NOW)
+            self.assertEqual([call.args[0]["id"] for call in facts.call_args_list], ["open", "ended"])
+            with patch.object(web_panel, "REST", 0):
+                reader.snapshot(base.NOW)
             self.assertEqual([call.args[0]["id"] for call in facts.call_args_list], ["open", "ended", "open"])
             with patch.object(web_panel, "RECHECK", -1):
                 reader.snapshot(base.NOW)
@@ -258,9 +337,9 @@ class WebPanelTests(unittest.TestCase):
         self.assertIn("Kalite", job["choice"]["tr"][1])
         self.assertIn("git diff", job["next"])
 
-    def test_stages_budgets_queue_and_daily_share_are_sent(self):
+    def test_stages_budgets_queue_and_no_daily_estimates(self):
         empty = web_panel.Reader(self.ws, False).snapshot(base.NOW)
-        self.assertEqual((empty["budgets"], empty["queue"], empty["unread"], empty["daily"]), ([], [], [], {}))
+        self.assertEqual((empty["budgets"], empty["queue"], empty["unread"]), ([], [], []))
         base.write(self.state, "work-queue.json", {"units": [{"unit": "later", "after": ["now"]}]})
         base.write(self.state, "provider-state.json", {"claude": {
             "observed_at": base.READ, "weekly_pct": 20, "weekly_resets_at": "2026-12-24T12:00:00Z"}})
@@ -271,7 +350,8 @@ class WebPanelTests(unittest.TestCase):
             data = web_panel.Reader(self.ws, False).snapshot(base.NOW)
         self.assertEqual(data["queue"], [{"id": "later", "after": ["now"]}])
         self.assertEqual(data["budgets"], [{key: value for key, value in row.items() if key != "pool"}])
-        self.assertEqual(data["daily"]["claude"], ("per day", 17.5))
+        self.assertNotIn("daily", data)
+        self.assertNotIn("daily", data["groups"]["claude"][0])
         self.assertNotIn("LAB_KEY", json.dumps(data))
         demo = web_panel.Reader(None, True).snapshot(base.NOW)
         self.assertEqual({job["kind"] for job in demo["jobs"]}, set(dashboard.KINDS))
@@ -309,17 +389,18 @@ class WebPanelTests(unittest.TestCase):
     def test_a_waiting_row_shows_its_connection(self):
         page = Path(web_panel.__file__).with_suffix(".html").read_text(encoding="utf-8")
         code = "\n".join(re.search(rule, page, re.M | re.S)[0] for rule in (
-            r"^const accountOf = .*?;$", r"^const phrase = .*?;$", r"^function jobRow\(.*?^}$"))
+            r"^const accountOf = .*?;$", r"^const phrase = .*?;$", r"^const place = .*?;$", r"^function jobRow\(.*?^}$"))
         script = """
-            const data = {groups:{}, colors:{other:""}}, t = word => word, marker = () => "";
+            const data = {groups:{}}, t = word => word, marker = () => "", providerColor = () => "", chevron = () => "";
             const span = (cls, ...children) => children.join(""), button = (key, action, cls, ...children) => children.join("");
+            const el = (tag, cls, ...children) => children.join("");
             const job = {id:"u1", kind:"check", words:["no result"], model:"Opus 5.6", connection:"Night shift"};
             let tab = "general";
             const general = jobRow(job);
             tab = "jobs";
             console.log(JSON.stringify([general, jobRow(job)]));"""
         done = subprocess.run(["node", "-e", code + script], capture_output=True, encoding="utf-8", check=True)
-        self.assertEqual(json.loads(done.stdout), ["○u1no result · Night shift", "○u1no result · Opus 5.6 · Night shift"])
+        self.assertEqual(json.loads(done.stdout), ["u1Opus 5.6 · Night shiftno result"] * 2)
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
     def test_review_due_only_for_required_reviews(self):
@@ -375,8 +456,8 @@ class WebPanelTests(unittest.TestCase):
         code = "\n".join(re.search(r"^async function " + name + r"\(.*?^}$", page, re.M | re.S)[0]
                          for name in ("request", "load", "update"))
         script = """
-            const render = () => {}, setTimeout = () => 0;
-            let data = {project:"Last project"}, problem = "", response;
+            const render = () => {}, setTimeout = () => 0, document = {};
+            let marks = {}, data = {project:"Last project"}, problem = "", tab="general", response;
             const fetch = async () => response;
             const reply = (status, body) => ({
               status, ok:status<400, headers:{get:()=>"application/json; charset=utf-8"},

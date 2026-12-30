@@ -25,6 +25,7 @@ EXPECTED_SKILLS = (
     "uos-overnight",
     "uos-close",
     "uos-panel",
+    "uos-awake",
     "uos-fable",
     "uos-memory",
     "uos-neon",
@@ -658,6 +659,7 @@ class SkillIntegrityTests(unittest.TestCase):
         plugins = marketplace.get("plugins")
         self.assertIsInstance(plugins, list)
         self.assertTrue(plugins, "marketplace.json plugins list must not be empty")
+        self.assertIsNot(plugins[0].get("strict"), False, "With plugin.json, Claude Code then refuses to load the plugin")
 
         matching_plugins = [p for p in plugins if isinstance(p, dict) and p.get("name") == plugin_name]
         self.assertTrue(
@@ -793,6 +795,7 @@ class SkillIntegrityTests(unittest.TestCase):
                     "uos-protect",
                     "uos-close",
                     "uos-panel",
+                    "uos-awake",
                     "uos-benchmarks",
                     "uos-update",
                     "uos-add-provider",

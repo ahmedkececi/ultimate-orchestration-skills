@@ -9,10 +9,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE.parent / "skills" / "uos-benchmarks" / "scripts" / "receipt.py"
+sys.path.insert(0, str(SCRIPT.parent))
+import receipt  # noqa: E402
 
 
 def command(source, *args):
@@ -115,10 +118,17 @@ print(sys.argv[1], file=sys.stderr)
             self.assertNotIn(word, tail)
 
     def test_private_keys_are_hidden_in_every_spelling(self):
-        sys.path.insert(0, str(SCRIPT.parent))
-        import receipt
-        for text in ("--private-key=hide-me", "PRIVATE-KEY=hide-me", "private_key: hide-me", "--private-key hide-me"):
+        for text in ("--private-key=hide-me", "PRIVATE-KEY=hide-me", "private_key: hide-me", "--private-key hide-me",
+                     "export AWS_SECRET_ACCESS_KEY=hide-me", "accessKey: hide-me"):
             self.assertNotIn("hide-me", receipt.redact(text))
+
+    def test_markdown_around_a_secret_separator(self):
+        for text in ("**Password:** demoPa55", "__Password__ = demoPa55", "`Password:` demoPa55",
+                     '**API_KEY**: **"two words"**', '"password": "two words"'):
+            with self.subTest(text):
+                hidden = receipt.redact(text)
+                self.assertIn("[REDACTED]", hidden)
+                self.assertNotRegex(hidden, "demoPa55|two|words")
 
     def test_checks_that_edit_a_file_cannot_prove_the_untested_content(self):
         self.write("f.txt", "good\n")
@@ -168,6 +178,26 @@ print(sys.argv[1], file=sys.stderr)
         self.assertEqual([check["exit_code"] for check in data["checks"]], [0, 0])
         self.assertEqual(self.cli("show", code=1), data)
         self.assertIn("Files changed again during checks: 'f.txt'", self.cli("show", code=1, as_json=False))
+
+    def test_windows_batch_check_kills_the_job_on_timeout(self):
+        program = r"C:\Program Files\nodejs\npm.cmd"
+        with mock.patch.object(receipt.shutil, "which", return_value=program), \
+                mock.patch.object(receipt.subprocess, "Popen") as popen, \
+                mock.patch.object(receipt.runners, "_WindowsJob") as job, \
+                mock.patch.object(receipt.runners, "_signal_group") as kill, mock.patch.object(os, "name", "nt"):
+            proc = popen.return_value.__enter__.return_value
+            proc.communicate.side_effect = subprocess.TimeoutExpired("npm", 1, output=b"testing")
+            check = receipt.run_check(self.ws, ["npm", "test"], 1)
+            self.assertEqual(popen.call_args.args[0], [program, "test"])
+            self.assertFalse(popen.call_args.kwargs.get("shell"))
+            job.assert_called_once_with(proc)
+            kill.assert_called_once_with(proc, job.return_value, hard=True)
+            job.return_value.close.assert_called_once_with()
+            proc.communicate.assert_called_once_with(timeout=1)
+            self.assertEqual(check["argv"], ["npm", "test"])
+            self.assertEqual((check["exit_code"], check["timed_out"], check["output_tail"]), (124, True, "testing"))
+            self.assertEqual(receipt.run_check(self.ws, ["npm", "test&echo"], 1)["exit_code"], 127)
+            popen.assert_called_once()
 
     def test_failure_timeout_and_no_checks(self):
         data = self.cli("run", "--base", self.base, code=1)

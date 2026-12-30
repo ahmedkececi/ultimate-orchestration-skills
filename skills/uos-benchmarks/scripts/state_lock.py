@@ -23,6 +23,18 @@ def _try_lock(fd):
     return True
 
 
+def replace_file(draft, path):
+    """os.replace, but wait for a reader: Windows refuses while another program has the file open."""
+    deadline = time.monotonic() + 2
+    while True:
+        try:
+            return os.replace(draft, path)
+        except PermissionError as error:
+            if getattr(error, "winerror", None) not in (5, 32) or time.monotonic() > deadline:
+                raise
+            time.sleep(0.01)
+
+
 @contextmanager
 def file_mutex(lock_path, *, timeout_sec=15.0):
     """Keep the sidecar in place: unlinking it could split waiters across inodes."""

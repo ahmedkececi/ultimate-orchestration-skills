@@ -233,6 +233,11 @@ names.
 - A Codex usage limit takes down Sol, astra, terra and luna together.
 - A shared Gemini limit takes down Hydrogen and Neon together.
 
+**Manager relay.** If the user turned it on (`uos relay`), a program hands the project
+to the next manager by itself. Keep the note fresh with `relay.py note --file FILE` when the
+hook asks. For "go on when my quota ends", "hand over now" or "connect my phone" read
+`uos-benchmarks/references/relay.md`. Only the user turns it on or chooses when it asks.
+
 **When the whole Claude family is down:**
 
 The operator talks to the main loop through the Claude app, and the app

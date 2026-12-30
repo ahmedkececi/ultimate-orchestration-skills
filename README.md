@@ -18,9 +18,10 @@ UOS is a set of chat instructions and Python scripts. Start with one account. A 
 | **A change could break something important** | It saves an undo point. A model from another company has to review the result before you accept it. |
 | **A model says “done”** | It runs your check itself, before and after the edit. |
 | **Weekly quota is about to expire** | Among equally good models, it uses that one first. |
+| **The quota of your chat runs out** | If you turned this on, another AI takes over the whole project. You can talk to it in the panel, also from your phone. |
 | **You want to sleep** | `uos queue work` works through your list. Pushing, publishing and spending wait for you. |
 
-There is no always-on service, proxy or extra package. UOS uses the clients you already signed in to.
+There is no proxy or extra package. A small program stays on in the background only if you turn on the handover to another coordinator or pair a phone. UOS uses the clients you already signed in to.
 
 ## How it works
 
@@ -69,7 +70,7 @@ If you already use the Skills CLI with Node.js, you can install the Codex skills
 ```sh
 npx skills add ahmedkececi/ultimate-orchestration-skills --agent codex --copy \
   --skill uos-sol --skill uos-astra --skill uos-overnight \
-  --skill uos-memory --skill uos-benchmarks --skill uos-update --skill uos-protect --skill uos-close --skill uos-panel
+  --skill uos-memory --skill uos-benchmarks --skill uos-update --skill uos-protect --skill uos-close --skill uos-panel --skill uos-awake
 ```
 
 The plugin and Skills CLI use the repository. To install the verified release in Claude Code, replace `--client codex` with `--client claude` in the Codex terminal command. Add `--dry-run` to preview the installer’s choices. The development option `--ref main` skips the release check.
@@ -126,10 +127,9 @@ Run these in the **project terminal**. UOS calls a task with a name, a list of f
 | Run one task from start to checked result | `uos run start` · [Guide with an example](skills/uos-benchmarks/references/run.md) |
 | Take a task back | `uos undo --unit NAME` |
 | Work through a list, also overnight | `uos queue add`, then `uos queue work` · in chat [`/uos-overnight`](skills/uos-overnight/SKILL.md) |
-| Ask why a model was chosen | `uos why` |
-| See the next step for each unit | `uos status` |
-| Check the independent review setting | `uos review` |
-| Find setup problems without changing anything | `uos doctor` |
+| Let another AI go on when my chat’s quota ends | **Managers** in the panel, or `uos relay on` · [Guide, also for the phone](skills/uos-benchmarks/references/relay.md) |
+| Ask why a model was chosen, or what comes next for each unit | `uos why` · `uos status` |
+| Find setup problems, or check the review setting, without changing anything | `uos doctor` · `uos review` |
 
 In **chat**, `/uos-protect claude` saves Claude for work other accounts can’t take. `/uos-close claude` stops all new assignments to Claude. Use `/uos-protect off claude` or `/uos-close off claude` to reverse the matching setting. **Codex** uses `$` in place of `/`. Your chat and workers already running can continue.
 
@@ -138,7 +138,7 @@ In **chat**, `/uos-protect claude` saves Claude for work other accounts can’t 
 ## All features
 
 <details>
-<summary>List of 43 features, each with a short description and its guide</summary>
+<summary>List of 47 features, each with a short description and its guide</summary>
 
 | Feature | What it does |
 | --- | --- |
@@ -163,6 +163,11 @@ In **chat**, `/uos-protect claude` saves Claude for work other accounts can’t 
 | [Queue and overnight work](skills/uos-overnight/SKILL.md) | `uos queue work` runs your list in order, up to four tasks at a time, and starts nothing new after the hour you set. A task can wait for another. `/uos-overnight` leaves open decisions for the morning. |
 | [One task list](skills/uos-benchmarks/references/todo.md) | `uos todo` and both panels show, add and finish the tasks of the project’s one Markdown file, or hand them to the coordinator. |
 | [Cloud workers](skills/uos-benchmarks/references/cloud-units.md) | `cloud_unit.py` hands a task to a provider’s cloud. With Claude and Antigravity you run one command yourself. The change comes back as a patch that you test on your computer. *Not yet tried with a real cloud task.* |
+| **When your quota ends or you are away** | |
+| [Next coordinator](skills/uos-benchmarks/references/relay.md) | Turn this on in the panel. When the quota of your chat ends, another AI from the order you set takes over with a handover note, starts work, checks it and goes on. “Hand over now” does it at once. *Not yet tried with a quota that really ran out.* |
+| [Chat with the new coordinator](skills/uos-benchmarks/references/relay.md) | The Chat tab shows what it does and takes your messages. Your own Claude Code, Codex or Antigravity chat goes on there too: write to it, edit what you sent, and allow or deny a step. You can take the project back at any time. |
+| [You choose when it asks](skills/uos-benchmarks/references/relay.md) | Choose “Ask me”, “Approve for me” or “Full access”. With the second it decides and commits by itself and asks only before it pushes or publishes. The third allows that too, for eight hours. |
+| [UOS on your phone](skills/uos-benchmarks/references/relay.md#phone) | The panel becomes an app on your phone with notices. You pair it once with a QR code. It runs over Tailscale, so nothing is open to the internet. *Tried on an iPhone, not yet on Android.* Tell your manager that you are leaving, or write [`/uos-awake`](skills/uos-awake/SKILL.md), and the computer stays awake for 12 hours. |
 | **Proving the result** | |
 | [Checks before and after](skills/uos-benchmarks/references/unit-workflow.md) | UOS runs your checks itself. It names a check that already passed before the work, common signs of weakened tests and results that are out of date. |
 | [Agreed files only](skills/uos-benchmarks/references/unit-workflow.md) | Each task names its files. A change outside them blocks acceptance, and two tasks cannot hold the same file. |
@@ -181,7 +186,7 @@ In **chat**, `/uos-protect claude` saves Claude for work other accounts can’t 
 | [With and without UOS](evals/README.md) | `evals/run.py` and `evals/grade.py` compare a model’s decisions with and without UOS, or two models, with time and tokens. It uses your quota. |
 | **Keeping an eye on it** | |
 | [Live panel](examples/live-panel.md) | `uos` opens it in the browser, `uos t` (`panel.py`) in the terminal. It shows quota, accounts, each task with its checks and cost, how long the quota lasts at this pace and what happened while it was closed. The browser also has a board. |
-| [Notices](skills/uos-benchmarks/references/phone-notice.md) | The terminal panel can notify you on the computer. `uos phone` sets up short notices with counts only, through ntfy. Both are off at first. *Not yet tried with a real phone.* |
+| [Notices](examples/live-panel.md#terminal-panel) | The terminal panel can notify you on the computer. Off at first. |
 | [Health checks](skills/uos-benchmarks/references/scheduled-check.md) | `uos doctor` finds setup problems and their repair step. `session_audit.py` checks readiness before unattended work, context size, tracked local files and old reservations. It can run weekly. |
 | **Memory and safety** | |
 | [Memory review](skills/uos-memory/SKILL.md) | UOS offers to turn corrections and decisions from your Claude Code, Codex and Antigravity chats into project notes, and finds forgotten work and outdated rules. One “ok” starts it on your Claude quota. `uos memory undo` takes it back and `uos memory auto off` stops the offers. |
@@ -201,7 +206,7 @@ In **chat**, `/uos-protect claude` saves Claude for work other accounts can’t 
 
 **Longer work (estimate).** Three plans of equal size give up to **2.7 times** the five-hour quota of one. That is 3 plans × the 90% at which UOS moves on. It assumes any of the three can do the task.
 
-**Upfront skill text** is **87.2–87.9% smaller** across the five coordinators when they read reference files only as needed. Measured 2026-12-28 by counting UTF-8 bytes in each `SKILL.md` alone and with its `references/*.md` files. [Reproduce the measurement](tests/test_matrix.py).
+**Upfront skill text** is **87.2–87.9% smaller** across the five coordinators when they read reference files only as needed. Measured 2026-12-29 by counting UTF-8 bytes in each `SKILL.md` alone and with its `references/*.md` files. [Reproduce the measurement](tests/test_matrix.py).
 
 This measures file size. Token use depends on what the chat reads. Subscription quota depends on the plan and model. The quota numbers in the demo are sample starting estimates.
 

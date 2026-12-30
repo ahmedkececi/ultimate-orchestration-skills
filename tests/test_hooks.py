@@ -5,6 +5,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -772,47 +773,63 @@ class UserPromptSubmitHookTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 return result.stdout.strip()
 
-            # Below 120k -> silent
-            self._write_transcript(tr, 19_999, 90_000, 10_000)
+            # Below 200k -> silent
+            self._write_transcript(tr, 19_999, 170_000, 10_000)
             low = run_hook("claude", "user-prompt-submit", {"transcript_path": str(tr)})
             self.assertEqual(low.returncode, 0)
             self.assertEqual(low.stdout.strip(), "")
 
-            # At 120k -> breakpoint warning
-            self._write_transcript(tr, 20_000, 90_000, 10_000)
+            # At 200k -> breakpoint warning
+            self._write_transcript(tr, 20_000, 170_000, 10_000)
             mid = run_hook("claude", "user-prompt-submit", {"transcript_path": str(tr)})
             self.assertEqual(mid.returncode, 0)
-            self.assertIn("120k tokens", mid.stdout)
+            self.assertIn("200k tokens", mid.stdout)
             self.assertIn("breakpoint", mid.stdout)
             self.assertIn("Finish the present task, save the checkpoint, and start a fresh session for the next one.",
                           mid.stdout)
             self.assertEqual(invoke("claude", transcript_path=str(tr)), "")
 
-            # At 250k -> handover warning (also verify Antigravity protojson wrapping)
-            self._write_transcript(tr, 20_000, 210_000, 20_000)
+            # At 300k -> handover warning (also verify Antigravity protojson wrapping)
+            self._write_transcript(tr, 20_000, 260_000, 20_000)
             self.assertIn("handover threshold", invoke("claude", transcript_path=str(tr)))
             self.assertEqual(invoke("claude", transcript_path=str(tr)), "")
             high_cc = run_hook("codex", "user-prompt-submit", {"transcript_path": str(tr)})
             self.assertEqual(high_cc.returncode, 0)
-            self.assertIn("250k tokens", high_cc.stdout)
+            self.assertIn("300k tokens", high_cc.stdout)
             self.assertIn("handover threshold", high_cc.stdout)
 
             high_agy = run_hook("antigravity", "user-prompt-submit", {"transcript_path": str(tr)})
             self.assertEqual(high_agy.returncode, 0)
             msg = json.loads(high_agy.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
-            self.assertIn("250k tokens", msg)
+            self.assertIn("300k tokens", msg)
             self.assertEqual(json.loads(invoke("antigravity", transcript_path=str(tr))), {})
             camel = run_hook("antigravity", "user-prompt-submit",
                              {"transcriptPath": str(tr), "conversationId": "camel"})
             self.assertEqual(camel.stdout, high_agy.stdout)
             self.assertEqual(json.loads(run_hook("antigravity", "user-prompt-submit", {}).stdout), {})
 
+    def test_codex_warns_from_its_own_session_file_and_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tr = Path(tmp) / "rollout.jsonl"
+            for used, window, words in ((130_000, 258_400, None), (140_000, 258_400, "137k breakpoint"),
+                                        (207_000, 258_400, "206k handover"), (207_000, 1_000_000, "200k breakpoint")):
+                info = {"last_token_usage": {"input_tokens": used, "cached_input_tokens": used - 9},
+                        "total_token_usage": {"input_tokens": 9_000_000}, "model_context_window": window}
+                rows = [{"type": "event_msg", "payload": {"type": "token_count", "info": info}},
+                        {"type": "event_msg", "payload": {"type": "token_count", "info": None}},
+                        {"type": "response_item", "payload": {"type": "message"}}]
+                tr.write_text("\n".join(map(json.dumps, rows)) + "\n", encoding="utf-8")
+                result = run_hook("codex", "user-prompt-submit",
+                                  {"transcript_path": str(tr), "session_id": f"{used}-{window}"})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(words or "", result.stdout) if words else self.assertEqual(result.stdout.strip(), "")
+
     def test_context_warning_tracks_session_across_transcript_changes(self):
         with tempfile.TemporaryDirectory() as tmp:
             first = Path(tmp) / "first.jsonl"
             second = Path(tmp) / "second.jsonl"
-            self._write_transcript(first, 260_000)
-            self._write_transcript(second, 140_000)
+            self._write_transcript(first, 310_000)
+            self._write_transcript(second, 210_000)
 
             def invoke(path, session_id):
                 result = run_hook("claude", "user-prompt-submit",
@@ -1171,6 +1188,60 @@ class ManagerHookTests(unittest.TestCase):
 
 
 class HookConfigFilesTests(unittest.TestCase):
+    def test_permission_request_uses_its_own_timeout(self):
+        for client, path in (("claude", "hooks/hooks.json"), ("codex", "examples/hooks/codex-hooks.json")):
+            hooks = json.loads((REPO_ROOT / path).read_text())["hooks"]
+            hook = hooks["PermissionRequest"][0]["hooks"][0]
+            self.assertIn(f"--client {client} --event permission-request", hook["command"])
+            self.assertGreater(hook["timeout"], 600)
+            self.assertEqual(hooks["PreToolUse"][0]["hooks"][0]["timeout"], 10)
+        agy = (REPO_ROOT / "examples/hooks/antigravity-hooks.json").read_text()
+        self.assertNotIn("permission-request", agy)
+        self.assertNotIn("auto_approve", agy)
+
+    def test_async_stop_is_separate_and_a_missing_plugin_never_wakes_claude(self):
+        hooks = json.loads((REPO_ROOT / "hooks/hooks.json").read_text())["hooks"]
+        waiter = hooks["Stop"][1]["hooks"][0]
+        self.assertTrue(waiter["asyncRewake"])
+        self.assertGreater(waiter["timeout"], 3600)
+        self.assertIn("--event session-end", hooks["SessionEnd"][0]["hooks"][0]["command"])
+        self.assertIn("--event post-tool-use", hooks["PostToolUse"][0]["hooks"][0]["command"])
+        with tempfile.TemporaryDirectory(prefix="plugin root ") as tmp:
+            command = shlex.split(waiter["command"].split("; exit")[0].replace("${CLAUDE_PLUGIN_ROOT}", tmp))
+            path = Path(tmp) / HOOK_SCRIPT.relative_to(REPO_ROOT)
+            path.parent.mkdir(parents=True)
+            for program, code in ((None, 0), ("raise ValueError()", 0),
+                                  ("def main():\n    return 2", 2)):
+                if program:
+                    path.write_text(program)
+                result = subprocess.run([sys.executable, *command[1:]], capture_output=True)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (code, b"", b""))
+
+    def test_codex_windows_commands_pass_input_arguments_and_exit_status(self):
+        hooks = json.loads((REPO_ROOT / "examples/hooks/codex-hooks.json").read_text())["hooks"]
+        with tempfile.TemporaryDirectory(prefix="hook test ") as tmp:
+            root = Path(tmp).resolve()
+            script = root / ".agents/skills/uos-benchmarks/scripts/orchestration_hook.py"
+            script.parent.mkdir(parents=True)
+            script.write_text("import json, sys\nprint(json.dumps([sys.argv[1:], sys.stdin.read()]))\nsys.exit(2)\n")
+            sub = root / "sub"
+            sub.mkdir()
+            env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(root.parent))
+            for cwd in (root, sub):
+                if cwd == sub:
+                    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+                for entries in hooks.values():
+                    hook = entries[0]["hooks"][0]
+                    argv = shlex.split(hook["commandWindows"])
+                    self.assertEqual(argv[:4], ["python", "-I", "-B", "-c"])
+                    # PowerShell handles the exit statement. cmd.exe passes it to Python.
+                    self.assertEqual(argv[10:], ["exit", "(Get-Variable", "LASTEXITCODE", "-ValueOnly)"])
+                    args = argv[1:] if cwd == sub else argv[1:argv.index(";")]
+                    result = subprocess.run([sys.executable, *args], cwd=cwd, env=env, input='{"test": 1}',
+                                            capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertEqual(json.loads(result.stdout), [shlex.split(hook["command"])[-4:], '{"test": 1}'])
+
     def test_stop_and_antigravity_prompt_events(self):
         for client, path in (("claude", "hooks/hooks.json"), ("codex", "examples/hooks/codex-hooks.json")):
             hook = json.loads((REPO_ROOT / path).read_text())["hooks"]["Stop"][0]["hooks"][0]

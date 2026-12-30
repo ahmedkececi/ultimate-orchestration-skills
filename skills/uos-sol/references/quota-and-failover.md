@@ -242,6 +242,11 @@ unmeasured comparison as equivalent.
 | **gemini-4-neon** `medium`, second eye | For GPT-authored work: `Opus` `medium`. For Claude- or Google-authored work: `gpt-6.3-astra` `medium`. | | | Skip the second eye and say so |
 | **deepseek-flash** | gpt-6.2-sol `high` (light on Codex) | gemini-4-hydrogen `medium` | Sonnet `high` (Claude) | Queue |
 
+**Manager relay.** If the user turned it on (`uos relay`), a program hands the project
+to the next manager by itself. Keep the note fresh with `relay.py note --file FILE` when the
+hook asks. For "go on when my quota ends", "hand over now" or "connect my phone" read
+`uos-benchmarks/references/relay.md`. Only the user turns it on or chooses when it asks.
+
 **Limits attach to pools, not model names.** A ChatGPT/Codex usage limit takes
 down the main loop, Sol, Astra, Terra and Luna together. A Claude limit takes
 down Mythos/Fable, Opus, Sonnet and Haiku together (a model-specific limit can leave the other Claude lanes available). A shared Gemini limit takes down

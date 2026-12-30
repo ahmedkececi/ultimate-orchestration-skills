@@ -306,7 +306,7 @@ def read_home_quota(home, *, read_quota_override=None):
             age = datetime.now(timezone.utc) - source_time
             # The bundled session reader already clears counters after a reset.
             stale = stale or age < timedelta(0)
-            if data.get("origin") != "session_log":
+            if data.get("origin") not in ("session_log", "app_server"):
                 stale = stale or age > timedelta(minutes=DEFAULT_STALE_MINUTES)
         observed_at = data.get("observed_at") or datetime.now(timezone.utc).isoformat()
         # Keep the original numeric types for the state writer, and floats for status and selection.

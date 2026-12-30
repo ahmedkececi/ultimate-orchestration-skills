@@ -24,7 +24,7 @@ from outcomes import MIN_UNITS, by_class, class_stats, load_outcomes, summarize,
 from pace import WEEKLY_MOVE_PCT
 from pool_limits import read_limits
 from refresh import normalize
-from state_lock import serialized_write, state_lock
+from state_lock import replace_file, serialized_write, state_lock
 
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
@@ -1588,7 +1588,7 @@ def _write_json_atomic(path, payload):
         os.chmod(temp, mode)
         if target.is_symlink():
             raise ValueError(f"Refusing to overwrite symlink: {target}")
-        os.replace(temp, target)
+        replace_file(temp, target)
     finally:
         temp.unlink(missing_ok=True)
 
@@ -1646,6 +1646,10 @@ def preserve_window_metadata(entry, window):
     entry.setdefault(f"{window}_source_stale", entry.get("source_stale", False))
     entry.setdefault(f"{window}_origin", entry.get("origin"))
     entry.setdefault(f"{window}_resets_at", entry.get("resets_at"))
+
+
+# The newest reading of these stays valid until Codex is used again, so its age counts from the last look.
+CODEX_ORIGINS = ("session_log", "app_server")
 
 
 def _quota_observation(entry, window):
@@ -2079,7 +2083,7 @@ def _burn_reconcile_stale_minutes(raw_state, now):
         for window in QUOTA_WINDOWS:
             origin = entry.get(f"{window}_origin", entry.get("origin"))
             stamp = _quota_observation(entry, window)["source_time"]
-            if origin == "session_log":
+            if origin in CODEX_ORIGINS:
                 stamp = entry.get(f"{window}_observed_at", entry.get("observed_at"))
             observed = _quota_time(stamp)
             if observed is not None:
@@ -2739,7 +2743,7 @@ def _evaluate_window(entry, observation, pool, window, now, stale_delta, active_
     label = f"{pool}.{window}"
     observed_at = entry.get(f"{window}_observed_at", entry.get("observed_at"))
     origin = entry.get(f"{window}_origin", entry.get("origin"))
-    if origin == "session_log":
+    if origin in CODEX_ORIGINS:
         # Codex reads current availability from the latest local event and
         # separately rejects counters whose quota period has already reset.
         stamp = observed_at
@@ -2756,7 +2760,7 @@ def _evaluate_window(entry, observation, pool, window, now, stale_delta, active_
     age = round(delta.total_seconds() / 60.0, 1) if delta is not None else None
     if active_outage:
         return age, None
-    if origin == "session_log":
+    if origin in CODEX_ORIGINS:
         raw_source = observation["source_time"]
         if raw_source is not None:
             try:

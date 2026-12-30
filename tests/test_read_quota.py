@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 import os
+import re
 from pathlib import Path
 import stat
 import subprocess
@@ -113,6 +114,16 @@ class ReadQuotaTests(unittest.TestCase):
         self.assertEqual(reading["five_hour_pct"], 11.0)
         self.assertEqual(reading["weekly_pct"], 77.0)
 
+    def test_large_unrelated_log_rows_do_not_hide_account_or_usage(self):
+        meta = {"type": "session_meta", "payload": {"account_id": "sample"}}
+        output = {"timestamp": NOW, "type": "response_item", "payload": {"error": "ü" * 150000}}
+        path = write_log(self.home, "a.jsonl", [meta, output, event(NOW)])
+        path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes().replace(b"\n", b"\r\n"))
+        with patch.object(read_quota.json, "loads", wraps=json.loads) as loads:
+            reading = read_quota.read_codex(self.home, resolve_lanes.parse_iso_utc(NOW), explicit_codex_home=True)
+        self.assertEqual(loads.call_count, 2)
+        self.assertEqual((reading["account"], reading["five_hour_pct"]), ("sample", 2))
+
     def test_newest_file_wins_and_older_file_is_fallback(self):
         write_log(self.home, "old.jsonl", [event("2026-11-22T12:00:00Z", primary=(300, 40.0, FIVE_RESET))], mtime=1_000_000)
         write_log(self.home, "new.jsonl", [event("2026-11-23T12:00:00Z", primary=(300, 6.0, FIVE_RESET))], mtime=2_000_000)
@@ -120,18 +131,64 @@ class ReadQuotaTests(unittest.TestCase):
         write_log(self.home, "newest.jsonl", [{"type": "session_meta"}], mtime=3_000_000)
         self.assertEqual(self.read_json_output()["five_hour_pct"], 6.0)
 
-    def test_expired_window_reports_unknown_percentage(self):
+    def test_expired_codex_window_estimates_zero_without_clearing_weekly_limit(self):
         write_log(self.home, "a.jsonl", [event("2026-11-23T01:00:00Z", primary=(300, 88.0, 1795400000))])
         reading = self.read_json_output()
-        self.assertIsNone(reading["five_hour_pct"])
+        self.assertEqual(reading["five_hour_pct"], 0)
         self.assertEqual(reading["weekly_pct"], 90.0)
         self.assertEqual(reading["resets_at"], "2026-11-25T19:34:32Z")
         self.assertTrue(reading["warnings"])
 
-    def test_reset_warning_matches_other_sources(self):
+    def test_reset_is_not_a_measurement_and_cannot_hide_a_live_limit(self):
         reset = int(resolve_lanes.parse_iso_utc(NOW).timestamp())
         write_log(self.home, "a.jsonl", [event("2026-11-23T13:00:00Z", primary=(300, 88, reset))])
-        self.assertIn(RESET_WARNING, self.read_json_output()["warnings"])
+        reading = self.read_json_output()
+        self.assertEqual(reading["five_hour_pct"], 0)
+        self.assertIn("assuming 0%", reading["warnings"][0])
+        self.assertIsNone(read_quota.apply_reading({}, reading)["codex"]["five_hour_pct"])
+        active = {"five_hour_pct": 97, "five_hour_resets_at": "2026-11-23T15:00:00Z",
+                  "observed_at": "2026-11-23T12:59:00Z"}
+        read_quota.apply_reading({"codex": active}, reading)
+        self.assertEqual((active["five_hour_pct"], active["weekly_pct"]), (97, 90))
+        weekly = {"weekly_pct": 99, "weekly_resets_at": "2026-11-24T14:00:00Z"}
+        partial = dict(reading, weekly_pct=None, weekly_resets_at=None)
+        read_quota.apply_reading({"codex": weekly}, partial)
+        self.assertEqual(weekly["weekly_pct"], 99)
+
+    def test_codex_reset_requires_a_real_boundary_after_the_observation(self):
+        reset = int(resolve_lanes.parse_iso_utc(NOW).timestamp()) - 60
+        write_log(self.home, "a.jsonl", [event(NOW, primary=(300, 96, reset))])
+        self.assertEqual(self.read_json_output()["five_hour_pct"], 96)
+        write_log(self.home, "a.jsonl", [event("2026-11-23T06:00:00Z", primary=(300, 96, None))])
+        self.assertIsNone(self.read_json_output()["five_hour_pct"])
+
+    def test_quota_refusal_beats_an_older_verified_reading_until_recovery(self):
+        now = resolve_lanes.parse_iso_utc(NOW)
+        self.home.mkdir()
+        (self.home / "auth.json").write_text('{"account_id":"sample"}')
+        usage = event("2026-11-23T13:00:00Z")
+        usage["payload"]["account_id"] = "sample"
+        failure = {"type": "event_msg", "timestamp": "2026-11-23T13:59:00Z",
+                   "payload": {"type": "error", "codex_error_info": "usage_limit_exceeded"}}
+        write_log(self.home, "a.jsonl", [usage, failure])
+        with self.assertRaises(read_quota.QuotaError) as caught:
+            read_quota.read_codex(self.home, now, explicit_codex_home=True)
+        self.assertEqual(caught.exception.kind, "quota")
+        write_log(self.home, "a.jsonl", [failure, dict(usage, timestamp=NOW)])
+        self.assertEqual(read_quota.read_codex(self.home, now, explicit_codex_home=True)["five_hour_pct"], 2)
+        unrelated = dict(failure, payload={"type": "error", "message": "HTTP 429", "account_id": "other"})
+        write_log(self.home, "a.jsonl", [usage, unrelated])
+        self.assertEqual(read_quota.read_codex(self.home, now)["account"], "sample")
+
+    def test_codexbar_assumption_is_limited_to_the_passed_window(self):
+        cache = Path(self._tmp.name) / "cache.json"
+        row = {"updatedAt": "2026-11-23T13:55:00Z",
+               "primaryWindow": {"usedPercent": 99, "resetAt": NOW, "limitWindowSeconds": 18000},
+               "secondaryWindow": {"usedPercent": 96, "resetAt": "2026-11-24T13:55:00Z", "limitWindowSeconds": 604800}}
+        cache.write_text(json.dumps({"snapshots": {"sample": row}}))
+        reading = read_quota.read_codex(self.home, resolve_lanes.parse_iso_utc(NOW),
+                                        account="sample", codexbar_cache=cache)
+        self.assertEqual((reading["five_hour_pct"], reading["weekly_pct"]), (0, 96))
 
     def test_expired_manual_windows_are_unknown_on_write(self):
         self.state.write_text("{}")
@@ -565,6 +622,9 @@ class CodexParserRegressionTests(unittest.TestCase):
         self.assertEqual(data["source_time"], "2026-11-23T13:30:00Z")
 
     def test_bug6_codex_account_filter_and_codexbar_cache_guards(self):
+        env = patch.dict(os.environ, CODEX_HOME=str(self.home))
+        env.start()
+        self.addCleanup(env.stop)
         # Multi-account session logs require --codex-account.
         ev_a = event("2026-11-23T12:00:00Z", primary=(300, 15.0, FIVE_RESET))
         ev_a["payload"]["rate_limits"]["account_id"] = "acct-a"
@@ -1106,6 +1166,30 @@ class ClaudeQuotaTests(unittest.TestCase):
 
 
 class AccountReaderTests(unittest.TestCase):
+    def test_acp_reads_only_gemini_and_uses_the_same_reset_checks(self):
+        text = """### Quota
+- **Gemini Models**
+  - Weekly Limit Remaining: 88% (resets 2026-11-28 05:30 +05:30)
+  - Five Hour Limit Remaining: 96% (resets 2026-11-23 17:00 +03)
+- **Claude and GPT models**
+  - Weekly Limit Remaining: 9% (resets 2026-11-28 05:30 +05:30)
+"""
+        now = resolve_lanes.parse_iso_utc(NOW)
+        result = self.agy_usage(.97, NOW, "2026-11-28T00:00:00Z")
+        with patch.object(read_quota, "find_agy", return_value="agy"), \
+                patch.object(read_quota.subprocess, "run", return_value=result):
+            expected = read_quota.read_antigravity_usage(Path("."), now)
+        expected["weekly_pct"] = 12
+        self.assertEqual(read_quota.parse_agy_usage(text, now), expected)
+        full = re.sub(r"\d+% \(resets [^)]*\)", "100%", text)  # A window without use names no time.
+        reading = read_quota.parse_agy_usage(full, now)
+        self.assertEqual((reading["five_hour_pct"], reading["weekly_pct"], reading["resets_at"]), (0, 0, None))
+        for old, new in (("88%", "101%"), ("+03", "+26"), ("Gemini", "Other"), ("Five Hour", "Weekly"),
+                         ("Weekly Limit", "Daily Limit"), ("88%", "-1%")):
+            with self.subTest(new=new), self.assertRaises(ValueError):
+                read_quota.parse_agy_usage(text.replace(old, new), now)
+
+
     def test_agy_usage_discards_expired_windows(self):
         future = "2026-11-28T00:00:00Z"
         for left, five_reset, week_reset in ((0.02, NOW, future), (0.8, NOW, NOW), (0.8, future, NOW)):

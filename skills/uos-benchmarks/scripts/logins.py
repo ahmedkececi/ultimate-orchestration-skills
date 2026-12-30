@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import accounts
 from catalogs import _configure_stdio
 import codex_pool
+import live_quota
 import read_quota
 from state_lock import state_lock
 
@@ -94,8 +95,34 @@ def key_of(login):
     return login["pool"] + ("-" if login["pool"] == "codex" else ":") + login["name"]
 
 
+def name_of(login):
+    return live_quota.login_name(login["pool"], login["folder"] if login["pool"] == "codex" or login["own"] else None)
+
+
+def read_paced(login):
+    """The quota of one login, asked no more often than its provider allows."""
+    codex = login["pool"] == "codex"
+
+    def ask(live=True):
+        if codex and live:
+            live_quota.ask_codex(login["folder"])
+        return measure(login, datetime.now(timezone.utc))
+
+    reading = live_quota.paced(name_of(login), ask, (lambda: ask(False)) if codex else None, lambda: name_of(login))
+    return as_entry(login, reading) if reading else {}
+
+
 def read(login, now):
     """The quota of one login, as provider-state.json would hold it. Nothing is written, no model is asked."""
+    return as_entry(login, measure(login, now))
+
+
+def as_entry(login, reading):
+    key = key_of(login)
+    return read_quota.apply_reading({}, {**reading, "provider": key, "warnings": list(reading.get("warnings") or ())})[key]
+
+
+def measure(login, now):
     folder, key = Path(login["folder"]), key_of(login)
     if login["pool"] == "codex":
         reading = read_quota.read_codex(folder, now, explicit_codex_home=True, pool=key)
@@ -105,7 +132,7 @@ def read(login, now):
         reading = read_quota.read_antigravity_usage(folder, now)
     else:
         reading = read_quota.read_gemini_login(now)
-    return read_quota.apply_reading({}, {**reading, "provider": key})[key]
+    return reading
 
 
 def short(folder):

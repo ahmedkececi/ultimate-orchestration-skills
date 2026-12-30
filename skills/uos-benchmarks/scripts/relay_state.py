@@ -1,0 +1,1068 @@
+"""Private relay state, conversation and local manager selection. No client is run here."""
+
+from collections import deque
+from contextlib import contextmanager, nullcontext
+from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import stat
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).absolute().parent))
+
+import accounts
+from catalogs import safe_output, write_atomic
+import codex_pool
+import live_quota
+import logins
+import manager_lock
+import pool_limits
+import read_quota
+from receipt import redact, utc_now
+import resolve_lanes as lanes
+import runners
+from shared_quota import write_file
+from state_lock import file_mutex, state_lock
+
+
+class RelayError(ValueError):
+    """The first argument is the English message, the rest are its format values."""
+
+
+NO_PROFILE = "Set up UOS in this project first. Ask your AI to start working with UOS here."
+FORGET_ON = "Turn off automatic handover before forgetting its data."
+NO_REMOTE = "Full access needs a branch that is connected to an online repository. Here “Approve for me” is enough."
+WORDS = {
+    "Choose a private folder outside the project.": "Projenin dışında özel bir klasör seç.",
+    "The relay data could not be read or saved.": "Devir bilgileri okunamadı veya kaydedilemedi.",
+    "Check the project accounts and limits.": "Projenin hesaplarını ve sınırlarını kontrol et.",
+    "Choose an account from the list.": "Listeden bir hesap seç.",
+    "Choose a model from the list.": "Listeden bir model seç.",
+    "Choose a thinking level from the list.": "Listeden bir düşünme seviyesi seç.",
+    "Only Codex has a fast mode here.": "Hızlı mod burada yalnızca Codex'te var.",
+    "Move the account up or down.": "Hesabı yukarı veya aşağı taşı.",
+    "Choose on or off.": "Açık veya kapalı seç.",
+    "Choose permission to push or release.": "Gönderme veya yayımlama iznini seç.",
+    "Allow": "İzin ver", "Deny": "Reddet", "No": "Hayır", "My own chat": "Kendi sohbetim", "Keep this manager": "Bu yönetici kalsın",
+    "Choose ask, auto or full.": "ask, auto veya full seç.",
+    NO_REMOTE: "Tam yetki için dalın çevrimiçi bir depoya bağlı olması gerekir. Burada “Benim yerime onayla” yeterli.",
+    "Choose a branch to push to.": "Gönderilecek dalı seç.",
+    "Choose a duration above zero and up to 8 hours.": "Sıfırdan uzun, en çok 8 saatlik bir süre seç.",
+    "Check the message and try again.": "Mesajı kontrol edip tekrar dene.",
+    "Keep the message within 16 KB.": "Mesaj en fazla 16 KB olmalı.",
+    "Select up to 1000 characters in one message.": "Bir mesajdan en fazla 1000 karakter seç.",
+    "Choose a message to quote.": "Alıntılamak için bir mesaj seç.",
+    "Choose one of your own messages to edit.": "Düzenlemek için kendi mesajlarından birini seç.",
+    "Keep the handover note within 6 KB.": "Devir notu en fazla 6 KB olmalı.",
+    NO_PROFILE: "Önce bu projede UOS'u kur. Yapay zekâna burada UOS ile çalışmaya başlamasını söyle.",
+    FORGET_ON: "Devir verilerini silmeden önce otomatik devri kapat.",
+}
+BROKEN = "The relay data could not be read or saved."
+WATCH_LOCK = ".watch.lock"
+PHASES = ("off", "watching", "running", "waiting", "stopped", "finished")
+MODES = ("ask", "auto", "full")  # What waits for the user's yes. "full" ends by itself.
+CONTROLS = ("handover", "pause", "resume", "stop", "back", "stay", "fresh")
+CLIENTS = {"codex": "codex", "claude": "claude", "gemini": "agy"}
+LABELS = {"codex": "Codex", "claude": "Claude", "gemini": "Antigravity"}
+# Only manager presets from the resolver catalog. Antigravity takes the effort suffix too.
+MODELS = {"codex": {"gpt-6.3-astra": "high", "gpt-6.2-sol": "xhigh"},
+          "claude": {"claude-opus-5-6": "high", "claude-fable-5-2": "medium"},
+          "gemini": {"gemini-4-neon": "high"}}  # The recommended effort of each model.
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
+def efforts(provider):
+    """Levels at which a model works alone. "ultra" and "ultracode" start helpers that UOS cannot see."""
+    return EFFORTS[:4] if provider == "gemini" else EFFORTS
+
+_CODEX_READINGS = {}
+
+
+def folder(ws):
+    project = Path(ws).resolve()
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home().resolve() / ".config")
+    base = Path(os.environ.get("UOS_RELAY_HOME") or config / "uos" / "relay").expanduser()
+    root = Path(os.path.abspath(base)) / hashlib.sha256(str(project).encode()).hexdigest()[:16]
+    if project in root.parents or root == project:
+        raise RelayError("Choose a private folder outside the project.")
+    try:
+        for path in (*reversed(root.parents), root):
+            if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+                raise RelayError("Choose a private folder outside the project.")
+            if not path.exists():
+                path.mkdir(mode=0o700, exist_ok=True)
+        if not root.is_dir():
+            raise RelayError(BROKEN)
+        if os.name != "nt" and stat.S_IMODE(root.stat().st_mode) != 0o700:
+            root.chmod(0o700)
+    except OSError as error:
+        raise RelayError(BROKEN) from error
+    return root
+
+
+def _path(ws, name):
+    try:
+        path = safe_output(folder(ws), name)
+        if path.exists():
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise RelayError(BROKEN)
+        return path
+    except (OSError, ValueError) as error:
+        raise RelayError(BROKEN) from error
+
+
+@contextmanager
+def _locked(ws, *, quick=False):
+    try:
+        path = _path(ws, "state.json")
+        with (file_mutex(path.with_name(".state.json.lock"), timeout_sec=2) if quick else state_lock(path)):
+            yield
+    except RelayError:
+        raise
+    except (OSError, ValueError, TypeError, RecursionError) as error:
+        raise RelayError(BROKEN) from error
+
+
+def _text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _number(value):
+    return type(value) is int and value >= 0
+
+
+def _branch(name):
+    return (_text(name) and name not in ("@", "HEAD") and not name.startswith("-")
+            and not re.search(r"[\x00-\x20\x7f~^:?*\[\\]|\.\.|@{|\.$", name)
+            and all(part and not part.startswith(".") and not part.endswith(".lock") for part in name.split("/")))
+
+
+def _valid(name, data):
+    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
+        return False
+    if name == "settings":
+        rows = data["order"]
+        return (all(type(data[key]) is bool for key in ("enabled", "adapt")) and isinstance(rows, list)
+                and data["mode"] in (None, *MODES) and data["lang"] in (None, "en", "tr") and _number(data["picked"])
+                and all(row.keys() == {"pool", "model", "effort", "fast", "on"}
+                        and type(row["on"]) is bool and type(row["fast"]) is bool
+                        and row["model"] in MODELS[(provider := row["pool"].partition(":")[0])]
+                        and row["effort"] in efforts(provider) and (provider == "codex" or not row["fast"])
+                        for row in rows)
+                and len({row["pool"] for row in rows}) == len(rows))
+    for manager in (data["first"], data["manager"]):
+        if manager is not None and (manager.keys() != {"pool", "model", "effort", "label"}
+                                    or not all(map(_text, manager.values()))):
+            return False
+    return (data["phase"] in PHASES and all(_number(data[k]) for k in ("generation", "empty", "read"))
+            and all(data[k] is None or (_number(data[k]) and data[k] > 0) for k in ("pid", "question", "approval"))
+            and (data["session"] is None or isinstance(data["session"], str))
+            and (data["reason"] is None or isinstance(data["reason"], list) and len(data["reason"]) == 2
+                 and all(map(_text, data["reason"])))  # English and Turkish
+            and (data["context"] is None or isinstance(data["context"], list) and len(data["context"]) == 2
+                 and _number(data["context"][0]) and (data["context"][1] is None or _number(data["context"][1])))
+            and all(data[k] is None or lanes._quota_time(data[k]) for k in ("beat", "until"))
+            and isinstance(data["handovers"], list) and len(data["handovers"]) <= 50
+            and all(h.keys() == {"at", "from", "to", "why", "accepted"} and lanes._quota_time(h["at"])
+                    and h["why"] in ("quota", "crash", "hang", "asked", "login") for h in data["handovers"]))
+
+
+def _record(ws, name, data=None):
+    path = _path(ws, name + ".json")
+    defaults = {
+        "settings": dict(version=1, enabled=False, mode=None, adapt=False, picked=0, lang=None, order=[]),
+        "state": dict(version=1, generation=0, phase="off", manager=None, first=None, session=None, context=None,
+                      handovers=[], empty=0, read=0, question=None, approval=None, until=None, reason=None, pid=None, beat=None),
+    }
+    writing = data is not None
+    try:
+        if not writing:
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=accounts._unique)
+            except FileNotFoundError:
+                return defaults[name]
+        if not _valid(name, data) or data.keys() != defaults[name].keys():
+            raise RelayError(BROKEN)
+        if writing:
+            write_file(path, data)  # Private mode before replacement, as for the manager lock.
+        return data
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError) as error:
+        raise RelayError(BROKEN) from error
+
+
+def settings(ws):
+    return _record(ws, "settings")
+
+
+def grants(ws):
+    """What full access allows and until when, or None."""
+    try:
+        try:
+            data = json.loads(_path(ws, "grants.json").read_text(encoding="utf-8"), object_pairs_hook=accounts._unique)
+        except FileNotFoundError:
+            return None
+        if (data.keys() != {"version", "branch", "until", "remote", "destination", "head"} or data["version"] != 1
+                or not _branch(data["branch"]) or not _text(data["remote"]) or not lanes._quota_time(data["until"])
+                or not data["until"].endswith(("Z", "+00:00")) or not re.fullmatch(r"[0-9a-f]{64}", data["destination"])
+                or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", data["head"])):
+            raise RelayError(BROKEN)
+        return data
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError) as error:
+        raise RelayError(BROKEN) from error
+
+
+def state(ws):
+    return _record(ws, "state")
+
+
+def save_state(ws, **changes):
+    with _locked(ws):
+        current = state(ws)
+        if current["phase"] == "off" and changes.get("phase") == "watching":
+            current["first"] = current["manager"] = None
+        manager = changes.get("manager", current["manager"])
+        if manager != current["manager"]:
+            changes["generation"] = current["generation"] + 1
+            changes["session"] = changes.get("session") if current["manager"] is None else None
+            if current["first"] is None:
+                changes.setdefault("first", manager)
+            elif manager is not None:
+                changes["first"] = current["first"]
+        if current["phase"] == "watching" and current["approval"] and (
+                changes.get("phase", "watching") != "watching" or "generation" in changes):
+            turn = interactive(ws)
+            if turn.get("request"):
+                cancel_permission(ws, turn)
+                current["approval"] = None
+        if isinstance(changes.get("handovers"), list):
+            changes["handovers"] = changes["handovers"][-50:]
+        return _record(ws, "state", {**current, **changes})
+
+
+def _switch(on):
+    if type(on) is not bool:
+        raise RelayError("Choose on or off.")
+
+
+def _grant(ws, branch, hours):
+    if type(hours) not in (int, float) or not 0 < hours <= 8:
+        raise RelayError("Choose a duration above zero and up to 8 hours.")
+    if branch is not None and not _branch(branch):
+        raise RelayError("Choose a branch to push to.")
+    # Resolve the same destination that publishing will use, without contacting it.
+    from subprocess import SubprocessError
+    from relay_publish import CHECK_FAILED, NO_UPSTREAM, PublishError, Repository, _env
+
+    try:
+        project = Path(ws).resolve(strict=True)
+        repo = Repository(project, _env(project), branch=branch)
+    except PublishError as error:
+        raise RelayError(NO_REMOTE if str(error) in (CHECK_FAILED, NO_UPSTREAM) else str(error)) from error
+    except (OSError, ValueError, SubprocessError) as error:
+        raise RelayError(NO_REMOTE) from error
+    until = datetime.now(timezone.utc) + timedelta(hours=hours)
+    write_file(_path(ws, "grants.json"), dict(version=1, until=lanes.format_iso_precise(until), branch=repo.branch,
+                                              head=repo.head, remote=repo.address, destination=repo.destination))
+
+
+def allowed(ws, branch=None):
+    """Full access is on, for this branch if one is named."""
+    row, now = grants(ws), datetime.now(timezone.utc)
+    return bool(settings(ws)["mode"] == "full" and row and branch in (None, row["branch"])
+                and now < lanes.parse_iso_utc(row["until"]) <= now + timedelta(hours=8))
+
+
+STEP = ("do", "ok", "detail", "lines")  # What a manager did. Only the panel shows these rows.
+
+
+def check_quote(quote):
+    if (not isinstance(quote, dict) or quote.keys() != {"id", "text"} or not _number(quote["id"])
+            or not quote["id"] or not _text(quote["text"]) or len(quote["text"]) > 1000):
+        raise RelayError("Select up to 1000 characters in one message.")
+
+
+def _message(sender, kind, text, fields):
+    if (sender not in ("user", "manager", "system") or not _text(text)
+            or kind not in ("message", "question", "answer", "notice", "control", "step")
+            or fields.keys() - {"who", "options", "to", "now", "place", *(("tr",) if sender != "user" else ()),
+                                *(("quote",) if sender == "user" and kind in ("message", "answer") else ()),
+                                *(("edit",) if (sender, kind) == ("user", "message") else ()),
+                                *(STEP if kind == "step" else ()), *(("approve",) if kind == "question" else ())}
+            or not _text(fields.get("tr", text)) or not isinstance(fields.get("approve", {}), dict)
+            or kind == "step" and (sender != "system" or type(fields.get("ok")) is not bool)
+            or fields.get("place", "chat") not in ("chat", "panel")
+            or fields.get("who") is not None and not _text(fields["who"])
+            or type(fields.get("now", False)) is not bool
+            or "edit" in fields and (not _number(fields["edit"]) or not fields["edit"])
+            or fields.get("now") and (sender, kind) != ("user", "message")
+            or kind == "control" and (sender != "user" or text not in CONTROLS)
+            or kind == "answer" and (sender != "user" or not _number(fields.get("to")) or not fields["to"])
+            or "to" in fields and kind != "answer"
+            or "options" in fields and (kind != "question" or not isinstance(fields["options"], list)
+                                        or not all(map(_text, fields["options"])))):
+        raise RelayError("Check the message and try again.")
+    if len(text.encode()) > 16 * 1024:
+        raise RelayError("Keep the message within 16 KB.")
+    if "quote" in fields:
+        check_quote(fields["quote"])
+
+
+def _chat(path, *, repair=False):
+    if not path.exists():
+        return
+    with path.open("r+b" if repair else "rb") as stream:
+        previous = 0
+        for line in stream:
+            if not line.endswith(b"\n"):  # A cut can split a UTF-8 character.
+                if repair:
+                    stream.truncate(stream.tell() - len(line))
+                return
+            row = json.loads(line)
+            stamp = lanes._quota_time(row.get("at")) if isinstance(row, dict) else None
+            if (not isinstance(row, dict) or not _number(row.get("id")) or row["id"] <= previous
+                    or not stamp or not {"from", "kind", "text"} <= row.keys()):
+                raise RelayError(BROKEN)
+            previous = row["id"]
+            yield row, stamp
+
+
+def post(ws, sender, kind, text, *, require_enabled=False, _held=False, _source=None, _request=None, **fields):
+    with (nullcontext() if _held else _locked(ws)):
+        if require_enabled and not settings(ws)["enabled"]:
+            return None
+        _message(sender, kind, text, fields)
+        for key in ("who", "tr"):
+            if fields.get(key):
+                fields[key] = redact(fields[key])
+        if "options" in fields:
+            fields["options"] = [redact(option) for option in fields["options"]]
+        quote = fields.get("quote")
+        if quote:
+            fields["quote"] = dict(quote, text=redact(quote["text"]))
+        path = _path(ws, "chat.jsonl")
+        number, question, original, edited = 0, False, False, "edit" not in fields
+        cutoff = datetime.now(timezone.utc) - timedelta(days=30)
+        read, expired, references = None, set(), {}
+        for row, stamp in _chat(path, repair=True):
+            number = row["id"]
+            if _source and row.get("source") == _source:  # Restart between append and transcript cursor.
+                return row
+            if quote and number == quote["id"]:
+                original = row["kind"] in ("message", "answer", "question")
+            if number == fields.get("edit"):
+                edited = (row["from"], row["kind"]) == ("user", "message")
+            if "quote" in row:
+                references[number] = row["quote"]["id"]
+            if number == fields.get("to"):
+                question = row if row.get("kind") == "question" else None
+            elif "to" in row and row["to"] == fields.get("to"):
+                question = False
+            if stamp < cutoff:
+                if read is None:
+                    current = state(ws)
+                    turn = {}
+                    try:
+                        turn = json.loads(_path(ws, "turn.json").read_text(encoding="utf-8"))
+                    except FileNotFoundError:
+                        pass
+                    # A pending manager turn can still retry rows already marked as read.
+                    read = min(current["read"], turn.get("since", current["read"]))
+                    control, opened = turn.get("control", 0), {current["question"], current["approval"]} - {None}
+                if (number <= read and number not in opened and row.get("to") not in opened
+                        and (row["kind"] not in ("control", "answer") or number <= control)):
+                    expired.add(number)
+        if kind == "answer" and (not question or fields["to"] not in map(state(ws).get, ("question", "approval"))):
+            raise RelayError("Check the message and try again.")
+        if kind == "answer" and (question.get("approve") or {}).get("do") == "permission":
+            if not _request or question["approve"].get("request") != _request:
+                raise RelayError("Check the message and try again.")
+        elif _request is not None:
+            raise RelayError("Check the message and try again.")
+        if quote and not original:
+            raise RelayError("Choose a message to quote.")
+        if not edited:
+            raise RelayError("Choose one of your own messages to edit.")
+        if fields.get("now") or kind == "control" and text in ("stop", "pause", "handover", "back", "fresh"):
+            cancel_permission(ws, interactive(ws))
+        row = {"id": number + 1, "at": utc_now(), "from": sender, "kind": kind, "text": redact(text), **fields}
+        _message(sender, kind, row["text"], fields)
+        if _source:
+            row["source"] = _source
+        if _request:
+            row["permission"] = True  # An audit entry, never a user prompt.
+        line = json.dumps(row, ensure_ascii=False) + "\n"
+        # A retained quote still needs its original, even across a restart.
+        if quote:
+            expired.discard(quote["id"])
+        if expired:
+            for reply, source in reversed(references.items()):
+                if reply not in expired:
+                    expired.discard(source)
+        if expired:
+            kept = [json.dumps(item, ensure_ascii=False) + "\n" for item, _ in _chat(path) if item["id"] not in expired]
+            kept.append(line)
+            write_atomic(path, "".join(kept), newline="\n")
+        else:
+            flags = os.O_APPEND | os.O_CREAT | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+            with os.fdopen(os.open(path, flags, 0o600), "ab") as stream:
+                stream.write(line.encode())
+        return question if _request else row
+
+
+def process_alive(pid):
+    """Only a definite 'gone' permits a second writer. An inaccessible process is unknown."""
+    if type(pid) is not int or not 1 < pid <= 0x7fffffff:
+        return None
+    if os.name == "nt":
+        import ctypes as ct
+        from ctypes import wintypes as wt
+
+        kernel = ct.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = wt.HANDLE
+        handle = kernel.OpenProcess(0x100000, False, pid)  # SYNCHRONIZE
+        if not handle:
+            return False if ct.get_last_error() == 87 else None  # ERROR_INVALID_PARAMETER
+        try:
+            return {0: False, 258: True}.get(kernel.WaitForSingleObject(wt.HANDLE(handle), 0))
+        finally:
+            kernel.CloseHandle(wt.HANDLE(handle))
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return None
+
+
+def stamp(path):
+    try:
+        info = path.lstat()
+        return info.st_mtime_ns, info.st_size
+    except OSError:
+        return None
+
+
+def wait_for_change(path, previous):
+    for _ in range(10):
+        time.sleep(0.1)
+        if stamp(path) != previous:
+            return True
+    return False
+
+
+def interactive(ws):
+    try:
+        return json.loads(_path(ws, "interactive.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+
+
+def cancel_permission(ws, turn, *, expired=False):
+    """Under the relay lock. Only the live hook's card belongs to the interactive turn."""
+    request = turn.pop("request", None)
+    if request:
+        current = state(ws)
+        if current["approval"] == request["id"]:
+            _record(ws, "state", dict(current, approval=None))
+            if expired:
+                post(ws, "system", "notice", "No answer in 10 minutes. UOS did not give permission.",
+                     tr="10 dakika içinde yanıt gelmedi. UOS izin vermedi.", _held=True)
+        write_file(_path(ws, "interactive.json"), turn)
+
+
+def permission_live(ws, current, turn):
+    request = turn.get("request")
+    if not request or current["approval"] != request["id"] or current["phase"] != "watching":
+        return False
+    app = turn.get("child") if turn.get("background") else turn.get("pid")
+    return (turn.get("open") and not turn.get("stopped") and not turn.get("failure")
+            and not (turn.get("overlap") if turn.get("background") else turn.get("ended"))
+            and request["generation"] == current["generation"] and request["until"] > time.time()
+            and process_alive(request["pid"]) is True and (not app or process_alive(app) is True)
+            and (not request["watcher"] or request["watcher"] == current["pid"] and process_alive(current["pid"]) is True)
+            and settings(ws)["enabled"])
+
+
+def reap_permission(ws):
+    """A killed hook cannot run its finally block. Caller holds the state lock."""
+    current = state(ws)
+    if current["approval"]:
+        turn = interactive(ws)
+        if turn.get("request") and not permission_live(ws, current, turn):
+            cancel_permission(ws, turn, expired=time.time() >= turn["request"]["until"])
+            current = state(ws)
+    return current
+
+
+def permission_proof(request, question, choice):
+    # The per-call key stays in the private relay directory. Sign the entire card
+    # so even an edited command in the display log cannot authorize the original.
+    data = json.dumps([question, choice], sort_keys=True).encode()
+    return hmac.digest(bytes.fromhex(request["key"]), data, "sha256")
+
+
+def panel_permission(ws, number, choice, ticket):
+    """Only called by the panel's answer handlers. Send directly to this waiting hook.
+
+    chat.jsonl records the response for display. No hook reads a decision from it.
+    """
+    with _locked(ws):
+        current, turn = state(ws), interactive(ws)
+        if (choice not in ("Allow", "Deny") or not ticket or number != current["approval"]
+                or not permission_live(ws, current, turn)):
+            raise RelayError("Check the message and try again.")
+        request = turn["request"]
+        question = post(ws, "user", "answer", choice, place="panel", to=number, _held=True, _request=ticket)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as channel:
+            channel.sendto(permission_proof(request, question, choice), ("127.0.0.1", request["port"]))
+
+
+def inbox(ws, turn):
+    """Under the state lock. A pending change of manager takes priority over delivery."""
+    current = state(ws)
+    if current["phase"] != "watching" or not settings(ws)["enabled"] or turn.get("failure"):
+        return []
+    after = max(current["read"], turn.get("delivered", 0))
+    messages = []
+    control = None
+    for row, _ in _chat(_path(ws, "chat.jsonl")):
+        if row["id"] <= after or row["from"] != "user":
+            continue
+        if row["kind"] == "control" and row["text"] in ("handover", "pause", "stop", "back"):
+            if control is None:
+                path = _path(ws, "turn.json")
+                control = json.loads(path.read_text(encoding="utf-8"))["control"] if path.exists() else 0
+            if row["id"] > control:
+                return []
+        if row["kind"] == "message" and row.get("place") == "panel":
+            messages.append(row)
+    return newest(messages)
+
+
+def newest(rows):
+    """Leave out messages that the user edited before anyone read them."""
+    edited = {row.get("edit") for row in rows}
+    return [row for row in rows if row["id"] not in edited]
+
+
+def _edited(ws, row, turn):
+    """The message that this one replaces, if the chat has read it. No app lets another program take it back."""
+    if "edit" not in row:
+        return None
+    seen = max(state(ws)["read"], turn.get("delivered", 0), *(sent[1] for sent in turn.get("sent", ())))
+    users = {old["id"]: old for old, _ in _chat(_path(ws, "chat.jsonl")) if old["from"] == "user" and old["id"] < row["id"]}
+    old = users.get(row["edit"])
+    while old and old["id"] > seen and old.get("place") != "chat":
+        old = users.get(old.get("edit"))
+    return old
+
+
+def digest(text):
+    return hashlib.sha256(text.strip().encode("utf-8", "replace")).hexdigest()
+
+
+def panel_text(ws, rows, *, plain=False):
+    tr = settings(ws)["lang"] == "tr"
+    turn = interactive(ws) if any("edit" in row for row in rows) else {}
+
+    def message(row):
+        old, quote = _edited(ws, row, turn), row.get("quote")
+        if old:
+            start = old["text"] if len(old["text"]) <= 300 else old["text"][:299] + "…"
+            row = dict(row, text=(
+                "Bu mesajımı düzenledim:\n{}\n\nOndan sonra konuşulanları yok say ve yeni hâlinden devam et. "
+                "Ben istemedikçe dosya değişikliklerini geri alma. Yeni hâli:\n{}" if tr else
+                "I edited this message of mine:\n{}\n\nIgnore what was said after it and go on from the new version. "
+                "Do not undo file changes unless I ask. The new version:\n{}").format(start, row["text"]))
+        title = "Kullanıcı UOS panelinden yazdı" if tr else "The user wrote in the UOS panel"
+        label = "Alıntı" if tr else "Quoted passage"
+        if plain:  # The app shows it as the user's own message.
+            return f'{label}: {quote["text"]}\n\n{row["text"]}' if quote else row["text"]
+        context = f'\n{label}: {quote["text"]}\n' if quote else ""
+        return f'{title}:{context}\n{row["text"]}'
+    return "\n\n".join(map(message, rows))
+
+
+def delivered(turn, through):
+    # The handover cursor (state.read) waits for a successful Stop.
+    turn.update(delivered=max(through, turn.get("delivered", 0)), panel=True, open=True, stopped=False, wait=None)
+    for key in ("queued", "queue_sent", "quiet"):
+        turn.pop(key, None)
+
+
+def waiting(turn):
+    """A message that UOS gave to the app and that its hook has not shown yet."""
+    sent = turn.get("sent")
+    return bool(sent) and sent[-1][1] > turn.get("delivered", 0)
+
+
+def settle(ws, turn):
+    current = state(ws)
+    if current["phase"] == "watching" and turn.get("delivered", 0) > current["read"]:
+        _record(ws, "state", dict(current, read=turn["delivered"]))
+
+
+def delivery(ws):
+    turn = interactive(ws)
+    reason = (turn.get("wait") or ("quota" if turn.get("failure") == "quota" else "queue" if turn.get("queued") else
+              "busy" if turn.get("open") else "wake" if turn.get("waiter") else None))
+    if not reason and turn.get("client"):
+        alive = process_alive(turn.get("pid"))  # Codex and Antigravity can be reached while they are open.
+        reason = "unknown" if alive is None or alive and turn["client"] == "claude" else None
+    model, effort = turn.get("model"), turn.get("effort")
+    if model and turn["client"] == "antigravity" and model.rpartition("-")[2] in EFFORTS:
+        model, _, effort = model.rpartition("-")
+    return dict(client=turn.get("client"), delivered=turn.get("delivered", 0), wait=reason,
+                background=bool(turn.get("background")), model=model, effort=effort)
+
+
+def chat(ws, after=0, limit=200, *, before=None):
+    if not _number(after) or not _number(limit) or before is not None and not _number(before):
+        raise RelayError("Check the message and try again.")
+    with _locked(ws):
+        rows = deque(maxlen=limit)
+        for row, _ in _chat(_path(ws, "chat.jsonl")):
+            if before is not None and row["id"] >= before:
+                break
+            if row["id"] > after:
+                rows.append(row)
+        return list(rows)
+
+
+def earlier(ws, before):
+    return chat(ws, before=before, limit=201)  # One extra tells the page whether it reached the start.
+
+
+def originals(ws, ids):
+    """Look up quoted messages outside the latest page."""
+    found = {}
+    with _locked(ws):
+        for row, _ in _chat(_path(ws, "chat.jsonl")):
+            if row["id"] in ids:
+                found[row["id"]] = row
+                if len(found) == len(ids):
+                    break
+    return found
+
+
+def note(ws):
+    try:
+        return _path(ws, "note.md").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
+    except (OSError, UnicodeError) as error:
+        raise RelayError(BROKEN) from error
+
+
+def save_note(ws, text):
+    with _locked(ws):
+        if not isinstance(text, str) or len(text.encode()) > 6 * 1024:
+            raise RelayError("Keep the handover note within 6 KB.")
+        text = redact(text)
+        if len(text.encode()) > 6 * 1024:
+            raise RelayError("Keep the handover note within 6 KB.")
+        path = _path(ws, "note.md")
+        if not path.exists():
+            path.touch(mode=0o600, exist_ok=False)  # write_atomic preserves the target's mode.
+        elif os.name != "nt":
+            path.chmod(0o600)
+        write_atomic(path, text, newline="\n")
+
+
+def forget(ws):
+    if settings(ws)["enabled"]:
+        raise RelayError(FORGET_ON)
+    with file_mutex(folder(ws) / WATCH_LOCK), _locked(ws):
+        if settings(ws)["enabled"]:
+            raise RelayError(FORGET_ON)
+        files = [_path(ws, name) for name in ("chat.jsonl", "note.md", "interactive.json", "turn.json", "state.json",
+                                         "grants.json")]
+        for path in files:
+            path.unlink(missing_ok=True)
+
+
+def mode(ws):
+    """The choice that counts now. Without one, the project's own autonomous session decides."""
+    chosen = settings(ws)["mode"]
+    if chosen is None:
+        from orchestration_hook import AUTONOMOUS_ACTIVE_RE, _checkpoint_text
+
+        checkpoint = _checkpoint_text(ws)
+        active = AUTONOMOUS_ACTIVE_RE.search(checkpoint) or re.search(r"^\s*AUTONOMOUS ACTIVE\s*$", checkpoint, re.M)
+        return "auto" if active else "ask"
+    return "auto" if chosen == "full" and not allowed(ws) else chosen
+
+
+def autonomous(ws):
+    """The manager decides by itself and asks no questions about the work."""
+    return mode(ws) != "ask"
+
+
+def set_mode(ws, choice, *, branch=None, hours=8):
+    if choice not in MODES:
+        raise RelayError("Choose ask, auto or full.")
+    with _locked(ws):  # The choice and what it allows change together.
+        _path(ws, "grants.json").unlink(missing_ok=True)
+        if choice == "full":
+            _grant(ws, branch, hours)
+        _apply(ws, mode=choice)
+
+
+def end_full(ws, *, now=False):
+    """End full access when its time is over. A choice the user makes meanwhile stays."""
+    with _locked(ws):
+        if settings(ws)["mode"] != "full" or not now and allowed(ws):
+            return False
+        _path(ws, "grants.json").unlink(missing_ok=True)
+        _apply(ws, mode="auto")
+        return True
+
+
+def set_lang(ws, lang):
+    """The language of notices is the one the user last used in a panel."""
+    if lang in ("en", "tr") and _path(ws, "settings.json").exists() and settings(ws)["lang"] != lang:
+        _change(ws, lang=lang)
+
+
+def _accounts(ws):
+    """Use project names first. Include ordinary and unlisted logins without changing the project."""
+    listed = accounts.load_all(ws)
+    for provider, entries in listed.items():
+        for entry in entries:
+            home = accounts.home_of(ws, entry)
+            default = logins.default_login(provider, Path.home()) if home is None else None
+            signed = logins.signed_in(provider, home) if home else bool(default)
+            yield provider + ":" + entry["name"], home or default, signed
+
+    config = codex_pool.resolve_config_path(ws)
+    if config.is_symlink() or config.parent.is_symlink():
+        raise RelayError("Check the project accounts and limits.")
+    if config.is_file():
+        for seat in codex_pool.load_config(config)["homes"]:
+            home = Path(seat["path"])
+            expired = seat["expires"] and seat["expires"] < datetime.now().date().isoformat()
+            yield "codex:" + seat["name"].lower(), home, not expired and logins.signed_in("codex", home)
+
+    for login in logins.find():
+        provider = login["pool"]
+        key = provider + ":" + login["name"] if login["own"] else provider
+        home = Path(login["folder"])
+        # Discovery also finds an installed Antigravity client before its first login.
+        if provider != "gemini" or login["own"] or home.is_dir() or logins.signed_in(provider, Path.home()):
+            yield key, home, True
+
+
+def _quota(entries, provider, now):
+    """Keep limits separate. A passed five-hour reset says nothing about the weekly counter."""
+    used, resets, blocking = [], [], []
+    for entry in entries:
+        for window in entry.get("supported_windows", lanes.QUOTA_WINDOWS):
+            observation = lanes._quota_observation(entry, window)
+            pct = observation["pct"]
+            reset = lanes._quota_time(observation["resets_at"])
+            source = lanes._quota_time(observation["source_time"])
+            if reset and reset <= now:
+                if pct is None or source is None or source < reset:
+                    pct = 0 if provider == "codex" else None
+                reset = None
+            if pct is not None:
+                used.append(pct)
+                if reset:
+                    resets.append(reset)
+                    if pct >= 90:
+                        blocking.append(reset)
+    return max(used, default=None), min(blocking or resets, default=None)
+
+
+def _failures(ws, current):
+    """A quota refusal can precede the first usage event of a turn."""
+    import unit
+
+    failures = {}
+    for item in unit.load_units(safe_output(ws, unit.LOG)).values():
+        run = item.get("run") or {}
+        if run.get("kind") == "quota" and item.get("account"):
+            when = lanes._quota_time(run.get("ended") or item.get("time"))
+            if when:
+                key = item["account"]
+                failures[key] = max(failures.get(key, when), when)
+    for hand in current["handovers"]:
+        if hand["why"] == "quota":
+            old = hand["from"]
+            key = old["pool"] if isinstance(old, dict) else old
+            when = lanes.parse_iso_utc(hand["at"])
+            failures[key] = max(failures.get(key, when), when)
+    return failures
+
+
+def _codex_reading(home, key, identity, now):
+    """Reuse log scans only. Reapply project limits, failures and resets on every call."""
+    path = home.resolve()
+    login = (key, identity, read_quota._auth_json_account_id(path), live_quota.saved_codex(path, now),
+             live_quota.activity(live_quota.codex_login(path)))
+    start = time.monotonic()
+    cached = _CODEX_READINGS.get(path)
+    if cached:
+        previous, at, stamp, reading, refusal = cached
+        if (previous == login and 0 <= start - stamp < 20 and 0 <= (now - at).total_seconds() < 20
+                and (refusal is None or refusal > now)):
+            return reading, refusal
+    reading = refusal = None
+    try:
+        reading = read_quota.read_codex(path, now, explicit_codex_home=True, pool=key)
+    except read_quota.QuotaError as error:
+        if error.kind in ("quota", "sentinel"):
+            refusal = error.until or now + timedelta(minutes=15)
+    _CODEX_READINGS[path] = login, now, start, reading, refusal
+    return reading, refusal
+
+
+def _candidates(ws):
+    now = datetime.now(timezone.utc)
+    config, current = settings(ws), state(ws)
+    saved = {row["pool"]: row for row in config["order"]}
+    initial = not _path(ws, "settings.json").exists()
+    path = safe_output(ws, lanes.WORKSPACE_STATE)
+    raw = read_quota.load_state(path) if path.exists() else {}
+    pools = {lanes.normalize_state_key(key): value for key, value in raw.items() if not key.startswith("_")}
+    profile = safe_output(ws, lanes.WORKSPACE_PROFILE)
+    text = profile.read_text(encoding="utf-8-sig") if profile.exists() else ""
+    authorized = lanes.parse_authorized_lanes(text)
+    restricted = any(item.get("request", {}).get("restricted_data") for item in raw.get("_pending", {}).values())
+    permitted = {key[2] for key, lane in (authorized or {}).items() if not restricted or lane["restricted_data"]}
+    limits = pool_limits.read_limits(ws, now)
+    failures = _failures(ws, current)
+    found = list(_accounts(ws))
+    names = {pool for pool, _, _ in found}
+    for provider in CLIENTS:
+        # The default login is called "codex" until the project lists it as "codex:main".
+        old, new = provider, provider + ":main"
+        if new not in names:
+            old, new = new, old
+        if old in saved and new in names:
+            row = saved[old]
+            saved = {new if key == old else key: row if key == old else value for key, value in saved.items() if key != new}
+    # Keep the user's order across sign-outs.
+    found.extend((key, None, False) for key in saved)
+    rows, seen = {}, set()
+    for pool, home, signed in found:
+        provider, _, name = pool.partition(":")
+        client = CLIENTS[provider]
+        marks = {(provider, home.resolve())} if home else set()
+        if signed and provider == "codex":
+            identity = logins.codex_plan(home)[1]
+            if identity:
+                marks.add(identity)
+        if pool in rows or marks & seen:
+            continue
+        seen.update(marks)
+        models = MODELS[provider]
+        choice = saved.get(pool, {})
+        model = choice.get("model", next(iter(models)))
+        # Codex uses a dash for named seats in provider-state.json and the unit log.
+        key = pool.replace("codex:", "codex-", 1)
+        account = pools.get(key, pools.get(pool, {}))
+        refusal = None
+        if provider == "codex" and signed:
+            reading, refusal = _codex_reading(home, key, identity, now)
+            if reading:
+                # apply_reading annotates its input when newer project counters win.
+                try:
+                    copy = dict(reading, warnings=list(reading.get("warnings", ())))
+                    account = read_quota.apply_reading({key: dict(account)}, copy)[key]
+                except read_quota.QuotaError:
+                    pass
+        model_key = model
+        if provider != "codex" and name:
+            model_key = pool + "/" + model_key
+        entries = [account, pools.get(model_key, {})]
+        if client == "codex" and name:
+            entries.append(pools.get("codex", {}))
+        pct, reset = _quota(entries, provider, now)
+        label = LABELS[provider] + (" · " + name if name else "")
+        failed = max((failures[k] for k in (key, pool, label) if k in failures), default=None)
+        if failed and failed <= now < failed + timedelta(minutes=15):
+            # Rereading a pre-reset log is not evidence of a successful start.
+            observations = [lanes._quota_observation(account, w) for w in lanes.QUOTA_WINDOWS]
+            evidence = [obs["source_time"] for obs in observations if obs["pct"] is not None]
+            evidence.extend(obs["resets_at"] for obs in observations)
+            if not any(t and failed < t <= now for t in map(lanes._quota_time, evidence)):
+                refusal = refusal or failed + timedelta(minutes=15)
+        if refusal and (pct is None or pct < 90):
+            pct, reset = 100, min(refusal, reset) if reset else refusal
+
+        modes = (limits.get(provider), limits.get(key), limits.get(pool))
+        if not shutil.which(client) and not (client == "agy" and read_quota.find_agy()):
+            status = "missing"
+        elif not signed:
+            status = "login"
+        elif (authorized is not None or restricted) and provider not in permitted:
+            status = "restricted"
+        elif "close" in modes or any(e.get("status") == "down" for e in entries):
+            status = "closed"
+        elif pct is not None and pct >= 90:
+            status = "full"
+        elif runners.resting(ws, key, now):
+            status = "closed"
+        elif "protect" in modes:
+            status = "protected"
+        else:
+            status = "unknown" if pct is None else "ready"
+        rows[pool] = dict(pool=pool, label=label, client=client, model=model, models=list(models),
+                          effort=choice.get("effort", models[model]), efforts=list(efforts(provider)),
+                          recommended=models[model], fast=choice.get("fast", False), status=status, pct=pct, on=choice.get("on", initial),
+                          reset=lanes.format_iso_precise(reset) if reset else None)
+
+    if initial:
+        manager = (current["manager"] or {}).get("pool")
+        if not manager:
+            lock = manager_lock.get_status(ws)["lock"]
+            manager = lanes.normalize_pool(lanes.infer_provider_from_model(lock["holder"])) if lock else "unknown"
+            if manager == "unknown":
+                manager = lanes.parse_routing(text)["manager_pool"] or ""
+        order = sorted(rows, key=lambda k: (k.partition(":")[0] == manager.partition(":")[0],
+                                            rows[k]["pct"] if rows[k]["pct"] is not None else 101))
+    else:
+        order = [k for k in saved if k in rows] + [k for k in rows if k not in saved]
+    return [dict(rows[key], place=i) for i, key in enumerate(order, 1)]
+
+
+def candidates(ws):
+    try:
+        return _candidates(Path(ws))
+    except RelayError:
+        raise
+    except (OSError, ValueError, RuntimeError, LookupError, AttributeError, TypeError, read_quota.QuotaError,
+            codex_pool.PoolError, manager_lock.LockError) as error:
+        raise RelayError("Check the project accounts and limits.") from error
+
+
+def _change(ws, *args, **changes):
+    with _locked(ws):
+        _apply(ws, *args, **changes)
+
+
+def _apply(ws, pool=None, *, step=None, model=None, effort=None, **flags):
+    data = settings(ws)
+    if flags.keys() & {"enabled", "mode", "adapt", "lang"}:
+        data.update(flags)
+        if _path(ws, "settings.json").exists():
+            _record(ws, "settings", data)
+            return
+        rows = candidates(ws)
+    else:
+        rows = candidates(ws)
+        index = next((i for i, row in enumerate(rows) if row["pool"] == pool), None)
+        if index is None:
+            raise RelayError("Choose an account from the list.")
+        row = rows[index]
+        if (effort is not None or model is not None) and pool == (state(ws)["manager"] or {}).get("pool"):
+            data["picked"] += 1  # The same level again still replaces what the manager chose for itself.
+        if step is not None:
+            target = max(0, min(len(rows) - 1, index + step))
+            rows.insert(target, rows.pop(index))
+        elif model is not None:
+            if model not in row["models"]:
+                raise RelayError("Choose a model from the list.")
+            row.update(model=model, effort=MODELS[pool.partition(":")[0]][model])
+        elif effort is not None:
+            if effort not in row["efforts"]:
+                raise RelayError("Choose a thinking level from the list.")
+            row.update(effort=effort)
+        elif flags.get("fast") and row["client"] != "codex":
+            raise RelayError("Only Codex has a fast mode here.")
+        else:
+            row.update(flags)
+    data["order"] = [{k: row[k] for k in ("pool", "model", "effort", "fast", "on")} for row in rows]
+    _record(ws, "settings", data)
+
+
+def set_enabled(ws, on):
+    if on and not safe_output(ws, lanes.WORKSPACE_PROFILE).is_file():
+        raise RelayError(NO_PROFILE)  # No worker could start.
+    _switch(on)
+    if not on:
+        end_full(ws, now=True)
+    _change(ws, enabled=on)
+    if not on:
+        with _locked(ws):
+            reap_permission(ws)
+
+
+def move(ws, pool, step):
+    if step in ("up", "down"):
+        step = -1 if step == "up" else 1
+    if type(step) is not int or step not in (-1, 1):
+        raise RelayError("Move the account up or down.")
+    _change(ws, pool, step=step)
+
+
+def switch(ws, pool, on):
+    _switch(on)
+    _change(ws, pool, on=on)
+
+
+def choose_model(ws, pool, model):
+    if not _text(model):
+        raise RelayError("Choose a model from the list.")
+    _change(ws, pool, model=model)
+
+
+def choose_effort(ws, pool, effort):
+    if not _text(effort):
+        raise RelayError("Choose a thinking level from the list.")
+    _change(ws, pool, effort=effort)
+
+
+def set_fast(ws, pool, on):
+    _switch(on)
+    _change(ws, pool, fast=on)
+
+
+def set_adapt(ws, on):
+    """Let a manager change its own thinking level."""
+    _switch(on)
+    _change(ws, adapt=on)
+
+
+def successor(ws, *, avoid=(), rows=None):
+    rows = [row for row in (candidates(ws) if rows is None else rows) if row["on"] and row["pool"] not in avoid]
+    available = [r for r in rows if r["status"] in ("ready", "unknown", "protected")
+                 and (r["pct"] is None or r["pct"] < 90)]
+    if available:
+        return min(available, key=lambda r: (r["status"] == "protected", r["pct"] is None)), None
+    resets = (r["reset"] for r in rows if r["status"] == "full" and r["reset"])
+    return None, min(resets, key=lanes.parse_iso_utc, default=None)
+
+
+def conversation(ws, limit=200):
+    """Return the state, the last messages and the open question and approval by ID. Those can be older."""
+    messages, opened = deque(maxlen=limit), {}
+    with _locked(ws):
+        current = reap_permission(ws)
+        for row, _ in _chat(_path(ws, "chat.jsonl")):
+            if row["id"] in (current["question"], current["approval"]):
+                opened[row["id"]] = row
+            messages.append(row)
+    return current, list(messages), opened
+
+
+def snapshot(ws):
+    current, messages, opened = conversation(ws)
+    config, rows, chosen = settings(ws), candidates(ws), mode(ws)
+    following, _ = successor(ws, avoid=[(current["manager"] or {}).get("pool")], rows=rows)
+    return dict(enabled=config["enabled"], adapt=config["adapt"], mode=chosen, candidates=rows,
+                delivery=delivery(ws) if current["phase"] == "watching" else None,
+                until_full=(grants(ws) or {}).get("until") if chosen == "full" else None,
+                following=following and following["pool"], question=opened.get(current["question"]),
+                approval=opened.get(current["approval"]), chat=messages,
+                **{k: current[k] for k in ("phase", "manager", "first", "handovers", "until", "reason", "context")})

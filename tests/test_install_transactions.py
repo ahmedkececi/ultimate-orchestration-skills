@@ -125,7 +125,7 @@ cp "${url##*/}" "$out"
         state = self.root / ".orchestration/skill-local/uos-benchmarks.md"
         state.parent.mkdir(parents=True)
         state.write_text("project", encoding="utf-8")
-        for name in ("uos-opus", "uos-benchmarks", "uos-protect", "uos-close", "uos-panel"):
+        for name in ("uos-opus", "uos-benchmarks", "uos-protect", "uos-close", "uos-panel", "uos-awake"):
             shutil.copytree(ROOT / "skills" / name, self.source / "skills" / name, dirs_exist_ok=True)
         self.release()
         done = self.run_installer(self.alpha, "--skills", f"uos-opus {old}", injected=True)
@@ -258,7 +258,7 @@ cp "${url##*/}" "$out"
                  "--skills", "opus-orchestration update-orchestration-skills"], capture_output=True, text=True)
             self.assertEqual(done.returncode, 0, done.stderr)
             loaded = {path.parent.name for path in target.glob("*/SKILL.md")}
-            self.assertEqual(loaded, {"mine", "uos-opus", "uos-benchmarks", "uos-protect", "uos-close", "uos-panel"})
+            self.assertEqual(loaded, {"mine", "uos-opus", "uos-benchmarks", "uos-protect", "uos-close", "uos-panel", "uos-awake"})
             hook = target / "update-orchestration-skills/scripts/resolve_lanes.py"
             shown = subprocess.run([sys.executable, "-I", "-B", str(hook), "--help"], capture_output=True, text=True)
             self.assertEqual(shown.returncode, 0, shown.stderr)

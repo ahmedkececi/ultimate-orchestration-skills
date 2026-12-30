@@ -34,8 +34,8 @@ SANDBOX = ("The sandbox of this client blocks the panel. Run the same command ag
 COMMANDS = {
     "run": ("run.py",), "why": ("why.py",), "doctor": ("doctor.py",), "queue": ("work_queue.py",),
     "undo": ("run.py", "undo"), "budget": ("connect_ai.py", "budget"), "plan": ("plan.py",),
-    "status": ("unit.py", "list"), "review": ("unit.py", "review-mode"), "phone": ("notify.py", "phone"),
-    "rename": ("connect_ai.py", "rename"), "todo": ("todo.py",),
+    "status": ("unit.py", "list"), "review": ("unit.py", "review-mode"),
+    "rename": ("connect_ai.py", "rename"), "todo": ("todo.py",), "relay": ("relay.py",), "awake": ("awake.py",),
     "memory": ("../../uos-memory/scripts/memory_due.py",),
 }
 
@@ -214,7 +214,7 @@ def main(argv=None):
             print(f"UOS {script} dosyasını bulamadı." if command_language(args.lang) == "tr"
                   else f"UOS could not find {script}.", file=sys.stderr)
             return 1
-        if args.lang and args.place in ("doctor", "why", "queue", "todo", "memory"):
+        if args.lang and args.place in ("doctor", "why", "queue", "todo", "memory", "relay"):
             prefix += ["--lang", args.lang]
         if args.place in ("todo", "memory"):
             prefix += ["--workspace", str(workspace)]

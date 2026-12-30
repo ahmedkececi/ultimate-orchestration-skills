@@ -365,7 +365,7 @@ class SwitchTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.ws = Path(directory.name).resolve()
         env = patch.dict(os.environ, HOME=str(self.ws), USERPROFILE=str(self.ws),
-                         ORCHESTRATION_SHARED_QUOTA=str(self.ws / "private" / "shared.json"))
+                         ORCHESTRATION_SHARED_QUOTA=str(self.ws / ".orchestration" / "private" / "shared.json"))
         env.start()
         self.addCleanup(env.stop)
         for args in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q",

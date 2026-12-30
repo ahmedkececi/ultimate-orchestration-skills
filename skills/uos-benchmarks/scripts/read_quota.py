@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import urllib.error
@@ -55,6 +56,8 @@ ANTIGRAVITY_NOTE_PREFIX = "antigravity rpc"
 NOTE_SEPARATOR = " · "
 MAX_FILES_TRIED = 100
 MAX_RECORDS_COMPARED = 40
+# Codex writes large response bodies and tool output in these unrelated rows.
+_NON_QUOTA_ROW = re.compile(rb'^\s*\{\s*"timestamp"\s*:\s*"[\dT:.+Z-]+"\s*,\s*"type"\s*:\s*"(response_item|turn_context)"')
 MAX_NOTE_LEN = 240
 
 CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
@@ -102,9 +105,10 @@ measurement, or pass `unknown` to clear its percentage.
 class QuotaError(Exception):
     """A reading could not be produced or stored."""
 
-    def __init__(self, message, *, kind="error"):
+    def __init__(self, message, *, kind="error", until=None):
         super().__init__(message)
         self.kind = kind
+        self.until = until
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -166,9 +170,14 @@ def _parse_timestamp_or_epoch(value):
     return _from_epoch(num) if num is not None else _parse_iso_optional(value)
 
 
-def _window(label, pct, reset, now, warnings):
+def _window(label, pct, reset, now, warnings, *, codex_source=None):
     stamp = _iso(reset)
     expired = reset is not None and reset <= now
+    if expired and codex_source and pct is not None:
+        if codex_source >= reset:  # A counter already measured after the reset wins.
+            return {"pct": pct, "resets_at": None, "expired": False}
+        warnings.append(f"{label} window reset at {stamp}; measured percentage is unknown, assuming 0%.")
+        return {"pct": 0.0, "resets_at": stamp, "expired": True}
     if expired:
         warnings.append(_reset_warning(label, stamp))
     return {"pct": None if expired else pct, "resets_at": stamp, "expired": expired}
@@ -275,11 +284,10 @@ def _auth_json_account_id(codex_home):
     return _extract_account_id(data) or _extract_account_id(data.get("tokens"))
 
 
-def _scan_codex_log(path, *, target_account=None, home_account=None):
+def _scan_codex_log(path, *, now, target_account=None, home_account=None):
     """Return the latest dated labelled and eligible unlabelled quota records in path.
 
-    Requires event['type'] == 'event_msg', payload['type'] == 'token_count',
-    rate_limits dict with limit_id in (None, 'codex'), and a valid ISO timestamp.
+    Only dated Codex token counts and active usage-limit errors are eligible.
     """
     session_account = None
     # Track both kinds separately. A newer unlabelled event must never displace a verified one.
@@ -289,10 +297,13 @@ def _scan_codex_log(path, *, target_account=None, home_account=None):
     unmatched_account = False
     malformed_quota = False
 
-    with open(path, "r", encoding="utf-8-sig", errors="replace") as handle:
-        for line_idx, line in enumerate(handle):
-            if '"rate_limits"' not in line and '"session_meta"' not in line:
+    with open(path, "rb", buffering=256 * 1024) as handle:
+        for line_idx, raw in enumerate(handle):
+            if _NON_QUOTA_ROW.match(raw):
                 continue
+            if b'"rate_limits"' not in raw and b'"session_meta"' not in raw and b'"error"' not in raw:
+                continue
+            line = raw.decode("utf-8-sig", errors="replace")
             try:
                 event = json.loads(line)
             except (json.JSONDecodeError, RecursionError):
@@ -310,10 +321,22 @@ def _scan_codex_log(path, *, target_account=None, home_account=None):
                     session_account = acct
                     recorded_accounts.add(acct)
                 continue
-            if ev_type != "event_msg" or payload.get("type") != "token_count":
+            if ev_type != "event_msg" or payload.get("type") not in ("token_count", "error"):
                 continue
             limits = payload.get("rate_limits")
-            if not isinstance(limits, dict) or limits.get("limit_id") not in (None, "codex"):
+            if payload["type"] == "error":
+                # A refused start may leave only an error after the old, now reset, counters.
+                import runners
+
+                failed = _parse_iso_optional(event.get("timestamp"))
+                if failed is None or failed > now:
+                    continue
+                until = _parse_timestamp_or_epoch(payload.get("resets_at")) or failed + timedelta(minutes=15)
+                if until <= now or (payload.get("codex_error_info") != "usage_limit_exceeded"
+                                    and runners.classify(runners.Result(errors=[payload]))[0] != "quota"):
+                    continue
+                limits = QuotaError("Codex reported a usage limit.", kind="quota", until=until)
+            elif not isinstance(limits, dict) or limits.get("limit_id") not in (None, "codex"):
                 continue
 
             recorded_account = (
@@ -359,9 +382,9 @@ def _session_logs(codex_home):
             if name.endswith(".jsonl"):
                 full = Path(root) / name
                 try:
-                    if full.is_symlink() or not full.is_file():
-                        continue
-                    logs.append((full.stat().st_mtime, str(full)))
+                    info = full.lstat()
+                    if stat.S_ISREG(info.st_mode):
+                        logs.append((info.st_mtime, str(full)))
                 except FileNotFoundError:
                     continue
     if not logs:
@@ -429,7 +452,9 @@ def _codexbar_windows(source, swift, now, warnings, *, claude):
             pct = _pct(raw.get("usedPercent"))
             reset = raw.get("resetsAt" if swift else "resetAt")
         measured |= pct is not None
-        windows[name] = _window(name, pct, _parse_codexbar_timestamp(reset, swift=swift), now, warnings)
+        measured_at = None if claude else _parse_codexbar_timestamp(source.get("updatedAt"), swift=swift)
+        windows[name] = _window(name, pct, _parse_codexbar_timestamp(reset, swift=swift), now, warnings,
+                                codex_source=measured_at)
 
     for key, default in zip(("primary", "secondary"), QUOTA_WINDOWS):
         field = key if swift else key + "Window"
@@ -604,8 +629,13 @@ def read_codex(
             cached["provider"] = pool or "codex"
             return cached
 
+    import live_quota
+
+    live = live_quota.saved_codex(codex_home, now)
+    if live and account not in (None, live[2]):
+        live = None
     sessions = Path(codex_home) / "sessions"
-    if not sessions.is_dir():
+    if not sessions.is_dir() and not live:
         if not explicit_codex_home and account is None:
             cached = _read_codexbar_codex(_codexbar_codex_paths(), now, account=None, explicit_cache=False)
             if cached is not None:
@@ -625,10 +655,19 @@ def read_codex(
     unmatched_account = False
     malformed_quota = False
 
-    for mtime, path in _session_logs(codex_home)[:MAX_FILES_TRIED]:
+    try:
+        logs = _session_logs(codex_home)
+    except QuotaError:
+        if not live:
+            raise
+        logs = []
+    if live:  # The live answer counts like the newest row of a log. Older logs cannot hold anything newer.
+        best["verified"] = best["unlabelled"] = (live[0], 0), live[1], None, live[2]
+        logs = [row for row in logs if row[0] >= live[0].timestamp()]
+    for mtime, path in logs[:MAX_FILES_TRIED]:
         try:
             recorded, unlabelled, skipped_undated, recorded_accounts, unmatched, malformed = _scan_codex_log(
-                path, target_account=resolved_target, home_account=home_account
+                path, now=now, target_account=resolved_target, home_account=home_account
             )
         except FileNotFoundError:
             continue
@@ -657,7 +696,13 @@ def read_codex(
         )
 
     fallback_refused = "unlabelled" in best and bool(all_recorded_accounts - {resolved_target})
-    best_record = best.get("verified") or (None if fallback_refused else best.get("unlabelled"))
+    fallback = None if fallback_refused else best.get("unlabelled")
+    best_record = best.get("verified") or fallback
+    if fallback and best_record[2] is None:
+        best_record = fallback  # A log row after the live answer is newer, although it names no account.
+    # A refusal can close the home even when it cannot supply an account-specific measurement.
+    if fallback and isinstance(fallback[1], QuotaError) and fallback[0] > best_record[0]:
+        raise fallback[1]
     if best_record is None:
         if unreadable_log is not None and not fallback_refused:
             raise QuotaError(f"Could not read Codex session log: {unreadable_log}", kind="unreadable_log")
@@ -689,6 +734,8 @@ def read_codex(
         )
 
     (source_dt, _mtime), limits, path, recorded_account = best_record
+    if isinstance(limits, QuotaError):
+        raise limits
     source_time = format_iso_precise(source_dt)
     five, weekly = _window_fields(limits)
     windows = {}
@@ -717,14 +764,17 @@ def read_codex(
         )
     for key, w in windows.items():
         if w["expired"]:
-            warnings.append(_reset_warning(key, w["resets_at"]) if w["resets_at"] else
-                            f"{key} window has no reset time and its period ended after the last log event. "
-                            "Its percentage is unknown until Codex is used again.")
-            w["pct"] = None
+            if w["resets_at"]:
+                windows[key] = _window(key, w["pct"], parse_iso_utc(w["resets_at"]), now, warnings,
+                                       codex_source=source_dt)
+            else:
+                warnings.append(f"{key} window has no reset time and its period ended after the last log event. "
+                                "Its percentage is unknown until Codex is used again.")
+                w["pct"] = None
 
     return {
         "source": "codex",
-        "origin": "session_log",
+        "origin": "session_log" if path else "app_server",  # A live answer says nothing about later use.
         "provider": pool or "codex",
         "account": recorded_account or resolved_target,
         "account_inferred": recorded_account is None and resolved_target is not None,
@@ -1404,22 +1454,50 @@ def read_antigravity_usage(home, now):
         result.check_returncode()
         groups = json.loads(result.stdout.decode("utf-8"))["command"]["data"]["groups"]
         buckets = {bucket["id"]: bucket for group in groups for bucket in group["buckets"]}
-        windows = {}
-        warnings = []
-        resets = []
-        for window, name in (("five_hour", "gemini-5h"), ("weekly", "gemini-weekly")):
-            bucket = buckets[name]
-            left = _finite_number(bucket["remaining_fraction"])
-            if left is None or not 0 <= left <= 1:
-                raise ValueError("invalid remaining fraction")
-            reset = None if bucket.get("disabled") else _parse_iso_optional(bucket.get("reset_time"))
-            windows[window] = _window(window, round((1 - left) * 100, 1), reset, now, warnings)
-            if reset is not None and not windows[window]["expired"]:
-                resets.append(reset)
+        return _agy_usage(buckets, now)
     except (OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError,
             subprocess.SubprocessError) as err:
         raise QuotaError("Could not read this Gemini login. Run `agy login` with its folder as HOME.",
                          kind="unavailable") from err
+
+
+def parse_agy_usage(text, now):
+    """Only the Gemini group of the built-in ACP /usage report."""
+    groups = re.split(r"(?m)^- \*\*", text.replace("\r", ""))
+    group, = (g for g in groups[1:] if g.startswith("Gemini Models**\n"))
+    buckets = {}
+    for line in group.splitlines()[1:]:
+        if not line.strip():
+            continue
+        match = re.fullmatch(r"  - (Weekly|Five Hour) Limit Remaining: (\d{1,3})%"
+                             r"(?: \(resets (\d{4}-\d\d-\d\d \d\d:\d\d) ([+-]\d\d(?::?\d\d)?|UTC)\))?", line)
+        if not match or int(match[2]) > 100:
+            raise ValueError
+        name = "gemini-5h" if match[1] == "Five Hour" else "gemini-weekly"
+        if name in buckets:
+            raise ValueError
+        reset = None  # A full window names no time.
+        if match[3]:
+            offset = match[4].replace("UTC", "+00")
+            reset = _iso(datetime.strptime(match[3] + (offset + "00" if len(offset) == 3 else offset), "%Y-%m-%d %H:%M%z"))
+        # agy rounds to the nearest point. That is half a point at most, less than two answers of Google can differ.
+        buckets[name] = {"remaining_fraction": int(match[2]) / 100, "reset_time": reset}
+    return _agy_usage(buckets, now)
+
+
+def _agy_usage(buckets, now):
+    windows = {}
+    warnings = []
+    resets = []
+    for window, name in (("five_hour", "gemini-5h"), ("weekly", "gemini-weekly")):
+        bucket = buckets[name]
+        left = _finite_number(bucket["remaining_fraction"])
+        if left is None or not 0 <= left <= 1:
+            raise ValueError("invalid remaining fraction")
+        reset = None if bucket.get("disabled") else _parse_iso_optional(bucket.get("reset_time"))
+        windows[window] = _window(window, round((1 - left) * 100, 1), reset, now, warnings)
+        if reset is not None and not windows[window]["expired"]:
+            resets.append(reset)
     five = windows["five_hour"]["pct"]
     reset = windows["five_hour"]["resets_at"]
     pools = [{"pool": "gemini", "models": [], "used_pct": five,
@@ -1718,11 +1796,19 @@ def _keep_window(entry, reading, window):
     fallback = observed if f"{window}_observed_at" in entry else entry.get("source_time", observed)
     old = _parse_iso_optional(entry.get(f"{window}_source_time", fallback))
     old_read = _parse_iso_optional(observed)
+    read = _parse_iso_optional(reading.get("observed_at"))
+    reset = _parse_iso_optional(reading.get(f"{window}_resets_at"))
+    expired = reading.get("source") == "codex" and reset and read and reset <= read
+    current = reading[f"{window}_pct"]
+    if reading.get("source") == "codex" and read and (expired or current is None) and previous is not None:
+        # Neither an estimate nor a missing counter can displace a live limit.
+        end = _parse_iso_optional(entry.get(f"{window}_resets_at", entry.get("resets_at")))
+        if (end and end > read) or (not end and (_pct(previous) or 0) >= 90):
+            return True
     if old is None or (old_read and old > old_read):
         return False
 
     stale = entry.get(f"{window}_source_stale", entry.get("source_stale"))
-    read = _parse_iso_optional(reading.get("observed_at"))
     new = _parse_iso_optional(reading.get("source_time", reading["observed_at"]))
     if new is None:
         return not stale
@@ -1735,8 +1821,7 @@ def _keep_window(entry, reading, window):
     if read is not None and old_read is not None and read < old_read:
         return True  # An earlier read of the same measurement finished later.
     # Tied counters can be reread, including an explicit clear or an expired period.
-    current = reading[f"{window}_pct"]
-    if current is None:
+    if current is None or expired:
         return False
     return isinstance(previous, (int, float)) and current < previous
 
@@ -1838,6 +1923,10 @@ def apply_reading(state, reading):
         if window in updated_windows:
             stored_reset = _parse_iso_optional(entry.get(reset_key, entry.get("resets_at")))
             entry[pct_key] = reading[pct_key]
+            # A free window is an estimate, never a worker dispatch or calibration measurement.
+            reset = _parse_iso_optional(reading[reset_key])
+            if source == "codex" and entry[pct_key] == 0 and reset and now and reset <= now:
+                entry[pct_key] = None
             if (source != "manual" or reading[reset_key] is not None
                     or not (stored_reset and now and stored_reset > now)):
                 entry[reset_key] = reading[reset_key]
@@ -2036,6 +2125,16 @@ def _print_reading(reading, output_format, render):
         print(f"read_quota: warning: {warning}", file=sys.stderr)
 
 
+def ask_codex(args, home, now):
+    """Ask Codex itself first. An option that names another source or time stays as it is."""
+    if args.codexbar_cache is None and args.now is None:
+        import live_quota
+
+        if live_quota.ask_codex(home):
+            return datetime.now(timezone.utc)
+    return now
+
+
 def share_codex(workspace, state, now):
     import shared_quota
 
@@ -2106,6 +2205,8 @@ def main(argv=None):
             path = state_path_for(args.workspace)
             load_state(path)  # Validate before collecting, then reload under the mutex.
 
+        if args.source in ("all", "codex"):
+            now = ask_codex(args, codex_home, now)
         if args.source == "all":
             summary = read_all(
                 now, selected=selected, codex_home=codex_home, explicit_codex_home=explicit_codex_home,

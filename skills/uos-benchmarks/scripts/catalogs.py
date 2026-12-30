@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 # Isolated mode (python3 -I) leaves the script directory off sys.path; add it for sibling imports.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from state_lock import state_lock  # noqa: E402
+from state_lock import replace_file, state_lock  # noqa: E402
 
 
 BUILTIN = Path(__file__).resolve().parents[1] / "references" / "provider-catalogs.json"
@@ -132,7 +132,7 @@ def _replace_file(path, contents, **options):
             file.flush()
             os.fsync(file.fileno())
         os.chmod(temp, mode)
-        os.replace(temp, path)
+        replace_file(temp, path)
     finally:
         temp.unlink(missing_ok=True)
 

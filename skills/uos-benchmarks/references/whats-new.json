@@ -1,4 +1,20 @@
 {
+  "4.8.0": {
+    "automatic": [
+      "The browser and the terminal panel have two new pages: Managers and Chat.",
+      "The Codex hooks also work on Windows. Codex may ask you once to trust the changed hooks with /hooks."
+    ],
+    "optional": [
+      {
+        "what": "Another AI goes on with the project when the quota of your chat ends",
+        "say": "go on with another AI when my quota ends"
+      },
+      {
+        "what": "The panel as an app on your phone, with notices",
+        "say": "connect my phone"
+      }
+    ]
+  },
   "4.7.3": {
     "automatic": [
       "Antigravity 1.6 works as a worker again. Its commands run only inside its sandbox."
@@ -40,10 +56,6 @@
       {
         "what": "Work in a separate copy, so your project files stay as they are until you agree",
         "say": "do this in a separate copy"
-      },
-      {
-        "what": "A notification on your phone when work is done or waits for you",
-        "say": "set up phone notifications"
       },
       {
         "what": "A check of the whole setup with a repair step for each problem",

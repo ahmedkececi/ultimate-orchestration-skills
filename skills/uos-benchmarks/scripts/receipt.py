@@ -2,7 +2,6 @@
 
 import argparse
 from collections import Counter, defaultdict
-from contextlib import suppress
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -12,7 +11,7 @@ import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import shlex
-import signal
+import shutil
 import stat
 import subprocess
 import sys
@@ -23,6 +22,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import runners
 from catalogs import _configure_stdio, safe_output
 from resolve_lanes import _write_json_atomic
 from state_lock import state_lock
@@ -33,10 +33,10 @@ CHECK_TIMEOUT = dict(type=float, default=300, help="Seconds per check (default 3
 SECRET_OPTION = r"--[\w-]*(?:token|password|passwd|secret|api[_-]?key|private[_-]?key)"
 SECRET = re.compile(
     rf"""(?ix)
-    (?:\b[\w-]*(?:token|password|passwd|secret|api[_-]?key|access_key_id|private[_-]?key|pwd)
-       ["']?\s*[:=]\s*|(?:bearer|basic|{SECRET_OPTION})\s+)
+    (?:\b[\w-]*(?:token|password|passwd|secret|api[_-]?key|access[_-]?key(?:[_-]?id)?|private[_-]?key|pwd)
+       ["'\s*_`]*[:=][\s*_`]*|(?:bearer|basic|{SECRET_OPTION})\s+)
     (?:"[^"\n]*"|'[^'\n]*'|[^\s,;"']+)
-    |(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|ASIA)[\w.-]{{8,}}
+    |(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|ASIA|AIza)[\w.-]{{8,}}
     |://[^/\s:@]+:[^/\s@]+@
     |-----BEGIN [\w ]*PRIVATE KEY-----[\s\S]*?(?:-----END [\w ]*PRIVATE KEY-----|\Z)
     """
@@ -68,24 +68,33 @@ def split_check(check):
     return argv
 
 
-def run_check(ws, argv, timeout):
+def run_check(ws, argv, timeout, env=None):
     start = time.monotonic()
     timed_out = False
     try:
-        with subprocess.Popen(argv, cwd=ws, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        command = argv
+        if os.name == "nt":
+            # CreateProcess looks for npm.exe. Use PATHEXT to find npm.cmd.
+            program = shutil.which(argv[0]) or argv[0]
+            if program.lower().endswith((".cmd", ".bat")):
+                # Windows runs batch files through cmd.exe even with shell=False.
+                command = [program, *argv[1:]]
+                if re.search(r'["&|<>^%!]', program) or any(re.search(r'["&|<>^%!()\r\n]', arg) for arg in argv[1:]):
+                    raise OSError("Shell characters in batch command. Run the underlying program directly.")
+        with subprocess.Popen(command, cwd=ws, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, start_new_session=os.name != "nt") as proc:
+            job = runners._WindowsJob(proc) if os.name == "nt" else None
             try:
                 output, _ = proc.communicate(timeout=timeout)
                 code = proc.returncode
             except subprocess.TimeoutExpired as exc:
                 timed_out = True
-                if os.name == "nt":
-                    proc.kill()
-                else:
-                    with suppress(ProcessLookupError, PermissionError):
-                        os.killpg(proc.pid, signal.SIGKILL)
+                runners._signal_group(proc, job, hard=True)
                 output = exc.output or b""
                 code = 124
+            finally:
+                if job:
+                    job.close()
     except OSError as exc:
         output = str(exc).encode("utf-8", "replace")
         code = 127
@@ -102,8 +111,8 @@ def run_check(ws, argv, timeout):
             "duration": round(time.monotonic() - start, 6), "output_tail": tail}
 
 
-def git(ws, *args):
-    result = subprocess.run(["git", *args], cwd=ws, stdin=subprocess.DEVNULL, capture_output=True)
+def git(ws, *args, env=None):
+    result = subprocess.run(["git", *args], cwd=ws, env=env, stdin=subprocess.DEVNULL, capture_output=True)
     if result.returncode:
         raise ValueError(f"Git {args[0]} failed: {result.stderr.decode('utf-8', 'replace').strip()}")
     return result.stdout

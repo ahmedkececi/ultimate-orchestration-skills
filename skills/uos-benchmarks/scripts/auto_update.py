@@ -38,7 +38,7 @@ SIGNERS, NEWS = REFERENCES / "release-signers", REFERENCES / "whats-new.json"
 SIGNER, NAMESPACE = "uos-release", "uos-release"
 DOWNLOADS = f"https://github.com/{check_updates.DEFAULT_REPO}/releases/download"
 # Skills that existed when this version was made. A name outside this list is new in the release.
-KNOWN = ("uos-add-provider", "uos-astra", "uos-benchmarks", "uos-close", "uos-fable", "uos-memory", "uos-neon",
+KNOWN = ("uos-add-provider", "uos-astra", "uos-awake", "uos-benchmarks", "uos-close", "uos-fable", "uos-memory", "uos-neon",
          "uos-opus", "uos-overnight", "uos-panel", "uos-protect", "uos-sol", "uos-update")
 MANAGERS = ("astra", "fable", "neon", "opus", "sol")
 # The panel in 4.6.0 and 4.6.1 was missing from fingerprints written by earlier updaters.
@@ -504,7 +504,7 @@ def follow(report, workspace, skills=SKILLS, spawn=_spawn_stage, signers=SIGNERS
 
 
 def _hook_events(data, client):
-    """Yield (event, command) for each of our hooks in a client's hook file."""
+    """Yield (event, hook) for each of our hooks in a client's hook file."""
     groups = [data.get("hooks")] if client == "codex" else list(data.values())
     for group in groups:
         for event, entries in (group.items() if isinstance(group, dict) else ()):
@@ -512,14 +512,35 @@ def _hook_events(data, client):
                 for hook in entry.get("hooks", [entry]) if isinstance(entry, dict) else ():
                     command = hook.get("command") if isinstance(hook, dict) else None
                     if isinstance(command, str) and "orchestration_hook.py" in command:
-                        yield event, command
+                        yield event, hook
 
 
-# Reminders that came after v4.3.1: client -> file, client event, hook event.
-NEW_HOOKS = {
-    "codex": (Path(".codex") / "hooks.json", "Stop", "stop"),
-    "antigravity": (Path(".agents") / "hooks.json", "PreInvocation", "user-prompt-submit"),
-}
+# Lifecycle additions: client, file, client event, hook event.
+NEW_HOOKS = (
+    ("codex", Path(".codex") / "hooks.json", "Stop", "stop"),
+    ("codex", Path(".codex") / "hooks.json", "PostToolUse", "post-tool-use"),
+    ("codex", Path(".codex") / "hooks.json", "PermissionRequest", "permission-request"),
+    ("antigravity", Path(".agents") / "hooks.json", "PreInvocation", "user-prompt-submit"),
+    ("antigravity", Path(".agents") / "hooks.json", "Stop", "stop"),
+)
+CODEX_EVENTS = {"SessionStart": "session-start", "PreToolUse": "pre-tool-use", "PostToolUse": "post-tool-use",
+                "UserPromptSubmit": "user-prompt-submit", "Stop": "stop", "PermissionRequest": "permission-request"}
+CODEX_SCRIPT = "/.agents/skills/uos-benchmarks/scripts/orchestration_hook.py"
+CODEX_COMMAND = f'python3 -I -B "$(git rev-parse --show-toplevel 2>/dev/null || pwd){CODEX_SCRIPT}" --client codex --event '
+# PowerShell needs an explicit exit to preserve code 2. cmd.exe passes that suffix as extra arguments.
+CODEX_WINDOWS = (
+    'python -I -B -c "import runpy,shutil,subprocess,sys; del sys.argv[5:]; '
+    "git=shutil.which('git'); p=git and subprocess.run([git,'rev-parse','--show-toplevel'],"
+    "stdin=subprocess.DEVNULL,capture_output=True); "
+    "root=p.stdout.decode().rstrip() if p and not p.returncode else '.'; "
+    f"runpy.run_path(root+'{CODEX_SCRIPT}',run_name='__main__')\" --client codex --event {{}} "
+    "; exit (Get-Variable LASTEXITCODE -ValueOnly)"
+)
+AGY_RELAY_TOOLS = "write_to_file|call_mcp_tool|manage_task|schedule"
+AGY_PRE_TOOL_MATCHER = ("run_command|read_file|write_file|edit_file|view_file|replace_file_content|"
+                        "multi_replace_file_content|apply_patch|grep_search|find_by_name|invoke_subagent|mcp[_.:/].*")
+AGY_OLD_MATCHERS = (AGY_PRE_TOOL_MATCHER, AGY_PRE_TOOL_MATCHER.removesuffix("|mcp[_.:/].*"),
+                    AGY_PRE_TOOL_MATCHER.partition("|grep_search")[0])
 
 
 def complete_hooks(workspace, state, skills=SKILLS):
@@ -531,10 +552,17 @@ def complete_hooks(workspace, state, skills=SKILLS):
     # Older scripts do not know the new events, so touch only hooks that run this install.
     if (Path(workspace) / ".agents" / "skills").resolve() != skills.resolve():
         return changed
-    for client, (relative, event, argument) in NEW_HOOKS.items():
+    here = Path(workspace).resolve()
+    matcher_mark = f"antigravity:PreToolUse:relay:{here}"
+    windows_mark = f"codex:commandWindows:{here}"
+    for client, relative, event, argument in NEW_HOOKS:
         path = Path(workspace) / relative
-        mark = f"{client}:{event}:{Path(workspace).resolve()}"
-        if mark in state.get("hooks", []) or not path.is_file() or path.is_symlink() or path.parent.is_symlink():
+        mark = f"{client}:{event}:{here}"
+        recorded = state.get("hooks", [])
+        update_matcher = client == "antigravity" and event == "Stop" and matcher_mark not in recorded
+        update_windows = client == "codex" and windows_mark not in recorded
+        if (mark in recorded and not update_matcher and not update_windows or not path.is_file() or path.is_symlink()
+                or path.parent.is_symlink()):
             continue
         try:
             raw = path.read_bytes()
@@ -542,22 +570,51 @@ def complete_hooks(workspace, state, skills=SKILLS):
             ours = list(_hook_events(data, client)) if isinstance(data, dict) else []
         except (OSError, ValueError, RecursionError):
             continue
-        start = next((command for name, command in ours if name == "SessionStart"), None)
+        start = next((hook["command"] for name, hook in ours if name == "SessionStart"), None)
         if not start or start.count("--event session-start") != 1:
             continue
-        if not any(name == event for name, _ in ours):
+        edited = mark not in recorded and not any(name == event for name, _ in ours)
+        if edited:
             hook = {"type": "command", "command": start.replace("--event session-start", f"--event {argument}"),
-                    "timeout": 10}
+                    "timeout": 630 if event == "PermissionRequest" else 10}
             if client == "codex":
+                if start == CODEX_COMMAND + "session-start":
+                    hook["commandWindows"] = CODEX_WINDOWS.format(argument)
                 data["hooks"].setdefault(event, []).append({"hooks": [hook]})
+                ours.append((event, hook))
             else:
                 data.setdefault("orchestration-context", {}).setdefault(event, []).append(hook)
-            home(skills).mkdir(parents=True, exist_ok=True)
-            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-            (home(skills) / f"{client}-hooks-{stamp}.json").write_bytes(raw)
+        if update_windows:
+            for name, hook in ours:
+                arg = CODEX_EVENTS.get(name)
+                if arg and hook["command"] == CODEX_COMMAND + arg and "commandWindows" not in hook:
+                    hook["commandWindows"] = CODEX_WINDOWS.format(arg)
+                    edited = True
+        if update_matcher:
+            gate = data.get("orchestration-safety-gate")
+            entries = gate.get("PreToolUse") if isinstance(gate, dict) else None
+            command = start.replace("--event session-start", "--event pre-tool-use")
+            for group in entries if isinstance(entries, list) else ():
+                if not isinstance(group, dict) or group.get("matcher") not in AGY_OLD_MATCHERS:
+                    continue
+                hooks = group.get("hooks")
+                if isinstance(hooks, list) and any(isinstance(hook, dict) and hook.get("command") == command for hook in hooks):
+                    group["matcher"] = f"{AGY_PRE_TOOL_MATCHER}|{AGY_RELAY_TOOLS}"
+                    edited = True
+        if edited:
+            if client not in changed:
+                home(skills).mkdir(parents=True, exist_ok=True)
+                stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                (home(skills) / f"{client}-hooks-{stamp}.json").write_bytes(raw)
+                changed.append(client)
             _write_json_atomic(path, data)
-            changed.append(client)
-        state.setdefault("hooks", []).append(mark)
+        recorded = state.setdefault("hooks", [])
+        if mark not in recorded:
+            recorded.append(mark)
+        if update_matcher:
+            recorded.append(matcher_mark)
+        if update_windows:
+            recorded.append(windows_mark)
     return changed
 
 
@@ -615,7 +672,7 @@ def guide(workspace, skills=SKILLS):
         hooks = complete_hooks(workspace, state, skills)
         steps = state.setdefault("steps", [])
         if "codex" in hooks:
-            steps.append("Codex: type /hooks and approve the new Stop reminder. Until then Codex skips it.")
+            steps.append("Codex: type /hooks and review the new or changed hooks. Codex skips them until you trust them.")
         if now and state.get("told") != now:
             # News that nobody has passed on yet is joined with the new one.
             before = (state.get("notice") or {}).get("from") or _previous(state, skills_home)

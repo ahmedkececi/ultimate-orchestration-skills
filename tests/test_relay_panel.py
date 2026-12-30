@@ -1,0 +1,827 @@
+"""The Managers and Chat screens of the browser panel."""
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import test_web_panel as web  # noqa: E402
+from test_web_panel import base, web_panel
+
+REAL = web_panel.relay_state
+PAGE = Path(web_panel.__file__).with_suffix(".html")
+
+# Just enough of a browser for the script of the page.
+BROWSER = r"""
+class Node {
+  constructor(name) { this.nodeName=name.toUpperCase(); this.nodeType=1; this.childNodes=[]; this.attrs={}; this.parent=null;
+    this.style={props:{}, setProperty(k,v) {this.props[k]=v}, set cssText(v) {}}; this.shown=""; }
+  get attributes() { return Object.entries(this.attrs).map(([name,value])=>({name,value})) }
+  getAttributeNames() { return Object.keys(this.attrs) }
+  getAttribute(k) { return this.attrs[k] ?? null }
+  hasAttribute(k) { return k in this.attrs }
+  setAttribute(k,v) { this.attrs[k]=String(v) }
+  removeAttribute(k) { delete this.attrs[k] }
+  get className() { return this.attrs.class || "" }
+  set className(v) { this.attrs.class=v }
+  get hidden() { return "hidden" in this.attrs }
+  set hidden(v) { if (v) this.attrs.hidden=""; else delete this.attrs.hidden }
+  get textContent() { return this.nodeType===3 ? this.data : this.childNodes.map(n=>n.textContent).join("") }
+  set textContent(v) { if (this.nodeType===3) this.data=v; else { this.childNodes=[]; if (v) this.append(document.createTextNode(v)) } }
+  get value() { return this.shown }
+  set value(v) { this.shown=v }
+  get firstChild() { return this.childNodes[0] }
+  get lastChild() { return this.childNodes[this.childNodes.length-1] }
+  get parentElement() { return this.parent }
+  get offsetWidth() { return 100 } get offsetHeight() { return 44 }
+  append(...nodes) { for (const n of nodes) { n.remove(); n.parent=this; this.childNodes.push(n) } }
+  insertBefore(n,old) { n.remove(); n.parent=this; this.childNodes.splice(old ? this.childNodes.indexOf(old) : this.childNodes.length,0,n) }
+  remove() { if (this.parent) this.parent.childNodes.splice(this.parent.childNodes.indexOf(this),1); this.parent=null }
+  replaceWith(n) { n.remove(); this.parent.childNodes[this.parent.childNodes.indexOf(this)]=n; n.parent=this.parent; this.parent=null }
+  all() { return this.childNodes.flatMap(n=>n.nodeType===1 ? [n,...n.all()] : []) }
+  matches(list) { return list.split(",").some(path=>{
+    const parts=path.trim().split(/\s+/), fits=(n,p)=>(p.match(/[.#]?[\w-]+|\[[^\]]+\]/g)||[]).every(x=>
+      x[0]==="." ? n.className.split(" ").includes(x.slice(1)) : x[0]==="#" ? n.id===x.slice(1)
+      : x[0]==="[" ? x.slice(1,-1) in n.attrs : n.nodeName===x.toUpperCase());
+    if (!fits(this,parts.pop())) return false;
+    for (let n=this.parent; parts.length && n; n=n.parent) if (fits(n,parts[parts.length-1])) parts.pop();
+    return !parts.length }) }
+  closest(list) { for (let n=this; n; n=n.parent) if (n.matches(list)) return n; return null }
+  querySelector(s) { return this.all().find(n=>n.matches(s)) }
+  getBoundingClientRect() { const list=body.all().filter(n=>n.matches(".message"));
+    return {left:0,width:375,top:this.matches("body,.flow") ? 0 : this.matches(".composer") ? 520 : list.indexOf(this.closest(".message"))*100-flowTop} }
+  get scrollHeight() { return flowHeight } get clientHeight() { return 600 }
+  get scrollTop() { return flowTop } set scrollTop(v) { flowTop=Math.max(0,Math.min(v,flowHeight-600)); scrolls.push(flowTop) }
+  focus() { document.activeElement=this }
+  setPointerCapture() {}
+  blur() { document.activeElement=body }
+  scrollIntoView() { jumped=this }
+  setSelectionRange() {}
+}
+Node.TEXT_NODE=3;
+const body=new Node("body"), listeners={};
+const document={body, activeElement:body, cookie:"", documentElement:new Node("html"), createElement:n=>new Node(n),
+  createElementNS:(ns,n)=>new Node(n),
+  createTextNode:data=>{const n=new Node("#text"); n.nodeType=3; n.data=data; return n},
+  querySelector:s=>s==="body" ? body : body.all().find(n=>n.matches(s)) || null, querySelectorAll:s=>body.all().filter(n=>n.matches(s)),
+  addEventListener:(name,f)=>{listeners[name]=f}};
+for (const id of ["project","demo","status","settings","theme-color","alert","toast"]) { const n=new Node("div"); n.id=id; body.append(n) }
+body.append(new Node("header"),new Node("nav"),new Node("main"));
+let scrollY=0, innerHeight=600, flowTop=0, flowHeight=600, scrolls=[];
+let innerWidth=800, selected, jumped, fine=true;
+const window={scrollTo() {},getSelection:()=>selected};
+const select=(from,text,to=from)=>{
+  selected=from && {rangeCount:1,anchorNode:from,focusNode:to,toString:()=>text,removeAllRanges(){selected=null},
+    getRangeAt:()=>({getBoundingClientRect:()=>({left:220,width:100,bottom:200})})};
+  listeners.selectionchange();
+};
+const addEventListener=(name,f)=>{listeners[name]=f}, visualViewport=null, matchMedia=q=>({matches:q!=="(pointer:fine)" || fine}), setTimeout=()=>0, clearTimeout=()=>{};
+const stored={}, sessionStorage={getItem:k=>stored[k] ?? null, setItem:(k,v)=>{stored[k]=v}, removeItem:k=>{delete stored[k]}};
+const location={hash:"#"+LANG,pathname:"/token/"}, navigator={language:LANG};
+let sent=[], answer=null, pages=[], reads=[];
+const fetch=async(route,options)=>{
+  if (route==="data" && options.headers["X-UOS-Chat"]) {
+    reads.push(options.headers["X-UOS-Chat"]);
+    return {ok:true,status:200,headers:{get:()=>"application/json"},json:async()=>pages.shift()};
+  }
+  if (route==="data") return {ok:true,status:200,headers:{get:()=>"application/json"},json:async()=>structuredClone(DATA)};
+  if (route.startsWith("history?")) {
+    reads.push(route);
+    return {ok:true,status:200,headers:{get:()=>"application/json"},json:async()=>pages.shift()};
+  }
+  sent.push([route,JSON.parse(options.body)]);
+  if (!answer) throw new Error("offline");
+  return {ok:answer[0],status:answer[0] ? 200 : 400,headers:{get:()=>"application/json"},json:async()=>answer[1]};
+};
+const tick=()=>new Promise(done=>setImmediate(done));
+const find=key=>body.all().find(n=>n.key===key), press=async key=>{find(key).onclick(); await tick(); await tick()};
+const text=()=>document.querySelector("main").textContent;
+"""
+
+
+class RelayPanelTests(unittest.TestCase):
+    log_unit = base.PanelTests.log_unit
+    serve = web.WebPanelTests.serve
+    request = web.WebPanelTests.request
+    post = web.WebPanelTests.post
+
+    def setUp(self):
+        base.PanelTests.setUp(self)
+        # The stand-in of the demo has the functions of relay_state, so it also takes its place here.
+        self.relay = web_panel.DemoRelay()
+        for change in (patch.object(web_panel, "relay_state", self.relay), patch.object(web_panel.Reader, "branch", return_value="main"),
+                       patch.object(web_panel.Reader, "start_relay")):
+            started = change.start()
+            self.addCleanup(change.stop)
+        self.start = started
+
+    def act(self, action, **fields):
+        status, _, body = self.post(dict(fields, action=action), path="relay")
+        reply = json.loads(body)
+        return status, reply["message"], reply.get("relay")
+
+    def test_rejects_other_origins_and_wrong_fields(self):
+        self.serve(False)
+        before = json.dumps(self.relay.snapshot(None))
+        good = {"action": "say", "text": "Hello", "now": False}
+        for body, options in (
+                (good, {"hosts": ("outside.invalid",)}), (good, {"origin": ""}), (good, {"origin": "null"}),
+                (good, {"origin": f"http://localhost:{self.server.server_port}"}), (good, {"media": "text/plain"}),
+                (good, {"path": "relay?other"}), (good, {"path": "relay/"}), (b"x" * 20481, {}), (b"[]", {}), (b"{", {}),
+                (b'{"action":"off","action":"on"}', {}), (dict(good, project="other"), {}), (dict(good, now=1), {}),
+                (dict(good, text="  "), {}), ({"action": "say", "text": "Hello"}, {}), ({"action": "_watch"}, {}),
+                ({"action": ["on"]}, {}), ({"action": "move", "pool": "codex:work", "step": 5}, {}),
+                ({"action": "move", "pool": "codex:work", "step": True}, {}), ({"action": "use", "pool": "nobody", "on": True}, {}),
+                ({"action": "mode", "mode": "full", "branch": "other"}, {}), ({"action": "mode", "mode": "full"}, {}),
+                ({"action": "mode", "mode": "everything", "branch": "main"}, {}),
+                ({"action": "control", "text": "rm"}, {}), ({"action": "answer", "to": 99, "text": "Both"}, {})):
+            with self.subTest(body=body, options=options):
+                status, headers, reply = self.post(body, **{"path": "relay", **options})
+                self.assertGreaterEqual(status, 400)
+                self.assertEqual(headers.get_content_type(), "application/json")
+                self.assertNotIn(self.path, reply)
+        self.assertEqual(self.request(self.path + "relay")[0], 404)
+        self.assertEqual(self.request("/wrong/relay", "POST")[0], 405)
+        self.assertEqual(json.dumps(self.relay.snapshot(None)), before)
+        self.start.assert_not_called()
+
+    def test_settings_change_and_the_reply_has_the_new_state(self):
+        self.serve(False)
+        status, message, relay = self.act("move", pool="claude:second", step=-1)
+        self.assertEqual((status, message), (200, "Saved."))
+        self.assertEqual([row["label"] for row in relay["candidates"]][:2], ["Second account", "Work"])
+        self.assertFalse(self.act("use", pool="codex:work", on=False)[2]["candidates"][1]["on"])
+        self.assertEqual(self.act("model", pool="codex:work", model="gpt-6.2-sol")[2]["candidates"][1]["model"], "gpt-6.2-sol")
+        relay = self.act("mode", mode="auto", branch="")[2]
+        self.assertEqual((relay["mode"], relay["until_full"]), ("auto", None))
+        self.assertIsNotNone(self.act("mode", mode="full", branch="main")[2]["until_full"])
+        self.assertFalse(self.act("off")[2]["enabled"])
+        self.start.assert_not_called()
+        self.assertEqual(self.act("say", text="Hello", now=False)[:2], (400, "Turn this on under Managers first."))
+        self.assertTrue(self.act("on")[2]["enabled"])
+        self.start.assert_called_once()
+
+    def test_messages_controls_and_one_answer(self):
+        self.serve(False)
+        with patch.object(self.relay, "post", wraps=self.relay.post) as post:
+            question = self.act("say", text=" <b>Hi</b> ", now=True)[2]["question"]
+            self.assertEqual(post.call_args.args[1:], ("user", "message", "<b>Hi</b>"))
+            self.assertEqual(post.call_args.kwargs, {"place": "panel", "now": True})
+            self.assertIsNone(self.act("answer", to=question["id"], text="Both")[2]["question"])
+            self.assertEqual(self.act("answer", to=question["id"], text="Both")[:2], (400, "This question is already answered."))
+            approval = self.reader.relay_snapshot()["approval"]
+            self.assertEqual((approval["approve"]["do"], approval["tr"]["Allow"]), ("push", "İzin ver"))
+            self.assertIsNone(self.act("answer", to=approval["id"], text="Allow")[2]["approval"])
+            self.assertEqual(self.act("control", text="handover")[0], 200)
+            self.assertEqual([call.args[2] for call in post.call_args_list], ["message", "answer", "answer", "control"])
+        self.relay.add("user", "control", "pause")
+        with patch.object(self.relay, "state", return_value={"read": 0, "beat": web_panel.utc(web_panel.datetime.now().astimezone())}):
+            self.assertEqual(self.act("control", text="pause")[:2], (400, "You asked for this a moment ago."))
+        # The relay has not seen this answer yet, but nobody can give a second one.
+        self.relay.add("manager", "question", "Again?")
+        self.relay.question = self.relay.chat[-1]
+        self.relay.add("user", "answer", "Yes", to=self.relay.question["id"])
+        self.assertIsNone(self.reader.relay_snapshot()["question"])
+
+    def test_say_posts_before_reading_account_status(self):
+        reader = web_panel.Reader(self.ws, False)
+        with patch.object(self.relay, "snapshot", side_effect=AssertionError):
+            reader.relay_action("say", text="Hello", now=False)
+        self.assertEqual(self.relay.chat[-2]["text"], "Hello")
+
+    def test_permission_uses_existing_authenticated_answer_path(self):
+        import orchestration_hook as hook
+        import web_push
+
+        self.serve(False)
+        seen = []
+
+        def respond(*args, question):
+            card = self.reader.relay_snapshot()["approval"]
+            notice = {}
+            seen.append((web_push._question(self.ws, notice, question), notice))
+            data = dict(action="answer", text="Allow", to=question, request=card["approve"]["request"])
+            seen.append(self.post(data, origin="null", path="relay")[0])
+            seen.append(self.act("answer", text="Allow", to=question)[0])
+            seen.append(self.act(**dict(data, request="wrong"))[0])
+            seen.append(self.act(**data)[0])
+            seen.append(self.act(**data)[0])
+        with patch.dict(os.environ, UOS_RELAY_HOME=str(self.root / "relay"), CI="", CLAUDE_CODE_ENTRYPOINT="cli"), \
+                patch.object(self.reader, "relay", REAL), patch.object(REAL, "candidates", return_value=[]), \
+                patch("notify.send", side_effect=respond), patch.object(hook, "PERMISSION_WAIT", 5):
+            (self.ws / ".orchestration/project-profile.md").touch()
+            REAL.set_enabled(self.ws, True)
+            REAL.save_state(self.ws, phase="watching", beat=REAL.utc_now())
+            payload = dict(cwd=str(self.ws), session_id="desk", permission_mode="default",
+                           tool_name="Bash", tool_input={"command": "echo test"}, hook_event_name="PermissionRequest")
+            hook._relay_event("claude", "user-prompt-submit", dict(payload, prompt="start"), self.ws)
+            REAL.post(self.ws, "user", "message", "go", place="panel")
+            hook._relay_event("claude", "pre-tool-use", payload, self.ws, send=lambda *_: None)
+            self.assertTrue(hook._permission_request("claude", payload, self.ws, self.ws, None))
+            self.assertEqual(seen, [(True, {}), 403, 400, 400, 200, 400])
+            self.assertEqual(sum(row["kind"] == "answer" for row in REAL.chat(self.ws)), 1)
+
+    def test_waiting_page_gets_the_answer_ahead_of_the_dashboard(self):
+        self.serve(False)
+        with patch.dict(os.environ, UOS_RELAY_HOME=str(self.root / "relay")), \
+                patch.object(self.reader, "relay", REAL), patch.object(REAL, "candidates", return_value=[]):
+            (self.ws / ".orchestration/project-profile.md").touch()
+            REAL.set_enabled(self.ws, True)
+            REAL.save_state(self.ws, phase="watching", beat=REAL.utc_now())
+            row = REAL.post(self.ws, "user", "message", "go", place="panel")
+            def get(after):
+                return self.request(self.path + "data", headers=[("X-UOS-Chat", str(after))])
+            self.assertEqual(get("bad")[0], 400)
+            def reply(_):
+                REAL.post(self.ws, "manager", "message", "yes", _source="private")
+            with patch.object(REAL.time, "sleep", side_effect=reply) as sleep:
+                status, _, body = get(row["id"])
+            sleep.assert_called_once()
+            self.assertEqual(status, 200)
+            self.assertNotIn("private", body)
+            answer = json.loads(body)["relay"]["chat"][-1]
+            self.assertEqual(answer["text"], "yes")
+            with patch.object(REAL, "wait_for_change", return_value=False) as wait:
+                self.assertEqual(json.loads(get(row["id"])[2])["relay"]["chat"][-1], answer)
+                wait.assert_not_called()
+                self.assertEqual(json.loads(get(answer["id"])[2]), {})
+                wait.assert_called_once()
+
+    def test_phone_wait_uses_only_the_selected_project_reader(self):
+        import phone_server
+
+        handler = unittest.mock.Mock(headers={"X-UOS-Chat": "7"})
+        key = "a" * 16
+        reader = web_panel.Reader(self.ws, False)
+        handler.server.lock = web_panel.threading.Lock()
+        handler.server.readers = {self.ws: reader}
+        with patch.object(phone_server, "projects", return_value={key: self.ws}):
+            phone_server.Handler.private(handler, "/p/" + "b" * 16 + "/data", False, "phone")
+            handler.reply.assert_called_once_with(404)
+            handler.wait_chat.assert_not_called()
+            phone_server.Handler.private(handler, "/p/" + key + "/data", False, "phone")
+            handler.wait_chat.assert_called_once_with(reader)
+
+    def test_messages_and_answers_accept_only_one_valid_quote(self):
+        self.serve(False)
+        quote = dict(id=2, text="The checkout page")
+        for bad in (None, [], dict(quote, id=99), dict(quote, id=5), dict(quote, id=True),
+                    dict(quote, text=" "), dict(quote, who="Me"), dict(quote, text="a" * 1001)):
+            with self.subTest(quote=bad):
+                self.assertEqual(self.act("say", text="Hello", now=False, quote=bad)[0], 400)
+        self.assertEqual(self.act("say", text=" ", now=True, quote=quote)[0], 400)
+        self.assertEqual(self.act("control", text="pause", quote=quote)[0], 400)
+        for i in range(201):
+            self.relay.add("manager", "message", str(i))
+        for kind, fields in (("say", dict(now=False)), ("say", dict(now=True)), ("answer", dict(to=10))):
+            status, _, relay = self.act(kind, text="Why?", quote=quote, **fields)
+            self.assertEqual(status, 200)
+            row = relay["chat"][-2]
+            self.assertEqual(row["quote"], quote)
+            self.assertEqual(row["source"], {"from": "manager", "at": self.relay.chat[1]["at"]})
+            self.assertNotIn("original", row["quote"])
+
+    def test_only_an_own_message_can_be_edited(self):
+        self.serve(False)
+        for bad in (None, "3", True, 0, 2, 99):
+            with self.subTest(edit=bad):
+                self.assertEqual(self.act("say", text="Hello", now=False, edit=bad)[0], 400)
+        self.assertEqual(self.act("answer", text="Hello", to=10, edit=3)[0], 400)
+        status, _, relay = self.act("say", text="Hello", now=False, edit=3)
+        self.assertEqual((status, relay["chat"][-2]["edit"]), (200, 3))
+
+    def test_faults_are_shown_and_do_not_stop_the_panel(self):
+        reader = web_panel.Reader(self.ws, False)
+        self.relay.WORDS = {"Broken: {0}.": "Bozuk: {0}."}
+        with patch.object(self.relay, "snapshot", side_effect=self.relay.RelayError("Broken: {0}.", "order")):
+            self.assertEqual(reader.snapshot(base.NOW)["relay"]["error"], {"en": "Broken: order.", "tr": "Bozuk: order."})
+        with patch.object(self.relay, "snapshot", side_effect=OSError("/private/path")):
+            self.assertEqual(reader.snapshot(base.NOW)["relay"]["error"]["en"], "The settings cannot be read.")
+        self.serve(False)
+        with patch.object(self.relay, "move", side_effect=OSError("/private/path")):
+            self.assertEqual(self.act("move", pool="codex:work", step=1)[:2], (400, "This did not work. Try again."))
+        with patch.object(web_panel, "relay_state", None):
+            self.assertIsNone(web_panel.Reader(self.ws, False).snapshot(base.NOW)["relay"])
+
+    def test_a_missing_watcher_is_started_but_never_after_off(self):
+        reader = web_panel.Reader(self.ws, False)
+        reader.starter = unittest.mock.Mock(**{"poll.return_value": 0})
+        old, now = "2026-12-20T11:57:00Z", web_panel.utc(web_panel.datetime.now().astimezone())
+        self.assertEqual(reader.relay_health(now), "")
+        self.start.assert_not_called()
+        reader.started = -1000
+        self.assertEqual(reader.relay_health(old), "starting")
+        self.start.assert_called_once()
+        self.start.reset_mock()
+        quiet = web_panel.utc(web_panel.datetime.now().astimezone() - web_panel.timedelta(seconds=60))
+        self.assertEqual(reader.relay_health(quiet), "")
+        self.start.assert_not_called()
+        self.assertEqual(reader.relay_health(quiet, web_panel.SOON), "starting")  # The user has just written.
+        self.start.assert_called_once()
+        reader.started = web_panel.time.monotonic()  # As the real start does. The next try is a minute later.
+        reader.starter.poll.return_value = 2
+        self.assertEqual(reader.relay_health(None), "failed")
+        reader.relay_action("off")
+        reader.starter.wait.assert_called_once()
+        self.assertEqual(reader.relay_health(None), "")
+        self.start.assert_called_once()
+
+    def test_the_watcher_starts_detached_in_the_project(self):
+        patch.stopall()
+        with patch("subprocess.Popen") as start:
+            web_panel.Reader(None, True).start_relay()
+        self.assertEqual(start.call_args.args[0][1:], ["-I", "-B", str(web_panel.RELAY), "on"])
+        self.assertTrue(start.call_args.kwargs.get("start_new_session") or start.call_args.kwargs.get("creationflags"))
+
+    def test_the_page_gets_names_and_no_unknown_fields(self):
+        self.relay.rows[0]["token"] = self.relay.chat[0]["secret"] = "private-field"
+        body = json.dumps(web_panel.Reader(self.ws, False).snapshot(base.NOW)["relay"])
+        self.assertNotIn("private-field", body)
+        self.assertEqual([web_panel.model_name(m) for m in ("gemini-4-neon-high", "claude-opus-5-6", "new-model-2")],
+                         ["Neon 4 (high)", "Opus 5.6", "New model 2"])
+
+    def test_demo_uses_only_memory(self):
+        with patch("subprocess.Popen", side_effect=AssertionError):
+            self.serve()
+            relay = self.reader.snapshot(base.NOW)["relay"]
+            self.assertEqual([row["label"] for row in relay["candidates"]][:2], ["Work", "Second account"])
+            self.assertIn("notice", [row["kind"] for row in relay["chat"]])
+            self.assertEqual(self.act("answer", to=relay["question"]["id"], text="Both")[0], 200)
+            for action in ("off", "on"):
+                self.assertEqual(self.act(action)[0], 200)
+        self.start.assert_not_called()
+
+    def test_the_real_relay_state_keeps_the_contract(self):
+        with tempfile.TemporaryDirectory() as home, patch.object(web_panel, "relay_state", REAL), \
+                patch.dict(os.environ, HOME=home, USERPROFILE=home, UOS_RELAY_HOME=str(Path(home).resolve() / "relay")):
+            reader = web_panel.Reader(self.ws, False)
+            reader.starter = subprocess.Popen([sys.executable, "-c", ""])  # start_relay is replaced in these tests.
+            reader.starter.wait()
+            self.assertNotIn("error", reader.relay_snapshot())
+            (self.ws / ".orchestration").mkdir(exist_ok=True)
+            (self.ws / ".orchestration/project-profile.md").touch()
+            reader.relay_action("on")
+            reader.relay_action("say", text="Hello", now=False)
+            relay = reader.relay_snapshot()
+            self.assertTrue(relay["enabled"])
+            self.assertEqual((relay["chat"][-1]["text"], relay["chat"][-1]["place"]), ("Hello", "panel"))
+            first = relay["chat"][-1]
+            quote = dict(id=first["id"], text="Hello")
+            reader.relay_action("say", text="Again", now=True, quote=quote)
+            reply = reader.relay_snapshot()["chat"][-1]
+            self.assertEqual(reply["quote"], quote)
+            self.assertEqual(reply["source"], {"from": "user", "at": first["at"]})
+
+    # The page
+
+    def run_page(self, script, lang="en", change=None, approval=False):
+        data = web_panel.Reader(None, True).snapshot(base.NOW)
+        if not approval:
+            data["relay"]["approval"] = None
+            data["relay"]["chat"].pop()
+        if change:
+            change(data["relay"])
+        code = re.search(r"<script[^>]*>(.*)</script>", PAGE.read_text(encoding="utf-8"), re.S)[1]
+        program = (f"const LANG={json.dumps(lang)}, DATA={json.dumps(data)};\n{BROWSER}\n(async()=>{{\n{code}\n"
+                   f"await tick(); await tick();\nconst out=[];\n{script}\nconsole.log(JSON.stringify(out));\n}})();")
+        done = subprocess.run(["node", "-"], input=program, capture_output=True, encoding="utf-8")
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+        return json.loads(done.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_permission_card_shows_command_and_returns_ticket(self):
+        def change(relay):
+            relay["approval"].update(text="Claude Code · Bash", tr={}, options=["Allow", "Deny"],
+                                     approve=dict(do="permission", request="one", message="echo  '<test>'"))
+        for lang, label, deny in (("en", "Allow", "Deny"), ("tr", "İzin ver", "Reddet")):
+            screen, sent = self.run_page('''
+                go("chat"); out.push(text());
+                await press("approve-"+data.relay.approval.id+"-no"); out.push(sent[0][1]);
+                ''', lang, change, approval=True)
+            for word in (label, deny, "Claude Code · Bash", "echo  '<test>'"):
+                self.assertIn(word, screen)
+            self.assertEqual((sent["action"], sent["request"], sent["text"]), ("answer", "one", "Deny"))
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_navigation_and_shortcuts_include_accounts_without_crowding_the_bar(self):
+        out = self.run_page('''
+            const nav=()=>document.querySelectorAll("nav button").map(n=>n.key);
+            out.push(nav());
+            for (let i=1;i<=9;i++) {
+              listeners.keydown({key:String(i),target:body});
+              out.push(tab);
+            }
+            listeners.keydown({key:"Escape",target:body});
+            listeners.keydown({key:"ArrowLeft",target:find("tab-general"),preventDefault(){}});
+            out.push(tab);
+            location.hash="#units"; listeners.hashchange(); out.push(tab);
+            data.relay=null; go("chat"); out.push(nav(),tab);
+            go("codex"); out.push(tab);
+            data.groups={}; render(); out.push(tab,!!find("todo-input"));''')
+        self.assertEqual(out[0], ["tab-general", "tab-chat", "tab-managers", "tab-jobs", "tab-spend"])
+        self.assertEqual(out[1:10], ["general", "chat", "managers", "jobs", "spend", "claude", "codex", "gemini", "todo"])
+        self.assertEqual(out[10:], ["spend", "jobs", ["tab-general", "tab-jobs", "tab-spend"], "general", "codex", "general", True])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_remaining_bars_use_known_readings_and_match_account_dots(self):
+        out = self.run_page('''
+            const parts=n=>n.querySelector(".track").childNodes.map(s=>[parseFloat(s.style.width),s.style.props["--c"]]);
+            out.push(parts(find("pool-claude")).map(p=>p[0]),find("pool-codex").textContent.includes("desk-2"));
+            go("claude");
+            const rows=document.querySelectorAll(".provider");
+            out.push(parts(rows[0]).map(p=>p[0]),parts(rows[0]).every((p,i)=>p[1]===rows[i+1].querySelector(".dot").style.props["--c"]));
+            out.push(rows.slice(1).map(n=>parts(n)[0][0]),rows[0].textContent.includes("72%"));
+            const group=data.groups.claude;
+            group[0].windows.five_hour.pct=null;
+            group[1].windows.five_hour.held=90;
+            const meter=windowMeter(group,"five_hour");
+            out.push(parts(meter).map(p=>p[0]),meter.textContent);
+            group[1].windows.five_hour.pct=null;
+            out.push(windowMeter(group,"five_hour").textContent);
+            go("jobs"); out.push(text().includes("$"),!!$(".job .track"),text().includes("late"));
+            await press("view-board"); out.push(!!$(".board"),text().includes("expected"));
+            await press("job-login"); out.push(text().includes("$1.42"));
+            await press("back"); out.push(!!$(".board"));''')
+        self.assertEqual(out[:7], [[72], True, [46, 26], True, [92, 52], True, [0]])
+        self.assertIn("1/2 read", out[7])
+        self.assertIn("no reading", out[8])
+        self.assertEqual(out[9:], [False, False, True, True, True, True, True])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_clock_runs_while_selected_and_only_a_new_snapshot_restarts_it(self):
+        out = self.run_page('''
+            go("chat");
+            const word=$(".ask p"), start=received, first=reading;
+            select(word,"invoice");
+            const at=ms=>new Date(first+ms).toLocaleTimeString(lang,{hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"});
+            const check=(elapsed,expected,live=true)=>{
+              Date.now=()=>start+elapsed;
+              tickClock();
+              const text=(live ? "live " : "Last update ")+at(expected);
+              out.push($("#status").textContent===text && $(".chat-clock").textContent===text);
+            };
+            check(1000,1000); check(7900,7900); await load(); check(8000,0,false);
+            DATA.time=new Date(first+10000).toISOString(); Date.now=()=>start+10000;
+            DATA.relay.question=null; await load(); check(11000,11000);
+            listeners.offline(); check(12000,10000,false);
+            out.push(word===$(".ask p"),selected.anchorNode===word);''')
+        self.assertEqual(out, [True] * 7)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_overview_question_and_disclosures_survive_a_refresh(self):
+        out = self.run_page('''
+            out.push($(".question").textContent);
+            await press("relay-hint"); out.push(tab,$(".ask p").textContent,$(".log").textContent.includes("Sonuç"));
+            go("managers"); const arrows=()=>!!find("up-codex:work");
+            out.push(arrows()); await press("reorder"); await load(); out.push(arrows()); await press("reorder"); out.push(arrows());
+            go("general"); const task=()=>!!find("todo-1-done");
+            out.push(!!find("todo-1-start"),task()); await press("todo-1-more"); await load(); out.push(task());
+            await press("todo-1-more"); out.push(task());''', "tr",
+                            change=lambda r: r["question"].update(text="Sonuç hazır.\n**Devam edeyim mi?**", tr={}))
+        self.assertEqual(out, ["Devam edeyim mi?", "chat", "Devam edeyim mi?", True,
+                               False, True, False, True, False, True, False])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_both_screens_in_both_languages(self):
+        script = 'for (const tab of ["managers","chat"]) { go(tab); out.push(text()); }'
+        managers, chat = self.run_page(script)
+        for words in ("Hand over automatically when quota runs out", "Hand over now", "Second account", "Astra 6.3", "full until",
+                      "sign in needed", "Ask me", "Approve for me", "Full access", "Next"):
+            self.assertIn(words, managers)
+        for words in ("Work manages now", "How should customers get their invoice?", "As a download", "4 steps", "Started a job", "+148", "Only four fields", "Quota left", "Waits for your answer.",
+                      "search-index"):
+            self.assertIn(words, chat)
+        turkish = self.run_page(script, "tr")
+        for words in ("Kota bitince otomatik devret", "Şimdi devret", "giriş gerekli", "Bana sor", "Benim yerime onayla", "Tam yetki", "Sıradaki"):
+            self.assertIn(words, turkish[0])
+        for words in ("Müşteriler faturalarını nasıl alsın?", "İndirerek", "4 adım", "İş verdi", "Kalan kota", "Bana sor", "Yalnızca dört alan"):
+            self.assertIn(words, turkish[1])
+        for page in (managers, chat, *turkish):
+            self.assertNotRegex(page, r"undefined|null|NaN|\[object|gpt-|claude-|gemini-|codex:")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_visible_chat_follows_the_new_message_and_ignores_older_snapshots(self):
+        out = self.run_page('''go("chat"); data.demo=false;
+            const pending={...data.relay,phase:"watching",question:null,read:0,at:data.relay.at+1,
+              chat:[{id:42,at:data.time,text:"go",place:"panel",kind:"message",from:"user"}]};
+            const reply={...pending,at:pending.at+1,chat:[...pending.chat,{id:43,at:data.time,text:"early",from:"manager",kind:"message"}]};
+            answer=[true,{relay:pending,message:"Sent."}];
+            pages.push({relay:reply});
+            await changeRelay({action:"say",text:"go",now:false}); await tick();
+            await followReply(); await load();
+            out.push(text().includes("early"),transcript.map(r=>r.id));
+            await changeRelay({action:"say",text:"go",now:false});
+            out.push(transcript.map(r=>r.id));
+            data.relay=pending; data.demo=false; document.hidden=true; await followReply();
+            document.hidden=false; pending.chat[0].at=new Date(Date.parse(data.time)-65000).toISOString();
+            await followReply(); out.push(reads);''')
+        self.assertEqual(out, [True, [42, 43], [42, 43], ["42"]])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_own_chat_delivery_changes_without_a_new_row(self):
+        def own(relay):
+            relay.update(phase="watching", question=None, read=0, chat=[
+                dict(id=42, at=base.READ, text="Hello", place="panel", kind="message", **{"from": "user"})],
+                delivery=dict(client="claude", delivered=0, wait="busy"))
+        script = '''go("chat"); out.push(text());
+            DATA.relay.at++; DATA.relay.delivery.delivered=42; await load(); out.push(text(),find("relay-asks").hidden);'''
+        for lang, title, wait, done in (("en", "Your chat in Claude Code", "waiting · the chat is working", "delivered"),
+                                        ("tr", "Claude Code'daki sohbetin yönetiyor", "bekliyor · sohbet çalışıyor", "iletildi")):
+            first, second, hidden = self.run_page(script, lang, own)
+            self.assertTrue(hidden)
+            self.assertIn(title, first)
+            self.assertIn(wait, first)
+            self.assertNotIn(wait, second)
+            self.assertIn(done, second)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_first_use_has_one_button(self):
+        out = self.run_page('''go("managers"); out.push(text().includes("When your quota ends"),Boolean(find("mode-ask")));
+            answer=[true,{message:"Turned on."}]; await press("relay-on"); out.push(sent,$("#toast").textContent);
+            go("chat"); out.push(find("relay-text").closest(".composer").hidden,Boolean(find("relay-open")));''',
+                            change=lambda relay: relay.update(enabled=False, phase="off", question=None))
+        self.assertEqual(out, [True, False, [["relay", {"action": "on"}]], "Turned on.", True, True])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_every_state_of_the_relay_can_be_shown(self):
+        for phase in ("watching", "running", "waiting", "stopped", "finished"):
+            with self.subTest(phase=phase):
+                managers, chat = self.run_page(
+                    'for (const tab of ["managers","chat"]) { go(tab); out.push(text()); }',
+                    change=lambda relay: relay.update(phase=phase, question=None, chat=[], manager=None, first=None, until=None,
+                                                      health="failed", candidates=[]))
+                self.assertIn("does not run", chat)
+                self.assertIn("No AI account was found", managers)
+                self.assertNotRegex(managers + chat, r"undefined|null|NaN|\[object")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_typing_survives_a_refresh_and_a_failure(self):
+        out = self.run_page('''go("chat"); const field=find("relay-text"); field.focus();
+            field.value="My own answer"; field.oninput({target:field});
+            DATA.relay.at+=1; DATA.relay.question=null; DATA.relay.chat.push({id:90,at:DATA.time,from:"manager",kind:"message",text:"New"});
+            await load(); out.push(find("relay-text")===field,document.activeElement===field,field.value,text().includes("New"));
+            await press("relay-send"); out.push(sent.length,$("#toast").textContent);
+            await press("relay-send"); out.push(field.value,$("#toast").className);
+            answer=[false,{message:"No."}]; await press("relay-send"); out.push(field.value,$("#toast").textContent);
+            answer=[true,{message:"Sent."}]; await press("relay-now"); out.push(field.value,sent.map(row=>row[1]));''')
+        # An answer to a question that has closed is not sent as something else without a word.
+        self.assertEqual(out[:6], [True, True, "My own answer", True, 0,
+                                   "The question is closed. Send again to send this as a message."])
+        self.assertEqual(out[6:11], ["My own answer", "bad", "My own answer", "No.", ""])
+        self.assertEqual(out[11], [{"action": "say", "text": "My own answer", "now": now} for now in (False, False, True)])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_editing_a_message_folds_what_came_after_it(self):
+        out = self.run_page('''go("chat"); const field=find("relay-text");
+            field.value="Half a thought"; field.oninput({target:field});
+            await press("edit-3"); out.push(field.value,draftQuote.id,document.activeElement===field);
+            await press("remove-edit"); out.push(field.value,draftQuote);
+            await press("edit-3"); draftEdit=null; readDraft(); out.push(draftEdit.id,draftBefore);
+            field.value="Please keep it short."; field.oninput({target:field});
+            answer=[false,{message:"No."}]; await press("relay-send"); out.push(draftEdit.id,field.value);
+            answer=[true,{message:"Sent."}]; await press("relay-send"); out.push(sent.at(-1)[1],draftEdit,field.value);
+            DATA.relay.at++; DATA.relay.question=null;
+            DATA.relay.chat.push({id:11,at:DATA.time,from:"user",kind:"message",text:"Please keep it short.",edit:3,place:"panel"});
+            await load(); const rows=$(".log").childNodes, fold=find("edited-11");
+            out.push(rows.indexOf(fold),rows.indexOf(find("message-11")),fold.textContent.includes("I will. Only the fields"),
+              Boolean(find("message-2").closest(".edited")));
+            DATA.relay.at++; DATA.relay.chat.push({id:12,at:DATA.time,from:"user",kind:"message",text:"Shorter.",edit:11,place:"panel"});
+            await load(); out.push(document.querySelectorAll(".edited").length,find("edited-12").textContent.includes("Please keep it short."));''')
+        self.assertEqual(out[:9], ["Please keep the page simple.", 2, True, "Half a thought", None, 3, "Half a thought", 3,
+                                   "Please keep it short."])
+        self.assertEqual(out[9], {"action": "say", "text": "Please keep it short.", "now": True, "edit": 3,
+                                  "quote": {"id": 2, "text": "The checkout page is being built now."}})
+        self.assertEqual(out[10:12], [None, "Half a thought"])
+        self.assertEqual(out[12:], [2, 3, True, False, 1, True])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_a_question_takes_one_tap_or_free_text(self):
+        out = self.run_page('''go("chat"); answer=[true,{message:"Answer sent."}]; await press("option-10-1");
+            const field=find("relay-text"); field.value="Neither"; field.oninput({target:field}); await press("relay-send");
+            out.push(...sent.map(row=>row[1]));''', "tr")
+        self.assertEqual(out, [{"action": "answer", "to": 10, "text": "As a download"}, {"action": "answer", "to": 10, "text": "Neither"}])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_a_selection_survives_updates_and_the_phone_losing_it_on_tap(self):
+        out = self.run_page('''flowHeight=2000; go("chat");
+            const original=find("message-2"), part=original.all().find(n=>n.matches("p")).firstChild;
+            const pill=find("relay-quote"), field=find("relay-text");
+            select(part,"checkout page");
+            out.push(pill.textContent,pill.hidden,pill.closest(".chat")===field.closest(".chat"),!pill.closest(".flow"));
+            select(part,"two messages",find("message-4").lastChild);
+            out.push(pill.hidden);
+            select($(".steps pre"),"not a message"); out.push(pill.hidden);
+            fine=false; select(part,"checkout page"); out.push(!pill.hidden,pill.parent.parent.childNodes.indexOf(pill.parent));
+            scrolls=[]; flowHeight+=250; DATA.relay.at++; DATA.relay.chat.shift();
+            DATA.relay.chat.push({id:11,at:DATA.time,from:"manager",kind:"message",text:"News"});
+            await load(); fit(); render(); fit();
+            out.push([...scrolls],selected.anchorNode===part,find("message-2")===original,pill.hidden);
+            pill.onpointerdown({preventDefault(){}}); select(null); await press("relay-quote");
+            out.push(pill.hidden,document.activeElement===field,$(".box .quote").textContent);
+            await press("relay-send"); out.push(sent.length);
+            field.value="Which one?"; field.oninput({target:field});
+            draftQuote=null; readDraft(); render(); out.push($(".box .quote").textContent);
+            answer=[false,{message:"No"}]; await press("relay-send"); out.push(Boolean($(".box .quote")));
+            answer=[true,{message:"Sent"}]; await press("relay-send");
+            out.push(sent.at(-1)[1],Boolean($(".box .quote")),field.value,Object.keys(stored).length);''')
+        self.assertEqual(out[:12], ["Quote", False, True, True, True, True, True, 2, [], True, True, False])
+        self.assertEqual(out[12:14], [True, True])
+        self.assertRegex(out[14], r"Manager · .*\d\d:\d\dcheckout page")
+        self.assertEqual(out[15:18], [0, out[14], True])
+        self.assertEqual(out[18:], [dict(action="answer", text="Which one?", to=10, quote=dict(id=2, text="checkout page")),
+                                    False, "", 0])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_question_and_user_quotes_draft_close_and_now(self):
+        out = self.run_page('''go("chat"); const pill=find("relay-quote"), field=find("relay-text");
+            select($(".ask p").firstChild,"faturalarını"); out.push(pill.textContent); select(null); out.push(pill.hidden);
+            select($(".ask p").firstChild,"faturalarını"); await press("relay-quote");
+            out.push(draftQuote.id,$(".box .quote b").textContent);
+            listeners.keydown({key:"Escape",target:field}); out.push(draftQuote,Object.keys(stored).length);
+            const mine=find("message-3").all().find(n=>n.hasAttribute("data-message"));
+            select(mine,"Please"); await press("relay-quote"); out.push($(".box .quote b").textContent);
+            await press("remove-quote"); out.push(draftQuote);
+            select(mine,"Please"); await press("relay-quote");
+            select($(".ask p"),"😀 ".repeat(499)+"word"); await press("relay-quote");
+            out.push(document.querySelectorAll(".box .quote").length,Array.from(draftQuote.text).length,draftQuote.text.slice(-1));
+            answer=[true,{message:"Ok"}]; await press("option-10-0"); out.push(sent[0][1].quote.id);
+            DATA.relay.at++; DATA.relay.question=null; await load();
+            for (const key of ["relay-send","relay-now"]) {
+              select(mine,"Please"); await press("relay-quote");
+              field.value="Bak"; field.oninput({target:field}); await press(key);
+            }
+            out.push(sent.slice(1).map(pair=>pair[1]));''', "tr")
+        self.assertEqual(out[:3], ["Alıntıla", True, 10])
+        self.assertTrue(out[3].startswith("Yönetici · "))
+        self.assertEqual(out[4:6], [None, 0])
+        self.assertTrue(out[6].startswith("Sen · "))
+        self.assertEqual(out[7:12], [None, 1, 998, "…", 10])
+        self.assertEqual(out[12], [dict(action="say", text="Bak", now=now, quote=dict(id=3, text="Please"))
+                                   for now in (False, True)])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_history_keeps_the_top_row_and_jumps_to_an_unloaded_original(self):
+        out = self.run_page('''const row=id=>({id,from:"manager",at:DATA.time,kind:"message",text:"Line "+id});
+            DATA.relay.question=null; DATA.relay.at++;
+            DATA.relay.chat=Array.from({length:200},(_,i)=>row(i+204));
+            const reply={...row(404),from:"user",text:"Explain",quote:{id:1,text:"Line 1"},source:row(1)};
+            pages=[{chat:Array.from({length:200},(_,i)=>row(i+4)),more:true},{chat:[row(1),row(2),row(3)],more:false}];
+            await load(); flowHeight=50000; go("chat");
+            const first=find("message-204"); flowTop=0; scrolls=[];
+            listeners.scroll({target:$(".flow")}); listeners.scroll({target:$(".flow")}); await tick();
+            out.push([...reads],first===find("message-204"),flowTop,first.getBoundingClientRect().top);
+            DATA.relay.chat.shift(); DATA.relay.chat.push(reply); DATA.relay.at++; await load();
+            out.push(first===find("message-204"),Boolean(find("message-4")),flowTop,find("message-404").textContent);
+            await press("quote-404"); out.push(jumped.getAttribute("data-message"),find("message-1").hasAttribute("data-marked"));
+            flowTop=0; listeners.scroll({target:$(".flow")}); await tick(); out.push(reads,document.querySelectorAll(".message").length);''',
+                            change=lambda relay: relay.update(chat=[]))
+        self.assertEqual(out[:7], [["history?before=204"], True, 20000, 0, True, True, 20000])
+        self.assertRegex(out[7], r"Manager · .*Line 1Explain")
+        self.assertEqual(out[8:], ["1", True, ["history?before=204", "history?before=4"], 404])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_only_fresh_context_and_takeover_notices_become_dividers(self):
+        script = '''go("chat"); out.push(document.querySelectorAll(".divider").map(n=>n.textContent),$(".message.notice").textContent);'''
+
+        def notices(relay):
+            for i, text in enumerate(("Context refreshed. The manager goes on from its handover note.",
+                                      "Second account is managing the project now.")):
+                relay["chat"].append(dict(relay["chat"][0], id=20 + i, text=text))
+
+        for lang, title in (("en", "Context refreshed"), ("tr", "Bağlam tazelendi")):
+            dividers, other = self.run_page(script, lang, notices)
+            self.assertEqual(len(dividers), 2)
+            self.assertTrue(dividers[0].startswith(title + " · "))
+            self.assertTrue(dividers[1].startswith("Second account · "))
+            self.assertIn("Astra 6.3", other)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_new_messages_scroll_only_a_reader_at_the_end(self):
+        out = self.run_page('''flowHeight=2000; go("chat"); out.push(flowTop);
+            const add=async()=>{DATA.relay.at+=1;
+              DATA.relay.chat.push({id:DATA.relay.chat.length+50,at:DATA.time,from:"manager",kind:"message",text:"New"}); await load()};
+            const real=patch; patch=(parent,children)=>{real(parent,children); if (parent===$("main")) flowHeight+=grow};
+            let grow=200; flowHeight=1900; flowTop=1300; await add(); out.push(flowTop); grow=0;
+            flowTop=150; await add(); out.push(flowTop);
+            const kept=document.querySelectorAll(".message").slice(1);
+            DATA.relay.chat.shift(); await add(); out.push(flowTop);
+            out.push(kept.every((node,i)=>document.querySelectorAll(".message")[i]===node));
+            scrolls=[]; flowTop=flowHeight-630; await load(); await load(); out.push(scrolls);''')
+        # The oldest message is gone, so the text that the reader sees moves up by its height. The others stay the same nodes.
+        # At last, a finger that is a little above the end is left alone while nothing is new.
+        self.assertEqual(out, [1400, 1500, 150, 50, True, []])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_steps_report_and_choice_in_chat(self):
+        report = "# Done\n1. One\n2. Two\n```\n**raw**\n```\nShall I go on?"
+        out = self.run_page('''go("chat"); const all=s=>document.querySelectorAll(s);
+            out.push(all(".steps").map(n=>n.textContent),all("ol li").length,all(".text pre")[0].textContent,$(".ask p").textContent);
+            answer=[true,{message:"Saved."}]; find("relay-asks").onclick(); await press("mode-auto"); await press("relay-hold"); out.push(sent.map(row=>row[1]));
+            const closed=()=>$(".sheet").hidden; out.push(closed()); find("relay-models").onclick(); out.push(closed());
+            listeners.click({target:$("nav")}); out.push(closed());''',
+                            change=lambda relay: (relay["question"].update(text=report, tr={}), relay.update(chat=[
+                                dict(relay["chat"][4], ok=False, detail="It failed.")])))
+        self.assertEqual(out[0], ["×Started a jobcheckout-pagedid not work›It failed."])
+        self.assertEqual(out[1:4], [2, "**raw**", "Shall I go on?"])
+        self.assertEqual(out[4], [{"action": "mode", "mode": "auto", "branch": "main"}, {"action": "control", "text": "pause"}])
+        self.assertEqual(out[5:], [True, False, True])
+
+    def test_model_level_speed_and_context_settings(self):
+        self.serve(False)
+        for fields in (dict(action="effort", pool="codex:work", effort="max"), dict(action="fast", pool="codex:work", on=True),
+                       dict(action="adapt", on=True)):
+            status, message, relay = self.act(**fields)
+            self.assertEqual((status, message), (200, "Saved."))
+        row = relay["candidates"][0]
+        self.assertEqual((row["effort"], row["recommended"], row["fast"], relay["adapt"]), ("max", "high", True, True))
+        self.assertEqual(relay["context"], {"used": 61_000, "window": 258_400, "limit": 206_720})
+        for fields in (dict(action="effort", pool="codex:work"), dict(action="fast", pool="codex:work", on=1),
+                       dict(action="adapt", on="yes")):
+            self.assertEqual(self.act(**fields)[0], 400)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_full_access_is_confirmed_and_shows_its_time(self):
+        out = self.run_page('''go("chat"); find("relay-asks").onclick(); find("mode-full").onclick(); out.push(sent.length,$(".confirm").textContent);
+            answer=[true,{message:"Saved."}]; await press("mode-confirm"); out.push(sent[0][1],$(".sheet").hidden);
+            DATA.relay.at+=1; DATA.relay.mode="full"; DATA.relay.until_full=new Date(Date.now()+7*3600000-60000).toISOString();
+            await load(); out.push(find("relay-asks").textContent);''', "tr")
+        self.assertEqual(out[0], 0)
+        self.assertIn("8 saat boyunca sana sormadan", out[1])
+        self.assertEqual(out[2:], [{"action": "mode", "mode": "full", "branch": "main"}, True, "Tam · 7 sa"])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_a_permission_comes_before_the_question_and_only_its_buttons_answer_it(self):
+        out = self.run_page('''go("chat"); out.push($(".ask").textContent,$("h1").textContent+$(".head small").textContent,$("nav .warn").textContent);
+            answer=[true,{message:"Sent."}]; const field=find("relay-text"); field.value="Wait"; field.oninput({target:field});
+            await press("relay-send"); await press("approve-11-yes"); out.push(sent.map(row=>row[1]));
+            problem="offline"; render(); out.push($(".head small").textContent.slice(0,14),$(".live").hidden);''', "tr", approval=True)
+        for words in ("GitHub'a yükleyeyim mi?", "sample/shop · main", "1 commit, 3 dosya", "+148", "geçti", "Hayır", "İzin ver"):
+            self.assertIn(words, out[0])
+        self.assertNotIn("fatura", out[0])
+        self.assertIn("İznini bekliyor", out[1])
+        self.assertEqual(out[2:], ["2", [{"action": "say", "text": "Wait", "now": False}, {"action": "answer", "to": 11, "text": "Allow"}],
+                                   "Bağlantı yok. ", True])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_a_draft_never_answers_a_question_that_came_later(self):
+        out = self.run_page('''go("chat"); const field=find("relay-text"); field.value="Yes"; field.oninput({target:field});
+            DATA.relay.at+=1; DATA.relay.question={...DATA.relay.question,id:77}; await load(); answer=[true,{message:"Sent."}];
+            await press("relay-send"); out.push(sent.length,$("#toast").textContent,JSON.parse(stored["uos-draft-/token/"])); await press("relay-send");
+            out.push(sent[0][1],Object.keys(stored).length);''')
+        # A page that loads again in the same window gets the text back with its question.
+        self.assertEqual(out, [0, "There is a new question. Read it, then send again.", ["Yes", 77],
+                               {"action": "answer", "to": 77, "text": "Yes"}, 0])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_the_model_and_menus_with_a_quote_and_no_text(self):
+        out = self.run_page('''innerWidth=375; fine=false; go("chat");
+            select($(".ask p"),"invoice"); await press("relay-quote");
+            out.push(find("relay-models").textContent);
+            DATA.relay.at++; Object.assign(DATA.relay.manager,{model:"Opus 5.6",effort:"xhigh"}); await load();
+            out.push(find("relay-models").textContent);
+            for (const key of ["relay-models","relay-asks"]) {
+              await press(key); fit(); out.push($(".sheet").hidden,document.documentElement.style.props["--room"]);
+              listeners.keydown({key:"Escape",target:document.activeElement}); out.push($(".sheet").hidden,draftQuote.text);
+            }''')
+        self.assertEqual(out, ["Astra 6.3 · High", "Opus 5.6 · X High"] + [False, "504px", True, "invoice"] * 2)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_the_sheet_changes_the_manager(self):
+        page = '''go("chat"); find("relay-models").onclick(); answer=[true,{message:"Saved."}];
+            for (const key of ["pick-model-gpt-6.2-sol","pick-effort-low","pick-effort-high","relay-adapt","pick-speed-fast","relay-fresh"])
+              if (find(key)) await press(key);
+            out.push(find("relay-models").textContent,sent.map(row=>row[1]),$(".choices")?.textContent || "");'''
+        chip, sent, words = self.run_page(page)
+        self.assertEqual(chip, "Astra 6.3 · High")
+        pool = {"pool": "codex:work"}
+        self.assertEqual(sent, [{"action": "model", **pool, "model": "gpt-6.2-sol"}, {"action": "effort", **pool, "effort": "low"},
+                                {"action": "adapt", "on": True}, {"action": "fast", **pool, "on": True},
+                                {"action": "control", "text": "fresh"}])  # The present level sends nothing.
+        self.assertIn("61K / 258K · 24%", words)
+        self.assertNotIn("Counts from", words)
+        later = self.run_page(page, change=lambda relay: relay["candidates"][0].update(effort="max", client="agy"))
+        self.assertIn("Counts from", later[2])
+        self.assertNotIn("Speed", later[2])
+        back = self.run_page(page, change=lambda relay: relay["manager"].update(effort="xhigh"))
+        self.assertIn({"action": "effort", **pool, "effort": "high"}, back[1])  # The manager had raised it by itself.
+        watching = self.run_page(page, change=lambda relay: relay.update(phase="watching"))
+        self.assertEqual(watching[1:], [[], ""])  # The model of the user's own chat is set in that chat.
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_text_of_an_ai_is_text_and_an_old_reading_is_ignored(self):
+        out = self.run_page('''go("chat"); out.push(text().includes("<img src=x>"),document.querySelectorAll("img").length);
+            DATA.relay.at-=5; DATA.relay.chat=[]; await load(); out.push(text().includes("<img src=x>"));''',
+                            change=lambda relay: relay["chat"][1].update(text="<img src=x>"))
+        self.assertEqual(out, [True, 0, True])
+
+
+if __name__ == "__main__":
+    unittest.main()

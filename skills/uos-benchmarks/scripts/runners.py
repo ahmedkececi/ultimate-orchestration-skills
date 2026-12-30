@@ -42,10 +42,75 @@ class Command:
 
 
 # No git diff, log or show: their --output writes files. An allowed command may also run outside the sandbox.
+AGY_WINDOW = 1_048_576  # Gemini 4. The CLI does not report it.
 AGY_READS = ("ls", "pwd", "cat", "head", "tail", "wc", "grep", "git status")
 
 
-def command(client, model, effort, prompt, cwd, *, write=True, env=None, session=None):
+def _agy_input(prompt):
+    # Version 1.6 reads "event". Earlier drafts of the format used "type".
+    return (json.dumps({"event": "user", "type": "user", "message": {"role": "user",
+                       "content": [{"type": "text", "text": prompt}]}}, ensure_ascii=False) + "\n").encode()
+
+
+def claude_home(home):
+    """Naming even the default folder makes macOS look for another login."""
+    return {} if Path(home).resolve() == (Path.home() / ".claude").resolve() else {"CLAUDE_CONFIG_DIR": str(home)}
+
+
+def resume_chat(turn, prompt, cwd, env):
+    """Resume an interactive chat with its project hooks and login. Never use worker defaults."""
+    client, session, home = turn["client"], turn["session"], turn["home"]
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", session) or not Path(home).is_absolute():
+        raise ValueError("Invalid chat identity.")
+    env = dict(env)
+    for name in list(env):  # What an open app tells its own programs about itself does not hold here.
+        if name in ("CLAUDECODE", "CLAUDE_PROJECT_DIR", "CLAUDE_EFFORT", "CLAUDE_PID", "CODEX_THREAD_ID", "CI",
+                    "ANTIGRAVITY_CONVERSATION_ID") or re.match(
+                        r"CLAUDE_(?:AGENT_SDK|CODE_(?:\w+_)?(?:ENTRYPOINT|SESSION|HOST|CHILD|DESKTOP|SDK|MESSAGING))", name):
+            del env[name]
+    data = prompt.encode()
+    mode = turn.get("permission")
+    # The same model and thinking level as in the app. Another model would also lose the prompt cache.
+    model, effort = (value if isinstance(value, str) and re.fullmatch(r"[a-z0-9][\w.\[\]-]*", value) else None
+                     for value in (turn.get("model"), turn.get("effort")))
+    if client == "claude":
+        env.pop("CLAUDE_CONFIG_DIR", None)
+        env.update(claude_home(home))
+        mode = mode if mode in ("default", "plan", "acceptEdits", "dontAsk", "auto", "bypassPermissions") else "dontAsk"
+        argv = ["claude", "-p", "--resume", session, "--permission-mode", mode, "--output-format", "stream-json", "--verbose",
+                *(["--model", model] if model else []), *(["--effort", effort] if effort else [])]
+    elif client == "codex":
+        env["CODEX_HOME"] = home
+        sandbox = turn.get("sandbox") or mode
+        if sandbox not in ("workspace-write", "read-only", "danger-full-access"):
+            sandbox = "read-only"
+        # exec resume inherits the thread's policy and reviewer. Forcing on-request
+        # would replace even a granular policy. Keep the old fallback for unknown modes.
+        policy = [] if mode == "default" else ["-c", 'approval_policy="never"']
+        argv = ["codex", "exec", "--json", *policy, "-c", f'sandbox_mode="{sandbox}"',
+                "-c", "sandbox_workspace_write.network_access=false", "-c", "sandbox_workspace_write.writable_roots=[]",
+                "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true", "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
+                *(["-m", model] if model else []), *(["-c", f'model_reasoning_effort="{effort}"'] if effort else []),
+                "resume", session, "-"]
+    elif client == "antigravity":
+        env.update(HOME=home, USERPROFILE=home)
+        env.pop("GEMINI_DAEMON_DIR", None)
+        client = "agy"
+        argv = ["agy"]
+        if turn["desktop"]:
+            argv.append("--app_data_dir=antigravity")
+        mode = mode if mode in ("plan", "accept-edits", "default") else "plan"
+        if model:  # The name ends with the thinking level.
+            argv.extend(["--model", model])
+        argv.extend(["--no-server", "--conversation", session, "--sandbox", "--mode", mode,
+                     "--input-format", "stream-json", "--output-format", "stream-json", "-p", ""])
+        data = _agy_input(prompt)
+    else:
+        raise ValueError("Unknown chat client.")
+    return Command(argv, env, data, Path(cwd), client, session)
+
+
+def command(client, model, effort, prompt, cwd, *, write=True, look=False, env=None, session=None, fast=False):
     """Build a worker command. Pass a session ID from the same client and account."""
     if not model or model.startswith("-") or not effort or effort.startswith("-"):
         raise ValueError("Set the worker model and effort.")
@@ -72,6 +137,8 @@ def command(client, model, effort, prompt, cwd, *, write=True, env=None, session
                     "sandbox_workspace_write.exclude_tmpdir_env_var": True,
                     "sandbox_workspace_write.exclude_slash_tmp": True,
                     "sandbox_workspace_write.network_access": False}
+        if fast:
+            settings["service_tier"] = "fast"
         argv.extend(["-c", "mcp_servers={}"])
         for key, value in settings.items():
             argv.extend(["-c", f"{key}={json.dumps(value)}"])
@@ -79,12 +146,15 @@ def command(client, model, effort, prompt, cwd, *, write=True, env=None, session
     elif client == "agy":
         # The CLI has no switch to turn off subagents. Treat output as a batch.
         # One refused command, even ls, ends the whole turn. Inside the sandbox commands run freely: no network,
-        # nothing in the home folder or .git (tried on macOS). An unknown key stops the CLI.
-        settings = {"toolPermission": "proceed-in-sandbox", "permissions": {"deny": ["mcp(*)"]}}
-        if sys.platform != "darwin":
+        # nothing in the home folder or .git (tried on macOS). A manager only looks. An unknown key stops the CLI.
+        settings = {"permissions": {"deny": ["mcp(*)"]}}
+        if not look:
+            settings["toolPermission"] = "proceed-in-sandbox"
+        if look or sys.platform != "darwin":
             settings["permissions"]["allow"] = [f"command({name})" for name in AGY_READS]
-            prompt += ("\n\nIf you use the terminal, prefer these commands, because a refused one ends your work: "
-                       + ", ".join(AGY_READS) + ". Your file tools remain available.")
+            if not look:
+                prompt += ("\n\nIf you use the terminal, prefer these commands, because a refused one ends your work: "
+                           + ", ".join(AGY_READS) + ". Your file tools remain available.")
         argv = ["agy", "--no-server", "--sandbox", "--disable-slash-commands",
                 "--model", model, "--effort", effort, "--mode", "accept-edits" if write else "plan",
                 "--settings", json.dumps(settings), "--input-format", "stream-json",
@@ -92,9 +162,7 @@ def command(client, model, effort, prompt, cwd, *, write=True, env=None, session
         if session:
             argv.extend(["--conversation", session])
         argv.extend(["-p", ""])
-        # Version 1.6 reads "event". Earlier drafts of the format used "type".
-        data = (json.dumps({"event": "user", "type": "user", "message": {"role": "user",
-                           "content": [{"type": "text", "text": prompt}]}}, ensure_ascii=False) + "\n").encode("utf-8")
+        data = _agy_input(prompt)
     else:
         raise ValueError("Unknown worker client.")
     return Command(argv, {**os.environ, **(env or {}), "CI": "true"}, data, Path(cwd), client, session or None)
@@ -107,6 +175,7 @@ class Result:
     message: str = ""
     session: str = None
     usage: tuple = None
+    context: tuple = None  # Tokens in the last call and the window, None if unknown.
     reason: str = "exited"
     completed: bool = False
     denied: bool = False
@@ -129,9 +198,10 @@ def _key(value):
 
 
 class _Events:
-    def __init__(self, client, result):
+    def __init__(self, client, result, heard=None):
         self.client = client
         self.result = result
+        self.heard = heard  # Takes the quota that Claude names. Old logs are read without it.
         self.calls = deque(maxlen=6)
         self.pending = {}
         self.last_error = None
@@ -202,14 +272,24 @@ class _Events:
             result.completed = event.get("subtype") == "success" and not event.get("is_error")
             result.denied = bool(event.get("permission_denials"))
             result.usage = _tokens(event.get("usage"))
+            models = event.get("modelUsage")
+            windows = [row.get("contextWindow") for row in models.values() if isinstance(row, dict)
+                       ] if isinstance(models, dict) else []
+            if result.context:
+                result.context = result.context[0], max((n for n in windows if type(n) is int and n > 0), default=None)
             if isinstance(event.get("result"), str):
                 result.message = event["result"]
             if event.get("is_error") or not result.completed:
                 self.error(event.get("errors") or event.get("error") or event.get("result"))
+        elif kind == "rate_limit_event" and self.heard:
+            self.heard(event.get("rate_limit_info"))
         elif kind in ("assistant", "user") and isinstance(event.get("message"), dict):
             message = event["message"]
             if event.get("error"):
                 self.error({"code": event["error"]})
+            usage = _tokens(message.get("usage")) if kind == "assistant" else None
+            if usage and usage[0]:
+                result.context = usage[0], None
             texts = []
             for block in message.get("content") or []:
                 if not isinstance(block, dict):
@@ -231,7 +311,13 @@ class _Events:
         if event.get("event") == "result" and isinstance(event.get("result"), dict):
             event, kind = event["result"], "result"
         elif event.get("event"):
-            return  # Progress of a tool or a piece of text. The result repeats what counts.
+            # Progress of a tool or a piece of text. The result repeats what counts, but adds up the tokens of all calls.
+            step = event.get("step_update")
+            usage = step.get("usage") if isinstance(step, dict) else None
+            counts = [usage.get(key, 0) for key in ("input_tokens", "cache_read_tokens")] if isinstance(usage, dict) else []
+            if counts and all(type(n) is int and n >= 0 for n in counts) and sum(counts):
+                result.context = sum(counts), AGY_WINDOW
+            return
         if event.get("status") not in (None, "SUCCESS") and not event.get("error"):
             event = dict(event, error=event["status"])
         result.denied = result.denied or bool(event.get("denied_actions"))
@@ -328,14 +414,11 @@ def _signal_group(proc, job, hard=False):
         # macOS denies a group that has only ended processes.
         with suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL if hard else signal.SIGTERM)
-    elif not hard:
-        with suppress(OSError):
-            os.kill(proc.pid, signal.CTRL_BREAK_EVENT)
-    else:
+    else:  # Ctrl+Break never reaches a program without a window, so on Windows there is no soft way.
         if not (job and job.handle and job.kernel.TerminateJobObject(job.handle, 1)):
             with suppress(OSError, subprocess.TimeoutExpired):
                 subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], check=False, timeout=2,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
         if proc.poll() is None:
             proc.kill()
 
@@ -372,11 +455,17 @@ def _log_file(path):
         raise
 
 
-def run(spec, *, timeout, quiet_limit=600, on_line=None, log=None):
-    """Run one worker. The line callback can return False to stop it."""
+def run(spec, *, timeout, quiet_limit=600, on_line=None, log=None, should_stop=None, on_start=None, waiting=None):
+    """Stop on a False line callback or poll should_stop each second, even in silence."""
     start = time.monotonic()
     result = Result()
-    events = _Events(spec.client, result)
+    import live_quota
+
+    def login():
+        return live_quota.login_name("claude", (spec.env or os.environ).get("CLAUDE_CONFIG_DIR"))
+
+    account = login() if spec.client == "claude" else None
+    events = _Events(spec.client, result, lambda info: live_quota.hear_claude(info, account, login))
     quiet_limit = timeout if spec.client == "agy" else quiet_limit
     output = Queue()
     buffers = {"stdout": b"", "stderr": b""}
@@ -396,7 +485,7 @@ def run(spec, *, timeout, quiet_limit=600, on_line=None, log=None):
         if current_thread() is main_thread():
             for signum in (signal.SIGINT, signal.SIGTERM):
                 handlers[signum] = signal.signal(signum, stop)
-        options = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
+        options = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW} if os.name == "nt"
                    else {"start_new_session": True})
         try:
             proc = subprocess.Popen(spec.argv, cwd=spec.cwd, env=spec.env, stdin=subprocess.PIPE,
@@ -408,13 +497,27 @@ def run(spec, *, timeout, quiet_limit=600, on_line=None, log=None):
             return result
         if os.name == "nt":
             job = _WindowsJob(proc)
+        if on_start and not on_start(proc.pid):
+            result.reason = "killed"
+            proc.stdin.close()
+            proc.stdout.close()
+            proc.stderr.close()
+            return result
         for name in buffers:
             Thread(target=_reader, args=(name, getattr(proc, name), output), daemon=True).start()
         Thread(target=_send_input, args=(proc.stdin, spec.stdin), daemon=True).start()
         last_output = start
+        next_poll = start + 1
         while True:
             now = time.monotonic()
             if grace is None:
+                if should_stop and not stopped and now >= next_poll:
+                    next_poll = now + 1
+                    if should_stop():
+                        stopped = True
+                    elif waiting and waiting():  # Time spent answering the panel is not client silence.
+                        last_output = now
+                        timeout += 1
                 if stopped:
                     result.reason = "killed"
                 elif now >= start + timeout:

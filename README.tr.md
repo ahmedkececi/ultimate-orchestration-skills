@@ -18,9 +18,10 @@ UOS, sohbet talimatlarından ve Python betiklerinden oluşur. Tek hesapla başla
 | **Değişiklik önemli bir şeyi bozabilecekse** | Geri dönüş noktası kaydeder. Sen kabul etmeden önce sonucu başka bir şirketin modeli inceler. |
 | **Model “bitti” derse** | Kontrolünü düzenlemeden önce ve sonra kendisi çalıştırır. |
 | **Haftalık kotan yanmak üzereyse** | Eşit derecede iyi modeller arasında önce onu kullanır. |
+| **Sohbetinin kotası biterse** | Bunu açtıysan projenin tamamını başka bir yapay zekâ devralır. Onunla panelden, telefonundan da konuşabilirsin. |
 | **Uyumak istersen** | `uos queue work` listendeki işleri sırayla yapar. Push, yayımlama ve harcama seni bekler. |
 
-Sürekli çalışan bir servis, vekil sunucu veya ek paket yoktur. UOS, zaten oturum açtığın araçları kullanır.
+Vekil sunucu veya ek paket yoktur. Yalnızca başka koordinatöre devri açarsan veya telefon eşlersen arka planda küçük bir program çalışır. UOS, zaten oturum açtığın araçları kullanır.
 
 ## Nasıl çalışır?
 
@@ -69,7 +70,7 @@ Node.js ve Skills CLI kullanıyorsan Codex becerilerini şu komutla da kurabilir
 ```sh
 npx skills add ahmedkececi/ultimate-orchestration-skills --agent codex --copy \
   --skill uos-sol --skill uos-astra --skill uos-overnight \
-  --skill uos-memory --skill uos-benchmarks --skill uos-update --skill uos-protect --skill uos-close --skill uos-panel
+  --skill uos-memory --skill uos-benchmarks --skill uos-update --skill uos-protect --skill uos-close --skill uos-panel --skill uos-awake
 ```
 
 Eklenti ve Skills CLI dosyaları depodan alır. Claude Code’da doğrulanmış sürümü kurmak için Codex terminal komutunda `--client codex` yerine `--client claude` yaz. Önce nelerin kurulacağını görmek için sonuna `--dry-run` ekle. Geliştirme sürümünü seçen `--ref main` seçeneği arşiv doğrulamasını atlar.
@@ -126,10 +127,9 @@ Bu komutları **projenin terminalinde** çalıştır. Her işin (*unit*) bir ad�
 | Bir işi baştan kontrol edilmiş sonuca götürmek | `uos run start` · [Örnekli kılavuz](skills/uos-benchmarks/references/run.md#bir-birimi-kanıtlanmış-sonuca-götürün) |
 | Bir işi geri almak | `uos undo --unit AD` |
 | Listedeki işleri gece de sırayla yaptırmak | `uos queue add`, sonra `uos queue work` · sohbette [`/uos-overnight`](skills/uos-overnight/SKILL.md) |
-| Bir modelin neden seçildiğini sormak | `uos why` |
-| Her iş için sıradaki adımı görmek | `uos status` |
-| Bağımsız inceleme ayarına bakmak | `uos review` |
-| Ayarları değiştirmeden sorunları bulmak | `uos doctor` |
+| Sohbetimin kotası bitince başka bir yapay zekâ devam etsin | Panelde **Yöneticiler** veya `uos relay on` · [Telefonu da anlatan kılavuz](skills/uos-benchmarks/references/relay.md#yönetici-devri-ve-telefon) |
+| Bir modelin neden seçildiğini veya her iş için sıradaki adımı görmek | `uos why` · `uos status` |
+| Hiçbir şeyi değiştirmeden sorunları bulmak veya inceleme ayarına bakmak | `uos doctor` · `uos review` |
 
 **Sohbette** `/uos-protect claude` yazarsan Claude’un kotası başka hesapların üstlenemediği işler için saklanır. `/uos-close claude` ise Claude’a yeni iş verilmesini tamamen durdurur. Ayarı geri almak için sırasıyla `/uos-protect off claude` veya `/uos-close off claude` kullan. **Codex’te** `/` yerine `$` yaz. Açık sohbetin ve başlamış işler devam edebilir.
 
@@ -138,7 +138,7 @@ Bu komutları **projenin terminalinde** çalıştır. Her işin (*unit*) bir ad�
 ## Tüm özellikler
 
 <details>
-<summary>43 özelliğin listesi, kısa açıklama ve kılavuz bağlantısıyla</summary>
+<summary>47 özelliğin listesi, kısa açıklama ve kılavuz bağlantısıyla</summary>
 
 | Özellik | Ne yapar? |
 | --- | --- |
@@ -163,6 +163,11 @@ Bu komutları **projenin terminalinde** çalıştır. Her işin (*unit*) bir ad�
 | [Kuyruk ve gece çalışması](skills/uos-overnight/SKILL.md) | `uos queue work` listendeki işleri sırayla, aynı anda en çok dört tane yapar ve verdiğin saatten sonra yeni iş başlatmaz. Bir iş başka bir işi bekleyebilir. `/uos-overnight` sana kalan kararları sabaha bırakır. |
 | [Tek yapılacaklar listesi](skills/uos-benchmarks/references/todo.md#yapılacaklar) | `uos todo` ve iki panel, projenin tek Markdown dosyasındaki görevleri gösterir, ekler, bitirir veya koordinatöre iletir. |
 | [Bulutta çalışma](skills/uos-benchmarks/references/cloud-units.md#türkçe) | `cloud_unit.py` bir işi sağlayıcının bulutuna verir. Claude ve Antigravity’de bir komutu kendin çalıştırırsın. Değişiklik yama olarak gelir ve bilgisayarında sınanır. *Gerçek bir bulut göreviyle henüz denenmedi.* |
+| **Kotan bitince veya başında değilken** | |
+| [Sıradaki koordinatör](skills/uos-benchmarks/references/relay.md#yönetici-devri-ve-telefon) | Panelden açarsın. Sohbetinin kotası bitince belirlediğin sıradaki başka bir yapay zekâ devir notuyla yönetimi alır, iş başlatır, kontrol eder ve devam eder. “Şimdi devret” bunu hemen yapar. *Gerçekten biten bir kotayla henüz denenmedi.* |
+| [Yeni koordinatörle sohbet](skills/uos-benchmarks/references/relay.md#yönetici-devri-ve-telefon) | Sohbet sekmesi ne yaptığını gösterir ve yazdıklarını ona iletir. Kendi Claude Code, Codex veya Antigravity sohbetin de burada sürer: Ona yazabilir, gönderdiğini düzenleyebilir, izin isteyen adıma onay verebilirsin. Projeyi istediğin an geri alabilirsin. |
+| [Ne zaman soracağını sen seçersin](skills/uos-benchmarks/references/relay.md#yönetici-devri-ve-telefon) | “Bana sor”, “Benim yerime onayla” veya “Tam yetki” seç. İkincisinde kendisi karar verir ve commit eder, yalnızca yükleme ve yayından önce sorar. Üçüncüsünde sekiz saat boyunca bunları da kendisi yapar. |
+| [Telefonunda UOS](skills/uos-benchmarks/references/relay.md#telefon) | Panel, telefonunda bildirim gönderen bir uygulama olur. QR koduyla bir kez eşlersin. Tailscale üzerinden çalıştığı için internete açık bir şey yoktur. *iPhone’da denendi, Android’de henüz denenmedi.* Yöneticine çıktığını söylersen veya [`/uos-awake`](skills/uos-awake/SKILL.md) yazarsan bilgisayar 12 saat uyanık kalır. |
 | **Sonucun kanıtlanması** | |
 | [Öncesi ve sonrası kontrol](skills/uos-benchmarks/references/unit-workflow.md) | Kontrollerini UOS kendisi çalıştırır. İşten önce de geçen kontrolü, zayıflatılmış testin bilinen işaretlerini ve güncelliğini yitiren sonucu söyler. |
 | [Yalnızca anlaşılan dosyalar](skills/uos-benchmarks/references/unit-workflow.md) | Her iş değiştireceği dosyaları bildirir. Bunların dışındaki bir değişiklik kabulü engeller, iki iş aynı dosyayı alamaz. |
@@ -181,7 +186,7 @@ Bu komutları **projenin terminalinde** çalıştır. Her işin (*unit*) bir ad�
 | [UOS’lu ve UOS’suz karşılaştırma](evals/README.md) | `evals/run.py` ve `evals/grade.py` bir modelin UOS’lu ve UOS’suz kararlarını veya iki modeli, süre ve tokenla birlikte karşılaştırır. Kotanı kullanır. |
 | **İzleme** | |
 | [Canlı panel](examples/live-panel.md#canlı-panel) | `uos` tarayıcıda, `uos t` (`panel.py`) terminalde açar. Kotayı, hesapları, her işin kontrollerini ve maliyetini, kotanın bu hızla ne kadar yeteceğini ve kapalıyken olanları gösterir. Tarayıcıda işleri pano olarak da görebilirsin. |
-| [Bildirimler](skills/uos-benchmarks/references/phone-notice.md#telefon-bildirimleri) | Terminal paneli bilgisayarında bildirim gösterebilir. `uos phone` ntfy ile telefonuna yalnızca sayı içeren kısa bildirimler kurar. İkisi de başta kapalıdır. *Gerçek bir telefonla henüz denenmedi.* |
+| [Bildirimler](examples/live-panel.md#terminal-paneli) | Terminal paneli bilgisayarında bildirim gösterebilir. Başta kapalıdır. |
 | [Sağlık kontrolü](skills/uos-benchmarks/references/scheduled-check.md#haftalık-sağlık-denetimi) | `uos doctor` kurulum sorunlarını ve çözüm adımını bulur. `session_audit.py` gözetimsiz çalışma öncesi hazırlığı, bağlam boyutunu, Git’e girmiş yerel dosyaları ve eski kota ayırmalarını denetler. Haftalık da çalışabilir. |
 | **Hafıza ve güvenlik** | |
 | [Hafıza incelemesi](skills/uos-memory/SKILL.md) | UOS; Claude Code, Codex ve Antigravity sohbetlerindeki düzeltme ve kararları proje notlarına aktarmayı önerir, unutulan işleri ve eskimiş kuralları bulur. Bir “ok” ile Claude kotanda başlar. `uos memory undo` geri alır, `uos memory auto off` önerileri kapatır. |
@@ -201,7 +206,7 @@ Bu komutları **projenin terminalinde** çalıştır. Her işin (*unit*) bir ad�
 
 **Daha uzun çalışma (tahmin).** Eşit büyüklükte üç abonelik, tek aboneliğin beş saatlik kotasının en çok **2,7 katını** verir. Hesap: 3 abonelik × UOS’un başka hesaba geçtiği %90 sınırı. Üçünün de işi yapabildiği varsayılır.
 
-**Başlangıç skill dosyası** tek başına okunursa beş koordinatörde ilk yüklenen metnin boyutu **%87,2–87,9 azalır**. 2026-12-28 tarihinde her `SKILL.md` dosyasının UTF-8 bayt sayısı, aynı dosya ile `references/*.md` dosyalarının toplamıyla karşılaştırıldı. [Ölçümü tekrarla](tests/test_matrix.py).
+**Başlangıç skill dosyası** tek başına okunursa beş koordinatörde ilk yüklenen metnin boyutu **%87,2–87,9 azalır**. 2026-12-29 tarihinde her `SKILL.md` dosyasının UTF-8 bayt sayısı, aynı dosya ile `references/*.md` dosyalarının toplamıyla karşılaştırıldı. [Ölçümü tekrarla](tests/test_matrix.py).
 
 Bu bir dosya boyutu ölçümü. Token kullanımı sohbette okunanlara, abonelik kotası ise plana ve modele bağlıdır. Demodaki kota rakamları örnek başlangıç tahminleridir.
 

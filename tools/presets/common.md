@@ -111,6 +111,7 @@ Only you write `.orchestration/*`. Keep the checkpoint current from 90%.
 - **Closing:** prove and record work with `unit.py finish --unit <id> --result accepted|rejected|cancelled --check "command"`. Repeat it if burn stays pending. After restart or compaction use `unit.py resume`, then `run.py resume --unit <id>` and skip accepted work. Without Git use the single scripts in CLI lanes. From 8 units, repeated failures rank last. Report weak evidence.
 - Add work postponed by the operator or by agreement at once with `todo.py add` and mark it done when accepted.
 - **Pools:** `{{prefix}}uos-protect` and `{{prefix}}uos-close` limit or stop delegation to a pool, not your session, and only the operator uses them. Relay suggestions (80% protect, 90% close) in one line and continue.
+- Operator leaves: run `{{prefix}}uos-awake`.
 
 Run scripts in `<skills>/uos-benchmarks/scripts/` with `python3 -I -B`.
 

@@ -641,7 +641,7 @@ def main(argv=None):
     _configure_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", type=Path, action="append", required=True)
-    parser.add_argument("--interval", type=float, default=5)
+    parser.add_argument("--interval", type=float, default=1)
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--width", type=int)
     parser.add_argument("--ascii", action="store_true")

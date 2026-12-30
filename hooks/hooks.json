@@ -23,6 +23,17 @@
         ]
       }
     ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/uos-benchmarks/scripts/orchestration_hook.py\" --client claude --event permission-request",
+            "timeout": 630
+          }
+        ]
+      }
+    ],
     "UserPromptSubmit": [
       {
         "hooks": [
@@ -43,7 +54,40 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -B -c \"import runpy,sys; entry='main'; exec('try: sys.exit(runpy.run_path(sys.argv.pop(1))[entry]())\\nexcept Exception: pass')\" \"${CLAUDE_PLUGIN_ROOT}/skills/uos-benchmarks/scripts/orchestration_hook.py\" --client claude --event wait; exit $LASTEXITCODE",
+            "timeout": 86400,
+            "asyncRewake": true
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/uos-benchmarks/scripts/orchestration_hook.py\" --client claude --event post-tool-use",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/uos-benchmarks/scripts/orchestration_hook.py\" --client claude --event session-end",
+            "timeout": 10
+          }
+        ]
       }
     ]
-  }
+  },
+  "modules": ["./quota.ts"]
 }

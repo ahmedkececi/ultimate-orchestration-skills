@@ -2,9 +2,12 @@
 """UOS panel in a local browser. Stop with Ctrl-C."""
 
 import argparse
-from copy import copy
-from datetime import datetime, timedelta
+from contextlib import suppress
+from copy import copy, deepcopy
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import gzip
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -24,12 +27,210 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from catalogs import _configure_stdio
 import dashboard
 import manager_lock
+from orchestration_hook import context_limits
 import spend
 import todo
 
+try:
+    import relay_state
+    from relay_state import check_quote
+    from relay_publish import WORDS as PUBLISH_WORDS
+except ModuleNotFoundError:  # The panel also works without the relay. Then it has no Managers and no Chat.
+    relay_state, check_quote, PUBLISH_WORDS = None, None, {}
 
+
+LIVE = 1  # Seconds between two readings while the page is visible.
+REST = 5  # The same when nobody looks. Also the longest pause on a computer that needs long for a reading.
 RECHECK = 60  # Seconds. The facts of an ended unit change only when its files do.
 IDLE = 600  # Seconds without an open page. Browsers slow down hidden tabs, so this is not short.
+RELAY = Path(__file__).with_name("relay.py")
+BEAT = 180  # Seconds. An older sign of life means that the watcher does not run.
+SOON = 45  # The same when the user has just written something. The watcher writes every 15 seconds, except in a long step.
+HISTORY = r"history\?before=([1-9][0-9]{0,15})"
+
+RELAY_WORDS = {
+    "Turned on. Another AI goes on when your quota ends.": "Açıldı. Kotan bitince başka bir yapay zekâ devam edecek.",
+    "Turned off. No other AI takes over now.": "Kapatıldı. Artık başka bir yapay zekâ devralmaz.",
+    "Saved.": "Kaydedildi.",
+    "Sent.": "Gönderildi.",
+    "Sent. The manager goes on.": "Gönderildi. Yönetici işe devam ediyor.",
+    "Sent. The manager reads it after the current step.": "Gönderildi. Yönetici bunu şu anki adımdan sonra okuyacak.",
+    "Sent. The manager stops and reads it first.": "Gönderildi. Yönetici durup önce bunu okuyacak.",
+    "Answer sent.": "Yanıt gönderildi.",
+    "Asked. This takes a moment.": "İstendi. Birazdan olacak.",
+    "You asked for this a moment ago.": "Bunu az önce istedin.",
+    "This question is already answered.": "Bu soru zaten yanıtlandı.",
+    "Write a message first.": "Önce bir mesaj yaz.",
+    "Turn this on under Managers first.": "Önce Yöneticiler ekranında bunu aç.",
+    "The branch has changed. Look again.": "Dal değişti. Yeniden bak.",
+    "This did not work. Try again.": "Olmadı. Yeniden dene.",
+    "The settings cannot be read.": "Ayarlar okunamadı.",
+}
+
+
+def utc(moment):
+    return moment.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+class DemoRelay:
+    """Invented managers and messages in memory, with the functions of relay_state that the panel uses."""
+
+    class RelayError(ValueError):
+        pass
+
+    WORDS = {
+        "Your own chat ran out of quota. Work goes on with Astra 6.3.":
+            "Kendi sohbetinin kotası bitti. İşe Work hesabı Astra 6.3 ile devam ediyor.",
+        "Hello, I read the handover note. The checkout page is being built now.":
+            "Merhaba, devir notunu okudum. Ödeme sayfası şu an yapılıyor.",
+        "I will. Only the fields that are needed.": "Tamam. Yalnızca gereken alanlar olacak.",
+        "The page is ready:\n- **Only four fields**\n- Tests in `tests/test_checkout.py`":
+            "Sayfa hazır:\n- **Yalnızca dört alan**\n- Testleri `tests/test_checkout.py` içinde",
+        "How should customers get their invoice?": "Müşteriler faturalarını nasıl alsın?",
+        "May I upload to GitHub?": "GitHub'a yükleyeyim mi?",
+        "Allow": "İzin ver", "No": "Hayır", "By e-mail": "E-postayla", "As a download": "İndirerek", "Both": "İkisi de",
+        "This is only an example. A real manager would answer here.":
+            "Bu yalnızca bir örnek. Gerçek bir yönetici burada yanıt verirdi.",
+        "Choose a message to quote.": "Alıntılamak için bir mesaj seç.",
+        "Choose one of your own messages to edit.": "Düzenlemek için kendi mesajlarından birini seç.",
+        "Context refreshed. The manager goes on from its handover note.":
+            "Bağlam tazelendi. Yönetici devir notundan devam ediyor.",
+    }
+
+    def __init__(self):
+        now = datetime.now(timezone.utc)
+        astra, opus = ["gpt-6.3-astra", "gpt-6.2-sol"], ["claude-opus-5-6", "claude-fable-5-2"]
+        levels = ["low", "medium", "high", "xhigh", "max"]
+        self.rows = [dict(pool=pool, label=label, client=client, model=models[0], effort="high", models=models,
+                          recommended="high", efforts=levels[:4] if client == "agy" else levels, fast=False,
+                          status=status, pct=pct, reset=utc(now + timedelta(hours=2)), on=on)
+                     for pool, label, client, models, status, pct, on in (
+                         ("codex:work", "Work", "codex", astra, "ready", 34, True),
+                         ("claude:second", "Second account", "claude", opus, "ready", 12, True),
+                         ("claude:main", "Main account", "claude", opus, "full", 97, True),
+                         ("gemini:main", "Google account", "agy", ["gemini-4-neon"], "login", None, False))]
+        self.data = {"enabled": True, "mode": "ask", "adapt": False, "phase": "running", "until": None,
+                     "reason": None, "context": [61_000, 258_400], "until_full": None,
+                     "manager": self.rows[0], "first": self.rows[2]}
+        self.chat = []
+        for minutes, sender, kind, text, fields in (
+                (42, "system", "notice", "Your own chat ran out of quota. Work goes on with Astra 6.3.", {}),
+                (40, "manager", "message", "Hello, I read the handover note. The checkout page is being built now.",
+                 {"who": "Work"}),
+                (25, "user", "message", "Please keep the page simple.",
+                 {"place": "panel", "tr": "Ödeme formunu sade tut.",
+                  "quote": {"id": 2, "text": "The checkout page is being built now."}}),
+                (24, "manager", "message", "I will. Only the fields that are needed.", {"who": "Work"}),
+                (24, "system", "step", "checkout-page", {"do": "start", "ok": True,
+                                                         "detail": "Build the checkout page with the needed fields only."}),
+                (9, "system", "step", "checkout-page", {"do": "report", "ok": True, "detail": "Done. 28 tests passed."}),
+                (8, "system", "step", "checkout-page", {"do": "accept", "ok": True, "detail": ""}),
+                (8, "system", "step", "Add the checkout page", {"do": "commit", "ok": True, "lines": [148, 12],
+                                                                "detail": "148\t12\tsrc/checkout.py"}),
+                (7, "manager", "message", "The page is ready:\n- **Only four fields**\n- Tests in `tests/test_checkout.py`",
+                 {"who": "Work"}),
+                (3, "manager", "question", "How should customers get their invoice?",
+                 {"who": "Work", "options": ["By e-mail", "As a download", "Both"]}),
+                (1, "system", "question", "May I upload to GitHub?",
+                 {"options": ["Allow", "No"],
+                  "approve": {"do": "push", "target": "sample/shop", "branch": "main", "commits": 1, "count": 3,
+                              "lines": [148, 12], "checked": True}})):
+            self.add(sender, kind, text, at=utc(now - timedelta(minutes=minutes)), **fields)
+        self.question, self.approval = self.chat[-2:]
+
+    def add(self, sender, kind, text, **fields):
+        self.chat.append({"id": len(self.chat) + 1, "at": utc(datetime.now(timezone.utc)), "from": sender, "kind": kind,
+                          "text": text, **fields})
+
+    def row(self, pool):
+        return next(row for row in self.rows if row["pool"] == pool)
+
+    def settings(self, ws):
+        return {"enabled": self.data["enabled"]}
+
+    def state(self, ws):
+        return {"read": len(self.chat), "beat": utc(datetime.now(timezone.utc)), "phase": self.data["phase"]}
+
+    def snapshot(self, ws):
+        ready = [row for row in self.rows if row["on"] and row["status"] == "ready" and row is not self.data["manager"]]
+        return deepcopy(dict(self.data, candidates=self.rows, question=self.question, approval=self.approval,
+                             following=ready[0]["pool"] if ready else None, chat=self.chat[-200:]))
+
+    def originals(self, ws, ids):
+        return {row["id"]: row for row in self.chat if row["id"] in ids}
+
+    def earlier(self, ws, before):
+        return [row for row in self.chat if row["id"] < before][-201:]
+
+    def set_enabled(self, ws, on):
+        self.data.update(enabled=on, phase="watching" if on else "off")
+
+    def set_lang(self, ws, lang):
+        pass
+
+    def set_mode(self, ws, mode, *, branch=None):
+        full = mode == "full"
+        self.data.update(mode=mode, until_full=utc(datetime.now(timezone.utc) + timedelta(hours=8)) if full else None)
+        if full:
+            self.approval = None
+
+    def move(self, ws, pool, step):
+        row = self.row(pool)
+        place = max(0, self.rows.index(row) + step)
+        self.rows.remove(row)
+        self.rows.insert(place, row)
+
+    def switch(self, ws, pool, on):
+        self.row(pool)["on"] = on
+
+    def choose_model(self, ws, pool, model):
+        row = self.row(pool)
+        row.update(model=model, effort="xhigh" if model == "gpt-6.2-sol" else "medium" if "fable" in model else "high")
+        row["recommended"] = row["effort"]
+
+    def choose_effort(self, ws, pool, effort):
+        self.row(pool)["effort"] = effort
+
+    def set_fast(self, ws, pool, on):
+        self.row(pool)["fast"] = on
+
+    def set_adapt(self, ws, on):
+        self.data["adapt"] = on
+
+    def post(self, ws, sender, kind, text, **fields):
+        if "quote" in fields:
+            from receipt import redact
+
+            quote = fields["quote"]
+            source = self.originals(ws, {quote["id"]}).get(quote["id"])
+            if not source or source["kind"] not in ("message", "question", "answer"):
+                raise self.RelayError("Choose a message to quote.")
+            fields["quote"] = dict(quote, text=redact(quote["text"]))
+        if "edit" in fields:
+            source = self.originals(ws, {fields["edit"]}).get(fields["edit"], {})
+            if (source.get("from"), source.get("kind")) != ("user", "message"):
+                raise self.RelayError("Choose one of your own messages to edit.")
+        self.add(sender, kind, text, **fields)
+        if kind != "control":
+            if kind == "answer" and self.approval and fields["to"] == self.approval["id"]:
+                if text == "Allow":
+                    self.add("system", "step", "main", do="push", ok=True, detail="")
+                self.approval = None
+                return
+            if kind == "answer":
+                self.question = None
+            self.data["phase"] = "running"
+            self.add("manager", "message", "This is only an example. A real manager would answer here.",
+                     who=self.data["manager"]["label"])
+        elif text == "fresh":
+            self.data["context"] = None
+            self.add("system", "notice", "Context refreshed. The manager goes on from its handover note.")
+        elif text == "handover":
+            ready = [row for row in self.rows if row["on"] and row["status"] == "ready" and row is not self.data["manager"]]
+            self.data.update(phase="running", manager=(ready or self.rows)[0])
+            self.add("system", "notice", self.data["manager"]["label"] + " is managing the project now.")
+        else:
+            self.data["phase"] = {"back": "watching", "stop": "stopped", "resume": "running"}.get(text, self.data["phase"])
 
 
 def demo_data(screen, now):
@@ -110,16 +311,15 @@ def localized(screen, lang, words):
 
 
 def advice(screen, now, lang, words, old):
-    view = localized(screen, lang, dict(words, old=old))
+    view = localized(screen, lang, dict(words, old=old, fine="", careful="", none=""))
 
-    def lines(rows):
-        """The headline, then the line about quota that ends soon and the color of its dot."""
-        texts = ["".join(cell[0] for cell in row).strip() for row in rows]
-        dot = next((cell[1] for row in rows[1:] for cell in row if cell[0].startswith("●")), None)
-        return [texts[0], *(text.lstrip("● ") for text in texts[1:2]), *([dot] if dot else [])] if texts else []
+    view.ending = lambda group, now: []  # The page puts each warning beside its account.
 
-    return {"general": lines(view.advice(now)),
-            **{p: lines(view.provider_advice(group, now)) for p, group in view.data["groups"].items()}}
+    def headline(rows):
+        return "".join(cell[0] for cell in rows[0]).strip() if rows else ""
+
+    return {"general": headline(view.advice(now)),
+            **{p: headline(view.provider_advice(group, now)) for p, group in view.data["groups"].items()}}
 
 
 def demo_facts(job):
@@ -139,7 +339,8 @@ def demo_facts(job):
 def unit_details(screen, job, now, demo, seen):
     data = {key: job[key] for key in ("id", "kind", "account", "connection", "provider", "target", "expected", "words")}
     data["model"] = dashboard.pretty_model(job["model"]) if job["model"] else ""
-    data["elapsed"] = ((job["end"] or now) - job["start"]).total_seconds() if job["start"] else None
+    data["elapsed"] = (job["end"] - job["start"]).total_seconds() if job["start"] and job["end"] else None
+    data["since"] = utc(job["start"]) if job["start"] and not job["end"] else None  # The page counts the seconds itself.
     files, proof, cost, names = [], {}, None, {}
     if demo:
         facts = demo_facts(job)
@@ -155,12 +356,13 @@ def unit_details(screen, job, now, demo, seen):
         cost = screen.costs.get(job["ws"], {}).get(job["id"])
         item, names = job["item"], screen.data["projects"][job["ws"]]["names"]
         key = job["kind"], job["id"], item and item["time"]
-        if job["kind"] != "done" or key not in seen or time.monotonic() - seen[key][0] > RECHECK:
-            seen[key] = time.monotonic(), dashboard.job_facts(job, screen.data["projects"][job["ws"]])
-        facts = seen[key][1]
-        if item and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", item.get("base", "")):
-            files, saved = dashboard.job_details(job, git_env={"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""})
-            proof = saved or {}
+        age = {"running": 0, "done": RECHECK}.get(job["kind"], REST)
+        if key not in seen or time.monotonic() - seen[key][0] >= age:
+            if item and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", item.get("base", "")):
+                files, saved = dashboard.job_details(job, git_env={"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""})
+                proof = saved or {}
+            seen[key] = time.monotonic(), dashboard.job_facts(job, screen.data["projects"][job["ws"]]), files, proof
+        _, facts, files, proof = seen[key]
     checks = [{"command": shlex.join(c["argv"]), "seconds": c["duration"],
                "ok": c["exit_code"] == 0 and not c["timed_out"]} for c in proof.get("checks", [])]
     flags = [[f["kind"], f["file"], f["line"], "reason" in f] for f in proof.get("flags", [])]
@@ -178,7 +380,30 @@ def page_words(lang, words):
     labels["todo empty"] = dashboard.panel.todo_word("No items.", lang)
     labels["todo unreadable"] = dashboard.panel.todo_word("The to-do list cannot be read.", lang)
     labels["todo failed"] = dashboard.panel.todo_word("The backlog could not be updated.", lang)
-    return dict(words, **labels)
+    labels.update(jobs="Jobs" if lang == "en" else "İşler", quota="Quota left" if lang == "en" else "Kalan kota")
+    return {k: v for k, v in words.items() if k not in ("per day", "per rest", "per group")} | labels
+
+
+def model_name(model):
+    """gemini-4-neon-high -> Neon 4 (high). The page never shows the bare ID of a model."""
+    base, _, effort = model.rpartition("-")
+    if effort not in ("low", "medium", "high", "xhigh", "max"):
+        base, effort = model, ""
+    name = dashboard.pretty_model(base)
+    if name == base:
+        name = base.replace("-", " ").capitalize()
+    return f"{name} ({effort})" if effort else name
+
+
+def moment(value):
+    return utc(value) if isinstance(value, datetime) else value
+
+
+def open_question(found, key="question"):
+    """The question or approval of a relay snapshot, unless an answer to it is already in the chat."""
+    question = found[key]
+    answered = question and any(row["kind"] == "answer" and row.get("to") == question["id"] for row in found["chat"])
+    return None if answered else question
 
 
 class Reader:
@@ -190,12 +415,43 @@ class Reader:
         self.away = {}
         self.seen = {}
         self.words = {"en": page_words("en", dashboard.EN), "tr": page_words("tr", dashboard.TR)}
+        self.relay = DemoRelay() if demo else relay_state
+        self.relay_lock = threading.Lock()
+        self.read_lock = threading.Lock()
+        self.last, self.due, self.pause, self.took = None, 0.0, LIVE, 0.0
+        self.branch_read = float("-inf"), ""
+        self.starter, self.started, self.starts = None, 0.0, 0
         if demo:
+            self.samples = {
+                "The checkout page is being built now.": "Ödeme sayfası şu an yapılıyor.",
+                "Build the checkout page with the needed fields only.": "Ödeme sayfasına yalnızca gerekli alanları koy.",
+                "Done. 28 tests passed.": "Bitti. 28 test geçti.",
+                "Add the checkout page": "Ödeme sayfasını ekle",
+                "The old and the new table differ. Keep both?": "Eski tabloyla yeni tablo farklı. İkisi de kalsın mı?",
+                "Both edge cases are tested.": "İki sınır durumu da test edildi.",
+                "One check also passed before the work.": "Bir kontrol işe başlamadan önce de geçiyordu.",
+            }
             self.todo_lock = threading.Lock()
-            examples = (("Check the sample invoice", "ready"), ("Write a welcome note", "ready"),
-                        ("List the shop hours", "done"))
-            self.tasks = [dict(number=n, text=text, state=state, date="2026-12-20", by="user", when=None, asked=False)
-                          for n, (text, state) in enumerate(examples, 1)]
+            examples = (("Check the sample invoice", "Örnek faturayı kontrol et", "ready"),
+                        ("Write a welcome note", "Karşılama metnini yaz", "ready"),
+                        ("List the shop hours", "Çalışma saatlerini yaz", "done"))
+            self.tasks = [dict(number=n, text=text, tr=tr, state=state, date="2026-12-20", by="user", when=None, asked=False)
+                          for n, (text, tr, state) in enumerate(examples, 1)]
+
+    def read(self, looking=True):
+        """The newest state for the page. Reading never takes more than about a tenth of the time."""
+        with self.read_lock:
+            start = time.monotonic()
+            if start >= self.due:
+                now = datetime.now().astimezone()
+                if not self.demo:
+                    self.screen.poll(now, looking)
+                self.last = self.snapshot(now)
+                took, before = time.monotonic() - start, self.took
+                self.took = took
+                self.pause = min(REST, max(LIVE, 10 * min(took, before)))  # One slow reading alone does not count.
+                self.due = start + self.pause * .9
+            return self.last
 
     def todo_snapshot(self):
         if self.demo:
@@ -240,6 +496,161 @@ class Reader:
                 client = None
         return todo.panel_action(self.workspace, action, text if action == "add" else number, client)
 
+    def relay_word(self, text):
+        return RELAY_WORDS.get(text) or self.relay.WORDS.get(text) or PUBLISH_WORDS.get(text, text)
+
+    def branch(self):
+        """The branch that a permission to upload would be for."""
+        if self.demo:
+            return "main"
+        with suppress(OSError, subprocess.SubprocessError):
+            return subprocess.run(["git", "-C", str(self.workspace), "symbolic-ref", "--short", "-q", "HEAD"], timeout=5,
+                                  stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
+                                  errors="replace").stdout.strip()
+        return ""
+
+    def start_relay(self):
+        """Start the watcher on its own. A second start is harmless."""
+        from auto_update import DETACHED
+
+        self.starts += 1
+        self.started = time.monotonic()
+        self.starter = subprocess.Popen([sys.executable, "-I", "-B", str(RELAY), "on"], cwd=self.workspace,
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                        **DETACHED)
+
+    def relay_health(self, beat, limit=BEAT):
+        """Start a missing watcher, at most three times. Return "" (all is well), "starting" or "failed"."""
+        with self.relay_lock:
+            alive = beat and time.time() - manager_lock.parse_iso_utc(beat, "beat").timestamp() < limit
+            if alive or not self.relay.settings(self.workspace)["enabled"]:  # Read now: it may just have been turned off.
+                self.starts = 0
+                return ""
+            if self.starts < 3 and (not self.starter or time.monotonic() - self.started > 60):
+                self.start_relay()
+            return "starting" if self.starts < 3 and self.starter.poll() in (None, 0) else "failed"
+
+    def relay_snapshot(self):
+        if self.relay is None:
+            return None
+        at = time.time()  # The page keeps the newer one of two answers.
+        try:
+            if time.monotonic() - self.branch_read[0] >= REST:
+                self.branch_read = time.monotonic(), self.branch()
+            found, state = self.relay.snapshot(self.workspace), self.relay.state(self.workspace)
+            question, approval = open_question(found), open_question(found, "approval")
+            reason, delivery = found["reason"], found.get("delivery") or {}
+            if delivery.get("model") and found["manager"]:  # The user picked these in the app.
+                found["manager"] = {**found["manager"], "model": delivery["model"], "effort": delivery["effort"]}
+            return {"at": at, "health": self.relay_health(state["beat"]), "read": state["read"], "branch": self.branch_read[1],
+                    "delivery": found.get("delivery"),
+                    **{key: found[key] for key in ("enabled", "mode", "adapt", "phase", "following")}, "until": moment(found["until"]),
+                    "reason": dict(zip(("en", "tr"), reason)) if reason else None,
+                    "until_full": moment(found["until_full"]),
+                    "context": dict(used=found["context"][0], window=found["context"][1],
+                                    limit=context_limits(found["context"][1])[1]) if found["context"] else None,
+                    **{key: {"pool": found[key]["pool"], "label": found[key]["label"], "model": model_name(found[key]["model"]),
+                             "effort": found[key]["effort"]}
+                       if found[key] else None for key in ("manager", "first")},
+                    "candidates": [dict({key: row[key] for key in RELAY_ROW},
+                                        reset=moment(row["reset"]), models=[[model, model_name(model)] for model in
+                                                                            dict.fromkeys([*row["models"], row["model"]])])
+                                   for row in found["candidates"]],
+                    "question": self.message(question) if question else None,
+                    "approval": self.message(approval) if approval else None,
+                    "chat": self.messages(found["chat"])}
+        except (*dashboard.BROKEN, subprocess.SubprocessError) as exc:
+            text, *values = exc.args if isinstance(exc, self.relay.RelayError) else ("The settings cannot be read.",)
+            return {"at": at, "error": {"en": text.format(*values), "tr": self.relay_word(text).format(*values)}}
+
+    def messages(self, rows):
+        messages = [self.message(row) for row in rows]
+        sources = {row["id"]: row for row in rows}
+        missing = {row["quote"]["id"] for row in rows if "quote" in row} - sources.keys()
+        if missing:
+            sources.update(self.relay.originals(self.workspace, missing))
+        for row, message in zip(rows, messages):
+            if "quote" in row:
+                source = sources.get(row["quote"]["id"])
+                message["quote"] = {key: row["quote"][key] for key in ("id", "text")}
+                if source:
+                    message["source"] = {key: source[key] for key in ("from", "at")}
+        return messages
+
+    def message(self, row):
+        fields = {key: row[key] for key in ("id", "at", "from", "who", "kind", "text", "options", "to", "place", "edit",
+                                        "do", "ok", "detail", "lines", "approve") if key in row}
+        if row["from"] != "user" or row["kind"] == "answer" or self.demo and row.get("tr"):
+            fields["tr"] = {text: self.relay_word(text) for text in (row["text"], *(row.get("options") or ()))}
+            if row.get("tr"):
+                fields["tr"][row["text"]] = row["tr"]
+        return fields
+
+    def relay_action(self, action, **fields):
+        """Do what the user chose. Return an English sentence and its values."""
+        relay, ws = self.relay, self.workspace
+        with self.relay_lock:
+            if action == "on":
+                relay.set_enabled(ws, True)
+                self.starts = 0
+                if not self.demo:
+                    self.start_relay()
+                return "Turned on. Another AI goes on when your quota ends.",
+            if action == "off":
+                if self.starter:  # Else its late start could turn the relay on again.
+                    with suppress(subprocess.TimeoutExpired):
+                        self.starter.wait(4)
+                relay.set_enabled(ws, False)
+                return "Turned off. No other AI takes over now.",
+            if action == "mode":
+                branch = self.branch() if fields["mode"] == "full" else None
+                if branch and branch != fields["branch"]:
+                    raise relay.RelayError("The branch has changed. Look again.")
+                relay.set_mode(ws, fields["mode"], branch=branch or None)
+                return "Saved.",
+            if action in ("adapt", "move", "use", "model", "effort", "fast"):
+                change = {"move": relay.move, "use": relay.switch,
+                          "model": relay.choose_model, "effort": relay.choose_effort, "fast": relay.set_fast,
+                          "adapt": relay.set_adapt}[action]
+                change(ws, *fields.values())
+                return "Saved.",
+            return self.relay_message(action, **fields),
+
+    def relay_message(self, action, text, to=None, now=False, quote=None, request=None, edit=None):
+        relay, ws, text = self.relay, self.workspace, text.strip()
+        if not relay.settings(ws)["enabled"]:
+            raise relay.RelayError("Turn this on under Managers first.")
+        if not text:
+            raise relay.RelayError("Write a message first.")
+        if action != "say":
+            found = relay.snapshot(ws)
+        if action == "control":
+            last = found["chat"][-1] if found["chat"] else {}
+            if (last.get("kind"), last.get("text")) == ("control", text) and last["id"] > relay.state(ws)["read"]:
+                raise relay.RelayError("You asked for this a moment ago.")
+            relay.post(ws, "user", "control", text, place="panel")
+            return "Asked. This takes a moment."
+        fields = {key: value for key, value in (("quote", quote), ("edit", edit)) if value is not None}
+        if action == "answer":
+            if to not in [row["id"] for row in (open_question(found), open_question(found, "approval")) if row]:
+                raise relay.RelayError("This question is already answered.")
+            if request is not None:
+                if quote or not open_question(found, "approval") or found["approval"]["id"] != to:
+                    raise relay.RelayError("Check the message and try again.")
+                relay.panel_permission(ws, to, text, request)
+            else:
+                relay.post(ws, "user", "answer", text, to=to, place="panel", **fields)
+            return "Answer sent."
+        if now:
+            fields["now"] = True
+        phase = relay.state(ws)["phase"]
+        relay.post(ws, "user", "message", text, place="panel", **fields)
+        if phase == "stopped":
+            return "Sent. The manager goes on."
+        if phase != "running":
+            return "Sent."
+        return "Sent. The manager stops and reads it first." if now else "Sent. The manager reads it after the current step."
+
     def hints(self):
         return {lang: localized(self.screen, lang, words).hint()
                 for lang, words in (("en", dashboard.EN), ("tr", dashboard.TR))}
@@ -265,25 +676,75 @@ class Reader:
                 for key, w in account["windows"].items():
                     row["windows"][key] = {"pct": w["pct"], "held": w["held"], "age": w["age"],
                                            "reset": (w["reset"] - now).total_seconds() if w["reset"] else None}
-                row["daily"] = dashboard.daily([account], now)
+                week = account["windows"]["weekly"]
+                row["ending"] = bool(week["pct"] is not None and week["pct"] + week["held"] <= 80
+                                     and week["reset"] and dashboard.ends_soon(week["reset"].isoformat(), now))
                 groups[provider].append(row)
-        return {"demo": self.demo, "project": "Sample shop" if self.demo else screen.workspaces[0].name,
+        return {"demo": self.demo, "samples": self.samples if self.demo else None,
+                "project": "Sample shop" if self.demo else screen.workspaces[0].name,
                 "time": now.isoformat(), "groups": groups, "hints": self.hints(), "managers": screen.data["managers"],
-                "colors": {p: dashboard.mix(*v, .4) for p, v in dashboard.SHADES.items()},
                 "old": dashboard.OLD, "full": dashboard.FULL,
                 "advice": {"en": advice(screen, now, "en", dashboard.EN, "No recent quota readings."),
                            "tr": advice(screen, now, "tr", dashboard.TR, "Güncel kota ölçümü yok.")},
                 "words": self.words,
                 "jobs": [unit_details(screen, job, now, self.demo, self.seen) for job in screen.data["jobs"]],
-                "daily": {provider: dashboard.daily(group, now) for provider, group in screen.data["groups"].items()},
                 "budgets": [{"name": row["label"], **{key: row[key] for key in ("spent", "limit", "unit", "pct", "period")}}
                             for row in screen.data["budgets"]],
                 "queue": screen.data["queue"], "unread": screen.data["unread"],
-                "away": self.away, "spend": spending(screen, self.demo), "todo": self.todo_snapshot()}
+                "away": self.away, "spend": spending(screen, self.demo), "todo": self.todo_snapshot(),
+                "relay": self.relay_snapshot()}
 
 
+RELAY_ROW = ("pool", "label", "client", "model", "effort", "efforts", "recommended", "fast", "status", "pct", "on")
 TODO_FIELDS = {"add": {"text"}, "done": {"number"}, "drop": {"number"}, "start": {"number"},
                "open": {"number", "client"}}
+CONTROLS = ("handover", "pause", "resume", "stop", "back", "stay", "fresh")
+RELAY_FIELDS = {"on": {}, "off": {}, "mode": {"mode": str, "branch": str}, "move": {"pool": str, "step": int},
+                "use": {"pool": str, "on": bool}, "model": {"pool": str, "model": str},
+                "effort": {"pool": str, "effort": str}, "fast": {"pool": str, "on": bool}, "adapt": {"on": bool},
+                "say": {"text": str, "now": bool}, "answer": {"to": int, "text": str}, "control": {"text": str}}
+
+
+def parts(state):
+    """A short mark for each part of the state, so that only changed parts are sent."""
+    marks = {}
+    for key, value in state.items():
+        if key == "relay" and value:
+            value = dict(value, at=None)
+        marks[key] = hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()[:8]
+    return marks
+
+
+def check_todo(action, fields):
+    if fields.keys() != TODO_FIELDS[action]:
+        raise ValueError
+    if "number" in fields and (type(fields["number"]) is not int or not 0 < fields["number"] < 2**31):
+        raise ValueError
+    if "client" in fields and fields["client"] not in todo.CLIENTS:
+        raise ValueError
+    if "text" in fields and not isinstance(fields["text"], str):
+        raise ValueError
+    return fields
+
+
+def check_relay(action, fields):
+    """Return the fields in the order of RELAY_FIELDS."""
+    kinds = RELAY_FIELDS[action]
+    if action == "answer" and "request" in fields:
+        kinds = dict(kinds, request=str)
+    if action == "say" and "edit" in fields:
+        kinds = dict(kinds, edit=int)
+    if action in ("say", "answer") and "quote" in fields:
+        if not check_quote:
+            raise ValueError
+        check_quote(fields["quote"])
+        kinds = dict(kinds, quote=dict)
+    if fields.keys() != kinds.keys() or any(type(fields[key]) is not kind for key, kind in kinds.items()):
+        raise ValueError
+    if (fields.get("mode", "ask") not in ("ask", "auto", "full") or fields.get("step", 1) not in (-1, 1)
+            or action == "control" and fields["text"] not in CONTROLS):
+        raise ValueError
+    return {key: fields[key] for key in kinds}
 
 
 def json_object(pairs):
@@ -294,15 +755,51 @@ def json_object(pairs):
 
 
 class Handler(BaseHTTPRequestHandler):
+    extra_policy = ""
+
     def log_message(self, *args):
         pass  # Keep the token out of request logs.
 
     def send_error(self, code, message=None, explain=None):
         self.reply(405 if code == 501 else code)
 
+    def send_state(self, state, marks):
+        """Only the parts that this page does not have yet."""
+        have = dict(part.partition("=")[::2] for part in self.headers.get("X-UOS-Have", "").split(","))
+        state = {key: value for key, value in state.items() if marks[key] != have.get(key)}
+        self.reply(200, json.dumps(dict(state, marks=marks), allow_nan=False, separators=(",", ":")).encode(), "application/json")
+
+    def wait_chat(self, reader):
+        """Wait for a new message independently of the cached dashboard."""
+        after = self.headers["X-UOS-Chat"]
+        if not reader or reader.demo or not reader.relay or not re.fullmatch(r"[1-9][0-9]{0,15}", after):
+            return self.reply(400)
+        try:
+            relay, ws = reader.relay, reader.workspace
+            path = relay._path(ws, "chat.jsonl")
+            before = relay.stamp(path)
+            if not relay.chat(ws, after=int(after), limit=1) and not relay.wait_for_change(path, before):
+                return self.reply(200, b"{}", "application/json")
+            self.reply(200, json.dumps({"relay": reader.relay_snapshot()}, allow_nan=False).encode(), "application/json")
+        except dashboard.BROKEN:
+            self.reply(503)
+
+    def send_history(self, reader, before):
+        if reader is None or reader.relay is None:
+            return self.reply(404)
+        try:
+            rows = reader.relay.earlier(reader.workspace, int(before))
+            page = dict(chat=reader.messages(rows[-200:]), more=len(rows) > 200)
+            self.reply(200, json.dumps(page, allow_nan=False, separators=(",", ":")).encode(), "application/json")
+        except dashboard.BROKEN:
+            self.reply(503)
+
     def reply(self, code, body=b"", content_type="text/plain", nonce=""):
         self.send_response(code)
-        self.send_header("Content-Type", content_type + "; charset=utf-8")
+        if content_type == "application/json" and len(body) > 1400 and "gzip" in str(self.headers.get_all("Accept-Encoding")):
+            body = gzip.compress(body, 5)
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Content-Type", content_type if content_type == "image/png" else content_type + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
@@ -311,7 +808,7 @@ class Handler(BaseHTTPRequestHandler):
         policy = "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; connect-src 'self'"
         if nonce:
             policy += f"; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'"
-        self.send_header("Content-Security-Policy", policy)
+        self.send_header("Content-Security-Policy", policy + self.extra_policy)
         if code == 405:
             self.send_header("Allow", "GET")
         self.end_headers()
@@ -321,14 +818,21 @@ class Handler(BaseHTTPRequestHandler):
         server = self.server
         if not self.local_host():
             return self.reply(403)
+        if time.monotonic() - server.used > REST - 1:
+            server.changed.set()  # Someone looks again.
         server.used = time.monotonic()
         path = self.requestline.split()[1]  # BaseHTTPRequestHandler collapses leading slashes.
         if path == server.path:
             nonce = secrets.token_urlsafe(24)
             self.reply(200, server.page.replace(b"NONCE", nonce.encode()), "text/html", nonce)
         elif path == server.path + "data":
-            body = server.body
-            self.reply(200 if body else 503, body, "application/json")
+            if "X-UOS-Chat" in self.headers:
+                return self.wait_chat(server.reader)
+            if server.state is None:
+                return self.reply(503, content_type="application/json")
+            self.send_state(*server.state)
+        elif match := re.fullmatch(re.escape(server.path) + HISTORY, path):
+            self.send_history(server.reader, match[1])
         else:
             self.reply(404)
 
@@ -336,67 +840,106 @@ class Handler(BaseHTTPRequestHandler):
         hosts = self.headers.get_all("Host")
         return hosts == [f"127.0.0.1:{self.server.server_port}"] or hosts == [f"localhost:{self.server.server_port}"]
 
-    def todo_reply(self, code, en, tr=None, *values):
+    def answer(self, code, en, tr=None, *values, **data):
         turkish = self.headers.get("Accept-Language", "").lower().startswith("tr")
         message = (tr or todo.WORDS.get(en, en)) if turkish else en
-        self.reply(code, json.dumps({"message": message.format(*values)}).encode(), "application/json")
+        self.reply(code, json.dumps(dict(data, message=message.format(*values))).encode(), "application/json")
 
     def do_POST(self):
-        if self.requestline.split()[1] != self.server.path + "todo" or self.server.reader is None:
-            return self.todo_reply(405, "This request is not allowed.", "Bu isteğe izin verilmiyor.")
+        server, path = self.server, self.requestline.split()[1]
+        relay = path == server.path + "relay" and server.reader is not None and server.reader.relay is not None
+        phone = path == server.path + "phone" and server.reader is not None and not server.reader.demo
+        if not relay and not phone and (path != server.path + "todo" or server.reader is None):
+            return self.answer(405, "This request is not allowed.", "Bu isteğe izin verilmiyor.")
         if not self.local_host() or self.headers.get_all("Origin") != ["http://" + self.headers["Host"]]:
-            return self.todo_reply(403, "This page cannot make that change.", "Bu sayfa o değişikliği yapamaz.")
+            return self.answer(403, "This page cannot make that change.", "Bu sayfa o değişikliği yapamaz.")
+        if phone:
+            from phone_server import manage
+
+            fields = self.read_json(2)
+            if fields is not None:
+                result = manage(server.reader.workspace, fields)
+                self.reply(200 if result is not None else 400, json.dumps(result).encode(), "application/json")
+            return
+        self.panel_action(server.reader, relay)
+
+    def read_json(self, most):
         if self.headers.get_all("Content-Type") != ["application/json"]:
-            return self.todo_reply(415, "Send the request as JSON.", "İsteği JSON olarak gönder.")
+            return self.answer(415, "Send the request as JSON.", "İsteği JSON olarak gönder.")
         lengths = self.headers.get_all("Content-Length", [])
-        if (self.headers.get_all("Transfer-Encoding") or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,4}", lengths[0])
-                or not 0 < int(lengths[0]) <= 2048):
-            return self.todo_reply(400, "Send a request of up to 2 KB.", "En çok 2 KB boyutunda bir istek gönder.")
+        if (self.headers.get_all("Transfer-Encoding") or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,5}", lengths[0])
+                or not 0 < int(lengths[0]) <= most * 1024):
+            return self.answer(400, "Send a request of up to {0} KB.", "En çok {0} KB boyutunda bir istek gönder.", most)
         self.connection.settimeout(3)
         try:
             raw = self.rfile.read(int(lengths[0]))
             if len(raw) != int(lengths[0]):
                 raise ValueError
             fields = json.loads(raw.decode("utf-8"), object_pairs_hook=json_object)
-            action = fields.pop("action")
-            if fields.keys() != TODO_FIELDS[action]:
+            if not isinstance(fields, dict):
                 raise ValueError
-            if "number" in fields and (type(fields["number"]) is not int or not 0 < fields["number"] < 2**31):
-                raise ValueError
-            if "client" in fields and fields["client"] not in todo.CLIENTS:
-                raise ValueError
-            if "text" in fields and not isinstance(fields["text"], str):
-                raise ValueError
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
-            return self.todo_reply(400, "The request could not be read.", "İstek okunamadı.")
-        self.server.used = time.monotonic()
+            return fields
+        except (OSError, ValueError, TypeError, RecursionError):
+            self.answer(400, "The request could not be read.", "İstek okunamadı.")
+
+    def panel_action(self, reader, relay):
+        fields = self.read_json(20 if relay else 2)
+        if fields is None:
+            return
         try:
-            word, *values = self.server.reader.todo_action(action, **fields)
+            action = fields.pop("action")
+            fields = (check_relay if relay else check_todo)(action, fields)
+        except (ValueError, KeyError, TypeError):
+            return self.answer(400, "The request could not be read.", "İstek okunamadı.")
+        self.server.used = time.monotonic()
+        (self.change_relay if relay else self.change_todo)(reader, action, fields)
+
+    def change_todo(self, reader, action, fields):
+        try:
+            word, *values = reader.todo_action(action, **fields)
         except todo.TodoError as exc:
             word, *values = exc.args
-            return self.todo_reply(400, word, None, *values)
+            return self.answer(400, word, None, *values)
         except dashboard.BROKEN:
-            return self.todo_reply(400, "The backlog could not be updated.")
-        self.server.changed.set()  # Show it at once, not at the next regular reading.
-        self.todo_reply(200, word, None, *values)
+            return self.answer(400, "The backlog could not be updated.")
+        reader.due = 0.0  # Show it at once, not at the next regular reading.
+        self.server.changed.set()
+        self.answer(200, word, None, *values)
+
+    def change_relay(self, reader, action, fields):
+        code = 200
+        try:
+            word, *values = reader.relay_action(action, **fields)
+        except (*dashboard.BROKEN, StopIteration) as exc:
+            code = 400
+            word, *values = exc.args if isinstance(exc, reader.relay.RelayError) else ("This did not work. Try again.",)
+        if not reader.demo:
+            with suppress(*dashboard.BROKEN):  # Notices then come in the language of this page.
+                reader.relay.set_lang(reader.workspace, self.headers.get("Accept-Language", "").lower()[:2])
+                if code == 200 and action in ("say", "answer", "control"):  # Do not let the user wait for a stopped watcher.
+                    reader.relay_health(reader.relay.state(reader.workspace)["beat"], SOON)
+        reader.due = 0.0
+        self.server.changed.set()
+        self.answer(code, word, reader.relay_word(word), *values, relay=reader.relay_snapshot())
 
 
 class Server(ThreadingHTTPServer):
     def __init__(self, port, reader=None):
         self.page = Path(__file__).with_suffix(".html").read_bytes()
         self.path = "/" + secrets.token_urlsafe(32) + "/"
-        self.body = b""
+        self.state = None
         self.used = time.monotonic()
         self.reader = reader
         self.changed = threading.Event()
         super().__init__(("127.0.0.1", port), Handler)
 
-    def pause(self):
-        self.changed.wait(5)
+    def pause(self, seconds):
+        seconds = seconds if time.monotonic() - self.used < REST - 1 else REST
+        self.changed.wait(seconds - time.time() % 1)  # On the full second. The page asks a moment later.
         self.changed.clear()
 
     def publish(self, data):
-        self.body = json.dumps(data, allow_nan=False, separators=(",", ":")).encode() if data else b""
+        self.state = (data, parts(data)) if data else None
 
 
 def background(args):
@@ -437,17 +980,18 @@ def main(argv=None):
     if args.background:
         return background(args)
     reader = Reader(None if args.demo else args.workspace.resolve(), args.demo)
+    if not args.demo:
+        import phone_server
+
+        phone_server.start(reader.workspace)
     with Server(args.port, reader) as server:
         url = f"http://127.0.0.1:{server.server_port}{server.path}"
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             first = True
             while not args.until_closed or time.monotonic() - server.used < IDLE:
-                now = datetime.now().astimezone()
                 try:
-                    if not args.demo:
-                        reader.screen.poll(now)
-                    server.publish(reader.snapshot(now))
+                    server.publish(reader.read(time.monotonic() - server.used < REST - 1))
                 except dashboard.BROKEN:
                     server.publish(None)
                 if first:
@@ -455,7 +999,7 @@ def main(argv=None):
                     print(url, flush=True)
                     if not args.no_open:
                         webbrowser.open(url)
-                server.pause()
+                server.pause(reader.pause)
         except KeyboardInterrupt:
             pass
         finally:

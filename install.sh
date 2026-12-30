@@ -199,7 +199,7 @@ if [ -n "$CUSTOM_SKILLS" ]; then
   done
   set +f
   if [ "${ADD_POOL_COMMANDS:-0}" -eq 1 ]; then
-    for skill in uos-protect uos-close uos-panel; do
+    for skill in uos-protect uos-close uos-panel uos-awake; do
       case " $SKILLS " in *" $skill "*) ;; *) SKILLS="$SKILLS $skill" ;; esac
     done
   fi
@@ -207,19 +207,19 @@ if [ -n "$CUSTOM_SKILLS" ]; then
 elif [ -n "$PRESET" ]; then
   case "$PRESET" in
     sol|uos-sol|sol-orchestration)
-      SKILLS="uos-sol uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel"
+      SKILLS="uos-sol uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel uos-awake"
       ;;
     astra|uos-astra|astra-orchestration)
-      SKILLS="uos-astra uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel"
+      SKILLS="uos-astra uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel uos-awake"
       ;;
     neon|uos-neon|neon-orchestration)
-      SKILLS="uos-neon uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel"
+      SKILLS="uos-neon uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel uos-awake"
       ;;
     opus|uos-opus|opus-orchestration)
-      SKILLS="uos-opus uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel"
+      SKILLS="uos-opus uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel uos-awake"
       ;;
     fable|uos-fable|fable-orchestration)
-      SKILLS="uos-fable uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel"
+      SKILLS="uos-fable uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel uos-awake"
       ;;
     *)
       fail "unsupported --preset: $PRESET (expected: sol, astra, opus, fable, or neon)"
@@ -229,13 +229,13 @@ else
   EFFECTIVE_CLIENT="${CLIENT:-codex}"
   case "$EFFECTIVE_CLIENT" in
     codex)
-      SKILLS="uos-sol uos-astra uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel"
+      SKILLS="uos-sol uos-astra uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel uos-awake"
       ;;
     claude|claude-code)
-      SKILLS="uos-opus uos-fable uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel"
+      SKILLS="uos-opus uos-fable uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel uos-awake"
       ;;
     antigravity|agy)
-      SKILLS="uos-neon uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel"
+      SKILLS="uos-neon uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel uos-awake"
       ;;
     *)
       fail "unsupported --client: $EFFECTIVE_CLIENT (expected: codex, claude, or antigravity)"

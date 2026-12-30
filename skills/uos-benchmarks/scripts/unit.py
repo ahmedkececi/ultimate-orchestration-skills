@@ -19,6 +19,7 @@ import accounts
 import brief_lint
 import codex_pool
 import connect_ai
+import live_quota
 import outcomes
 import read_quota
 import receipt
@@ -617,34 +618,82 @@ def proof(ws, item, args, steps, commands):
     return {"receipt": path.relative_to(ws).as_posix()}, data.get("fingerprints", {})
 
 
-def refresh_quota(ws, pool):
+def codex_home(ws, pool):
+    """The folder of a Codex account, or None for one that the project does not list."""
+    if pool == "codex":
+        return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    homes = codex_pool.load_config(codex_pool.resolve_config_path(ws))["homes"]
+    return next((Path(home["path"]) for home in homes if codex_pool._account_key(home) == pool), None)
+
+
+def read_pool(ws, pool, live=True):
+    """Ask the provider for the quota of one account. None means that the project does not list it."""
     now = datetime.now(timezone.utc)
     if pool == "claude":
-        reading = read_quota.read_claude(now)
-    elif pool == "gemini":
-        reading = read_quota.read_gemini_login(now)
-    elif pool == "codex":
-        home = os.environ.get("CODEX_HOME")
-        reading = read_quota.read_codex(home or Path.home() / ".codex", now, explicit_codex_home=bool(home))
-    elif lanes._is_codex_account(pool):
-        homes = codex_pool.load_config(codex_pool.resolve_config_path(ws))["homes"]
-        home = next((h for h in homes if codex_pool._account_key(h) == pool), None)
+        return read_quota.read_claude(now)
+    if pool == "gemini":
+        return read_quota.read_gemini_login(now)
+    if pool == "codex" or lanes._is_codex_account(pool):
+        home, named = codex_home(ws, pool), pool != "codex"
         if home is None:
-            return False
-        reading = read_quota.read_codex(home["path"], now, explicit_codex_home=True, pool=pool)
-    elif accounts.named(pool):
-        reading = read_quota.read_account(ws, pool, now)
-    else:
-        return False
+            return None
+        if live:
+            live_quota.ask_codex(home)
+        return read_quota.read_codex(home, datetime.now(timezone.utc), pool=pool if named else None,
+                                     explicit_codex_home=named or bool(os.environ.get("CODEX_HOME")))
+    return read_quota.read_account(ws, pool, now) if accounts.named(pool) else None
+
+
+def store_reading(ws, reading):
     path = ws / lanes.WORKSPACE_STATE
     with state_lock(path):
         state = read_quota.apply_reading(read_quota.load_state(path), reading)
         if not reading.get("write_skipped"):
             lanes._write_json_atomic(path, state)
             if reading.get("source") == "codex":
-                read_quota.share_codex(ws, state, now)
+                read_quota.share_codex(ws, state, datetime.now(timezone.utc))
             return True
     return False
+
+
+def refresh_quota(ws, pool):
+    login = login_of(ws, pool)
+    reading = read_pool(ws, pool)
+    if not reading or login_of(ws, pool) != login:
+        return False
+    live_quota.switched(f"{ws}|{pool}", login)
+    live_quota.publish(login, reading)
+    return store_reading(ws, reading)
+
+
+def login_of(ws, pool):
+    """The login behind an account, or None for an account that the project does not list."""
+    provider = pool.partition(":")[0]
+    if provider in accounts.POOLS:
+        entry = accounts.find(ws, pool) if accounts.named(pool) else {}
+        return None if entry is None else live_quota.login_name(provider, accounts.home_of(ws, entry))
+    home = codex_home(ws, pool)
+    return live_quota.login_name("codex", home) if home else None
+
+
+def keep_fresh(ws, pool, ask=True):
+    """Refresh an account when its turn has come. Else take newer facts from local files or another project."""
+    login = login_of(ws, pool)
+    if not login:
+        return
+    local = (lambda: read_pool(ws, pool, live=False)) if login.startswith("codex|") else None
+    if ask:
+        reading = live_quota.paced(login, lambda: read_pool(ws, pool), local, lambda: login_of(ws, pool), project=f"{ws}|{pool}")
+    else:
+        reading = live_quota.nearby(login, local)
+    if not reading or login.startswith("gemini|") and login_of(ws, pool) != login:
+        return
+    known = read_quota.load_state(ws / lanes.WORKSPACE_STATE).get(pool)
+    if isinstance(known, dict) and known.get("source_time") == reading.get("source_time"):
+        seen, now = lanes._quota_time(known.get("observed_at")), datetime.now(timezone.utc)
+        if seen and timedelta(0) <= now - seen < timedelta(minutes=1):
+            return
+    store_reading(ws, {**reading, "provider": pool, "warnings": list(reading.get("warnings") or ())})
 
 
 def burn_snapshot(path, uid, now):

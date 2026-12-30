@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""The live screen of panel.py: tabs for quota, accounts, units and spend. It asks no model."""
+"""The live screen of panel.py: quota, accounts, units, spend, to do and managers."""
 
 import argparse
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from contextlib import suppress
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import accounts
 from catalogs import _configure_stdio
 from codex_pool import PoolError, ends_soon, load_config
+import live_quota
 import logins
 from markdown_blocks import strip_fenced_code_blocks
 import manager_lock
@@ -35,16 +37,25 @@ import receipt
 import resolve_lanes as lanes
 import shared_quota
 import spend
+from state_lock import replace_file
 import todo
 import unit
 import why
+
+try:
+    import relay_state
+except ModuleNotFoundError as exc:
+    if exc.name != "relay_state":
+        raise
+    relay_state = None
 
 
 WINDOWS = lanes.QUOTA_WINDOWS
 OLD = 900  # Seconds. The text panel uses the same limit.
 FULL = 90
 SPEND_EVERY = 300
-QUOTA_EVERY = 600  # Before a reading counts as old.
+QUOTA_EVERY = 15  # Without any use. Each account has its own pace, see live_quota.py.
+UNLISTED_EVERY = 60
 AWAY = 600
 LONG = 15  # Rows of a list on the page of a unit.
 KINDS = ("running", "reserved", "check", "review", "waiting", "done")
@@ -118,6 +129,28 @@ EN = {
     "todo window": "Open a new terminal window, or ask an idle manager to take this at the next message.",
     "todo no client": "No Claude, Codex or Antigravity is installed. An idle manager can see the request at the next message.",
     "todo queue": "Ask the manager", "todo cancel": "Cancel", "todo unknown": "Unknown",
+    "managers": "Managers", "relay enabled": "Go on with another AI when my quota ends",
+    "relay off": "Automatic handover is off.",
+    "relay own": "Your own chat manages now.", "relay working": "{name} is managing now.",
+    "relay waiting": "Waiting for quota", "relay stopped": "Waiting for you", "relay finished": "Work finished",
+    "relay until": "until {time}", "relay ready": "ready", "relay full": "full until {time}",
+    "relay login": "sign in needed", "relay unknown": "quota unknown", "relay restricted": "restricted",
+    "relay missing": "app missing", "relay no accounts": "No manager accounts found.",
+    "relay handover": "Hand over now", "relay back": "Back to my own chat",
+    "relay ask": "Ask me", "relay ask detail": "decisions, commit, push, release",
+    "relay auto": "Approve for me", "relay auto detail": "asks only before push and release",
+    "relay full access": "Full access", "relay full access detail": "never asks, for 8 hours",
+    "relay full confirm": "Push and release without asking for 8 hours?",
+    "relay unchecked": "Some changes were not checked by UOS.", "relay files": "files: {n}", "relay commits": "commits: {n}",
+    "relay model": "model", "relay up": "up", "relay down": "down", "relay switch": "on/off",
+    "relay message": "Message", "relay question": "Question", "relay answer": "Write an answer",
+    "relay send": "Send", "relay send now": "Stop and send", "relay sent": "Sent.",
+    "relay control sent": "Request sent.", "relay question changed": "That question is no longer open.",
+    "relay error": "Could not update the managers.", "relay unreadable": "Could not read the managers.",
+    "relay start failed": "Could not start automatic handover.", "relay starting": "Starting automatic handover…",
+    "relay demo": "Sample project", "relay demo preview": "Sample screen",
+    "relay demo question": "Which page should I check next?", "relay demo home": "Home page",
+    "relay demo help": "Help page",
 }
 TR = {
     "general": "Genel", "jobs": "İşler", "spend": "Harcama", "other": "Diğer", "main": "ana", "live": "canlı",
@@ -170,6 +203,28 @@ TR = {
     "todo window": "Yeni bir terminal penceresi açabilir veya boştaki yöneticiden görevi sonraki mesajda almasını isteyebilirsin.",
     "todo no client": "Claude, Codex veya Antigravity kurulu değil. Boştaki yönetici isteği sonraki mesajda görebilir.",
     "todo queue": "Yöneticiden iste", "todo cancel": "Vazgeç", "todo unknown": "Bilinmiyor",
+    "managers": "Yöneticiler", "relay enabled": "Kotam bitince başkası devam etsin",
+    "relay off": "Otomatik devir kapalı.",
+    "relay own": "Şu anda kendi sohbetin yönetiyor.", "relay working": "Şu anda {name} yönetiyor.",
+    "relay waiting": "Kota bekleniyor", "relay stopped": "Seni bekliyor", "relay finished": "İş bitti",
+    "relay until": "{time} saatine kadar", "relay ready": "hazır", "relay full": "{time} saatine kadar dolu",
+    "relay login": "oturum açmak gerekiyor", "relay unknown": "kota bilinmiyor", "relay restricted": "kısıtlı",
+    "relay missing": "uygulama yok", "relay no accounts": "Yönetici hesabı bulunamadı.",
+    "relay handover": "Şimdi devret", "relay back": "Kendi sohbetime dön",
+    "relay ask": "Bana sor", "relay ask detail": "karar, commit, yükleme, yayın",
+    "relay auto": "Benim yerime onayla", "relay auto detail": "yalnızca yükleme ve yayından önce sorar",
+    "relay full access": "Tam yetki", "relay full access detail": "8 saat boyunca hiç sormaz",
+    "relay full confirm": "8 saat boyunca sormadan yüklesin ve yayınlasın mı?",
+    "relay unchecked": "Bazı değişiklikler UOS'ta kontrol edilmedi.", "relay files": "{n} dosya", "relay commits": "{n} commit",
+    "relay model": "model", "relay up": "yukarı", "relay down": "aşağı", "relay switch": "aç/kapat",
+    "relay message": "Mesaj", "relay question": "Soru", "relay answer": "Yanıt yaz",
+    "relay send": "Gönder", "relay send now": "Durdur ve gönder", "relay sent": "Gönderildi.",
+    "relay control sent": "İstek gönderildi.", "relay question changed": "Bu soru artık açık değil.",
+    "relay error": "Yöneticiler güncellenemedi.", "relay unreadable": "Yöneticiler okunamadı.",
+    "relay start failed": "Otomatik devir başlatılamadı.", "relay starting": "Otomatik devir başlatılıyor…",
+    "relay demo": "Örnek proje", "relay demo preview": "Örnek ekran",
+    "relay demo question": "Şimdi hangi sayfayı kontrol edeyim?", "relay demo home": "Ana sayfa",
+    "relay demo help": "Yardım sayfası",
 }
 
 
@@ -277,7 +332,7 @@ def pretty_model(model):
     """claude-opus-5-6 -> Opus 5.6"""
     name = lanes.canonical_model_id(model).lower()
     found = (re.fullmatch(r"claude-(?P<word>[a-z]+)-(?P<version>\d+(?:-\d+)?)", name)
-             or re.fullmatch(r"(?:gpt|gemini)-(?P<version>\d+(?:\.\d+)?)-(?P<word>[a-z]+)", name))
+             or re.fullmatch(r"(?:gpt|gemini)-(?P<version>\d+(?:\.\d+)?)-(?P<word>[a-z]+)(?:-high)?", name))
     return f"{found['word'].capitalize()} {found['version'].replace('-', '.')}" if found else model
 
 
@@ -303,13 +358,17 @@ def save_settings(data):
         fd, name = tempfile.mkstemp(dir=path.parent, prefix=".panel-")
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             json.dump(data, stream)
-        os.replace(name, path)
+        replace_file(name, path)
     except OSError:
         pass  # The panel also works without a place for its settings.
 
 
-def read_window(entry, window, now):
+def read_window(entry, window, now, provider=None):
     stamp, reset, pct = panel.observation(entry, window)
+    origin = entry.get(window + "_origin", entry.get("origin"))
+    if (pct is None and stamp and reset and stamp < reset <= now
+            and (origin in ("session_log", "app_server") or (provider == "codex" and origin == "codexbar_cache"))):
+        pct = 0.0  # A passed Codex reset is free, though it isn't a measured dispatch counter.
     if pct is None or not stamp or stamp > now or window not in entry.get("supported_windows", WINDOWS):
         return {"pct": None, "reset": None, "age": None, "stamp": None}
     if reset and reset <= now:
@@ -398,7 +457,7 @@ def collect(workspaces, now, unlisted=()):
             mode = limits.get(key.partition(":")[0]) or (limits.get("codex") if provider == "codex" else None)
             account = {"provider": provider, "key": key, "name": name, "seat": key in seats,
                        "rank": place if provider != "codex" else seats.get(key) == "personal",
-                       "windows": {window: {**read_window(entry, window, now), "held": held[window]} for window in WINDOWS},
+                       "windows": {w: {**read_window(entry, w, now, provider), "held": held[w]} for w in WINDOWS},
                        "used": key in busy or (chosen and provider != "codex"),
                        "flag": "down" if entry.get("status") == "down" else "closed" if mode == "close"
                        else "protected" if mode else ""}
@@ -411,7 +470,7 @@ def collect(workspaces, now, unlisted=()):
     listed = {provider for provider, _ in found}
     for place, (provider, key, name, entry) in enumerate(unlisted):
         if provider not in listed:
-            windows = {window: {**read_window(entry, window, now), "held": 0} for window in WINDOWS}
+            windows = {w: {**read_window(entry, w, now, provider), "held": 0} for w in WINDOWS}
             found[provider, key] = {"provider": provider, "key": key, "name": name, "seat": False, "rank": place,
                                     "windows": windows, "used": False, "flag": "", "unlisted": True}
     jobs.sort(key=lambda item: KINDS.index(item["kind"]))
@@ -551,20 +610,65 @@ def choice_lines(choice, lang, names={}):
         return []
 
 
-def refresh(workspaces):
-    """Read the quota of each listed account now. The providers do not count this as model use."""
-    failed = []
+def refresh(workspaces, now=True, ask=True):
+    """Read the quota of the listed accounts, all or those whose turn it is. The providers do not count this as model use.
+
+    Without `ask` only local files are read.
+    """
+    tasks = []
     for ws in workspaces:
-        pools, _, _ = panel.read_work(ws)
-        for provider, key, _, _ in account_keys(ws, pools):
-            if provider == "other":
-                continue
-            try:
-                if not unit.refresh_quota(ws, key):
-                    failed.append(key)
-            except (*BROKEN, unit.read_quota.QuotaError):
-                failed.append(key)
-    return failed
+        keys = listed_keys(ws)
+        tasks += [(ws, key) for key in keys]
+        if not now and ask:
+            tasks += [(None, login) for login in relay_logins(ws, keys)]
+
+    def read(task):
+        ws, key = task
+        try:
+            if ws is None:
+                logins.read_paced(key)
+            elif now and ask:
+                return unit.refresh_quota(ws, key)
+            else:
+                unit.keep_fresh(ws, key, ask=ask)
+            return True
+        except (*BROKEN, unit.read_quota.QuotaError):
+            return False
+
+    with ThreadPoolExecutor(8) as pool:
+        return [task[1] if isinstance(task[1], str) else logins.key_of(task[1]) for task, good in zip(tasks, pool.map(read, tasks)) if not good]
+
+
+def listed_keys(ws):
+    return [key for provider, key, _, _ in account_keys(ws, panel.read_work(ws)[0]) if provider != "other"]
+
+
+def watched(workspaces):
+    """The names of all logins whose use changes a number on the screen."""
+    found = set()
+    for ws in workspaces:
+        with suppress(*BROKEN):
+            keys = listed_keys(ws)
+            found.update(filter(None, (unit.login_of(ws, key) for key in keys)))
+            found.update(map(logins.name_of, relay_logins(ws, keys)))
+    if not any((ws / lanes.WORKSPACE_PROFILE).exists() for ws in workspaces) and not any(
+            login.startswith("gemini|") for login in found):
+        found.update(logins.name_of(login) for login in logins.find() if login["pool"] == "gemini")
+    return sorted(found)
+
+
+def relay_logins(ws, keys):
+    """Codex logins that the list of managers shows although the project does not list them."""
+    try:
+        import relay_state
+
+        allowed = lanes.parse_authorized_lanes(panel.read_text(ws / lanes.WORKSPACE_PROFILE))
+        if not relay_state.settings(ws)["enabled"] or allowed and not any(scope == "codex" for _, _, scope in allowed):
+            return []
+        known = {unit.codex_home(ws, key).resolve() for key in keys if lanes._is_codex_account(key) or key == "codex"}
+        return [login for login in logins.find() if login["pool"] == "codex" and Path(login["folder"]).resolve() not in known]
+    except (ModuleNotFoundError, AttributeError, *BROKEN):
+        return []
 
 
 def find_unlisted(workspaces):
@@ -574,11 +678,10 @@ def find_unlisted(workspaces):
         if (ws / ".orchestration" / "project-profile.md").exists():
             return []  # The operator chose the accounts.
         listed |= {row[0] for row in account_keys(ws, panel.read_work(ws)[0])}
-    now = datetime.now().astimezone()
 
     def read(login):
         try:
-            return logins.read(login, now)
+            return logins.read_paced(login)
         except (*BROKEN, unit.read_quota.QuotaError):
             return {}
 
@@ -593,7 +696,7 @@ def find_unlisted(workspaces):
 # --- Screen ----------------------------------------------------------------------------------------------------------
 
 class Dashboard:
-    def __init__(self, workspaces, lang="en", color="true", ascii=False, settings=None):
+    def __init__(self, workspaces, lang="en", color="true", ascii=False, settings=None, demo=False):
         self.workspaces = workspaces
         self.lang, self.color, self.ascii = lang, color, ascii
         self.words = TR if lang == "tr" else EN
@@ -604,14 +707,20 @@ class Dashboard:
         self.targets = []
         self.history = defaultdict(list)
         self.known = None
-        self.away = self.message = ""
+        self.away = self.message = self.unread = ""
         self.settings = load_settings() if settings is None else settings
         self.costs = {}
         self.processes = {}
-        self.next_spend = self.next_quota = 0.0
+        self.watch, self.watched, self.fresh = live_quota.Watch(), [], False
+        self.gemini = {}
+        self.next_spend = self.next_quota = self.next_unlisted = 0.0
         self.unlisted = []
         self.todo_input = self.todo_confirm = None
         self.todo_back = "general"
+        self.demo = demo
+        self.relay_views, self.relay_failed, self.relay_starts = {}, {}, {}
+        self.relay_input = self.relay_confirm = None
+        self.relay_back = "general"
 
     # Words and numbers
 
@@ -647,6 +756,9 @@ class Dashboard:
     # Data
 
     def update(self, now):
+        if self.tab == "managers" and not self.demo:
+            for ws in self.workspaces:
+                self.read_relay(ws)
         try:
             self.data = collect(self.workspaces, now, self.unlisted)
             self.broken = False
@@ -671,17 +783,12 @@ class Dashboard:
         if self.known is None:
             self.away = self.while_away(now)
         elif self.settings["notify"]:
-            done = waiting = 0
             for (ws, stage, uid), item in jobs.items():
                 if (ws, stage, uid) in self.known:
                     continue
                 key = "note wait" if stage == "waiting" else "note done"
                 text = self.phrase(item) if stage == "done" else self.t(item["kind"])
                 notify.send(f"UOS · {item['ws'].name}", self.t(key, u=uid, r=text))
-                waiting += stage == "waiting"
-                done += stage != "waiting" and (ws, "finished", uid) not in self.known  # A result is no second unit.
-            if done or waiting:
-                notify.phone("UOS", self.counts(done, waiting))  # Without names.
         self.known = set(jobs)
 
     def counts(self, done, waiting):
@@ -720,13 +827,77 @@ class Dashboard:
         except OSError:
             output.close()
 
-    def poll(self, now):
+    def save_gemini(self, login):
+        """Put a published answer on disk before the next frame, without waiting for --local."""
+        for ws in self.workspaces:
+            with suppress(*BROKEN, unit.read_quota.QuotaError):
+                for key in listed_keys(ws):
+                    if key.partition(":")[0] == "gemini" and unit.login_of(ws, key) == login:
+                        unit.keep_fresh(ws, key, ask=False)
+
+    def check_gemini(self, looking):
+        for login, client in list(self.gemini.items()):
+            if not client.is_alive():
+                del self.gemini[login]
+                if client.failed:
+                    self.next_quota = 0
+            elif login not in self.watched or not client.current():
+                client.stop()
+        for login in self.watch.used:
+            if not login.startswith("gemini|"):
+                continue
+            home = login.split("|", 2)[1] or None
+            if not looking or (not home and os.environ.get("GEMINI_DAEMON_DIR")):
+                self.next_quota = 0
+                continue
+            current = live_quota.login_name("gemini", home)
+            if current != login:
+                self.watched = [current if name == login else name for name in self.watched]
+            if current in self.gemini:
+                self.gemini[current].used()
+            elif live_quota.Gemini.paused(current):
+                self.next_quota = 0
+            else:
+                client = self.gemini[current] = live_quota.Gemini(current, self.save_gemini)
+                client.start()
+        if self.watch.readings and any(row[0] == "gemini" for row in self.unlisted):
+            self.update_unlisted()
+
+    def update_unlisted(self):
+        for login in logins.find():
+            if login["pool"] != "gemini":
+                continue
+            name = logins.name_of(login)
+            if name in self.watch.readings and (reading := live_quota.heard(name)):
+                for i, (pool, key, label, _) in enumerate(self.unlisted):
+                    if key == logins.key_of(login):
+                        self.unlisted[i] = pool, key, label, logins.as_entry(login, reading)
+
+    def poll(self, now, looking=True):
+        for ws, process in list(self.relay_starts.items()):
+            code = process.poll()
+            if code is not None:
+                del self.relay_starts[ws]
+                if code and self.tab == "managers":
+                    self.message = self.t("relay start failed")
         if time.monotonic() >= self.next_spend:
             self.next_spend = time.monotonic() + SPEND_EVERY
             self.start("spend", "spend.py", "--format", "report")
-        if time.monotonic() >= self.next_quota:
+        news = self.watch.news(self.watched)
+        self.check_gemini(looking)
+        if news - {"gemini"}:
+            self.fresh = True
+        if self.fresh and "news" not in self.processes:
+            self.fresh = False
+            self.start("news", "dashboard.py", "--refresh", "--local")  # Codex and workers of UOS name the quota themselves.
+        if news - {"codex", "gemini", ""}:
+            self.next_quota = 0  # The others have to be asked.
+        if time.monotonic() >= self.next_quota and "quota" not in self.processes:
             self.next_quota = time.monotonic() + QUOTA_EVERY
-            self.start("quota", "dashboard.py", "--refresh")
+            unlisted = time.monotonic() >= self.next_unlisted
+            if unlisted:
+                self.next_unlisted = time.monotonic() + UNLISTED_EVERY
+            self.start("quota", "dashboard.py", "--refresh", "--due", *(["--unlisted"] if unlisted else []))
         for name, (process, output) in list(self.processes.items()):
             if process.poll() is None:
                 continue
@@ -743,11 +914,16 @@ class Dashboard:
                 self.price(now)
             else:
                 failed = [key.partition(":")[2] or key for key in data["failed"]]
-                self.message = self.t("failed read", a=", ".join(failed)) if failed else ""
-                self.unlisted = data["found"]
+                self.watched = data["watch"]
+                if name == "news":
+                    pass
+                elif failed:
+                    self.message = self.unread = self.t("failed read", a=", ".join(failed))
+                elif self.message == self.unread:
+                    self.message = ""
+                if data["found"] is not None:
+                    self.unlisted = data["found"]
                 self.update(now)
-                if self.data and not self.data["groups"]:
-                    self.next_quota = time.monotonic() + 60  # Someone may be signing in.
 
     def price(self, now):
         self.costs = {}
@@ -758,6 +934,12 @@ class Dashboard:
                 self.costs[ws] = {}
 
     def stop(self):
+        self.watch.close()
+        for client in self.gemini.values():
+            client.stop()
+        for client in self.gemini.values():
+            client.join()
+        self.gemini.clear()
         for process, output in self.processes.values():
             if process.poll() is None:
                 process.terminate()
@@ -768,15 +950,23 @@ class Dashboard:
     # Keys
 
     def tabs(self):
-        return ["general", *(self.data["groups"] if self.data else ()), "jobs", "spend", "todo"]
+        if self.demo:
+            return ["managers"]
+        return ["general", *(self.data["groups"] if self.data else ()), "jobs", "spend", "todo", "managers"]
 
     def go(self, tab):
         if tab != self.tab or self.detail:
             if tab == "todo" and self.tab != "todo":
                 self.todo_back = self.tab
+            if tab == "managers" and self.tab != "managers":
+                self.relay_back = self.tab
+                for ws in self.workspaces:
+                    self.read_relay(ws)
             self.tab, self.detail, self.opened = tab, None, None
             self.pick = self.offset = 0
+            self.targets = []
             self.todo_input = self.todo_confirm = None
+            self.relay_input = self.relay_confirm = None
 
     def open(self, key):
         item = next((item for item in self.data["jobs"] if job_key(item) == key), None)
@@ -792,8 +982,14 @@ class Dashboard:
         periods = dict(zip(self.t("periods").split(), (1, 7, spend.DAYS)))
         if self.tab == "todo" and self.todo_key(key):
             return
+        if self.tab == "managers" and self.relay_key(key, now):
+            return
+        if self.demo and key not in ("up", "down", "j", "k"):
+            return
         if key == "t":
             self.go("todo")
+        elif key == "g":
+            self.go("managers")
         elif key.isascii() and key.isdigit() and 1 <= int(key) <= len(tabs):
             self.go(tabs[int(key) - 1])
         elif key in ("left", "right", "\t"):
@@ -819,7 +1015,7 @@ class Dashboard:
             else:
                 self.go("general")
         elif key == "r":
-            self.start("quota", "dashboard.py", "--refresh")
+            self.start("quota", "dashboard.py", "--refresh", "--unlisted")
         elif key == "n":
             self.settings["notify"] = not self.settings["notify"]
             if self.settings["notify"] and not notify.send("UOS", self.t("notes on")):
@@ -886,6 +1082,150 @@ class Dashboard:
         self.targets = []
         return result
 
+    def read_relay(self, ws):
+        if relay_state is not None:
+            try:
+                view = relay_state.snapshot(ws)
+                if (any(not isinstance(row["text"], str) for row in view["chat"])
+                        or any(question and (question["kind"] != "question" or not isinstance(question["text"], str)
+                                             or not isinstance(question.get("options", []), list)
+                                             or not all(isinstance(option, str) for option in question.get("options", [])))
+                               for question in (view["question"], view["approval"]))):
+                    raise ValueError("Invalid relay conversation")
+                self.relay_views[ws] = view
+                self.relay_failed.pop(ws, None)
+            except relay_state.RelayError as exc:
+                self.relay_failed[ws] = self.relay_error(exc, "relay unreadable")
+            except BROKEN:
+                self.relay_failed[ws] = self.t("relay unreadable")
+
+    def relay_error(self, exc, fallback):
+        if not exc.args:
+            return self.t(fallback)
+        word, *values = exc.args
+        if self.lang == "tr":
+            from relay_publish import WORDS
+
+            text = relay_state.WORDS.get(word) or WORDS.get(word)
+        else:
+            text = word
+        return text.format(*values) if text else self.t(fallback)
+
+    def relay_selected(self):
+        if self.targets:
+            kind, value = self.targets[min(self.pick, len(self.targets) - 1)]
+            if kind == "relay":
+                return value
+        return None, None, None
+
+    def relay_key(self, key, now):
+        ws, action, value = self.relay_selected()
+        if self.relay_input is not None:
+            project, question, line = self.relay_input
+            if key == "esc":
+                self.relay_input = None
+            elif key == "enter" or (key == "\x07" and question is None):
+                if line.strip() and self.relay_change(project, self.relay_post, project, line.strip(), question, key == "\x07"):
+                    self.relay_input = None
+            elif key in ("\x7f", "\b"):
+                self.relay_input = project, question, line[:-1]
+            elif len(key) == 1 and key.isprintable() and len((line + key).encode("utf-8")) <= 16384:
+                self.relay_input = project, question, line + key
+        elif self.relay_confirm is not None:
+            project = self.relay_confirm
+            if key.lower() in ("y", self.t("todo yes")):
+                self.relay_confirm = None
+                self.relay_change(project, relay_state.set_mode, project, "full")
+            elif key.lower() in ("esc", "n", self.t("todo no")):
+                self.relay_confirm = None
+        elif key == "esc":
+            self.go(self.relay_back)
+        elif key in ("enter", " ", "u", "d", "m"):
+            if self.demo or relay_state is None or ws is None or ws in self.relay_failed:
+                return True
+            view = self.relay_views[ws]
+            if key == "m" and view["enabled"]:
+                self.relay_input = ws, None, ""
+            elif action == "account":
+                row = next((row for row in view["candidates"] if row["pool"] == value), None)
+                if row and key in ("u", "d"):
+                    self.relay_change(ws, relay_state.move, ws, value, -1 if key == "u" else 1)
+                elif row and key == " ":
+                    self.relay_change(ws, relay_state.switch, ws, value, not row["on"])
+                elif row and key == "enter":
+                    models = row["models"]
+                    if models and (len(models) > 1 or row["model"] not in models):
+                        index = models.index(row["model"]) if row["model"] in models else -1
+                        self.relay_change(ws, relay_state.choose_model, ws, value, models[(index + 1) % len(models)])
+            elif key in ("enter", " ") and action == "enabled":
+                self.relay_change(ws, self.relay_enable, ws, not view["enabled"])
+            elif key in ("enter", " ") and action == "mode":
+                if value == "full":
+                    self.relay_confirm = ws
+                else:
+                    self.relay_change(ws, relay_state.set_mode, ws, value)
+            elif key == "enter" and action == "control":
+                if self.relay_change(ws, relay_state.post, ws, "user", "control", value, place="panel"):
+                    self.message = self.t("relay control sent")
+            elif key == "enter" and action == "reply":
+                self.relay_input = ws, value, ""
+            elif key == "enter" and action == "answer":
+                question, option = value
+                self.relay_change(ws, self.relay_post, ws, option, question, False)
+            elif key == "enter" and action == "permission":
+                self.relay_change(ws, relay_state.panel_permission, ws, *value)
+        else:
+            return False
+        return True
+
+    def relay_change(self, ws, call, *args, **fields):
+        try:
+            result = call(*args, **fields) is not False
+        except relay_state.RelayError as exc:
+            self.message = self.relay_error(exc, "relay error")
+            result = False
+        except BROKEN:
+            self.message = self.t("relay error")
+            result = False
+        self.read_relay(ws)
+        return result
+
+    def relay_enable(self, ws, on):
+        if ws in self.relay_starts:
+            self.message = self.t("relay starting")
+            return False
+        if not on:
+            relay_state.set_enabled(ws, False)
+            return True
+        script = Path(__file__).resolve().with_name("relay.py")
+        try:
+            if not script.is_file():
+                raise FileNotFoundError(script)
+            relay_state.set_enabled(ws, True)
+            flags = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
+                     if os.name == "nt" else {"start_new_session": True})
+            command = [sys.executable, "-I", "-B", str(script), "--lang", self.lang, "on"]
+            self.relay_starts[ws] = subprocess.Popen(command, cwd=ws, stdin=subprocess.DEVNULL,
+                                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **flags)
+        except OSError:
+            self.message = self.t("relay start failed")
+            return False
+        return True
+
+    def relay_post(self, ws, text, question, now):
+        if not relay_state.settings(ws)["enabled"]:
+            self.message = self.t("relay off")
+            return False
+        if question is not None:
+            if question not in map(relay_state.state(ws).get, ("question", "approval")):
+                self.message = self.t("relay question changed")
+                return False
+            relay_state.post(ws, "user", "answer", text, to=question, place="panel")
+        else:
+            relay_state.post(ws, "user", "message", text, now=now, place="panel")
+        self.message = self.t("relay sent")
+        return True
+
     # Drawing. A body line is (row, target). Lines with a target can be picked.
 
     def box(self, title, lines, right="", color="white"):
@@ -908,9 +1248,10 @@ class Dashboard:
         right.add(self.t("refreshing" if busy else "live") + " ", "dim").add(f"{now:%H:%M}", "white")
         first = Row().add(" UOS", "white", bold=True).add("  " + names, "dim").to(self.width - right.width - 1).put(right)
         groups = self.data["groups"] if self.data else {}
+        tabs = self.tabs()
         for counted, gap in ((True, "  "), (True, ""), (False, "")):
             row = Row().add(" ")
-            for i, tab in enumerate(self.tabs(), 1):
+            for i, tab in enumerate(tabs[:-1], 1):
                 name = self.label(tab) if tab in NAMES else self.t(tab)
                 count = f"{len(groups[tab])} " if tab in groups and counted else ""
                 if tab == self.tab:
@@ -921,7 +1262,10 @@ class Dashboard:
                 row.add(gap)
             if row.width <= self.width:
                 break
-        return [first, Row(), row, Row()]
+        managers = f" {len(tabs)} {self.t('managers')} "
+        label = Row().add(managers, BACK, (232, 236, 242), True) if self.tab == "managers" else Row().add(managers, "dim")
+        rows = [row.put(label)] if row.width + label.width <= self.screen_width else [row, label]
+        return [first, Row(), *rows, Row()]
 
     def keys(self, room):
         """The keys that work here. The least needed ones go first on a narrow screen."""
@@ -936,8 +1280,11 @@ class Dashboard:
                 words = [("↑↓", self.t("k pick"), 1), ("enter", self.t("todo start"), 0),
                          ("d", self.t("todo done"), 0), ("x", self.t("todo drop"), 0),
                          ("a", self.t("todo add"), 0), ("esc", self.t("k back"), 0)]
+        elif self.tab == "managers":
+            words = self.relay_keys()
         else:
-            words = [(f"1–{len(self.tabs())}", self.t("k tab"), 0), ("t", self.t("todo"), 0)]
+            words = [(f"1–{len(self.tabs())}", self.t("k tab"), 0), ("t", self.t("todo"), 0),
+                     ("g", self.t("managers"), 5)]
             if self.targets:
                 words += [("↑↓", self.t("k pick"), 3), ("enter", self.t("k open"), 1)]
             if self.tab == "spend":
@@ -945,8 +1292,8 @@ class Dashboard:
             else:
                 state = self.t("on" if self.settings["notify"] else "off")
                 words += [("r", self.t("k read"), 2), ("n", f"{self.t('k notes')}: {state}", 4)]
-        if self.todo_input is None:
-            words.append(("q", self.t("k quit"), 0))
+        if self.todo_input is None and self.relay_input is None and self.relay_confirm is None:
+            words.append(("q", self.t("k quit"), int(self.tab == "managers")))
         while True:
             row = Row()
             for key, word, _ in words:
@@ -955,6 +1302,170 @@ class Dashboard:
             if row.width <= room + 2 or not last[2]:
                 return row
             words.remove(last)
+
+    def relay_keys(self):
+        if self.relay_input is not None:
+            words = [("enter", self.t("relay send"), 0), ("esc", self.t("todo cancel"), 0)]
+            if self.relay_input[1] is None:
+                words.insert(1, ("ctrl+g", self.t("relay send now"), 0))
+            return words
+        if self.relay_confirm is not None:
+            return [("esc", self.t("todo cancel"), 0)]
+        words = [("esc", self.t("k back"), 0)]
+        if self.demo:
+            return [("↑↓", self.t("k pick"), 0), *words]
+        ws, action, _ = self.relay_selected()
+        if action is None or ws in self.relay_failed:
+            return words
+        if self.relay_views[ws]["enabled"] and self.relay_views[ws]["candidates"]:
+            words = [("u", self.t("relay up"), 0), ("d", self.t("relay down"), 0),
+                     ("space", self.t("relay switch"), 0), *words]
+        label = {"account": "relay model", "enabled": "relay switch"}.get(action, "k pick")
+        words.insert(-1, ("enter", self.t(label), 1))
+        if len(self.targets) > 1:
+            words.insert(0, ("↑↓", self.t("k pick"), 0))
+        return words
+
+    def relay_said(self, row, text=None):
+        """A row or one of its options in the language of the screen."""
+        if self.lang != "tr":
+            return text or row["text"]
+        text = text or row.get("tr") or row["text"]
+        return relay_state.WORDS.get(text, text) if relay_state else text
+
+    def relay_facts(self, row):
+        facts = row.get("approve") or {}
+        lines = [" · ".join(str(facts[key]) for key in ("target", "branch", "version", "message") if facts.get(key))]
+        if facts.get("count") is not None:
+            more, less = facts["lines"]
+            commits = [self.t("relay commits", n=facts["commits"])] if facts.get("commits") else []
+            lines.append(", ".join([*commits, self.t("relay files", n=facts["count"]), f"+{more} -{less}"]))
+        lines += [*facts.get("files", ()), *facts.get("notes", "").splitlines()]
+        if facts.get("checked") is False:
+            lines.append(self.t("relay unchecked"))
+        return [" ".join(line.split()) for line in lines if line]
+
+    def relay_page(self, now):
+        body = []
+        for ws in self.workspaces:
+            title = ws.name if len(self.workspaces) > 1 else ""
+            view = self.relay_views.get(ws)
+            if ws in self.relay_failed:
+                body.append((Row().add(f" {title}  " if title else " ").add(self.relay_failed[ws], "yellow"), None))
+            if not view or not view["enabled"]:
+                if ws not in self.relay_failed:
+                    text = self.t("relay enabled") + "  " + self.t("off") if view else self.t("relay off")
+                    target = ("relay", (ws, "enabled", None)) if view else None
+                    body.append((Row().add(" ").add(f" {title}  " if title else " ").add(text, "dim"), target))
+                continue
+            body += self.relay_project(ws, view, now, title)
+        return body
+
+    def relay_project(self, ws, view, now, title):
+        def target(row, action, value=None):
+            return row, ("relay", (ws, action, value))
+
+        def switch(label, on):
+            return Row().add(self.t(label)).add("  " + self.t("on" if on else "off"), "green" if on else "dim")
+
+        phase, manager = view["phase"], view["manager"] or {}
+        if phase in ("off", "watching"):
+            status = self.t("relay own")
+        elif phase == "running":
+            status = self.t("relay working", name=manager.get("label") or self.t("manager"))
+        else:
+            status = view["reason"][self.lang == "tr"] if view["reason"] else self.t("relay " + phase)
+            until = lanes._quota_time(view["until"])
+            if phase == "waiting" and until:
+                status += " " + self.t("relay until", time=f"{until.astimezone(now.tzinfo):%H:%M}")
+        lines = [target(switch("relay enabled", True), "enabled"), Row().add(status, "dim")]
+        for account in view["candidates"]:
+            flag = account["status"]
+            reset = lanes._quota_time(account["reset"])
+            if flag == "full":
+                status = self.t("relay full", time=f"{reset.astimezone(now.tzinfo):%H:%M}") if reset else self.t("is full")
+            elif flag in ("closed", "protected"):
+                status = self.t(flag)
+            else:
+                status = self.t("relay " + flag)
+            on = account["on"]
+            mark = f"{account['place']}. [{self.t('on' if on else 'off')}] "
+            detail = f"{pretty_model(account['model'])}  ·  {status}"
+            row = Row().add(mark, "green" if on else "dim").add(account["label"])
+            room = min(27, self.width - 6 - width_of(detail))
+            row.to(max(width_of(mark) + 8, room)).add("  " + detail, "dim")
+            lines.append(target(row, "account", account["pool"]))
+        if not view["candidates"]:
+            lines.append(Row().add(self.t("relay no accounts"), "dim"))
+        for choice, word in (("ask", "relay ask"), ("auto", "relay auto"), ("full", "relay full access")):
+            on, detail = view["mode"] == choice, self.t(word + " detail")
+            until = lanes._quota_time(view["until_full"]) if on else None
+            if until:
+                detail = self.t("relay until", time=f"{until.astimezone(now.tzinfo):%H:%M}")
+            color = ("yellow" if choice == "full" else "green") if on else "dim"
+            lines.append(target(Row().add("[x] " if on else "[ ] ", color).add(self.t(word)).add("  " + detail, "dim"), "mode", choice))
+        lines.append(target(Row().add(self.t("relay handover")), "control", "handover"))
+        if phase in ("running", "waiting", "stopped", "finished"):
+            lines.append(target(Row().add(self.t("relay back")), "control", "back"))
+        body = self.box(self.t("managers"), lines, title)
+        # The watcher may still be processing an answer.
+        done = {row.get("to") for row in view["chat"] if row["kind"] == "answer"}
+        question = next((row for row in (view["approval"], view["question"]) if row and row["id"] not in done), None)
+        if question:
+            text = " ".join(self.relay_said(question).split())
+            lines = wrap(Row().add(text), self.width - 4, 0)
+            facts = question.get("approve") or {}
+            ticket = facts.get("request") if facts.get("do") == "permission" else None
+            if ticket:
+                for line in facts["message"].split("\n"):
+                    while True:
+                        part = panel.clip(line, max(2, self.width - 4))
+                        lines.append(Row().add(part, "dim"))
+                        if part == line:
+                            break
+                        line = line[len(part):]
+            else:
+                for fact in self.relay_facts(question):
+                    lines += wrap(Row().add(fact, "dim"), self.width - 4, 0)
+            for option in question.get("options", []):
+                value = (question["id"], option, ticket) if ticket else (question["id"], option)
+                lines.append(target(Row().add(self.relay_said(question, option)), "permission" if ticket else "answer", value))
+            if question is view["question"]:
+                lines.append(target(Row().add(self.t("relay answer")), "reply", question["id"]))
+            body += self.box(self.t("relay question"), lines, color="yellow")
+        else:
+            last = next((row for row in reversed(view["chat"]) if row["from"] != "user" and row["kind"] in ("message", "notice")), None)
+            if last:
+                body.append((Row().add(" ").add(" ".join(self.relay_said(last).split()), "dim"), None))
+        return body
+
+    def relay_field(self):
+        ws, _, _ = self.relay_selected()
+        if self.relay_input is not None:
+            ws, question, text = self.relay_input
+            label = " " + self.t("relay message" if question is None else "relay answer")
+            if len(self.workspaces) > 1:
+                label += " · " + panel.clip(ws.name, self.screen_width // 4)
+            row = Row().add(label + " > ")
+            return row.add(panel.clip(text[::-1], max(1, self.screen_width - row.width))[::-1])
+        if self.relay_views.get(ws, {}).get("enabled") and ws not in self.relay_failed:
+            return Row().add(" " if self.demo else " m ").add(self.t("relay message") + " >", "dim")
+        return Row()
+
+    def relay_demo(self, now):
+        ws = self.workspaces[0]
+        self.tab = self.relay_back = "managers"
+        reset = lanes.format_iso_utc(now + timedelta(hours=2))
+        candidates = [dict(place=i, pool=pool, label=label, model=model, status=status, on=status != "login", reset=reset)
+                      for i, (pool, label, model, status) in enumerate((
+                          ("codex:sample", "Codex", "gpt-6.3-astra", "ready"),
+                          ("claude:sample", "Claude", "claude-opus-5-6", "full"),
+                          ("gemini:sample", "Antigravity", "gemini-4-neon-high", "login")), 1)]
+        self.relay_views[ws] = dict(enabled=True, mode="ask", until_full=None, phase="running", manager={"label": "Codex"},
+                                    until=None, candidates=candidates, approval=None,
+                                    question={"id": 2, "text": self.t("relay demo question"),
+                                              "options": [self.t("relay demo home"), self.t("relay demo help")]},
+                                    chat=[])
 
     def average(self, group, window):
         values = [a["windows"][window]["pct"] for a in group if a["windows"][window]["pct"] is not None]
@@ -1514,7 +2025,10 @@ class Dashboard:
         self.screen_width = min(columns, self.width)
         if self.data and self.tab not in self.tabs():
             self.go("general")
-        if self.data is None:
+        selected = self.relay_selected() if self.tab == "managers" else None
+        if self.tab == "managers":
+            body = self.relay_page(now)
+        elif self.data is None:
             body = [(Row().add(" " + self.t("invalid" if self.broken else "counting"), "yellow"), None)]
         elif self.opened:
             body = self.job_page(now)
@@ -1522,7 +2036,10 @@ class Dashboard:
             page = {"general": self.general, "jobs": self.jobs, "spend": self.spending,
                     "todo": self.todo_page}.get(self.tab, self.provider)
             body = page(now)
-        note = self.message or (self.t("invalid") if self.broken and self.data else "")
+        note = self.message or (self.t("relay demo preview") if self.demo else "")
+        note = note or (self.t("invalid") if self.broken and self.data and self.tab != "managers" else "")
+        if self.relay_confirm:
+            note = f"{self.t('relay full confirm')} ({self.t('todo yes')}/{self.t('todo no')})"
         head = self.head(now)
         if note:
             head[-1] = Row().add(" " + note, "yellow")
@@ -1536,6 +2053,8 @@ class Dashboard:
             head.append(Row().add(f" {self.t(key)} ({self.t('todo yes')}/{self.t('todo no')})  {row['number']} {row['text']}"))
         picks = [i for i, (_, target) in enumerate(body) if target]
         self.targets = [body[i][1] for i in picks]
+        if selected and ("relay", selected) in self.targets:
+            self.pick = self.targets.index(("relay", selected))
         self.pick = max(0, min(self.pick, len(picks) - 1))
         room = max(1, height - len(head) - 2)
         if len(body) > room:  # Empty rows go first on a small screen.
@@ -1553,7 +2072,7 @@ class Dashboard:
         place = f"{self.offset + 1}–{self.offset + len(visible)}/{len(body)}" if len(body) > room else ""
         foot = self.keys(self.width - len(place) - 1).to(self.width - len(place) - 1).add(place, "dim")
         rows = [(row, False) for row in head] + [(row, target == "picked") for row, target in visible]
-        rows += [(Row(), False), (foot, False)]
+        rows += [(self.relay_field() if self.tab == "managers" else Row(), False), (foot, False)]
         return [(row if isinstance(row, Exact) else row.to(self.screen_width).to(columns), picked) for row, picked in rows]
 
     def paint(self, now, columns, height):
@@ -1652,7 +2171,8 @@ def terminate(signum, frame):
 
 
 def live(workspaces, args):
-    screen = Dashboard(workspaces, args.lang, color_mode(args.no_color), args.ascii)
+    demo = getattr(args, "demo", False)
+    screen = (demo_screen(args) if demo else Dashboard(workspaces, args.lang, color_mode(args.no_color), args.ascii))
     previous = signal.signal(signal.SIGTERM, terminate)
     settings = None
     try:
@@ -1668,10 +2188,13 @@ def live(workspaces, args):
         last, deadline, saved = None, 0, time.monotonic()
         while True:
             now = datetime.now().astimezone()
-            if time.monotonic() >= deadline:
-                screen.update(now)
-                deadline = time.monotonic() + args.interval
-            screen.poll(now)
+            if not demo:
+                if time.monotonic() >= deadline:
+                    start = time.monotonic()
+                    screen.update(now)
+                    took = time.monotonic() - start  # A slow computer reads less often.
+                    deadline = time.monotonic() + max(args.interval, min(5, 10 * took))
+                screen.poll(now)
             size = shutil.get_terminal_size()
             columns = min(size.columns, args.width or size.columns)
             frame = "\r\n".join(screen.paint(now, columns, size.lines))
@@ -1682,11 +2205,12 @@ def live(workspaces, args):
                       end="", flush=True)
                 last = frame
             key = read_key(0.2)
-            if key == "\x03" or (key in ("q", "Q") and screen.todo_input is None):
+            editing = screen.todo_input is not None or screen.relay_input is not None or screen.relay_confirm is not None
+            if key == "\x03" or (key in ("q", "Q") and not editing):
                 break
-            if key and screen.data:
+            if key and (screen.data or demo or screen.tab == "managers" or key == "g"):
                 screen.press(key, now)
-            if time.monotonic() - saved > 60:
+            if not demo and time.monotonic() - saved > 60:
                 saved = time.monotonic()
                 screen.remember(now)
     except KeyboardInterrupt:
@@ -1703,19 +2227,47 @@ def live(workspaces, args):
                 screen.remember(datetime.now().astimezone())
 
 
+def demo_screen(args):
+    screen = Dashboard([], args.lang, color_mode(args.no_color), args.ascii, settings={"notify": False, "seen": {}}, demo=True)
+    screen.workspaces = [Path(screen.t("relay demo"))]
+    screen.relay_demo(datetime.now().astimezone())
+    return screen
+
+
 def main(argv=None):
     _configure_stdio()
-    parser = argparse.ArgumentParser(description="Used by panel.py. Start the live screen with panel.py.")
-    parser.add_argument("--workspace", type=Path, action="append", required=True)
-    parser.add_argument("--refresh", action="store_true", required=True, help="Read the quota of all listed accounts.")
+    parser = argparse.ArgumentParser(description="Start the live screen with panel.py, or preview Managers with --demo.")
+    parser.add_argument("--workspace", type=Path, action="append")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--refresh", action="store_true", help="Read the quota of all listed accounts.")
+    mode.add_argument("--demo", action="store_true", help="Show Managers with sample data.")
+    parser.add_argument("--due", action="store_true", help="With --refresh: only the accounts whose turn it is.")
+    parser.add_argument("--local", action="store_true", help="With --refresh: only what local files say, without a question.")
+    parser.add_argument("--unlisted", action="store_true", help="With --refresh: also logins that the project does not list.")
+    parser.add_argument("--lang", choices=("en", "tr"), default="en")
+    parser.add_argument("--ascii", action="store_true")
+    parser.add_argument("--no-color", action="store_true")
+    parser.add_argument("--width", type=int)
     args = parser.parse_args(argv)
+    if args.width is not None and not MIN_WIDTH <= args.width <= 200:
+        parser.error("--width must be between 60 and 200")
+    if args.demo:
+        if sys.stdout.isatty() and sys.stdin.isatty():
+            live([], args)
+        else:
+            args.no_color = True
+            print("\n".join(demo_screen(args).paint(datetime.now().astimezone(), args.width or 80, 24)))
+        return
+    if not args.workspace:
+        parser.error("--refresh requires --workspace")
     workspaces = [path.resolve() for path in args.workspace]
-    failed = refresh(workspaces)
-    try:
-        found = find_unlisted(workspaces)
-    except BROKEN:
-        found = []
-    print(json.dumps({"failed": failed, "found": found}))
+    failed, found = refresh(workspaces, not (args.due or args.local), not args.local), None
+    if args.unlisted and not args.local:
+        try:
+            found = find_unlisted(workspaces)
+        except BROKEN:
+            found = []
+    print(json.dumps({"failed": failed, "found": found, "watch": watched(workspaces)}))
 
 
 if __name__ == "__main__":

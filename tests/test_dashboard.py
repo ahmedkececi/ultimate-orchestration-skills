@@ -38,7 +38,7 @@ class DashboardTests(unittest.TestCase):
 
     def setUp(self):
         self.setUp_panel()
-        env = patch.dict(os.environ, XDG_CONFIG_HOME=str(self.root / "config"))  # No real phone gets a notice.
+        env = patch.dict(os.environ, XDG_CONFIG_HOME=str(self.root / "config"))
         env.start()
         self.addCleanup(env.stop)
         self.pools = {"claude": reading(42, 20), "codex-private": reading(78, 55), "codex-pc1": reading(97, 60),
@@ -108,6 +108,16 @@ class DashboardTests(unittest.TestCase):
         reset = NOW + timedelta(hours=4)
         found = dashboard.read_window(self.pools["claude"], "five_hour", reset)
         self.assertEqual((found["pct"], found["reset"]), (0.0, None))
+
+    def test_codex_reset_estimate_does_not_clear_a_later_counter(self):
+        entry = dict(reading(None, 97, reset="2026-12-20T11:59:00Z"), origin="session_log")
+        self.assertEqual(dashboard.read_window(entry, "five_hour", NOW)["pct"], 0)
+        self.assertEqual(dashboard.read_window(entry, "weekly", NOW)["pct"], 97)
+        cached = dict(entry, origin="codexbar_cache")
+        self.assertEqual(dashboard.read_window(cached, "five_hour", NOW, "codex")["pct"], 0)
+        self.assertIsNone(dashboard.read_window(cached, "five_hour", NOW, "claude")["pct"])
+        entry.update(five_hour_pct=96, source_time=NOW.isoformat())
+        self.assertEqual(dashboard.read_window(entry, "five_hour", NOW)["pct"], 96)
 
     def test_pace_needs_ten_minutes_and_ends_before_the_window(self):
         for name in ("codex-pc1", "codex-pc2", "codex-pc3"):
@@ -339,29 +349,28 @@ class DashboardTests(unittest.TestCase):
         for columns in (60, 88):
             self.assertIn("Night shift for all shop ", self.text(screen, columns))
 
-    def test_a_notice_for_each_unit_here_and_one_count_on_the_phone(self):
+    def test_a_notice_for_each_unit_here(self):
         screen = self.screen()
         screen.settings["notify"] = True
 
         def notices():
-            with patch.object(notify, "send") as send, patch.object(notify, "phone") as phone:
+            with patch.object(notify, "send") as send:
                 screen.update(NOW)
-            return [call.args for call in send.call_args_list], [call.args for call in phone.call_args_list]
+            return [call.args for call in send.call_args_list]
 
         self.log_unit("private-name", "rejected")
-        self.assertEqual(notices(), ([("UOS · alpha", "private-name is done: rejected")], [("UOS", "1 done")]))
+        self.assertEqual(notices(), [("UOS · alpha", "private-name is done: rejected")])
         self.log_unit("u3", "accepted")
         self.log_unit("u4", "accepted")
         base.write(self.state, "target-rejects.json", {"db": {"status": "PARKED", "rejects": [], "events": []}})
-        self.assertEqual(notices(), ([("UOS · alpha", "db is waiting for you"), ("UOS · alpha", "u3 is done: accepted  stale"),
-                                      ("UOS · alpha", "u4 is done: accepted  stale")],
-                                     [("UOS", "2 done, 1 waiting for you")]))
+        self.assertEqual(notices(), [("UOS · alpha", "db is waiting for you"), ("UOS · alpha", "u3 is done: accepted  stale"),
+                                     ("UOS · alpha", "u4 is done: accepted  stale")])
         self.log_unit("u5")
-        self.assertEqual(notices(), ([("UOS · alpha", "u5 is done: To be checked")], [("UOS", "1 done")]))
+        self.assertEqual(notices(), [("UOS · alpha", "u5 is done: To be checked")])
         unit.append_event(self.ws / unit.LOG, "u5", "note", high_stakes=True)  # Another list, but no news.
-        self.assertEqual(notices(), ([], []))
+        self.assertEqual(notices(), [])
         unit.append_event(self.ws / unit.LOG, "u5", "result", time=base.READ, result="rejected")
-        self.assertEqual(notices(), ([("UOS · alpha", "u5 is done: rejected")], []))  # The phone has counted it.
+        self.assertEqual(notices(), [("UOS · alpha", "u5 is done: rejected")])
 
     @unittest.skipIf(os.name == "nt", "the command is for a POSIX shell")
     def test_the_next_command_can_be_copied_from_the_screen(self):
@@ -496,10 +505,36 @@ class DashboardTests(unittest.TestCase):
             self.text(screen)
         self.assertEqual(base.tree(self.ws), before)
 
+    def test_gemini_uses_the_paced_reader_while_paused_or_hidden(self):
+        screen = self.screen()
+        screen.watch.used = {"gemini||"}
+        with patch.object(dashboard.live_quota, "Gemini") as client, patch.dict(os.environ, GEMINI_DAEMON_DIR=""):
+            for looking in (True, False):
+                screen.next_quota = 100
+                client.paused.return_value = looking
+                screen.check_gemini(looking)
+                self.assertEqual(screen.next_quota, 0)
+            client.assert_not_called()
+
     def test_refresh_reads_every_listed_account(self):
         with patch.object(unit, "refresh_quota", side_effect=lambda ws, key: key != "codex-pc1") as read:
             self.assertEqual(dashboard.refresh([self.ws]), ["codex-pc1"])
         self.assertEqual({call.args[1] for call in read.call_args_list}, set(self.pools))
+
+    def test_local_refresh_only_reads_local_files(self):
+        with patch.object(unit, "refresh_quota") as live, patch.object(unit, "keep_fresh") as local:
+            self.assertEqual(dashboard.refresh([self.ws], ask=False), [])
+            live.assert_not_called()
+            self.assertEqual({call.args[1] for call in local.call_args_list}, set(self.pools))
+            self.assertTrue(all(call.kwargs["ask"] is False for call in local.call_args_list))
+
+    def test_local_refresh_does_not_ask_unlisted_accounts(self):
+        login = dict(pool="codex", folder=str(self.root / "spare"), own=True, name="spare")
+        with patch.object(dashboard, "listed_keys", return_value=[]), patch.object(dashboard, "watched", return_value=[]), \
+                patch.object(dashboard.logins, "find", return_value=[login]), \
+                patch.object(dashboard.logins, "read_paced", return_value={}) as ask, patch("sys.stdout", io.StringIO()):
+            dashboard.main(["--refresh", "--local", "--unlisted", "--workspace", str(self.root)])
+            ask.assert_not_called()
 
     def test_colors_for_terminals_without_true_color(self):
         self.assertEqual(dashboard.nearest((255, 0, 0)), 196)

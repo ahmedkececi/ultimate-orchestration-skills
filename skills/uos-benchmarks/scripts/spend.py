@@ -27,7 +27,7 @@ from catalogs import (MEASUREMENTS, PRICE_FILE, _configure_stdio, merge_prices, 
                       read_json, safe_output, stored_prices)
 import codex_pool
 import shared_quota
-from state_lock import state_lock
+from state_lock import replace_file, state_lock
 
 
 PRICES = Path(__file__).resolve().parents[1] / "references" / "api-prices.json"
@@ -331,7 +331,7 @@ def save_cache(files):
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
                 json.dump({"version": CACHE_VERSION, "files": files}, stream, separators=(",", ":"))
-            os.replace(name, path)
+            replace_file(name, path)
         except OSError:
             os.unlink(name)
 

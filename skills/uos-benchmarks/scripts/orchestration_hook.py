@@ -1,6 +1,6 @@
 """Cross-client lifecycle hook for Claude Code, Codex CLI, and Antigravity (agy).
 
-Zero-dependency helper supporting four lifecycle events:
+Zero-dependency lifecycle hooks:
 - PreToolUse:
   1. Guards against worker `git push` commands (bypass: `ORCHESTRATION_ALLOW_PUSH=1`).
   2. Denies access to key files, credentials and restricted paths (`.env`, `.env.*`, `secrets/`, `data/pii/`)
@@ -12,17 +12,18 @@ Zero-dependency helper supporting four lifecycle events:
      on sub-agent calls or worker launches such as `claude -p`, `codex exec`, `agy` or `codex_pool.py run`,
      requires a `LANE:`/`ŞERİT:` line with quota `%` and lints any referenced `brief*.md`
      or `--brief <path>` via `brief_lint.structural_errors()`.
-  5. Checks shell and MCP actions for approval or denial.
+  5. Checks shell and MCP actions for approval or denial, including read-only access during a relay handover.
 - SessionStart:
   Injects a concise `.orchestration/` checkpoint, quota, locked-target, and budget summary
   wrapped in `<untrusted_workspace_state> ... </untrusted_workspace_state>` delimiters and
   capped at 9600 UTF-8 bytes.
 - UserPromptSubmit:
   Reads the latest assistant token count from the session transcript tail and emits a 1-line
-  reminder once per session at each configured threshold (default 120k / 250k).
+  reminder once per session at each configured threshold (default 200k / 300k, less in a small context window).
   Optionally flags a possible unsaved correction for the next session.
 - Stop:
   Reminds the manager once per finished unit that still needs closing.
+With the relay enabled, mirrors the managing chat and takes messages at tool and turn boundaries.
 """
 
 from contextlib import suppress
@@ -43,15 +44,20 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 
 CLIENTS = ("claude", "codex", "antigravity")
-EVENTS = ("pre-tool-use", "session-start", "user-prompt-submit", "stop")
+EVENTS = ("pre-tool-use", "permission-request", "post-tool-use", "session-start", "session-end",
+          "user-prompt-submit", "stop", "wait")
+PERMISSION_WAIT = 600
 WORKSPACE_STATE = Path(".orchestration") / "provider-state.json"  # Same path as resolve_lanes.WORKSPACE_STATE.
 CHECKPOINT_REL = Path(".orchestration") / "orchestration-checkpoint.md"
 REJECTS_REL = Path(".orchestration") / "target-rejects.json"
 CHECKPOINT_BUDGET_BYTES = 8 * 1024
 TRANSCRIPT_TAIL_BYTES = 256 * 1024
 MAX_TRANSCRIPT_TAIL_BYTES = 8 * 1024 * 1024
-DEFAULT_CTX_WARN_TOKENS = 120_000
-DEFAULT_CTX_HANDOVER_TOKENS = 250_000
+# Claude's makers see answers get worse from about 300k-400k tokens. From 200k to 300k a long session also costs
+# least: later every call rereads more, earlier the restart costs more. A small window is left at 80%, before the
+# client shortens the conversation by itself (Codex does so at 90%).
+CTX_HANDOVER_TOKENS = 300_000
+CTX_WINDOW_PERCENT = 80
 OPTIONAL_USAGE_TOKEN_KEYS = ("cache_read_input_tokens", "cache_creation_input_tokens")
 TEMPLATE_SUFFIXES = (".example", ".sample", ".template")
 ALLOWED_ENV_SUFFIXES = TEMPLATE_SUFFIXES + (".dist", ".schema")
@@ -66,7 +72,7 @@ SEARCH_GLOB_ARG_KEYS = {
 READ_ONLY_FILE_TOOLS = {"read", "read_file", "view_file"} | set(SEARCH_GLOB_ARG_KEYS)
 WRITE_FILE_TOOLS = {
     "write", "edit", "multiedit", "write_file", "edit_file", "replace_file_content",
-    "multi_replace_file_content", "apply_patch", "notebookedit",
+    "multi_replace_file_content", "apply_patch", "notebookedit", "write_to_file",
 }
 FILE_TOOLS = READ_ONLY_FILE_TOOLS | WRITE_FILE_TOOLS
 DISPATCH_TOOLS = {"agent", "task", "invoke_subagent", "mcp__ccd_session__start_session"}
@@ -178,7 +184,7 @@ UNTRUSTED_CLOSE_TAG = "</untrusted_workspace_state>"
 
 
 def _configure_stdio():
-    for stream in (sys.stdout, sys.stderr):
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             with suppress(OSError, ValueError):
                 stream.reconfigure(encoding="utf-8", errors="replace")
@@ -257,13 +263,14 @@ def _extract_tool_call(payload):
 class _ShellSegment:
     """Words, redirections and here-document bodies of one simple command."""
 
-    __slots__ = ("words", "redirs", "bodies", "piped", "scope")
+    __slots__ = ("words", "redirs", "bodies", "piped", "scope", "separator")
 
     def __init__(self, scope=()):
         self.words = []
         self.redirs = []
         self.bodies = []
         self.piped = False
+        self.separator = None
         # The processes around it: subshells, pipeline parts and background jobs. `cd` in one of them
         # does not reach the shell outside.
         self.scope = scope
@@ -440,6 +447,7 @@ class _ShellLexer:
                 if until == ")":
                     return i
             elif char in ";&|":
+                segment.separator = text[i:i + 2] if text[i:i + 2] in ("&&", "||", ";;", "|&") else char
                 end_segment(piped=char == "|" and not text.startswith("||", i),
                             background=char == "&" and not text.startswith("&&", i))
                 if char == ";" or (char == "&" and not text.startswith("&&", i)):
@@ -1349,12 +1357,12 @@ def _protected_write(hit):
             f"path ({hit}) is denied. Set ORCHESTRATION_ALLOW_HOOK_EDIT=1 to override.")
 
 
-def evaluate_pre_tool_use(payload, workspace=None):
+def evaluate_pre_tool_use(payload, workspace=None, *, root=None):
     """Inspect a PreToolUse payload and return (action, reason) where action is allow|deny|ask."""
     tool_name, args = _extract_tool_call(payload)
     tool_lower = tool_name.lower()
     ws = _extract_workspace(payload, workspace)
-    root = Path(workspace) if workspace else _project_root(ws)
+    root = root or (Path(workspace) if workspace else _project_root(ws))
     allow_hook_edit = os.environ.get("ORCHESTRATION_ALLOW_HOOK_EDIT") == "1"
     start = _directory_in_project(ws, root)
     approval = None
@@ -1454,17 +1462,30 @@ def _tail_lines(path):
 
 # Session checks adapted from template/.claude/scripts/beyin_v3_corrections.py and
 # beyin_v3_chat_trace.py (avenoxai/avenoxbeyin, MIT License, Copyright (c) 2026 Avenox).
-def _manager_session(client, payload):
+def _claude_attended():
+    return (os.environ.get("CLAUDE_CODE_ENTRYPOINT") != "sdk-cli"
+            and os.environ.get("CLAUDE_CODE_SESSION_ATTENDED", "").lower() not in ("0", "false"))
+
+
+def _main_chat(client, payload):
     origin = payload.get("origin")
     kind = origin.get("kind") if isinstance(origin, dict) else origin
-    if (payload.get("agent_id") or payload.get("agent_type") or payload.get("no_memory")
-            or kind in ("task-notification", "peer", "coordinator")):
+    if (payload.get("agent_id") or payload.get("agentId") or payload.get("agent_type") or payload.get("no_memory")
+            or payload.get("parent_tool_use_id") or payload.get("isSidechain") or payload.get("is_sidechain")
+            or kind in ("task-notification", "peer", "coordinator", "subagent", "hook", "system")):
         return False
     if client == "antigravity":
         return not payload.get("rootConversationId") or payload["rootConversationId"] == payload.get("conversationId")
+    return True
+
+
+def _manager_session(client, payload):
+    if not _main_chat(client, payload):
+        return False
+    if client == "antigravity":
+        return True
     if client == "claude":
-        if (os.environ.get("CLAUDE_CODE_ENTRYPOINT") != "sdk-cli"
-                and os.environ.get("CLAUDE_CODE_SESSION_ATTENDED", "").lower() not in ("0", "false")):
+        if _claude_attended():
             return True
     elif payload.get("originator") == "codex_exec":
         return False
@@ -1489,6 +1510,910 @@ def _manager_session(client, payload):
     return (row.get("type") == "session_meta" and meta.get("id") == payload.get("session_id")
             and meta.get("originator") != "codex_exec" and meta.get("source") != "exec"
             and not isinstance(meta.get("source"), dict))
+
+
+def _relay_settings_path(root):
+    # Keep the disabled hook to one filesystem check, with no relay import or directory creation.
+    import hashlib
+
+    base = os.environ.get("UOS_RELAY_HOME")
+    if not base:
+        config = os.environ.get("XDG_CONFIG_HOME")
+        base = (Path(config) if config else Path.home() / ".config") / "uos" / "relay"
+    key = hashlib.sha256(str(root).encode()).hexdigest()[:16]
+    return Path(base).expanduser() / key / "settings.json"
+
+
+def _relay_root(client, payload, cwd, root):
+    if client == "claude" and os.environ.get("CLAUDE_PROJECT_DIR"):
+        return _project_root(os.environ["CLAUDE_PROJECT_DIR"])
+    paths = payload.get("workspacePaths")
+    if client == "antigravity" and isinstance(paths, list):
+        mounted = [Path(path).resolve() for path in paths if isinstance(path, str) and Path(path).is_absolute()]
+        if len(mounted) == 1:
+            return _project_root(mounted[0])
+        cwd = cwd.resolve()
+        match = max((path for path in mounted if path == cwd or path in cwd.parents),
+                    key=lambda path: len(path.parts), default=None)
+        if match:
+            return _project_root(match)
+    # Codex's payload cwd is the session directory. The shell tool can have its own workdir.
+    return root
+
+
+def _relay_shell(*argv):
+    if os.name == "nt":
+        return "& " + " ".join(word if word.startswith("-") else "'" + word.replace("'", "''") + "'" for word in argv)
+    from shlex import join
+
+    return join(argv)
+
+
+def _relay_back_command(root):
+    script = Path(__file__).resolve().with_name("relay.py")
+    return _relay_shell(sys.executable, "-I", "-B", str(script), "--workspace", str(root), "back")
+
+
+def _relay_cd_to(segment, cwd, root):
+    return (segment.separator == "&&" and not segment.scope and not segment.redirs and not segment.bodies
+            and len(segment.words) == 2 and segment.words[0] == "cd" and not segment.words[1].startswith("-")
+            and (cwd / segment.words[1]).resolve() == root)
+
+
+def _relay_read_only(tool, args, cwd, root):
+    if tool in READ_ONLY_FILE_TOOLS | {"list_directory"}:
+        return True
+    if tool not in SHELL_TOOLS:
+        return False
+    command = args.get("command") or args.get("CommandLine") or args.get("cmd")
+    if not isinstance(command, str):
+        return False
+    command = command.strip()
+    back = _relay_back_command(root)
+    if command == back:
+        return True
+    # Shell expansion is unsafe, while a single-quoted pattern such as 'foo$' is literal.
+    if (os.name == "nt" and any(char in command for char in "$`")) or not re.fullmatch(
+            r"""(?:'[^']*'|"(?:[^"$`\\]|\\.)*"|\\.|[^'"$`\\])*""", command, re.S):
+        return False
+    # Accept only literal commands. Shell wrappers, substitutions and scripts can write indirectly.
+    segments = _split_shell_segments(command)
+    if any(s.bodies or any(os.name == "nt" or redirect != (">", "/dev/null") for redirect in s.redirs)
+           for s in segments):
+        return False
+    with suppress(OSError, ValueError, RuntimeError, TypeError):
+        here = (cwd / (args.get("workdir") or args.get("Cwd") or ".")).resolve()
+        if command.endswith(back):
+            # The Windows command uses PowerShell's call operator after the optional cd.
+            prefix = _split_shell_segments(command[:-len(back)])
+            if len(prefix) == 1 and _relay_cd_to(prefix[0], here, root):
+                return True
+        control = segments
+        if len(segments) == 2 and _relay_cd_to(segments[0], here, root):
+            here, control = root, segments[1:]
+        if len(control) == 1 and not control[0].scope and control[0].separator is None:
+            words = control[0].words
+            if words == ["uos", "relay"] or (here == root and words in (["uos", "relay", "back"], ["uos", "relay", "stop"])):
+                return True
+            if words and words[0] in ("python", "python3", "py", sys.executable) and words[-1] in ("back", "stop"):
+                operands = list(itertools.dropwhile(lambda word: word in ("-I", "-B"), words[1:]))
+                script = Path(__file__).resolve().with_name("relay.py")
+                if operands and (here / operands[0]).resolve() == script and (
+                        len(operands) == 2 and here == root or len(operands) == 4 and operands[1] == "--workspace"
+                        and (here / operands[2]).resolve() == root):
+                    return True
+    for segment in segments:
+        if not segment.words:
+            continue
+        prog, *operands = segment.words
+        if prog == "git" and operands:
+            if operands[0] == "--no-pager":
+                operands = operands[1:]
+            subcommand, *flags = operands or [""]
+            read_flags = {"--", "--short", "--branch", "--porcelain", "--stat", "--numstat", "--check",
+                          "--name-only", "--name-status", "--cached", "--staged", "--no-ext-diff", "--no-textconv",
+                          "--oneline", "--decorate", "--all", "--graph", "--show-toplevel", "--verify", "--abbrev-ref",
+                          "-n", "-s", "-b", "-sb", "-p", "-1"}
+            if subcommand in ("status", "log", "diff", "show", "rev-parse", "ls-files", "ls-tree") and all(
+                    not flag.startswith("-") or flag in read_flags
+                    or subcommand == "log" and re.fullmatch(r"-[0-9]+", flag) for flag in flags):
+                continue
+            if operands in (["branch"], ["branch", "--list"], ["worktree", "list"], ["remote", "-v"]):
+                continue
+        if prog in ("cat", "cd", "diff", "echo", "grep", "head", "ls", "pwd", "rg", "stat", "tail", "wc") and not any(
+                word.startswith(("--pre", "--hostname-bin", "--files0-from", "--output")) for word in operands):
+            continue
+        if prog == "find" and all(not word.startswith("-") or word in FIND_NAME_FLAGS | {
+                "-type", "-size", "-mtime", "-mindepth", "-maxdepth", "-empty", "-print", "-print0", "-a", "-o", "-not"}
+                for word in operands):
+            continue
+        if prog == "sed" and len(operands) >= 2 and operands[0] == "-n" and re.fullmatch(
+                r"\d+(?:,\d+)?p", operands[1]) and all(not word.startswith("-") for word in operands[2:]):
+            continue
+        return False
+    return bool(segments)
+
+
+def _relay_owner_message(root, state):
+    from manager_lock import get_status
+
+    tr = _relay_turkish()
+    manager = (state.get("manager") or {}).get("label") if state["phase"] == "running" else None
+    manager = manager or ("UOS devri" if tr else "UOS relay")
+    handovers = state.get("handovers") or []
+    at = handovers[-1].get("at") if handovers and state["phase"] == "running" else None
+    if not at:
+        with suppress(Exception):
+            lock = get_status(root)["lock"] or {}
+            if lock.get("holder") == "UOS relay":
+                at = lock["claimed_at"]
+    since = f"{at} tarihinden beri " if at else "şu anda "
+    back = _relay_back_command(root)
+    if tr:
+        return (f"Projeyi {since}{manager} yönetiyor. UOS panelindeki Sohbet bölümüne yazın. "
+                f"Yönetimi geri almak için Yöneticiler ekranında Geri al'ı seçin veya şu komutu çalıştırın.\n{back}")
+    managing = f"has been managing the project since {at}" if at else "is managing the project now"
+    return (f"{manager} {managing}. Write in Chat in the UOS panel. "
+            f"To take back control, choose Take back in Managers or run this command.\n{back}")
+
+
+def _relay_turkish():
+    with suppress(Exception):
+        from uos import command_language
+
+        return command_language() == "tr"
+    return any(os.environ.get(key, "").lower().startswith("tr") for key in ("LC_ALL", "LC_MESSAGES", "LANG"))
+
+
+def _relay_agy_attended(payload):
+    # Native agy payloads do not say whether the CLI was launched with --print.
+    if payload.get("interactive") is True or _agy_desktop(payload):
+        return True
+    command = _relay_client_command("agy")
+    return bool(command) and not re.search(
+        r"(?:^|\s)[\"']?(?:-p\S*|--(?:print|headless|input-format|output-format)(?=[\"'\s=]|$))", command)
+
+
+def _agy_desktop(payload):
+    name = payload.get("transcriptPath") or ""
+    return (isinstance(name, str) and "antigravity" in Path(name).parts
+            or bool(os.environ.get("ANTIGRAVITY_CONVERSATION_ID")) and
+            os.environ["ANTIGRAVITY_CONVERSATION_ID"] == payload.get("conversationId")
+            and "antigravity-cli" not in Path(name).parts)
+
+
+def _client_matches(name, client):
+    program = _program_name(name)
+    if client == "claude" and re.search(r"[/\\]claude[/\\]versions[/\\]\d+\.\d+\.\d+", name, re.I):
+        return True
+    return program == client or (client == "antigravity" and
+                                 (program in ("antigravity app", "language_server") or program.startswith("language_server_")))
+
+
+def _relay_client_command(client, *, pid_only=False):
+    if os.name == "nt":
+        return _relay_windows_command(client, pid_only=pid_only)
+    import subprocess
+
+    pid = str(os.getppid())
+    for _ in range(5):
+        columns = subprocess.check_output(["ps", "-o", "ppid=", "-o", "comm=", "-p", pid],
+                                          text=True, timeout=0.5).strip().split(maxsplit=1)
+        if len(columns) != 2:
+            break
+        if _client_matches(columns[1], client):
+            if pid_only:
+                return int(pid)
+            return subprocess.check_output(["ps", "-ww", "-o", "args=", "-p", pid], text=True, timeout=0.5)
+        if columns[0] in ("0", "1"):
+            break
+        pid = columns[0]
+    return None
+
+
+def _relay_windows_command(client, *, pid_only=False):
+    import ctypes as ct
+    from ctypes import wintypes as wt
+
+    class UnicodeString(ct.Structure):
+        _fields_ = [("length", wt.USHORT), ("capacity", wt.USHORT), ("address", ct.c_void_p)]
+
+    kernel = ct.WinDLL("kernel32")
+    kernel.OpenProcess.argtypes = (wt.DWORD, wt.BOOL, wt.DWORD)
+    kernel.OpenProcess.restype = wt.HANDLE
+    kernel.CloseHandle.argtypes = (wt.HANDLE,)
+    query = ct.WinDLL("ntdll").NtQueryInformationProcess
+    query.argtypes = (wt.HANDLE, wt.ULONG, ct.c_void_p, wt.ULONG, ct.c_void_p)
+    query.restype = wt.LONG
+
+    def query_text(handle, info, size):
+        data = ct.create_string_buffer(size)
+        if query(handle, info, data, size, None) >= 0:
+            value = UnicodeString.from_buffer(data)
+            if value.address and ct.addressof(data) <= value.address <= ct.addressof(data) + size - value.length:
+                return ct.wstring_at(value.address, value.length // ct.sizeof(ct.c_wchar))
+        return ""
+
+    pid = os.getppid()
+    for _ in range(5):
+        if pid <= 4:
+            break
+        handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            break
+        try:
+            image = query_text(handle, 27, 65536)  # ProcessImageFileName
+            if _client_matches(image, client):
+                if pid_only:
+                    return pid
+                return query_text(handle, 60, 65536 + 64)  # ProcessCommandLineInformation, Windows 8.1+
+            info = (ct.c_size_t * 6)()  # PROCESS_BASIC_INFORMATION ends with the parent PID.
+            if query(handle, 0, info, ct.sizeof(info), None) < 0 or pid == info[5]:
+                break
+            pid = info[5]
+        finally:
+            kernel.CloseHandle(handle)
+    return None
+
+
+def _relay_session(client, payload):
+    session = payload.get("conversationId" if client == "antigravity" else "session_id")
+    if os.environ.get("UOS_RELAY_TURN"):
+        return session if session and _main_chat(client, payload) else None
+    if (not isinstance(session, str) or not session or session == "unknown"
+            or payload.get("headless") is True or payload.get("interactive") is False
+            or os.environ.get("CI", "").lower() in ("1", "true")
+            or (client == "antigravity" and os.environ.get("AGY_CLI_NONINTERACTIVE_HEADLESS", "").lower()
+                in ("1", "true", "on"))
+            or (client == "codex" and os.environ.get("CODEX_INTERNAL_ORIGINATOR_OVERRIDE") == "codex_exec")):
+        return None
+    transcript = payload.get("transcript_path")
+    if client == "codex" and not transcript and payload.get("interactive") is not True:
+        return None  # Not saved, so nobody can go on with it. The app asks such chats for its suggestions.
+    if client == "codex" and not _relay_transcript(transcript):
+        # An ephemeral codex exec can omit its transcript and originator from the hook payload.
+        command = _relay_client_command("codex") if payload.get("interactive") is not True else "codex"
+        if not command or re.search(r"(?:^|\s)[\"']?(?:exec|e|review)(?=[\"'\s]|$)", command):
+            return None
+        payload = {**payload, "transcript_path": None}
+    if client == "claude" and not _claude_attended() and _main_chat(client, payload):
+        # Desktop can keep a bidirectional print session alive between prompts.
+        with suppress(Exception):
+            if re.search(r'--input-format["\x27]?[=\s]+["\x27]?stream-json\b', _relay_client_command("claude") or ""):
+                return session
+        if transcript and not _relay_transcript(transcript):
+            return None
+    if not _manager_session(client, payload):
+        return None
+    if client == "antigravity" and not _relay_agy_attended(payload):
+        return None
+    return session
+
+
+def _relay_home(client, payload):
+    if client == "antigravity":
+        return Path.home().resolve()
+    var = "CODEX_HOME" if client == "codex" else "CLAUDE_CONFIG_DIR"
+    if os.environ.get(var):
+        return Path(os.environ[var]).expanduser().resolve()
+    path = _relay_transcript(payload.get("transcript_path"), must_exist=False)
+    if path:
+        for folder in path.parents:
+            if folder.name == ("sessions" if client == "codex" else "projects"):
+                return folder.parent
+    return (Path.home() / ("." + client)).resolve()
+
+
+def _relay_manager(store, root, client, payload):
+    provider = "gemini" if client == "antigravity" else client
+    home = Path.home()
+    paths = ({home, store.read_quota._resolve_antigravity_daemon_dir()} if provider == "gemini" else
+             {_relay_home(client, payload)})
+    paths = {path.expanduser().resolve() for path in paths}
+    pool = provider
+    with suppress(Exception):
+        pool = next((key for key, folder, _ in store._accounts(root)
+                     if key.partition(":")[0] == provider and folder and folder.resolve() in paths), provider)
+    models = store.MODELS[provider]
+    model = payload.get("model") or payload.get("modelName")
+    if not isinstance(model, str) or model not in models:
+        model = next(iter(models))
+    name = pool.partition(":")[2]
+    return dict(pool=pool, model=model, effort=models[model],
+                label=store.LABELS[provider] + (" · " + name if name else ""))
+
+
+def _relay_transcript(name, *, must_exist=True):
+    if not isinstance(name, str) or name.startswith(("//", "\\\\")):
+        return None
+    path = Path(name).expanduser()
+    if not path.is_absolute() or path.suffix != ".jsonl" or path.is_symlink():
+        return None
+    resolved = path.resolve()
+    if any(part.lower() in (".ssh", ".aws") or part.lower().startswith(".env") for part in (*path.parts, *resolved.parts)):
+        return None
+    return resolved if not must_exist or resolved.is_file() else None
+
+
+def _answer(client, row, session):
+    if (not _main_chat(client, row) or row.get("isApiErrorMessage") or row.get("isMeta") or row.get("error")
+            or row.get("channel") == "analysis" or row.get("isHookMessage")
+            or row.get("sessionId", session) != session or row.get("session_id", session) != session
+            or row.get("conversationId", session) != session):
+        return None
+    kind = row.get("type")
+    if client == "antigravity":
+        return row.get("content") if kind == "PLANNER_RESPONSE" else None
+    if client == "codex":
+        item = row.get("payload") or {}
+        if (not _main_chat(client, item) or item.get("thread_id", session) != session
+                or item.get("channel") == "analysis" or item.get("recipient") not in (None, "all")):
+            return None
+        if kind == "event_msg" and item.get("type") == "agent_message":
+            return item.get("message")
+        if kind != "response_item" or item.get("role") != "assistant" or item.get("type", "message") != "message":
+            return None
+        block_type = "output_text"
+    else:
+        item = row.get("message") or {}
+        if kind != "assistant" or item.get("role", "assistant") != "assistant" or item.get("model") == "<synthetic>":
+            return None
+        block_type = "text"
+    return "\n".join(b["text"] for b in item.get("content", []) if isinstance(b, dict)
+                     and b.get("type") == block_type and isinstance(b.get("text"), str))
+
+
+def mirror(store, root, turn, last=None):
+    """Caller holds the relay lock. A partial line stays at the cursor until it is complete."""
+    digest = store.digest
+
+    def send(text, position):
+        if turn.get("quiet"):
+            return
+        key = digest(f'{turn["client"]}/{turn["session"]}/{position}/{text}')
+        text = _truncate_utf8_bytes(store.redact(text), 16 * 1024, "\n… [Shortened / Kısaltıldı]")
+        store.post(root, "manager", "message", text, who=turn["manager"]["label"], _source=key, _held=True)
+
+    path = _relay_transcript(turn.get("transcript"))
+    offset = turn.get("offset", 0)
+    answers = []
+    if path:
+        with path.open("rb") as stream:
+            end = stream.seek(0, os.SEEK_END)
+            start = turn.get("offset")
+            first = start is None or start > end
+            seen = store.lanes._quota_time(turn.get("seen")) if first or not start else None
+            stream.seek(max(0, end - MAX_TRANSCRIPT_TAIL_BYTES) if first else start)
+            if first and stream.tell():
+                stream.readline()
+            while stream.tell() < end:
+                pos = stream.tell()
+                raw = stream.readline()
+                if not raw.endswith(b"\n"):
+                    stream.seek(pos)
+                    break
+                with suppress(ValueError, TypeError, AttributeError, RecursionError):
+                    row = json.loads(raw)
+                    if turn["client"] == "codex" and row.get("type") == "turn_context":
+                        policy = row["payload"].get("sandbox_policy") or {}
+                        turn["sandbox"] = policy.get("type") if isinstance(policy, dict) else policy
+                        turn.update(model=row["payload"].get("model"), effort=row["payload"].get("effort"),
+                                    reviewer=row["payload"].get("approvals_reviewer"))
+                    text = _answer(turn["client"], row, turn["session"])
+                    if turn["client"] == "claude" and text is not None:
+                        turn["model"] = row["message"].get("model")
+                    if not isinstance(text, str) or not text.strip():
+                        continue
+                    key = digest(text)
+                    if turn["client"] == "codex":
+                        # Rollouts can contain both representations of one item, in either order.
+                        prior = turn.pop("pair", None)
+                        if prior and prior[0] == key and prior[1] != row["type"]:
+                            continue
+                        turn["pair"] = [key, row["type"]]
+                    stamp = store.lanes._quota_time(row.get("timestamp")) if seen else None
+                    if (stamp and stamp < seen) or (first and not stamp):
+                        answers.clear()  # Before we joined this session, keep only its latest answer.
+                    answers.append((text, key, pos))
+            offset = stream.tell()
+    late = turn.get("late", [])
+    for text, key, pos in answers:
+        if key in late:
+            late.remove(key)
+        else:
+            send(text, pos)
+        turn["last"] = key
+    if isinstance(last, str) and last.strip() and digest(last) != turn.get("last"):
+        send(last, f'stop/{turn.get("prompt")}/{turn.get("delivered")}/{turn.get("turn_id")}')
+        turn["last"] = digest(last)
+        turn["late"] = (late + [turn["last"]])[-32:]
+    turn["offset"] = offset
+
+
+def _relay_failure(error):
+    if error:
+        from runners import Result, classify
+
+        if classify(Result(errors=[error]))[0] == "quota":
+            return "quota"
+    return None
+
+
+def _relay_transcript_status(store, turn):
+    client = turn.get("client")
+    if client not in ("claude", "codex"):
+        return None
+    error = None
+    with suppress(OSError, ValueError, TypeError, AttributeError, RuntimeError):
+        path = _relay_transcript(turn.get("transcript"))
+        if not path:
+            return None
+        opened = store.lanes.parse_iso_utc(turn["at"])
+        for line in reversed(_tail_lines(path)):
+            with suppress(ValueError, TypeError, AttributeError):
+                row = json.loads(line)
+                stamp = store.lanes._quota_time(row.get("timestamp"))
+                if not stamp or stamp < opened:
+                    continue
+                kind = row.get("type")
+                if client == "claude" and kind == "user":
+                    content = row.get("message", {}).get("content", "")
+                    if isinstance(content, list):
+                        content = next((block.get("text", "") for block in content
+                                        if isinstance(block, dict) and block.get("type") == "text"), "")
+                    if content.startswith("[Request interrupted by user"):
+                        return "stopped"
+                if client == "codex" and kind == "event_msg":
+                    payload = row.get("payload", {})
+                    if (payload.get("type") == "turn_aborted" and payload.get("reason") == "interrupted"
+                            and (not turn.get("turn_id") or turn["turn_id"] == payload.get("turn_id"))):
+                        return "stopped"
+                if error is not None:
+                    continue
+                if kind == "assistant" and row.get("isApiErrorMessage") is True:
+                    content = row.get("message", {}).get("content", [])
+                    error = {"code": row.get("error"), "message": " ".join(
+                        block.get("text", "") for block in content if isinstance(block, dict))}
+                elif kind == "event_msg" and row.get("payload", {}).get("type") == "error":
+                    error = row["payload"]
+        return _relay_failure(error)
+
+
+def relay_interactive(root):
+    """Read the chat's latest turn, including transcript events that never fire Stop."""
+    import relay_state as store
+
+    with suppress(Exception):
+        path = store._path(root, "interactive.json")
+        turn = json.loads(path.read_text(encoding="utf-8"))
+        if turn.get("open"):
+            status = _relay_transcript_status(store, turn)
+            if status == "stopped":
+                with suppress(Exception), store._locked(root):
+                    current = json.loads(path.read_text(encoding="utf-8"))
+                    if all(current.get(key) == turn.get(key) for key in ("session", "prompt", "at")):
+                        store.cancel_permission(root, current)
+                        stopped = dict(current, open=False, stopped=True, failure=None)
+                        store.write_file(path, stopped)
+                        return stopped
+                    return current
+                return dict(turn, open=False, stopped=True, failure=None)
+            if not turn.get("failure"):
+                turn["failure"] = status
+        return turn
+    return {}
+
+
+def _relay_warning(store, root, path, turn):
+    from datetime import datetime, timezone
+
+    quota = root / WORKSPACE_STATE
+    if not quota.is_file():
+        return False
+    current = turn["manager"]
+    pool, model = current["pool"], current["model"]
+    provider, _, name = pool.partition(":")
+    data = store.read_quota.load_state(quota)
+    key = pool.replace("codex:", "codex-", 1)
+    model_key = model.removesuffix("-high") if provider == "gemini" else model
+    if name:
+        model_key = pool + "/" + model_key
+    pct, reset = store._quota([data.get(key, {}), data.get(model_key, {})], provider, datetime.now(timezone.utc))
+    warning = pct is not None and pct >= 90
+    stamp = [pool, reset.isoformat() if reset else None] if warning else None
+    if pct is None or turn.get("warned") == stamp:
+        return False
+    turn["warned"] = stamp
+    store.write_file(path, turn)
+    return warning
+
+
+def _wait_for_panel(root, payload):
+    """Claude runs this Stop hook asynchronously. Every exit except a real delivery is quiet."""
+    if not _relay_settings_path(root).is_file() or os.environ.get("UOS_RELAY_TURN"):
+        return 0
+    session = _relay_session("claude", payload)
+    if not session:
+        return 0
+    import relay_state as store
+
+    pid = _relay_client_command("claude", pid_only=True)
+    if not pid:
+        return 0
+    ticket = os.urandom(12).hex()
+    path = store._path(root, "interactive.json")
+    watched = [path.parent / name for name in ("settings.json", "state.json", "interactive.json", "chat.jsonl")]
+    previous = None
+    while store.process_alive(pid):
+        if previous is not None:
+            store.wait_for_change(watched[-1], previous[-1])
+        # An idle session needs no JSON reads or lock contention until something changes.
+        stamp = [store.stamp(file) for file in watched]
+        if stamp == previous:
+            continue
+        with store._locked(root, quick=True):
+            turn = store.interactive(root)
+            if (turn.get("session") != session or turn.get("client") != "claude" or turn.get("ended")
+                    or turn.get("home") != str(_relay_home("claude", payload)) or turn.get("failure")
+                    or not store.settings(root)["enabled"] or store.state(root)["phase"] != "watching"):
+                return 0
+            if previous is None:
+                turn.update(waiter=ticket, pid=pid)
+                store.write_file(path, turn)
+            elif turn.get("waiter") != ticket:
+                return 0
+            previous = stamp
+            if not turn.get("open") and not turn.get("background"):
+                rows = store.inbox(root, turn)
+                if rows and store.process_alive(pid):
+                    text = store.panel_text(root, rows)
+                    previous_turn = dict(turn)
+                    turn.update(at=store.utc_now(), turn_id=None, last=None, waiter=None)
+                    store.delivered(turn, rows[-1]["id"])
+                    store.write_file(path, turn)
+                    try:
+                        print(text, file=sys.stderr, flush=True)
+                    except Exception:
+                        store.write_file(path, previous_turn)
+                        return 0
+                    return 2
+    return 0
+
+
+STOPPED = ("The user went on in the app, so this background turn has ended. Change nothing more. / "
+           "Kullanıcı uygulamada devam etti, bu arka plan adımı bitti. Artık bir şey değiştirme.")
+ALREADY = "UOS already passed on this message. / UOS bu mesajı zaten iletti."
+
+
+def _permission_call(store, payload):
+    # PermissionRequest has no tool_use_id. A parallel tool finishing must not
+    # dismiss an unrelated command, and a matching result can only cancel.
+    tool, args = _extract_tool_call(payload)
+    return store.digest(json.dumps([tool, args.get("command", args)], sort_keys=True))
+
+
+def _permission_detail(store, tool, args, payload):
+    if tool.lower() in SHELL_TOOLS or tool == "apply_patch":
+        value = args.get("command")
+        if isinstance(value, str) and value.strip():
+            extra = [payload.get("tool_cwd"), args.get("sandbox_permissions"), args.get("description")]
+            value = "\n".join([value, *(s for s in extra if isinstance(s, str) and s)])
+    elif tool.lower() in FILE_TOOLS:
+        value = next((args[k] for k in FILE_PATH_ARG_KEYS if args.get(k)), None)
+    elif tool.startswith("mcp__"):
+        value = json.dumps(args, ensure_ascii=False)
+    else:
+        return None  # In particular, no mode changes, permission grants or user questions.
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = "".join(c if c.isprintable() or c == "\n" else ascii(c)[1:-1] for c in store.redact(value))
+    return _truncate_utf8_bytes(text, 16 * 1024, "\n… [Shortened / Kısaltıldı]")
+
+
+def _permission_request(client, payload, root, guard_root, workspace):
+    """Return True/False for this invocation only, or None to leave the native prompt alone."""
+    if (client not in ("claude", "codex") or not _relay_settings_path(root).is_file()
+            or payload.get("hook_event_name") != "PermissionRequest"):
+        return None
+    session = _relay_session(client, payload)
+    if not session:
+        return None
+    import awake
+    import relay_state as store
+    import socket
+    import time
+
+    background = os.environ.get("UOS_RELAY_TURN")
+    home = str(_relay_home(client, payload))
+    tool, args = payload.get("tool_name"), payload.get("tool_input")
+
+    def matches(turn):
+        return (turn.get("session") == session and turn.get("client") == client and turn.get("home") == home
+                and turn.get("background") == background and turn.get("open")
+                and not (turn.get("overlap") if background else turn.get("ended"))
+                and not turn.get("failure") and not turn.get("stopped")
+                and (not turn.get("turn_id") or turn["turn_id"] == payload.get("turn_id")))
+
+    turn = store.interactive(root)
+    if not matches(turn) or not (background or turn.get("panel") or awake.current()):
+        return None
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as channel:
+        channel.bind(("127.0.0.1", 0))
+        with store._locked(root, quick=True):
+            turn = store.interactive(root)
+            if not matches(turn) or not store.settings(root)["enabled"]:
+                return None
+            store.cancel_permission(root, turn)
+            current = store.state(root)
+            if current["phase"] != "watching" or current["approval"] or not (
+                    background or turn.get("panel") or awake.current()):
+                return None
+            if client == "codex":
+                mirror(store, root, turn)  # The reviewer may have changed since UserPromptSubmit.
+            if (payload.get("permission_mode") not in ("default", "acceptEdits", "plan")
+                    or turn.get("permission") in ("dontAsk", "bypassPermissions")
+                    or turn.get("reviewer") not in (None, "user")
+                    or not isinstance(tool, str) or not isinstance(args, dict) or "toolCall" in payload):
+                return None
+            detail = _permission_detail(store, tool, args, payload)
+            if not detail:
+                return None
+            if evaluate_pre_tool_use(payload, workspace, root=guard_root)[0] != "allow":
+                return False  # Both ask and deny stop Claude and Codex in PreToolUse.
+            app = "Claude Code" if client == "claude" else "Codex"
+            title = f"{app} · {store.redact(tool)}"
+            question = store.post(root, "system", "question", title, options=["Allow", "Deny"], _held=True,
+                                  approve=dict(do="permission", message=detail, request=os.urandom(16).hex()))
+            deadline = time.monotonic() + PERMISSION_WAIT
+            request = dict(id=question["id"], generation=current["generation"], pid=os.getpid(),
+                           port=channel.getsockname()[1], key=os.urandom(32).hex(), until=time.time() + PERMISSION_WAIT,
+                           watcher=current["pid"], call=_permission_call(store, payload))
+            turn["request"] = request
+            store.write_file(store._path(root, "interactive.json"), turn)
+            store._record(root, "state", dict(current, approval=request["id"]))
+        try:
+            import notify
+
+            notify.send("UOS", title, question=request["id"])
+            yes = store.permission_proof(request, question, "Allow")
+            no = store.permission_proof(request, question, "Deny")
+            channel.settimeout(0.25)
+            while True:
+                proof = None
+                with suppress(socket.timeout):
+                    proof = channel.recv(64)
+                with store._locked(root, quick=True):
+                    turn = store.interactive(root)
+                    if turn.get("request") != request or not matches(turn):
+                        return False
+                    if time.monotonic() >= deadline or time.time() >= request["until"]:
+                        store.cancel_permission(root, turn, expired=True)
+                        return False if background else None
+                    if not store.permission_live(root, store.state(root), turn):
+                        return False
+                    if proof == no:
+                        return False
+                    if proof == yes:
+                        allowed = evaluate_pre_tool_use(payload, workspace, root=guard_root)[0] == "allow"
+                        store.cancel_permission(root, turn)
+                        return allowed
+        finally:
+            with store._locked(root, quick=True):
+                turn = store.interactive(root)
+                if turn.get("request") == request:
+                    store.cancel_permission(root, turn)
+
+
+def _agy_woken(payload):
+    """A finished background task opens a new turn that names the last message again."""
+    with suppress(OSError, ValueError, TypeError, KeyError):
+        for line in reversed(_tail_lines(_relay_transcript(payload["transcriptPath"]))):
+            with suppress(ValueError):
+                row = json.loads(line)
+                if row.get("type") == "USER_INPUT":  # The same text, but further back than a new message.
+                    return payload["lastUserInput"].strip() in row["content"] and (
+                        row["step_index"] < payload["initialNumSteps"] - 1)
+    return False
+
+
+def _relay_event(client, event, payload, root, cwd=None, *, send=None, continuing=False):
+    """Return (owner message, quota warning). Relay failures leave the normal hook in charge."""
+    with suppress(Exception):
+        if not _relay_settings_path(root).is_file():
+            return None, None
+        session = _relay_session(client, payload)
+        if not session:
+            return None, None
+        import relay_state as store
+
+        if not store.settings(root)["enabled"]:
+            return None, None
+        background = os.environ.get("UOS_RELAY_TURN")
+        if event == "session-start" and not background:
+            with suppress(Exception):
+                from relay import start_watch
+
+                start_watch(root)
+
+        prompt = payload.get("lastUserInput" if client == "antigravity" else "prompt")
+        submitted = (event == "user-prompt-submit" and payload.get("invocationNum", 0) == 0
+                     and not background and isinstance(prompt, str) and prompt.strip()
+                     and not re.match(r"<(?:task-notification|teammate-message|system-reminder|scheduled-task)(?:\s|>)",
+                                      prompt.lstrip()))
+        home = str(_relay_home(client, payload))
+        path = store._path(root, "interactive.json")
+
+        def refusal(state, turn):
+            """Why this chat may not change files now, or None."""
+            owner = state["phase"] in ("running", "waiting")
+            if background and (turn.get("session") != session or turn.get("client") != client or not (
+                    owner or turn.get("overlap") or turn.get("background") != background)):
+                return None
+            if event != "pre-tool-use" or not (background or owner):
+                return None
+            tool, inputs = _extract_tool_call(payload)
+            if _relay_read_only(tool.lower(), inputs, cwd or root, root):
+                return None
+            return _relay_owner_message(root, state) if owner else STOPPED
+
+        # First without the lock, so a busy panel never opens a gap in the protection.
+        stop = refusal(store.state(root), store.interactive(root))
+        if stop:
+            return stop, None
+        pid = None
+        if not background and (submitted or event == "session-start" or event == "stop" and not path.exists()):
+            with suppress(Exception):
+                name = "agy" if client == "antigravity" and not _agy_desktop(payload) else client
+                pid = _relay_client_command(name, pid_only=True)
+        with store._locked(root, quick=True):
+            if not store.settings(root)["enabled"]:
+                return None, None
+            state = store.state(root)
+            owner = state["phase"] in ("running", "waiting")
+            turn = store.interactive(root)
+            same = (turn.get("session") == session and turn.get("client") == client
+                    and turn.get("home", home) == home)
+            if background and (not same or turn.get("background") != background or turn.get("overlap") or owner):
+                return refusal(state, turn), None
+            woken = client == "antigravity" and submitted and same and _agy_woken(payload)
+            submitted = submitted and not woken
+            key = store.digest(prompt) if submitted and same else None
+            own = next((item for item in turn.get("sent", ()) if item[0] == key), None)
+            if own:  # UOS itself wrote this in the app. The panel already shows it.
+                submitted, through = False, own[1]
+                turn["sent"].remove(own)
+                if client == "codex" and (owner or through <= max(turn.get("delivered", 0), state["read"])):
+                    if not turn["sent"]:
+                        turn.pop("queued", None)  # It arrived another way before Codex opened its queue.
+                    store.write_file(path, turn)
+                    return ALREADY, None
+                store.delivered(turn, through)
+            if submitted and same and turn.get("background"):
+                store.post(root, "system", "notice", "You also wrote in the app. UOS is still working in the same chat.",
+                           tr="Uygulamadan da yazdın. UOS hâlâ aynı sohbette çalışıyor.", _held=True)
+                turn["overlap"] = True
+                store.write_file(path, turn)
+            if owner:
+                if submitted:
+                    store.post(root, "user", "message", _truncate_utf8_bytes(store.redact(prompt), 16 * 1024),
+                               place="chat", _held=True)
+                if event in ("stop", "session-end", "post-tool-use"):
+                    return None, None
+                return refusal(state, turn) if event == "pre-tool-use" else _relay_owner_message(root, state), None
+            if event == "session-end":
+                if same and not background and (not pid or pid == turn.get("pid")):
+                    store.cancel_permission(root, turn)
+                    turn.update(ended=True, waiter=None)
+                    store.write_file(path, turn)
+                return None, None
+            if not same:
+                if not submitted and (turn.get("session") or turn.get("stopped") or event == "user-prompt-submit"):
+                    return None, None
+                if turn.get("background") or turn.get("dispatch") or turn.get("queued"):
+                    return None, None
+                if turn.get("session") and (store.inbox(root, turn) or turn.get("delivered", 0) > state["read"]):
+                    return None, None
+                store.cancel_permission(root, turn)
+                turn = dict(client=client, session=session, home=home, manager=_relay_manager(store, root, client, payload),
+                            open=event != "session-start", prompt=0, at=store.utc_now(), seen=store.utc_now(),
+                            delivered=turn.get("delivered", 0))
+            if not (submitted or own or event == "session-start") and (
+                    payload.get("turn_id") and turn.get("turn_id") and turn["turn_id"] != payload["turn_id"]):
+                return None, None
+            before = dict(turn) if same else {}
+            if turn.get("request") and (submitted or own or event in ("session-start", "stop") or
+                    event == "post-tool-use" and turn["request"]["call"] == _permission_call(store, payload)):
+                store.cancel_permission(root, turn)
+            if background and turn.get("dispatch") and event in ("user-prompt-submit", "pre-tool-use", "stop"):
+                store.delivered(turn, turn.pop("dispatch"))
+                turn["turn_id"] = payload.get("turn_id")
+            if not background:
+                turn["home"] = home
+                if pid or submitted or event == "session-start":
+                    turn["pid"] = pid
+                if event == "session-start" or submitted:
+                    turn.update(ended=False, wait=None, waiter=None)
+                if client == "antigravity" and (not same or payload.get("transcriptPath")):
+                    turn["desktop"] = _agy_desktop(payload)
+                mode = payload.get("permission_mode") or payload.get("permissionMode")
+                if isinstance(mode, str):
+                    turn["permission"] = mode
+                if client == "antigravity" and payload.get("modelName"):
+                    turn["model"] = payload["modelName"]
+                if client == "claude" and os.environ.get("CLAUDE_EFFORT"):
+                    turn["effort"] = os.environ["CLAUDE_EFFORT"]
+            transcript = _relay_transcript(payload.get("transcript_path") or payload.get("transcriptPath"),
+                                           must_exist=False)
+            if transcript and str(transcript) != turn.get("transcript"):
+                turn["transcript"] = str(transcript)
+                turn.pop("offset", None)
+            if state["phase"] == "watching" and (not same or event in ("session-start", "stop") or submitted or own):
+                last = payload.get("last_assistant_message") if event == "stop" and not payload.get("error") else None
+                with suppress(Exception):
+                    mirror(store, root, turn, last)
+            if submitted or own or woken:
+                turn.pop("quiet", None)
+                if submitted:
+                    turn["panel"] = False
+                    row = store.post(root, "user", "message", _truncate_utf8_bytes(store.redact(prompt), 16 * 1024),
+                                     place="chat", _held=True)
+                    turn["prompt"] = row["id"]
+                turn.update(open=True, stopped=False, failure=None, at=store.utc_now(), turn_id=payload.get("turn_id"),
+                            waiter=None, last=None, last_event_at=None, wait=None)
+            if event == "stop" and turn.get("open"):
+                status = _relay_transcript_status(store, turn)
+                stopped = status == "stopped" or payload.get("terminationReason") in ("CANCELLED", "USER_CANCELLED")
+                failure = None if stopped else _relay_failure(payload.get("error")) or status
+                turn.update(open=bool(failure or continuing), stopped=stopped, failure=failure)
+                if not (failure or continuing or stopped or background or payload.get("error")):
+                    store.settle(root, turn)
+            if turn.get("open") and event in ("pre-tool-use", "post-tool-use"):
+                now = store.utc_now()
+                previous = store.lanes._quota_time(turn.get("last_event_at") or turn.get("at"))
+                if previous is None or (store.lanes.parse_iso_utc(now) - previous).total_seconds() >= 60:
+                    turn["last_event_at"] = now
+            listen = None
+            if client == "antigravity" and not background and state["phase"] == "watching" and not turn.get("desktop"):
+                import antigravity_link
+
+                command = _relay_shell(sys.executable, "-I", "-B", str(antigravity_link.listener(root)))
+                if event == "pre-tool-use" and command in _extract_tool_call(payload)[1].get("CommandLine", ""):
+                    turn["listening"] = True
+                elif (event == "stop" and not turn.pop("quiet", None) and not turn.get("listening")
+                      and not (turn.get("open") or turn.get("stopped") or payload.get("error") or store.inbox(root, turn))):
+                    antigravity_link.listener(root, write=True)
+                    turn.update(quiet=True, open=True)  # The panel leaves this extra step out.
+                    listen = ("Bu sohbet boştayken UOS panelinden mesaj alabilsin diye şu komutu bir kez arka plan görevi "
+                              f"olarak başlat: `{command}`. Bitmesini bekleme ve başka bir şey yazma. Bittiğinde panelden "
+                              "gelen mesajı yanıtla." if _relay_turkish() else
+                              "So that this chat gets messages from the UOS panel while it is idle, start this command once "
+                              f"as a background task: `{command}`. Do not wait for it and write nothing else. When it ends, "
+                              "answer the panel message.")
+            if before != turn:
+                store.write_file(path, turn)
+            warning = None
+            if event in ("user-prompt-submit", "pre-tool-use") and (client != "antigravity" or event != "pre-tool-use"):
+                if _relay_warning(store, root, path, turn):
+                    warning = ("Kotan yüzde 90'a ulaştı. `relay.py note` ile devir notunu kaydet. Yeni işe başlama."
+                               if _relay_turkish() else
+                               "Your quota reached 90%. Save the handover note with `relay.py note`. Start no new work.")
+            if not warning and (event == "session-start" or submitted and not same):
+                warning = ("Her iş kabul edildikten sonra `relay.py note` ile devir notunu güncelle." if _relay_turkish()
+                           else "After accepting each unit, update the handover note with `relay.py note`.")
+            if (send and not turn.get("stopped") and not payload.get("error") and not turn.get("ended")
+                    and turn.get("wait") != "uncertain"
+                    and (not turn.get("background") or background) and not turn.get("dispatch")
+                    and not (client == "antigravity" and store.waiting(turn))):  # The helper is delivering it now.
+                rows = store.inbox(root, turn)
+                if rows:
+                    store.cancel_permission(root, turn)
+                    send(store.panel_text(root, rows), warning)
+                    if not turn.get("open"):
+                        turn.update(at=store.utc_now(), last=None)
+                    store.delivered(turn, rows[-1]["id"])
+                    store.write_file(path, turn)
+            return None, warning or listen
+    return None, None
 
 
 def _correction_signal(client, event, payload, workspace):
@@ -1617,7 +2542,7 @@ def build_session_summary(workspace, correction=None, notice=None, backlog=None)
         body = body.rsplit("\n", 1)[0]
 
 
-def emit_pre_tool_use(client, action, reason):
+def emit_pre_tool_use(client, action, reason, warning=None):
     if client == "antigravity":
         if action == "allow":
             print("{}")
@@ -1627,8 +2552,11 @@ def emit_pre_tool_use(client, action, reason):
         return 0
 
     if action == "allow":
+        if warning:
+            print(json.dumps({"systemMessage": warning, "hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "additionalContext": warning}}))
         return 0
-    print(reason, file=sys.stderr)
+    print("\n".join(filter(None, (reason, warning))), file=sys.stderr)
     return 2
 
 
@@ -1643,8 +2571,16 @@ def _env_positive_int(name, default_value):
     return val if val > 0 else default_value
 
 
-def _assistant_usage_total(line, antigravity=False):
-    """Return total input context tokens for a complete assistant JSONL row, else None."""
+def context_limits(window=None):
+    """Return the tokens at which to finish the present task and at which to start a fresh session."""
+    handover = min(CTX_HANDOVER_TOKENS, window * CTX_WINDOW_PERCENT // 100) if window else CTX_HANDOVER_TOKENS
+    handover = _env_positive_int("ORCHESTRATION_CTX_HANDOVER_TOKENS", handover)
+    warn = _env_positive_int("ORCHESTRATION_CTX_WARN_TOKENS", handover * 2 // 3)
+    return warn, max(handover, warn)
+
+
+def _assistant_usage(line, antigravity=False):
+    """Return the input tokens and the window, if known, of a complete assistant JSONL row, else None."""
     if not line.strip():
         return None
     try:
@@ -1653,10 +2589,19 @@ def _assistant_usage_total(line, antigravity=False):
         return None
     if not isinstance(row, dict):
         return None
+    if row.get("type") == "event_msg":  # Codex. Its input tokens include the cached ones.
+        payload = row.get("payload")
+        info = payload.get("info") if isinstance(payload, dict) and payload.get("type") == "token_count" else None
+        last = info.get("last_token_usage") if isinstance(info, dict) else None
+        total = last.get("input_tokens") if isinstance(last, dict) else None
+        window = info.get("model_context_window") if total else None
+        if type(total) is not int or total <= 0:
+            return None
+        return total, window if type(window) is int and window > 0 else None
     # Antigravity fields from template/.claude/scripts/beyin_v3_context_fill.py
     # (avenoxai/avenoxbeyin, MIT License, Copyright (c) 2026 Avenox).
     if antigravity and row.get("type") == "CHECKPOINT" and row.get("source") in (None, "SYSTEM"):
-        return 0  # Older usage belongs to the previous context.
+        return 0, None  # Older usage belongs to the previous context.
     if antigravity and row.get("type") == "PLANNER_RESPONSE" and row.get("source") in (None, "MODEL"):
         usage = row
         optional = ("cache_read_tokens",)
@@ -1676,20 +2621,20 @@ def _assistant_usage_total(line, antigravity=False):
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             return None
         total += value
-    return total
+    return total, None
 
 
-def read_transcript_context_status(transcript_path, antigravity=False):
-    """Return (tokens, uncertainty_reason) for the latest assistant usage row.
+def read_context(transcript_path, antigravity=False):
+    """Return (tokens, window, uncertainty_reason) for the latest assistant usage row.
 
     The tail window grows from TRANSCRIPT_TAIL_BYTES, doubling up to
     MAX_TRANSCRIPT_TAIL_BYTES, so a single oversized final JSONL line is still
     parsed. `uncertainty_reason` is non-None only when measurement was genuinely
     impossible (cap reached without a usable row, or a read error) — a small
-    transcript with no assistant rows yet returns (None, None).
+    transcript with no assistant rows yet returns only None.
     """
     if not isinstance(transcript_path, str) or not transcript_path.strip():
-        return None, None
+        return None, None, None
     window = max(1, TRANSCRIPT_TAIL_BYTES)
     cap = max(window, MAX_TRANSCRIPT_TAIL_BYTES)
     try:
@@ -1700,9 +2645,9 @@ def read_transcript_context_status(transcript_path, antigravity=False):
                 path.lstat()
             except (FileNotFoundError, NotADirectoryError, ValueError):
                 pass
-            return None, None
+            return None, None, None
         if path.is_symlink():
-            return None, None
+            return None, None, None
         size = path.stat().st_size
         with path.open("rb") as handle:
             while True:
@@ -1714,18 +2659,24 @@ def read_transcript_context_status(transcript_path, antigravity=False):
                     lines = lines[1:]  # Landed mid-line; the first fragment is incomplete.
                 for raw in reversed(lines):
                     # An unparseable (e.g. partially flushed) line is simply skipped.
-                    total = _assistant_usage_total(raw.decode("utf-8-sig", errors="replace"), antigravity)
-                    if total is not None:
-                        return total, None
+                    found = _assistant_usage(raw.decode("utf-8-sig", errors="replace"), antigravity)
+                    if found:
+                        return *found, None
                 if offset == 0:
-                    return None, None
+                    return None, None, None
                 if window >= cap:
-                    return None, (
+                    return None, None, (
                         f"no complete assistant usage row within the last {cap // 1024} KiB of the transcript"
                     )
                 window = min(window * 2, cap)
     except OSError as exc:
-        return None, f"transcript unreadable ({exc.__class__.__name__})"
+        return None, None, f"transcript unreadable ({exc.__class__.__name__})"
+
+
+def read_transcript_context_status(transcript_path, antigravity=False):
+    """Return (tokens, uncertainty_reason)."""
+    tokens, _, reason = read_context(transcript_path, antigravity)
+    return tokens, reason
 
 
 def read_transcript_context_tokens(transcript_path):
@@ -1760,15 +2711,13 @@ def _new_context_warning(payload, transcript_path, client, handover):
 def build_context_warning(payload, antigravity=False, *, client=None):
     """Return a 1-line context threshold warning when transcript tokens cross limits, else None."""
     transcript_path = payload.get("transcript_path") or payload.get("transcriptPath")
-    tokens, uncertainty = read_transcript_context_status(transcript_path, antigravity)
+    tokens, window, uncertainty = read_context(transcript_path, antigravity)
     if tokens is None:
         if uncertainty:
             return f"[Orchestration Context] measurement unavailable: {uncertainty}; check context size manually."
         return None
 
-    warn_at = _env_positive_int("ORCHESTRATION_CTX_WARN_TOKENS", DEFAULT_CTX_WARN_TOKENS)
-    handover_at = _env_positive_int("ORCHESTRATION_CTX_HANDOVER_TOKENS", DEFAULT_CTX_HANDOVER_TOKENS)
-    handover_at = max(handover_at, warn_at)
+    warn_at, handover_at = context_limits(window)
     if tokens < warn_at:
         return None
 
@@ -1949,36 +2898,100 @@ def main(argv=None):
         args = build_parser().parse_args(argv)
         client, event, workspace = args.client, args.event, args.workspace
     payload = _read_stdin_json()
+    if client == "antigravity" and not payload.get("conversationId"):
+        payload["conversationId"] = os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
+    ws = _extract_workspace(payload, workspace)
+    root = _project_root(ws) if not workspace else ws.resolve()
+    relay_root = root
+    if not workspace:
+        with suppress(OSError, ValueError, RuntimeError):
+            relay_root = _relay_root(client, payload, ws, root)
+    if event == "permission-request":
+        decision = None
+        with suppress(Exception):
+            decision = _permission_request(client, payload, relay_root, root, workspace)
+        if decision is not None or client != "antigravity" and os.environ.get("UOS_RELAY_TURN"):
+            answer = {"behavior": "allow"} if decision is True else {
+                "behavior": "deny", "message": "UOS did not grant permission for this call."}
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": answer}}))
+        return 0
+    if event == "wait":
+        if client == "claude":
+            with suppress(Exception):
+                return _wait_for_panel(relay_root, payload)
+        return 0
+    sent = False
+
+    def send(text, warning):
+        nonlocal sent
+        if event == "stop":
+            output = {"decision": "continue" if client == "antigravity" else "block",
+                      "reason": "\n\n".join(filter(None, (text, reminder, backlog)))}
+        elif client == "antigravity":
+            steps = [{"userMessage": text}]
+            if warning:
+                steps.append({"systemMessage": {"systemMessage": warning}})
+            output = {"injectSteps": steps}
+        else:
+            name = {"pre-tool-use": "PreToolUse", "post-tool-use": "PostToolUse",
+                    "user-prompt-submit": "UserPromptSubmit"}[event]
+            output = {"hookSpecificOutput": {"hookEventName": name,
+                      "additionalContext": "\n\n".join(filter(None, (text, warning)))}}
+        print(json.dumps(output), flush=True)
+        sent = True
+
     if event == "stop":
         reminder = None
         with suppress(Exception):
             reminder = _stop_reminder(client, payload, workspace)
         backlog = _todo_notice(client, event, payload, workspace)
-        if reminder or backlog:
-            print(json.dumps({"decision": "block", "reason": "\n\n".join(filter(None, (reminder, backlog)))}))
+        _, listen = _relay_event(client, event, payload, relay_root, send=send, continuing=bool(reminder or backlog))
+        if (reminder or backlog or listen) and not sent:
+            print(json.dumps({"decision": "block", "reason": "\n\n".join(filter(None, (reminder, backlog, listen)))}))
         return 0
-    if event == "pre-tool-use":
-        action, reason = evaluate_pre_tool_use(payload, workspace=workspace)
-        return emit_pre_tool_use(client, action, reason)
     native_prompt = client == "antigravity" and event == "user-prompt-submit" and (
         payload.get("hookEventName") == "PreInvocation" or "invocationNum" in payload)
+    offer = event == "post-tool-use" or native_prompt or client == "codex" and event == "user-prompt-submit"
+    if event == "pre-tool-use":
+        action, reason = evaluate_pre_tool_use(payload, workspace=workspace, root=root)
+        offer = client != "antigravity" and action == "allow"
+    owner, quota = _relay_event(client, event, payload, relay_root, ws, send=send if offer else None)
+    if sent or event in ("post-tool-use", "session-end"):
+        return 0
+    if event == "pre-tool-use":
+        if owner:
+            return emit_pre_tool_use(client, "deny", owner)
+        return emit_pre_tool_use(client, action, reason, quota)
     if native_prompt and payload.get("invocationNum") != 0:
-        return emit_session_start(client, None)
+        return emit_session_start(client, quota)
+    if owner is ALREADY:
+        print(json.dumps({"decision": "block", "reason": owner}))
+        return 0
+    if event == "user-prompt-submit" and owner:
+        if native_prompt:
+            print(json.dumps({"injectSteps": [{"errorMessage": {"userMessage": owner}},
+                                              {"systemMessage": {"systemMessage": owner}}]}))
+        else:
+            print(json.dumps({"systemMessage": owner, "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit", "additionalContext": owner}}))
+        return 0
     correction = None
     with suppress(Exception):
         correction = _correction_signal(client, event, payload, workspace)
     if event == "user-prompt-submit":
         warning = build_context_warning(payload, antigravity=client == "antigravity", client=client)
         backlog = _todo_notice(client, event, payload, workspace)
-        message = "\n\n".join(filter(None, (warning, backlog)))
+        message = "\n\n".join(filter(None, (quota, warning, backlog)))
+        if quota and native_prompt:
+            return emit_session_start(client, message)
         if message and native_prompt:
             print(json.dumps({"injectSteps": [{"ephemeralMessage": message}]}))
             return 0
         return emit_session_start(client, message)
-    workspace = workspace or _project_root(_extract_workspace(payload))
+    workspace = workspace or root
     notice = None
     # Workers do not update the skills and do not talk to the user.
-    if not payload.get("agent_id") and not (
+    if not os.environ.get("UOS_RELAY_TURN") and not payload.get("agent_id") and not (
             client == "claude" and os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "sdk-cli"):
         startup = payload.get("source") in (None, "startup", "clear")
         with suppress(Exception):
@@ -1995,9 +3008,12 @@ def main(argv=None):
             with suppress(Exception):
                 notice = _memory_notice(workspace, notice, client, payload) or notice
     backlog = _todo_notice(client, event, payload, workspace)
-    summary = build_session_summary(workspace, correction, notice, backlog)
+    summary = "\n\n".join(filter(None, (owner, quota, build_session_summary(workspace, correction, notice, backlog))))
     return emit_session_start(client, summary)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception:
+        sys.exit(0)

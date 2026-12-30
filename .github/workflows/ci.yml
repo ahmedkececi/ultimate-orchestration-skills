@@ -81,3 +81,32 @@ jobs:
           python -B skills/uos-benchmarks/scripts/resolve_lanes.py \
             --workspace . --profile skills/uos-astra/project-profile.example.md \
             --role review --author-family openai --state examples/provider-state.json --now 2026-11-21T16:00:00Z > /dev/null
+
+  plugin:
+    # The Claude plugin once did not load, and no other check could notice it.
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        # Version 2.1.200 does not know the "modules" key in hooks.json.
+        claude: ["2.1.200", latest]
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install the plugin in Claude Code
+        env:
+          NAME: ultimate-orchestration-skills@ultimate-orchestration-skills
+        run: |
+          npm install --global --no-fund --no-audit "@anthropic-ai/claude-code@${{ matrix.claude }}"
+          claude --version
+          claude plugin marketplace add ./
+          claude plugin install "$NAME"
+          claude plugin list --json | tee plugins.json
+          node -e '
+            const row = JSON.parse(require("fs").readFileSync("plugins.json")).find(row => row.id === process.env.NAME);
+            if (!row?.enabled || row.errors?.length) throw Error("The plugin does not load");'

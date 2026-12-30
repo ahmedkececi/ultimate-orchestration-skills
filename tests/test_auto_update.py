@@ -23,7 +23,7 @@ import auto_update  # noqa: E402
 import manager_lock  # noqa: E402
 
 NAMES = ("uos-sol", "uos-astra", "uos-benchmarks", "uos-update", "uos-overnight", "uos-memory", "uos-protect",
-         "uos-close", "uos-panel")
+         "uos-close", "uos-panel", "uos-awake")
 OLD, NEW = "4.4.0", "4.5.0"
 
 
@@ -303,7 +303,7 @@ class AutoUpdateTests(unittest.TestCase):
         def extra(root):
             shutil.copytree(root / "skills/uos-close", root / "skills/uos-extra")
             script = root / "install.sh"
-            script.write_bytes(script.read_bytes().replace(b"uos-close uos-panel\"", b"uos-close uos-panel uos-extra\""))
+            script.write_bytes(script.read_bytes().replace(b"uos-panel uos-awake\"", b"uos-panel uos-awake uos-extra\""))
             script = root / "skills/uos-benchmarks/scripts/auto_update.py"
             script.write_bytes(script.read_bytes().replace(b'"uos-fable", ', b'"uos-extra", "uos-fable", ', 1))
 
@@ -394,6 +394,53 @@ class AutoUpdateTests(unittest.TestCase):
         self.assertEqual(json.loads(codex.read_text()), data)
         self.assertIsNotNone(auto_update.guide(self.project, self.skills))
         self.assertIsNone(auto_update.guide(self.project, self.skills))
+
+    def test_windows_commands_reach_old_copies_once_and_preserve_edits(self):
+        path = self.project / ".codex/hooks.json"
+        path.parent.mkdir()
+        template = json.loads((REPO_ROOT / "examples/hooks/codex-hooks.json").read_text())
+        old = json.loads(json.dumps(template))
+        for entries in old["hooks"].values():
+            del entries[0]["hooks"][0]["commandWindows"]
+        old["hooks"]["PreToolUse"][0]["hooks"][0]["commandWindows"] = "my own check"
+        old["hooks"]["Stop"][0]["hooks"][0]["command"] += " --workspace elsewhere"
+        path.write_text(json.dumps(old))
+        state = {"hooks": [f"codex:Stop:{self.project}"]}
+        self.assertEqual(auto_update.complete_hooks(self.project, state, self.skills), ["codex"])
+        saved = json.loads(path.read_text())["hooks"]
+        for event in ("SessionStart", "UserPromptSubmit"):
+            self.assertEqual(saved[event], template["hooks"][event])
+        for event in ("PreToolUse", "Stop"):
+            self.assertEqual(saved[event], old["hooks"][event])
+        path.write_text(json.dumps(old))
+        self.assertEqual(auto_update.complete_hooks(self.project, state, self.skills), [])
+        self.assertEqual(json.loads(path.read_text()), old)
+
+    def test_permission_request_added_once_with_time_to_answer_and_windows_command(self):
+        path = self.project / ".codex/hooks.json"
+        path.parent.mkdir()
+        data = json.loads((REPO_ROOT / "examples/hooks/codex-hooks.json").read_text())
+        expected = data["hooks"].pop("PermissionRequest")
+        path.write_text(json.dumps(data))
+        state = {"hooks": [f"codex:{key}:{self.project}" for key in ("commandWindows", "Stop", "PostToolUse")]}
+        self.assertEqual(auto_update.complete_hooks(self.project, state, self.skills), ["codex"])
+        self.assertEqual(json.loads(path.read_text())["hooks"]["PermissionRequest"], expected)
+        path.write_text(json.dumps(data))
+        self.assertEqual(auto_update.complete_hooks(self.project, state, self.skills), [])
+        self.assertEqual(json.loads(path.read_text()), data)
+
+    def test_post_tool_reaches_a_project_that_already_has_windows_hooks_once(self):
+        path = self.project / ".codex/hooks.json"
+        path.parent.mkdir()
+        data = json.loads((REPO_ROOT / "examples/hooks/codex-hooks.json").read_text())
+        expected = data["hooks"].pop("PostToolUse")
+        custom = {"hooks": [{"command": "custom"}]}
+        data["hooks"]["PostToolUse"] = [custom]
+        path.write_text(json.dumps(data))
+        state = {"hooks": [f"codex:{key}:{self.project}" for key in ("commandWindows", "Stop")]}
+        self.assertEqual(auto_update.complete_hooks(self.project, state, self.skills), ["codex"])
+        self.assertEqual(json.loads(path.read_text())["hooks"]["PostToolUse"], [custom, *expected])
+        self.assertEqual(auto_update.complete_hooks(self.project, state, self.skills), [])
 
     def test_a_first_install_and_foreign_hooks_stay_quiet(self):
         hooks = self.project / ".codex/hooks.json"

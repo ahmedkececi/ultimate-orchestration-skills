@@ -1,15 +1,11 @@
-"""Phone notification tests using a local ntfy stand-in."""
+"""Local desktop notification tests."""
 
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
-from queue import Queue
-import subprocess
 import sys
 import tempfile
-from threading import Event, Thread
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "uos-benchmarks" / "scripts"
@@ -17,152 +13,85 @@ sys.path.insert(0, str(SCRIPTS))
 import notify
 
 
-class PhoneTests(unittest.TestCase):
+class NotifyTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        env = patch.dict(os.environ, XDG_CONFIG_HOME=folder.name,
-                         ORCHESTRATION_SHARED_QUOTA=str(Path(folder.name) / "other" / "shared-quota.json"))
+        self.root = Path(folder.name)
+        env = patch.dict(os.environ, XDG_CONFIG_HOME=str(self.root))
         env.start()
         self.addCleanup(env.stop)
-        self.settings = Path(folder.name) / "uos" / "notify.json"
-        self.url = "http://127.0.0.1:1/private-topic"
+        notify._started.clear()
 
-    def cli(self, *args):
-        return subprocess.run([sys.executable, "-I", "-B", str(SCRIPTS / "notify.py"), "phone", *args],
-                              capture_output=True, text=True, timeout=8)
+    def test_commands_keep_text_out_of_scripts(self):
+        text = '"; touch /tmp/x; $(id)'
+        argv, extra = notify.command("UOS", text, "darwin")
+        self.assertEqual(argv[0], "osascript")
+        self.assertEqual(argv[-2:], ["UOS", text])
+        self.assertEqual(extra, {})
 
-    def server(self, *, status=200, hold=False):
-        received = Queue()
-        release = Event()
+        argv, extra = notify.command("UOS", text, "win32")
+        self.assertEqual(argv[0], "powershell")
+        self.assertNotIn(text, " ".join(argv))
+        self.assertEqual(extra, {"UOS_NOTIFY_TITLE": "UOS", "UOS_NOTIFY_BODY": text})
 
-        class Handler(BaseHTTPRequestHandler):
-            def do_POST(self):
-                received.put((self.path, self.headers["Title"], self.rfile.read(int(self.headers["Content-Length"]))))
-                if hold:
-                    release.wait(8)
-                    return
-                self.send_response(status)
-                self.end_headers()
+        with patch.object(notify.shutil, "which", return_value="/usr/bin/notify-send"):
+            self.assertEqual(notify.command("UOS", text, "linux"), (["notify-send", "--", "UOS", text], {}))
+        with patch.object(notify.shutil, "which", return_value=None):
+            self.assertIsNone(notify.command("UOS", text, "linux"))
 
-            def log_message(self, *args):
-                pass
+    def test_send_starts_local_notifier_and_handles_missing_or_failing_tools(self):
+        finished = MagicMock()
+        finished.poll.return_value = 0
+        running = MagicMock()
+        running.poll.return_value = None
+        notify._started[:] = [finished]
 
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        thread = Thread(target=server.serve_forever, daemon=True)
-        thread.start()
+        with patch.object(notify, "command", return_value=(["notify-send", "--", "UOS", "1 done"], {"EXTRA": "1"})), \
+                patch.object(notify.subprocess, "Popen", return_value=running) as popen:
+            self.assertTrue(notify.send("UOS", "1 done"))
+        self.assertEqual(notify._started, [running])
+        self.assertEqual(popen.call_args.args[0], ["notify-send", "--", "UOS", "1 done"])
+        self.assertEqual(popen.call_args.kwargs["env"]["EXTRA"], "1")
 
-        def close():
-            release.set()
-            server.shutdown()
-            server.server_close()
-            thread.join()
+        with patch.object(notify, "command", return_value=None), patch.object(notify.subprocess, "Popen") as popen:
+            self.assertFalse(notify.send("UOS", "1 done"))
+            popen.assert_not_called()
 
-        self.addCleanup(close)
-        self.url = f"http://127.0.0.1:{server.server_port}/private-topic"
-        return received
+        with patch.object(notify, "command", return_value=(["osascript"], {})), \
+                patch.object(notify.subprocess, "Popen", side_effect=OSError):
+            self.assertFalse(notify.send("UOS", "1 done"))
 
-    def test_setup_status_and_off_keep_address_private(self):
-        default = self.cli()
-        self.assertEqual((default.returncode, default.stdout.splitlines()[0]), (0, "1. Install the ntfy app."))
-        setup = self.cli("--url", self.url)
-        self.assertEqual(setup.returncode, 0, setup.stderr)
-        self.assertIn("through that server", setup.stdout)
-        self.assertIn("Anyone who knows the topic", setup.stdout)
-        self.assertIn("long random topic", setup.stdout)
-        self.assertIn(self.url, self.settings.read_text(encoding="utf-8"))
-        enabled = self.cli()
-        self.assertEqual((enabled.returncode, enabled.stdout.strip()), (0, "Phone notices are on."))
-        disabled = self.cli("--off")
-        self.assertEqual((disabled.returncode, disabled.stdout.strip()), (0, "Phone notices are off."))
-        self.assertFalse(self.settings.exists())
-        for result in (setup, enabled, disabled):
-            self.assertNotIn("private-topic", result.stdout + result.stderr)
+    def test_a_notice_is_short_and_starts_with_the_point(self):
+        for text, notice in (
+                ("Done.", "Done."),
+                ("## Done\n- **Form** in `a.py`, see [the page](https://example.com/x)", "Done Form in a.py, see the page"),
+                ("The form works. It keeps the draft. " + "More details follow here. " * 9, None),
+                ("word " * 60, "word " * 22 + "word…"),
+                ("x" * 300, "x" * 119 + "…")):
+            found = notify.short(text)
+            self.assertLessEqual(len(found), notify.LONGEST)
+            self.assertEqual(found, notice or "The form works. It keeps the draft. " + " ".join(["More details follow here."] * 3))
+        long = "The old price list has two currencies. " * 5 + "Which one should the shop show? I would take the first."
+        self.assertEqual(notify.short(long, question=True), "Which one should the shop show?")
 
-    def test_unset_phone_suggests_a_fresh_topic_without_saving(self):
-        topics = []
-        for _ in range(2):
-            install, subscribe, command = self.cli().stdout.splitlines()
-            self.assertIn("Install the ntfy app", install)
-            topic = subscribe.split()[-1].rstrip(".")
-            self.assertRegex(topic, r"^[A-Za-z0-9_-]{20,}$")
-            self.assertEqual(subscribe, f"2. Subscribe to this topic on ntfy.sh: {topic}")
-            self.assertEqual(command, f"3. Run: uos phone --url https://ntfy.sh/{topic}")
-            topics.append(topic)
-        self.assertNotEqual(*topics)
-        self.assertFalse(self.settings.parent.exists())
+    def test_marks_cannot_hide_a_password_in_a_question(self):
+        for label in ("**Password:**", "Pass**word**:", "[Password](help):"):
+            text = "Uzun bir açıklama var. " * 9 + f"Şifre {label} demoPa55 kullanılsın mı?"
+            self.assertEqual(notify.short(text, question=True), "Şifre [REDACTED] kullanılsın mı?")
+        self.assertEqual(notify.short("ghp__1234567890"), "[REDACTED]")
 
-    def test_bad_addresses_are_rejected_without_printing_them(self):
-        for url in ("http://192.0.2.1/private-topic", "ftp://127.0.0.1/private-topic",
-                    "https://user:key@127.0.0.1/private-topic", "http://127.0.0.1:bad/private-topic"):
-            with self.subTest(scheme=url.split(":")[0]):
-                result = self.cli("--url", url)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertNotIn("private-topic", result.stdout + result.stderr)
-                self.assertFalse(self.settings.exists())
+    def test_old_notify_json_is_ignored(self):
+        self.assertFalse(hasattr(notify, "phone"))
+        old = self.root / "uos" / "notify.json"
+        old.parent.mkdir(parents=True)
+        for content in ('{"url": "https://ntfy.sh/example-topic"}', "{broken json"):
+            with self.subTest(content=content):
+                old.write_text(content, encoding="utf-8")
+                with patch.object(notify, "command", return_value=None), patch.object(notify.subprocess, "Popen") as popen:
+                    self.assertFalse(notify.send("UOS", "1 done"))
+                    popen.assert_not_called()
 
-    def test_explicit_phone_test_posts_and_reports_only_status(self):
-        received = self.server()
-        self.assertEqual(self.cli("--url", self.url).returncode, 0)
-        result = self.cli("--test")
-        self.assertEqual((result.returncode, result.stdout.strip()), (0, "Test notice sent."))
-        self.assertEqual(received.get(timeout=2), ("/private-topic", "UOS", b"Phone notices are on."))
 
-    def test_test_failure_does_not_disclose_the_address(self):
-        self.server(status=503)
-        self.assertEqual(self.cli("--url", self.url).returncode, 0)
-        result = self.cli("--test")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertNotIn("private-topic", result.stdout + result.stderr)
-
-    def test_send_stays_local_by_default_and_for_private_text(self):
-        with patch.object(notify, "command", return_value=None), patch.object(notify.subprocess, "Popen") as start:
-            self.assertFalse(notify.send("UOS", "Notifications are on."))
-            start.assert_not_called()
-        self.assertEqual(self.cli("--url", self.url).returncode, 0)
-        with patch.object(notify, "command", return_value=None), patch.object(notify.subprocess, "Popen") as start:
-            self.assertFalse(notify.send("UOS · PrivateProject", "unit is done"))
-            for body in ("/private/path", "PrivateProject", "model output", "api-key=secret"):
-                self.assertFalse(notify.send("UOS", body))
-            start.assert_not_called()
-
-    def test_phone_only_notice_shows_nothing_here(self):
-        with patch.object(notify.subprocess, "Popen") as start:
-            self.assertFalse(notify.phone("UOS", "1 done"))
-            start.assert_not_called()
-        received = self.server()
-        self.assertEqual(self.cli("--url", self.url).returncode, 0)
-        with patch.object(notify, "command", side_effect=AssertionError):
-            self.assertFalse(notify.phone("UOS · PrivateProject", "u1 is done"))
-            self.assertTrue(notify.phone("UOS", "1 done"))
-        process = notify._started[-1]
-        self.addCleanup(process.wait, 8)
-        self.assertEqual(received.get(timeout=3), ("/private-topic", "UOS", b"1 done"))
-        self.assertEqual(process.wait(timeout=2), 0)
-
-    def test_dashboard_summaries_keep_the_original_text(self):
-        received = self.server()
-        self.assertEqual(self.cli("--url", self.url).returncode, 0)
-        for body in ("1 done, 2 waiting for you", "1 iş bitti, 2 iş seni bekliyor", "Bildirimler açık."):
-            with self.subTest(body=body), patch.object(notify, "command", return_value=None):
-                self.assertTrue(notify.send("UOS", body))
-                process = notify._started[-1]
-                self.addCleanup(process.wait, 8)
-                self.assertEqual(received.get(timeout=3), ("/private-topic", "UOS", body.encode()))
-                self.assertEqual(process.wait(timeout=2), 0)
-
-    def test_send_detaches_limits_text_and_times_out(self):
-        received = self.server(hold=True)
-        self.assertEqual(self.cli("--url", self.url).returncode, 0)
-        body = ", ".join(f"{kind}: {i}" for i, kind in enumerate((
-            "context errors", "context warnings", "units open over 24h", "stale reservations", "unknown ages",
-            "quota issues", "lane errors", "unmeasured lanes", "manager lock errors", "target errors",
-            "locked or parked targets", "tracked local files", "yellow health", "red health")))
-        self.assertGreater(len(body), 200)
-        with patch.object(notify, "command", return_value=None):
-            self.assertTrue(notify.send("UOS", body))
-        process = notify._started[-1]
-        self.addCleanup(process.wait, 8)
-        self.assertIsNone(process.poll())
-        self.assertEqual(received.get(timeout=3), ("/private-topic", "UOS", body[:197].encode()))
-        self.assertEqual(process.wait(timeout=6), 0)
+if __name__ == "__main__":
+    unittest.main()

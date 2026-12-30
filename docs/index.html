@@ -293,7 +293,7 @@
   <main id="main">
     <section class="hero wrap">
       <div class="intro">
-        <div class="eyebrow"><i></i><span data-i18n="version">Chat skills + Python · UOS 4.7.3</span></div>
+        <div class="eyebrow"><i></i><span data-i18n="version">Chat skills + Python · UOS 4.8.0</span></div>
         <h1><span data-i18n="title">Out of quota</span> <em data-i18n="accent">mid-fix?</em></h1>
         <p class="lead" data-i18n="lead">Another model can pick up the same files and finish the job.</p>
         <p data-i18n="summary">Let your Claude Code, Codex or Antigravity chat manage the work. UOS checks quota, picks a model you allow and tests the fix.</p>
@@ -438,6 +438,16 @@
         </dl>
       </details>
       <details>
+        <summary data-i18n="fg8">When your quota ends or you are away</summary>
+        <dl class="features">
+          <dt><a data-file="skills/uos-benchmarks/references/relay.md" data-i18n="f44">Next coordinator</a></dt><dd data-i18n="f44d">Turn this on in the panel. When the quota of your chat ends, another AI from the order you set takes over with a handover note, starts work, checks it and goes on. “Hand over now” does it at once. Not yet tried with a quota that really ran out.</dd>
+          <dt><a data-file="skills/uos-benchmarks/references/relay.md" data-i18n="f45">Chat with the new coordinator</a></dt><dd data-i18n="f45d">The Chat tab shows what it does and takes your messages. Your own Claude Code, Codex or Antigravity chat goes on there too: write to it, edit what you sent, and allow or deny a step. You can take the project back at any time.</dd>
+          <dt><a data-file="skills/uos-benchmarks/references/relay.md" data-i18n="f46">You choose when it asks</a></dt><dd data-i18n="f46d">Choose “Ask me”, “Approve for me” or “Full access”. With the second it decides and commits by itself and asks only before it pushes or publishes. The third allows that too, for eight hours.</dd>
+          <dt><a data-file="skills/uos-benchmarks/references/relay.md" data-i18n="f47">UOS on your phone</a></dt><dd data-i18n="f47d">The panel becomes an app on your phone with notices. You pair it once with a QR code. It runs over Tailscale, so nothing is open to the internet. Tried on an iPhone, not yet on Android.</dd>
+          <dt><a data-file="skills/uos-awake/SKILL.md" data-i18n="f48">Keep the computer awake</a></dt><dd data-i18n="f48d">Tell your coordinator that you are leaving, or write /uos-awake. The computer then stays awake for 12 hours, so messages from your phone still arrive. Keep a laptop’s lid open.</dd>
+        </dl>
+      </details>
+      <details>
         <summary data-i18n="fg3">Proving the result</summary>
         <dl class="features">
           <dt><a data-file="skills/uos-benchmarks/references/unit-workflow.md" data-i18n="f20">Checks before and after</a></dt><dd data-i18n="f20d">UOS runs your checks itself. It names a check that already passed before the work, common signs of weakened tests and results that are out of date.</dd>
@@ -469,7 +479,7 @@
         <summary data-i18n="fg6">Keeping an eye on it</summary>
         <dl class="features">
           <dt><a data-file="examples/live-panel.md" data-i18n="f33">Live panel</a></dt><dd data-i18n="f33d">uos opens it in the browser, uos t (panel.py) in the terminal. It shows quota, accounts, each task with its checks and cost, how long the quota lasts at this pace and what happened while it was closed. The browser also has a board.</dd>
-          <dt><a data-file="skills/uos-benchmarks/references/phone-notice.md" data-i18n="f34">Notices</a></dt><dd data-i18n="f34d">The terminal panel can notify you on the computer. uos phone sets up short notices with counts only, through ntfy. Both are off at first. Not yet tried with a real phone.</dd>
+          <dt><a data-file="examples/live-panel.md" data-i18n="f34">Notices</a></dt><dd data-i18n="f34d">The terminal panel can notify you on the computer. Off at first.</dd>
           <dt><a data-file="skills/uos-benchmarks/references/scheduled-check.md" data-i18n="f35">Health checks</a></dt><dd data-i18n="f35d">uos doctor finds setup problems and their repair step. session_audit.py checks readiness before unattended work, context size, tracked local files and old reservations. It can run weekly.</dd>
         </dl>
       </details>
@@ -547,7 +557,7 @@
       <a href="https://github.com/ahmedkececi/ultimate-orchestration-skills/blob/main/README.md" lang="en">English</a>
       <a href="https://github.com/ahmedkececi/ultimate-orchestration-skills/blob/main/README.tr.md" lang="tr">Türkçe</a>
       <a data-file="LICENSE">MIT</a>
-      <a data-file="CHANGELOG.md"><span data-i18n="release">Release notes</span> <span class="version-pill">v4.7.3</span></a>
+      <a data-file="CHANGELOG.md"><span data-i18n="release">Release notes</span> <span class="version-pill">v4.8.0</span></a>
     </div>
   </footer>
   <script>
@@ -558,7 +568,7 @@
       const PRESETS = {
         astra: {
           id: "astra", name: "Astra", dir: "uos-astra", client: "Codex", command: "$uos-astra",
-          measuredUpfrontPct: 87.2, skillBytes: 8946, refBytes: 60679,
+          measuredUpfrontPct: 87.2, skillBytes: 8983, refBytes: 61035,
           lanes: [
             {model: "claude-opus-5-6", effort: "medium", pool: "claude", runner: "claude -p", roles: ["coding"], restricted_data: true},
             {model: "claude-opus-5-6", effort: "high", pool: "claude", runner: "claude -p", roles: ["coding", "reasoning", "review"], restricted_data: true},
@@ -572,7 +582,7 @@
         },
         sol: {
           id: "sol", name: "Sol", dir: "uos-sol", client: "Codex", command: "$uos-sol",
-          measuredUpfrontPct: 87.2, skillBytes: 8916, refBytes: 60592,
+          measuredUpfrontPct: 87.2, skillBytes: 8953, refBytes: 60948,
           lanes: [
             {model: "claude-opus-5-6", effort: "medium", pool: "claude", runner: "claude -p", roles: ["coding"], restricted_data: true},
             {model: "claude-opus-5-6", effort: "high", pool: "claude", runner: "claude -p", roles: ["coding", "reasoning", "review"], restricted_data: true},
@@ -586,7 +596,7 @@
         },
         opus: {
           id: "opus", name: "Opus", dir: "uos-opus", client: "Claude Code", command: "/uos-opus",
-          measuredUpfrontPct: 87.9, skillBytes: 8301, refBytes: 60033,
+          measuredUpfrontPct: 87.9, skillBytes: 8338, refBytes: 60389,
           lanes: [
             {model: "gpt-6.2-sol", effort: "high", pool: "codex", runner: "codex exec", roles: ["coding", "review"], restricted_data: false},
             {model: "gpt-6.2-sol", effort: "xhigh", pool: "codex", runner: "codex exec", roles: ["reasoning"], restricted_data: false},
@@ -599,7 +609,7 @@
         },
         fable: {
           id: "fable", name: "Fable", dir: "uos-fable", client: "Claude Code", command: "/uos-fable",
-          measuredUpfrontPct: 87.5, skillBytes: 8726, refBytes: 60881,
+          measuredUpfrontPct: 87.5, skillBytes: 8763, refBytes: 61237,
           lanes: [
             {model: "gpt-6.2-sol", effort: "high", pool: "codex", runner: "codex exec", roles: ["coding", "review"], restricted_data: false},
             {model: "gpt-6.2-sol", effort: "xhigh", pool: "codex", runner: "codex exec", roles: ["reasoning"], restricted_data: false},
@@ -612,7 +622,7 @@
         },
         neon: {
           id: "neon", name: "Neon", dir: "uos-neon", client: "Antigravity", command: "/uos-neon",
-          measuredUpfrontPct: 87.4, skillBytes: 9006, refBytes: 62619,
+          measuredUpfrontPct: 87.4, skillBytes: 9043, refBytes: 62975,
           lanes: [
             {model: "gpt-6.2-sol", effort: "high", pool: "codex", runner: "codex exec", roles: ["coding", "review"], restricted_data: false},
             {model: "gpt-6.2-sol", effort: "xhigh", pool: "codex", runner: "codex exec", roles: ["reasoning"], restricted_data: false},
@@ -862,6 +872,17 @@
           f18d: "uos todo and both panels show, add and finish the tasks of the project’s one Markdown file, or hand them to the coordinator.",
           f19: "Cloud workers",
           f19d: "cloud_unit.py hands a task to a provider’s cloud. With Claude and Antigravity you run one command yourself. The change comes back as a patch that you test on your computer. Not yet tried with a real cloud task.",
+          fg8: "When your quota ends or you are away",
+          f44: "Next coordinator",
+          f44d: "Turn this on in the panel. When the quota of your chat ends, another AI from the order you set takes over with a handover note, starts work, checks it and goes on. “Hand over now” does it at once. Not yet tried with a quota that really ran out.",
+          f45: "Chat with the new coordinator",
+          f45d: "The Chat tab shows what it does and takes your messages. Your own Claude Code, Codex or Antigravity chat goes on there too: write to it, edit what you sent, and allow or deny a step. You can take the project back at any time.",
+          f46: "You choose when it asks",
+          f46d: "Choose “Ask me”, “Approve for me” or “Full access”. With the second it decides and commits by itself and asks only before it pushes or publishes. The third allows that too, for eight hours.",
+          f47: "UOS on your phone",
+          f47d: "The panel becomes an app on your phone with notices. You pair it once with a QR code. It runs over Tailscale, so nothing is open to the internet. Tried on an iPhone, not yet on Android.",
+          f48: "Keep the computer awake",
+          f48d: "Tell your coordinator that you are leaving, or write /uos-awake. The computer then stays awake for 12 hours, so messages from your phone still arrive. Keep a laptop’s lid open.",
           fg3: "Proving the result",
           f20: "Checks before and after",
           f20d: "UOS runs your checks itself. It names a check that already passed before the work, common signs of weakened tests and results that are out of date.",
@@ -895,7 +916,7 @@
           f33: "Live panel",
           f33d: "uos opens it in the browser, uos t (panel.py) in the terminal. It shows quota, accounts, each task with its checks and cost, how long the quota lasts at this pace and what happened while it was closed. The browser also has a board.",
           f34: "Notices",
-          f34d: "The terminal panel can notify you on the computer. uos phone sets up short notices with counts only, through ntfy. Both are off at first. Not yet tried with a real phone.",
+          f34d: "The terminal panel can notify you on the computer. Off at first.",
           f35: "Health checks",
           f35d: "uos doctor finds setup problems and their repair step. session_audit.py checks readiness before unattended work, context size, tracked local files and old reservations. It can run weekly.",
           fg7: "Memory and safety",
@@ -933,7 +954,7 @@
           footerLeft: "Bundled scores · Dec 26, 2026 · Artificial Analysis",
           dark: "Use dark theme",
           light: "Use light theme",
-          version: "Chat skills + Python · UOS 4.7.3",
+          version: "Chat skills + Python · UOS 4.8.0",
           equation: "Estimate = current use + provider baseline × model weight × task size × 1.4 safety margin. The line marks 90%.",
           installNote: "The Claude plugin includes hooks that check actions as you work. For Codex or Antigravity, inspect the installer first. Run it in the project folder with sh (Git Bash on Windows). It verifies the release archive and leaves hooks off.",
           guide: "More options, including npx ↗",
@@ -1099,6 +1120,17 @@
           f18d: "uos todo ve iki panel, projenin tek Markdown dosyasındaki görevleri gösterir, ekler, bitirir veya koordinatöre iletir.",
           f19: "Bulutta çalışma",
           f19d: "cloud_unit.py bir işi sağlayıcının bulutuna verir. Claude ve Antigravity’de bir komutu kendin çalıştırırsın. Değişiklik yama olarak gelir ve bilgisayarında sınanır. Gerçek bir bulut göreviyle henüz denenmedi.",
+          fg8: "Kotan bitince veya başında değilken",
+          f44: "Sıradaki koordinatör",
+          f44d: "Panelden açarsın. Sohbetinin kotası bitince belirlediğin sıradaki başka bir yapay zekâ devir notuyla yönetimi alır, iş başlatır, kontrol eder ve devam eder. “Şimdi devret” bunu hemen yapar. Gerçekten biten bir kotayla henüz denenmedi.",
+          f45: "Yeni koordinatörle sohbet",
+          f45d: "Sohbet sekmesi ne yaptığını gösterir ve yazdıklarını ona iletir. Kendi Claude Code, Codex veya Antigravity sohbetin de burada sürer: Ona yazabilir, gönderdiğini düzenleyebilir, izin isteyen adıma onay verebilirsin. Projeyi istediğin an geri alabilirsin.",
+          f46: "Ne zaman soracağını sen seçersin",
+          f46d: "“Bana sor”, “Benim yerime onayla” veya “Tam yetki” seç. İkincisinde kendisi karar verir ve commit eder, yalnızca yükleme ve yayından önce sorar. Üçüncüsünde sekiz saat boyunca bunları da kendisi yapar.",
+          f47: "Telefonunda UOS",
+          f47d: "Panel, telefonunda bildirim gönderen bir uygulama olur. QR koduyla bir kez eşlersin. Tailscale üzerinden çalıştığı için internete açık bir şey yoktur. iPhone’da denendi, Android’de henüz denenmedi.",
+          f48: "Bilgisayarı uyanık tutma",
+          f48d: "Koordinatörüne çıktığını söyle veya /uos-awake yaz. Bilgisayar 12 saat uyanık kalır ve telefondan yazdıkların ulaşır. Dizüstünün kapağını açık bırak.",
           fg3: "Sonucun kanıtlanması",
           f20: "Öncesi ve sonrası kontrol",
           f20d: "Kontrollerini UOS kendisi çalıştırır. İşten önce de geçen kontrolü, zayıflatılmış testin bilinen işaretlerini ve güncelliğini yitiren sonucu söyler.",
@@ -1132,7 +1164,7 @@
           f33: "Canlı panel",
           f33d: "uos tarayıcıda, uos t (panel.py) terminalde açar. Kotayı, hesapları, her işin kontrollerini ve maliyetini, kotanın bu hızla ne kadar yeteceğini ve kapalıyken olanları gösterir. Tarayıcıda işleri pano olarak da görebilirsin.",
           f34: "Bildirimler",
-          f34d: "Terminal paneli bilgisayarında bildirim gösterebilir. uos phone ntfy ile telefonuna yalnızca sayı içeren kısa bildirimler kurar. İkisi de başta kapalıdır. Gerçek bir telefonla henüz denenmedi.",
+          f34d: "Terminal paneli bilgisayarında bildirim gösterebilir. Başta kapalıdır.",
           f35: "Sağlık kontrolü",
           f35d: "uos doctor kurulum sorunlarını ve çözüm adımını bulur. session_audit.py gözetimsiz çalışma öncesi hazırlığı, bağlam boyutunu, Git’e girmiş yerel dosyaları ve eski kota ayırmalarını denetler. Haftalık da çalışabilir.",
           fg7: "Hafıza ve güvenlik",
@@ -1170,7 +1202,7 @@
           footerLeft: "Paketle gelen puanlar · 26 Aralık 2026 · Artificial Analysis",
           dark: "Koyu temaya geç",
           light: "Açık temaya geç",
-          version: "Sohbet becerileri + Python · UOS 4.7.3",
+          version: "Sohbet becerileri + Python · UOS 4.8.0",
           equation: "Tahmin = mevcut kullanım + sağlayıcının temel değeri × model ağırlığı × iş büyüklüğü × 1,4 güvenlik payı. Çizgi %90 sınırını gösterir.",
           installNote: "Claude eklentisi çalışırken işlemleri denetleyen kancalarla gelir. Codex veya Antigravity kullanıyorsan önce betiği incele. Proje klasöründe sh ile çalıştır. Windows’ta Git Bash kullan. Betik sürüm arşivini doğrular ve kancaları kapalı bırakır.",
           guide: "npx ve diğer seçenekler ↗",

@@ -27,7 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import accounts
 from catalogs import _configure_stdio, fields, rows
 import resolve_lanes
-from state_lock import state_lock
+from state_lock import replace_file, state_lock
 
 
 FINISHED_TTL = timedelta(hours=6)
@@ -403,7 +403,7 @@ def write_file(path, data):
             os.chmod(temp, 0o644 if path.name.startswith("team-") else 0o600)  # Teammates read team files.
             if path.is_symlink():
                 raise ValueError("Shared quota cannot use a symlink.")
-            os.replace(temp, path)
+            replace_file(temp, path)
         finally:
             temp.unlink(missing_ok=True)
 

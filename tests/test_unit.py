@@ -59,6 +59,38 @@ class Workspace(unittest.TestCase):
         return json.loads(path.read_text(encoding="utf-8"))
 
 
+class QuotaTests(Workspace):
+    def test_local_gemini_answer_is_dropped_if_the_login_changes(self):
+        import unit
+
+        with patch.object(unit, "login_of", side_effect=["gemini||a", "gemini||b"]), \
+                patch.object(unit.live_quota, "nearby", return_value={"five_hour_pct": 97}), \
+                patch.object(unit, "store_reading") as store:
+            unit.keep_fresh(self.ws, "gemini", ask=False)
+            store.assert_not_called()
+
+
+    def test_switching_back_asks_once_even_if_the_login_is_not_due(self):
+        import unit
+
+        other = self.project("two")
+        readings = iter(((10, 3), (80, 2), (12, 1)))
+
+        def read(ws, pool):
+            pct, age = next(readings)
+            return read_quota.read_manual(pool, five_hour=pct, now=datetime.now(timezone.utc) - timedelta(seconds=age))
+
+        with patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(self.root)), \
+                patch.object(unit, "read_pool", side_effect=read) as ask:
+            for account, pct in (("a", 10), ("b", 80), ("a", 12)):
+                (self.root / ".claude.json").write_text(json.dumps({"oauthAccount": {"accountUuid": account}}))
+                unit.keep_fresh(self.ws, "claude", ask=False)
+                for ws in (self.ws, other, self.ws):
+                    unit.keep_fresh(ws, "claude")
+                    self.assertEqual(self.read(ws / resolve_lanes.WORKSPACE_STATE)["claude"]["five_hour_pct"], pct)
+            self.assertEqual(ask.call_count, 3)
+
+
 class SharedTests(Workspace):
     def test_standalone_cancel_and_burn_release_shared_hold(self):
         self.enable()

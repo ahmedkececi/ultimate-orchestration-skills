@@ -119,7 +119,7 @@ class CommandTests(unittest.TestCase):
         routes = {"run": ("run.py",), "undo": ("run.py", "undo"),
                   "queue": ("work_queue.py",), "budget": ("connect_ai.py", "budget"),
                   "plan": ("plan.py",), "status": ("unit.py", "list"),
-                  "doctor": ("doctor.py",), "why": ("why.py",)}
+                  "doctor": ("doctor.py",), "why": ("why.py",), "relay": ("relay.py",)}
         scripts = self.root / "scripts"
         scripts.mkdir()
         for name, *_ in routes.values():
@@ -136,6 +136,9 @@ class CommandTests(unittest.TestCase):
             self.assertEqual(uos.main(["--workspace", str(inner), "--lang", "tr", "doctor", "--all"]), 4)
             run.assert_called_with([sys.executable, "-I", "-B", str(scripts / "doctor.py"),
                                     "--lang", "tr", "--all"], cwd=inner)
+            self.assertEqual(uos.main(["--lang", "tr", "relay", "say", "bir dakika", "--now"]), 4)
+            run.assert_called_with([sys.executable, "-I", "-B", str(scripts / "relay.py"),
+                                    "--lang", "tr", "say", "bir dakika", "--now"], cwd=project)
 
     def test_missing_sibling_reports_one_sentence(self):
         with patch.object(uos, "HERE", self.root), patch.object(uos, "language", return_value="en"), \
@@ -155,22 +158,19 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertTrue(result.stdout.startswith(expected), result.stdout)
 
-    def test_review_and_phone_short_commands(self):
+    def test_review_and_rename_short_commands(self):
         routes = ((["review"], "unit.py", "review-mode", "status"),
                   (["review", "on"], "unit.py", "review-mode", "on"),
                   (["review", "off"], "unit.py", "review-mode", "off"),
                   (["rename", "lab", "My name"], "connect_ai.py", "rename", "--pool", "lab", "--name", "My name"),
                   (["rename", "lab", ""], "connect_ai.py", "rename", "--pool", "lab", "--name", ""),
-                  (["rename", "--pool", "lab", "--name", "x"], "connect_ai.py", "rename", "--pool", "lab", "--name", "x"),
-                  (["phone"], "notify.py", "phone"),
-                  (["phone", "--url", "https://ntfy.sh/example"], "notify.py", "phone", "--url", "https://ntfy.sh/example"),
-                  (["phone", "--test"], "notify.py", "phone", "--test"),
-                  (["phone", "--off"], "notify.py", "phone", "--off"))
+                  (["rename", "--pool", "lab", "--name", "x"], "connect_ai.py", "rename", "--pool", "lab", "--name", "x"))
         with patch.object(uos.subprocess, "run", return_value=subprocess.CompletedProcess([], 4)) as run:
             for args, script, *child_args in routes:
                 with self.subTest(args=args):
                     self.assertEqual(uos.main(["--workspace", str(self.root), *args]), 4)
                     run.assert_called_with([sys.executable, "-I", "-B", str(uos.HERE / script), *child_args], cwd=self.root)
+        self.assertNotIn("phone", uos.COMMANDS)
 
 
 class BackgroundTests(unittest.TestCase):

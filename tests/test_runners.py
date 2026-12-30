@@ -33,6 +33,40 @@ class RunnerTests(unittest.TestCase):
             "\n".join(f"print({json.dumps(event)!r})" for event in events)
             + f"\nraise SystemExit({exit_code})", client), timeout=5)
 
+    def test_resume_keeps_the_login_model_and_level_but_not_the_open_apps_variables(self):
+        turn = dict(client="claude", session="chat", model="claude-opus-5-6", effort="low", permission="default")
+        env = dict(CLAUDE_CONFIG_DIR="/old", CLAUDE_CODE_ENTRYPOINT="claude-desktop", CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH="1",
+                   CLAUDE_CODE_MESSAGING_SOCKET="x", CLAUDE_CODE_MAX_OUTPUT_TOKENS="9", PATH="p")
+        for home, extra in ((Path.home() / ".claude", {}), (self.ws, {"CLAUDE_CONFIG_DIR": str(self.ws)})):
+            spec = runners.resume_chat({**turn, "home": str(home)}, "hello", self.ws, env)
+            self.assertEqual(spec.env, dict(extra, CLAUDE_CODE_MAX_OUTPUT_TOKENS="9", PATH="p"))
+            self.assertEqual(spec.argv[-4:], ["--model", "claude-opus-5-6", "--effort", "low"])
+
+    def test_codex_resume_inherits_approval_only_for_prompting_sessions_and_keeps_the_sandbox(self):
+        turn = dict(client="codex", session="thread", home=str(self.ws))
+        for sandbox in ("workspace-write", "read-only"):
+            old = runners.resume_chat(dict(turn, sandbox=sandbox), "hello", self.ws, {}).argv
+            self.assertIn('approval_policy="never"', old)
+            self.assertIn(f'sandbox_mode="{sandbox}"', old)
+            for mode in ("dontAsk", "bypassPermissions", "unknown"):
+                self.assertEqual(runners.resume_chat(dict(turn, permission=mode, sandbox=sandbox), "hello", self.ws, {}).argv, old)
+            saved = runners.resume_chat(dict(turn, permission="default", sandbox=sandbox), "hello", self.ws, {}).argv
+            self.assertEqual(saved, old[:3] + old[5:])
+            self.assertNotIn("approval_policy", " ".join(saved))
+            self.assertIn("sandbox_workspace_write.network_access=false", saved)
+            self.assertIn("sandbox_workspace_write.writable_roots=[]", saved)
+        self.assertIn('approval_policy="never"', runners.command("codex", "test", "high", "hi", self.ws).argv)
+
+    def test_windows_resume_without_a_console(self):
+        turn = dict(client="codex", session="thread", home=str(self.ws), sandbox="workspace-write")
+        spec = runners.resume_chat(turn, "hello", self.ws, {})
+        self.assertIn('sandbox_mode="workspace-write"', spec.argv)
+        with patch.object(runners.subprocess, "Popen", side_effect=FileNotFoundError()) as start, \
+                patch.object(runners.subprocess, "CREATE_NEW_PROCESS_GROUP", 512, create=True), \
+                patch.object(runners.subprocess, "CREATE_NO_WINDOW", 0x8000000, create=True), patch.object(os, "name", "nt"):
+            runners.run(spec, timeout=1)
+            self.assertEqual(start.call_args.kwargs["creationflags"], 0x8000200)
+
     def test_command_pins_model_effort_and_keeps_prompt_off_argv(self):
         for client, resume in (("codex", "resume"), ("claude", "--resume"), ("agy", "--conversation")):
             with self.subTest(client=client):
@@ -115,6 +149,23 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual((result.message, result.session, result.usage), ("done", session, tokens))
                 self.assertEqual(runners.classify(result)[0], "ok")
 
+    def test_context_of_the_last_call(self):
+        def call(**usage):
+            return {"type": "assistant", "message": {"content": [], "usage": dict(usage, output_tokens=5)}}
+        events = [call(input_tokens=1, cache_read_input_tokens=80), call(input_tokens=2, cache_read_input_tokens=90),
+                  {"type": "result", "subtype": "success", "result": "ok",
+                   "modelUsage": {"claude-opus-5-6": {"contextWindow": 1_000_000}}}]
+        self.assertEqual(self.events(events, "claude").context, (92, 1_000_000))
+        steps = [{"event": "step_update", "step_update": {"usage": {"input_tokens": 7, "cache_read_tokens": n}}}
+                 for n in (0, 30)] + [{"event": "step_update", "step_update": {"state": "DONE"}}]
+        self.assertEqual(self.events(steps, "agy").context, (37, runners.AGY_WINDOW))
+
+    def test_fast_is_a_codex_setting(self):
+        for client in ("codex", "claude", "agy"):
+            slow, fast = (runners.command(client, "model", "high", "Go", ".", fast=on).argv for on in (False, True))
+            self.assertEqual('service_tier="fast"' in fast, client == "codex")
+            self.assertNotIn('service_tier="fast"', slow)
+
     def test_agy_event_stream(self):
         """Version 1.6 wraps every line in an event. Only the result counts."""
         step = {"event": "step_update", "step_update": {"state": "ERROR", "tool_info": {"error": {"message": "no"}}}}
@@ -128,7 +179,12 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(settings.keys(), {"permissions", "toolPermission"})  # agy refuses an unknown key.
         self.assertEqual(settings["toolPermission"], "proceed-in-sandbox")
         self.assertEqual(json.loads(command.stdin)["event"], "user")
-        self.assertNotIn("command(*)", " ".join(command.argv))  # That would let commands leave the sandbox.
+        looking = runners.command("agy", "gemini-4-neon-high", "high", "Go", ".", write=False, look=True)
+        settings = json.loads(looking.argv[looking.argv.index("--settings") + 1])
+        self.assertEqual(settings.keys(), {"permissions"})
+        self.assertNotIn("git diff", " ".join(settings["permissions"]["allow"]))
+        for argv in (command.argv, looking.argv):
+            self.assertNotIn("command(*)", " ".join(argv))  # That would let commands leave the sandbox.
         canceled = self.events([{"status": "CANCELED", "response": ""}], "agy")
         self.assertNotEqual(runners.classify(canceled)[0], "ok")
 

@@ -1,0 +1,765 @@
+"""Exercise the old chat hooks with local state and fake client payloads."""
+
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timedelta, timezone
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import socket
+from shlex import quote, split
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import time
+import unittest
+from unittest.mock import patch
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "skills" / "uos-benchmarks" / "scripts"))
+
+import orchestration_hook as hook
+import auto_update
+import relay_state as store
+from receipt import utc_now
+
+
+def remove(folder):
+    """On Windows a program that just ended can still hold its files."""
+    for _ in range(50):
+        try:
+            return folder.cleanup()
+        except PermissionError:
+            time.sleep(.1)
+    folder.cleanup()
+
+
+class RelayHookTests(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(remove, temporary)
+        temp = Path(temporary.name).resolve()
+        self.root = temp / "my project"
+        self.root.mkdir()
+        (self.root / ".orchestration").mkdir()
+        (self.root / ".orchestration/project-profile.md").touch()
+        home = temp / "home"
+        home.mkdir()
+        self.settings = {"HOME": str(home), "USERPROFILE": str(home), "XDG_CONFIG_HOME": str(temp / "config"),
+                         "PATH": os.defpath, "LANG": "en_US.UTF-8", "ORCHESTRATION_NO_UPDATE_CHECK": "1"}
+        env = patch.dict(os.environ, self.settings, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+        lang = patch("uos.command_language", side_effect=lambda: "tr" if os.environ["LANG"].startswith("tr") else "en")
+        lang.start()
+        self.addCleanup(lang.stop)
+        self.session = {"session_id": "chat-1", "cwd": str(self.root)}
+        self.codex_transcript = self.root / "codex-chat.jsonl"
+        self.codex_transcript.write_text(json.dumps({"type": "session_meta", "payload": {
+            "id": self.session["session_id"], "source": "cli", "originator": "codex_cli_rs"}}) + "\n")
+
+    def call(self, event, payload=None, client="claude", **fields):
+        data = {**(self.session if payload is None else payload), **fields}
+        if client == "codex" and payload is None:
+            data.setdefault("transcript_path", str(self.codex_transcript))
+        stdin, stdout, stderr = StringIO(json.dumps(data)), StringIO(), StringIO()
+        with patch.object(sys, "stdin", stdin), redirect_stdout(stdout), redirect_stderr(stderr):
+            code = hook.main(["--client", client, "--event", event])
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def enable(self, phase="watching", **changes):
+        store.set_enabled(self.root, True)
+        store.save_state(self.root, phase=phase, **changes)
+
+    def test_missing_settings_leave_the_gate_and_relay_folder_alone(self):
+        with patch.dict(sys.modules, {"relay_state": None, "relay": None}):
+            expected = hook._relay_settings_path(self.root)
+            with patch.object(Path, "is_file", autospec=True, return_value=False) as probe:
+                self.assertEqual(hook._relay_event("claude", "pre-tool-use", self.session, self.root), (None, None))
+                probe.assert_called_once_with(expected)
+            code, _, error = self.call("pre-tool-use", tool_name="Bash", tool_input={"command": "git push"})
+            self.assertEqual(code, 2)
+            self.assertIn("explicit operator approval", error)
+            self.assertFalse(expected.parent.exists())
+
+    def test_records_redacted_prompt_and_only_matching_stop_closes_it(self):
+        self.enable()
+        self.call("user-prompt-submit", client="codex", prompt="password=placeholder\ncheck this", turn_id="t1")
+        row, = store.chat(self.root)
+        self.assertEqual((row["from"], row["kind"], row["place"], row["text"]),
+                         ("user", "message", "chat", "[REDACTED]\ncheck this"))
+        self.assertTrue(hook.relay_interactive(self.root)["open"])
+        self.call("stop", client="codex", turn_id="older")
+        self.assertTrue(hook.relay_interactive(self.root)["open"])
+        self.call("stop", client="codex", turn_id="t1")
+        self.assertFalse(hook.relay_interactive(self.root)["open"])
+        self.assertEqual(len(store.chat(self.root)), 1)
+
+    def test_headless_workers_and_subagents_do_not_mirror_prompts(self):
+        self.enable()
+        samples = (
+            ("claude", {**self.session, "prompt": "subagent", "agent_id": "child"}, {}),
+            ("claude", {**self.session, "prompt": "headless"}, {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}),
+            ("codex", {**self.session, "prompt": "headless", "originator": "codex_exec"}, {}),
+            ("antigravity", {"cwd": str(self.root), "conversationId": "child", "rootConversationId": "parent",
+                             "lastUserInput": "subagent", "interactive": True}, {}),
+            ("antigravity", {"cwd": str(self.root), "conversationId": "worker", "lastUserInput": "headless"},
+             {"CI": "true"}),
+        )
+        for client, payload, env in samples:
+            with self.subTest(client=client, payload=payload), patch.dict(os.environ, env):
+                self.assertEqual(self.call("user-prompt-submit", payload, client)[0], 0)
+        self.assertEqual(store.chat(self.root), [])
+        self.assertEqual(hook.relay_interactive(self.root), {})
+
+    def test_worker_check_precedes_store_import(self):
+        import builtins
+
+        self.enable()
+        with patch.dict(os.environ, CI="true"), patch.object(builtins, "__import__", wraps=__import__) as imports:
+            self.call("pre-tool-use", tool_name="Read")
+        self.assertNotIn("relay_state", [call.args[0] for call in imports.call_args_list])
+
+    def test_background_prompts_do_not_reopen_turn_or_appear_in_chat(self):
+        self.enable()
+        self.call("user-prompt-submit", prompt="check this")
+        self.call("stop")
+        for prompt in (" <task-notification>done", '<teammate-message teammate_id="a">done',
+                       "<system-reminder>scheduled task", "<scheduled-task>check again"):
+            self.call("user-prompt-submit", prompt=prompt)
+        self.assertEqual([row["text"] for row in store.chat(self.root)], ["check this"])
+        self.assertFalse(hook.relay_interactive(self.root)["open"])
+
+    def test_owner_project_survives_a_tool_cwd_inside_a_worktree(self):
+        self.enable()
+        worktree = self.root / "wt" / "unit"
+        worktree.mkdir(parents=True)
+        (worktree / ".git").touch()
+        for client, env, payload in (
+                ("claude", {"CLAUDE_PROJECT_DIR": str(self.root)}, {**self.session, "cwd": str(worktree)}),
+                ("codex", {}, {**self.session, "transcript_path": str(self.codex_transcript)}),
+                ("antigravity", {}, {"conversationId": "agy-1", "cwd": str(worktree), "interactive": True,
+                                     "workspacePaths": [str(self.root), str(worktree.parent / "other")]})):
+            with self.subTest(client=client), patch.dict(os.environ, env):
+                store.save_state(self.root, phase="watching")
+                self.call("user-prompt-submit", payload, client, prompt=client, lastUserInput=client)
+                self.assertTrue(hook.relay_interactive(self.root)["open"])
+                for _ in range(1 + (client == "antigravity")):  # It first asks for the task that wakes the chat.
+                    self.call("stop", payload, client)
+                self.assertFalse(hook.relay_interactive(self.root)["open"])
+                store.save_state(self.root, phase="running")
+                tool = {"tool_name": "Write", "tool_input": {"file_path": "file", "workdir": str(worktree)}}
+                code, output, _ = self.call("pre-tool-use", payload, client, **tool)
+                if client == "antigravity":
+                    self.assertEqual(json.loads(output)["decision"], "deny")
+                else:
+                    self.assertEqual(code, 2)
+                if client == "claude" and os.name != "nt":
+                    command = f"cd {quote(str(self.root))} && {hook._relay_back_command(self.root)}"
+                    self.assertEqual(self.call("pre-tool-use", payload, client, tool_name="Bash",
+                                               tool_input={"command": command})[0], 0)
+        self.assertEqual([row["text"] for row in store.chat(self.root)], ["claude", "codex", "antigravity"])
+        self.assertFalse(hook._relay_settings_path(worktree).parent.exists())
+
+    def test_antigravity_mirrors_first_invocation_and_keeps_quota_failure_open(self):
+        self.enable()
+        payload = {"cwd": str(self.root), "conversationId": "agy-1", "rootConversationId": "agy-1",
+                   "hookEventName": "PreInvocation", "lastUserInput": "check this"}
+        with patch.object(hook, "_relay_agy_attended", return_value=True):
+            for invocation in (0, 1, 2):
+                self.call("user-prompt-submit", payload, "antigravity", invocationNum=invocation)
+            self.call("stop", payload, "antigravity", error="Weekly usage limit reached.")
+        row, = store.chat(self.root)
+        self.assertEqual(row["text"], "check this")
+        turn = hook.relay_interactive(self.root)
+        self.assertTrue(turn["open"])
+        self.assertEqual(turn["failure"], "quota")
+
+    def test_antigravity_requires_an_attended_launch(self):
+        for line, expected in (("agy -i hello", True), ('"agy.exe" "--print" hello', False),
+                               ("agy -p hello", False), (None, False)):
+            with self.subTest(line=line), patch.object(hook, "_relay_client_command", return_value=line):
+                self.assertEqual(hook._relay_agy_attended({}), expected)
+
+    def test_ephemeral_codex_exec_does_not_mirror_its_prompt(self):
+        self.enable()
+        with patch.object(hook, "_relay_client_command", return_value="codex exec --ephemeral hello"):
+            self.call("user-prompt-submit", {**self.session, "prompt": "headless"}, "codex")
+        self.assertEqual(store.chat(self.root), [])
+
+    def test_transcript_quota_error_requires_a_new_structured_api_error(self):
+        self.enable()
+        path = self.root / "chat.jsonl"
+        path.touch()
+        payload = {**self.session, "transcript_path": str(path)}
+        self.call("user-prompt-submit", payload, prompt="check this")
+        row = {"type": "assistant", "isApiErrorMessage": True, "error": "rate_limit_error",
+               "message": {"content": [{"type": "text", "text": "You've hit your usage limit"}]}}
+        for stamp, actual, expected in (("2001-01-01T00:00:00Z", True, None), (utc_now(), False, None),
+                                        (utc_now(), True, "quota")):
+            with self.subTest(stamp=stamp, actual=actual):
+                path.write_text(json.dumps({**row, "timestamp": stamp, "isApiErrorMessage": actual}) + "\n")
+                failure = hook.relay_interactive(self.root).get("failure")
+                self.assertEqual(failure, expected)
+        self.call("stop", payload)
+        self.assertEqual(hook.relay_interactive(self.root)["failure"], "quota")
+        self.call("user-prompt-submit", payload, prompt="check again")
+        self.call("stop", payload)
+        self.assertIsNone(hook.relay_interactive(self.root).get("failure"))
+
+    def test_user_interrupts_are_persisted_until_the_next_prompt(self):
+        self.enable(pid=os.getpid())
+        claude_path = self.root / "claude-chat.jsonl"
+        for client, path, row in (
+                ("claude", claude_path, {"type": "user", "message": {"content": "[Request interrupted by user]"}}),
+                ("claude", claude_path, {"type": "user", "message": {"content": [
+                    {"type": "text", "text": "[Request interrupted by user for tool use]"}]}}),
+                ("codex", self.codex_transcript, {"type": "event_msg", "payload": {
+                    "type": "turn_aborted", "reason": "interrupted", "turn_id": "new"}})):
+            with self.subTest(client=client, row=row):
+                payload = {**self.session, "transcript_path": str(path), "turn_id": "new"}
+                self.call("user-prompt-submit", payload, client, prompt="check this")
+                original = path.read_text() if path.exists() else ""
+                past = {**row, "timestamp": "2001-01-01T00:00:00Z"}
+                ignored = [past]
+                if client == "codex":
+                    for fields in ({"turn_id": "old"}, {"reason": "replaced"}):
+                        ignored.append({**row, "timestamp": utc_now(), "payload": {**row["payload"], **fields}})
+                path.write_text(original + "".join(json.dumps(item) + "\n" for item in ignored))
+                self.assertTrue(hook.relay_interactive(self.root)["open"])
+                with path.open("a") as transcript:
+                    transcript.write(json.dumps({**row, "timestamp": utc_now()}) + "\n")
+                turn = hook.relay_interactive(self.root)
+                self.assertEqual((turn["open"], turn["stopped"]), (False, True))
+                path.write_text(original)
+                with patch("relay.start_watch"):
+                    self.call("session-start", session_id="other-session")
+                self.assertTrue(hook.relay_interactive(self.root)["stopped"])
+                self.call("user-prompt-submit", payload, client, prompt="try again")
+                turn = hook.relay_interactive(self.root)
+                self.assertTrue(turn["open"])
+                self.assertFalse(turn.get("stopped"))
+
+    def test_matching_tool_calls_record_activity_at_most_once_a_minute(self):
+        self.enable()
+        now = datetime.now(timezone.utc)
+        with patch.object(store, "utc_now", return_value=now.isoformat()):
+            self.call("user-prompt-submit", client="codex", prompt="check this", turn_id="current")
+        path = store.folder(self.root) / "interactive.json"
+        for seconds, turn_id, expected in ((59, "current", None), (60, "other", None), (60, "current", 60),
+                                          (119, "current", 60), (120, "current", 120)):
+            with patch.object(store, "utc_now", return_value=(now + timedelta(seconds=seconds)).isoformat()):
+                self.call("pre-tool-use", client="codex", tool_name="Read", turn_id=turn_id)
+            stamp = (now + timedelta(seconds=expected)).isoformat() if expected is not None else None
+            self.assertEqual(json.loads(path.read_text()).get("last_event_at"), stamp)
+
+    def test_quota_warning_is_for_the_current_pool_and_only_once(self):
+        self.enable()
+        quota = self.root / hook.WORKSPACE_STATE
+        quota.write_text(json.dumps({"codex": {"five_hour_pct": 99}, "claude": {"weekly_pct": 89}}))
+        self.assertNotIn("90%", self.call("user-prompt-submit", prompt="check this")[1])
+        quota.write_text(json.dumps({"claude": {"weekly_pct": 91}}))
+        _, out, _ = self.call("pre-tool-use", tool_name="Read", tool_input={"file_path": "readme"})
+        self.assertIn("relay.py note", json.loads(out)["systemMessage"])
+        self.assertIn("Start no new work", out)
+        self.assertNotIn("90%", self.call("user-prompt-submit", prompt="check again")[1])
+
+    def test_named_codex_pool_uses_the_launch_home(self):
+        self.enable()
+        wanted = self.root / "work"
+        seats = [("codex:other", self.root / "other", True), ("codex:work", wanted, True)]
+        with patch.dict(os.environ, CODEX_HOME=str(wanted)), patch.object(store, "_accounts", return_value=iter(seats)):
+            self.call("user-prompt-submit", client="codex", prompt="read this")
+        self.assertEqual(hook.relay_interactive(self.root)["manager"]["pool"], "codex:work")
+
+    def test_handover_blocks_writes_workers_and_git_but_keeps_reads_and_controls(self):
+        old = dict(pool="claude", model="claude-opus-5-6", effort="high", label="Claude")
+        new = dict(pool="codex", model="gpt-6.3-astra", effort="high", label="Codex")
+        mark = "2026-12-01T12:00:00Z"
+        self.enable("running", manager=new, handovers=[dict(at=mark, **{"from": old, "to": new}, why="asked", accepted=0)])
+        notice = json.loads(self.call("user-prompt-submit", prompt="what changed?")[1])["systemMessage"]
+        for text in ("Codex", mark, "Chat in the UOS panel", "--workspace"):
+            self.assertIn(text, notice)
+        back = notice.splitlines()[-1]
+        if os.name != "nt":
+            self.assertEqual(split(back), [sys.executable, "-I", "-B", str(Path(hook.__file__).with_name("relay.py")),
+                                          "--workspace", str(self.root), "back"])
+        for tool, fields in (("Write", {"file_path": "test.md"}), ("Agent", {}), ("mcp__other__update", {}),
+                             ("Bash", {"command": "git add test.md"}), ("Bash", {"command": "python3 run.py start"}),
+                             ("Bash", {"command": "git diff --out=test.md"}),
+                             ("Bash", {"command": "uos relay back && touch test.md"}),
+                             ("Bash", {"command": "cd / && uos relay back"}),
+                             ("Bash", {"command": f"cd {quote(str(self.root))} || uos relay back"}),
+                             ("Bash", {"command": "find . -exec touch test.md \\;"}),
+                             ("Bash", {"command": "find . -delete"}),
+                             ("Bash", {"command": "rg alpha 2>test.md"}),
+                             ("Bash", {"command": "echo $(touch test.md)"})):
+            with self.subTest(tool=tool, fields=fields):
+                code, _, error = self.call("pre-tool-use", tool_name=tool, tool_input=fields)
+                self.assertEqual((code, error.strip()), (2, notice))
+        reads = ("rg 'alpha$' 2>/dev/null | head",) if os.name != "nt" else ("rg alpha | head",)
+        for command in ("git status --short", "git log -5", "git diff --stat", *reads,
+                        "find . -maxdepth 2 -name '*.md'", "uos relay", "uos relay back", "uos relay stop", back,
+                        f"cd {quote(str(self.root))} && uos relay back", f"cd {quote(str(self.root))} && {back}",
+                        f'python3 -I -B "{Path(hook.__file__).with_name("relay.py")}" back',
+                        f'python3 -I -B "{Path(hook.__file__).with_name("relay.py")}" --workspace "{self.root}" stop'):
+            self.assertEqual(self.call("pre-tool-use", tool_name="Bash", tool_input={"command": command})[0], 0, command)
+        agy = {"cwd": str(self.root), "conversationId": "agy-1", "interactive": True}
+        _, prompt, _ = self.call("user-prompt-submit", agy, "antigravity", invocationNum=0, lastUserInput="what now?")
+        _, deny, _ = self.call("pre-tool-use", agy, "antigravity", toolCall={"name": "call_mcp_tool", "args": {}})
+        self.assertEqual(json.loads(prompt)["injectSteps"][0]["errorMessage"]["userMessage"], notice)
+        self.assertEqual(json.loads(deny), {"decision": "deny", "reason": notice})
+        store.save_state(self.root, phase="waiting")
+        with patch.dict(os.environ, LANG="tr_TR.UTF-8"):
+            code, _, error = self.call("pre-tool-use", tool_name="Write", tool_input={"file_path": "test.md"})
+            self.assertEqual(code, 2)
+            self.assertIn("Sohbet", error)
+
+    def test_session_start_launches_watcher_even_with_a_live_pid(self):
+        self.enable()
+        calls = []
+        with patch.dict(sys.modules, {"relay": SimpleNamespace(start_watch=calls.append)}):
+            _, text, _ = self.call("session-start", transcript_path=str(self.root / "not-created.jsonl"))
+            self.assertIn("After accepting each unit", text)
+            store.save_state(self.root, pid=os.getpid())
+            self.call("session-start")
+        self.assertEqual(calls, [self.root, self.root])
+
+    def test_broken_state_never_breaks_a_normal_hook(self):
+        self.enable()
+        (store.folder(self.root) / "state.json").write_text("{")
+        self.assertEqual(self.call("user-prompt-submit", prompt="hello"), (0, "", ""))
+        self.assertEqual(self.call("pre-tool-use", tool_name="Write", tool_input={"file_path": "test.md"}), (0, "", ""))
+
+    def panel(self, text, **fields):
+        return store.post(self.root, "user", "message", text, place="panel", **fields)
+
+    def permission(self, client="claude", **fields):
+        data = dict(hook_event_name="PermissionRequest", permission_mode="default", tool_name="Bash",
+                    tool_input={"command": "echo hello"})
+        code, out, error = self.call("permission-request", client=client, **{**data, **fields})
+        self.assertEqual((code, error), (0, ""))
+        if out:
+            result = json.loads(out)["hookSpecificOutput"]
+            self.assertEqual(result["hookEventName"], "PermissionRequest")
+            return result["decision"]
+
+    def permission_turn(self, client="claude"):
+        self.enable()
+        self.call("user-prompt-submit", client=client, prompt="start", permission_mode="default")
+        self.panel("go")
+        self.call("pre-tool-use", client=client, tool_name="Bash", tool_input={"command": "echo hello"})
+        for target, value in (("orchestration_hook.PERMISSION_WAIT", 2), ("relay_state.candidates", lambda ws: [])):
+            mock = patch(target, value)
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def test_permission_answers_only_this_invocation_and_reuses_phone_notice(self):
+        self.permission_turn()
+        cards = []
+
+        def respond(title, body, question):
+            card = store.snapshot(self.root)["approval"]
+            cards.append(card)
+            store.panel_permission(self.root, question, choice, card["approve"]["request"])
+
+        for choice in ("Allow", "Deny"):
+            with patch("notify.send", side_effect=respond) as notice:
+                answer = self.permission(tool_input={"command": "echo 'a   b'\npassword=hidden"},
+                                         permission_suggestions=[{"type": "addRules"}])
+            if choice == "Allow":
+                self.assertEqual(answer, {"behavior": "allow"})
+            else:
+                self.assertEqual(answer["behavior"], "deny")
+                self.assertTrue(answer["message"])
+            row = cards[-1]
+            notice.assert_called_once_with("UOS", "Claude Code · Bash", question=row["id"])
+            self.assertEqual(row["options"], ["Allow", "Deny"])
+            self.assertEqual(row["approve"]["message"], "echo 'a   b'\n[REDACTED]")
+            self.assertNotIn("hidden", json.dumps(store.chat(self.root)))
+            self.assertIsNone(store.state(self.root)["approval"])
+            self.assertNotIn("request", store.interactive(self.root))
+            self.assertEqual(store.chat(self.root)[-1]["kind"], "answer")
+            with self.assertRaises(store.RelayError):
+                store.panel_permission(self.root, row["id"], "Allow", row["approve"]["request"])
+        self.assertNotEqual(cards[0]["id"], cards[1]["id"])
+        self.assertNotEqual(cards[0]["approve"]["request"], cards[1]["approve"]["request"])
+
+    def test_permission_desk_is_immediate_except_when_awake_or_after_delivery(self):
+        self.permission_turn("codex")
+        self.call("user-prompt-submit", client="codex", prompt="at desk", turn_id="desk")
+        with patch("notify.send") as notice, patch("awake.current", return_value=None), patch.object(store, "_locked") as lock:
+            self.assertIsNone(self.permission("codex", turn_id="desk"))
+            lock.assert_not_called()
+            notice.assert_not_called()
+        with patch("awake.current", return_value={"seen": 1}), patch("notify.send") as notice:
+            for fields in (dict(agent_id="worker"), dict(session_id="other"), dict(turn_id="old"),
+                           dict(permission_mode="bypassPermissions"), dict(permission_mode="dontAsk"),
+                           dict(tool_name="request_permissions"), dict(tool_input={}), dict(hook_event_name="PreToolUse")):
+                self.assertIsNone(self.permission("codex", **dict({"turn_id": "desk"}, **fields)))
+            notice.assert_not_called()
+            def desk_first(*args, **kwargs):
+                self.call("post-tool-use", client="codex", turn_id="desk", tool_name="Bash",
+                          tool_input={"command": "echo hello"})
+            notice.side_effect = desk_first
+            self.assertNotEqual(self.permission("codex", turn_id="desk"), {"behavior": "allow"})
+            self.assertEqual(notice.call_count, 1)
+        self.assertIsNone(store.state(self.root)["approval"])
+
+    def test_permission_codex_patch_and_claude_file_are_redacted_and_marked_when_shortened(self):
+        self.permission_turn("codex")
+        shown = []
+        def respond(*args, question):
+            card = store.snapshot(self.root)["approval"]
+            shown.append((card["text"], card["approve"]["message"]))
+            store.panel_permission(self.root, question, "Allow", card["approve"]["request"])
+        patch_text = "*** Begin Patch\n*** Add File: one.py\n+print('hello')\n*** End Patch"
+        with patch("notify.send", side_effect=respond):
+            self.assertEqual(self.permission("codex", tool_name="apply_patch", tool_input={"command": patch_text}),
+                             {"behavior": "allow"})
+            self.call("stop", client="codex")
+            self.permission_turn()
+            self.assertEqual(self.permission(tool_name="Write", tool_input={"file_path": "d/ş.txt", "content": "secret"}),
+                             {"behavior": "allow"})
+            self.permission(tool_input={"command": "echo token=secret\n" + "ş" * 9000})
+        self.assertEqual(shown[:2], [("Codex · apply_patch", patch_text), ("Claude Code · Write", "d/ş.txt")])
+        self.assertNotIn("secret", shown[2][1])
+        self.assertIn("Shortened / Kısaltıldı", shown[2][1])
+        self.assertLessEqual(len(shown[2][1].encode()), 16384)
+
+    def test_permission_never_bypasses_pre_tool_guard_or_later_policy(self):
+        self.permission_turn()
+        with patch("notify.send") as notice:
+            for command in ("cat .env", "git push"):
+                self.assertEqual(self.permission(tool_input={"command": command})["behavior"], "deny")
+            notice.assert_not_called()
+            def change(*args, question):
+                row = store.snapshot(self.root)["approval"]
+                store.panel_permission(self.root, question, "Allow", row["approve"]["request"])
+                (self.root / ".orchestration/action-gate.json").write_text('{"version":1,"deny":["echo"]}')
+            notice.side_effect = change
+            self.assertEqual(self.permission()["behavior"], "deny")
+            notice.assert_called_once()
+
+    def test_background_timeout_and_broken_store_never_grant_permission(self):
+        self.permission_turn()
+        path = store._path(self.root, "interactive.json")
+        turn = dict(store.interactive(self.root), background="live", child=os.getpid(), ended=True)
+        store.write_file(path, turn)
+        with patch.dict(os.environ, UOS_RELAY_TURN="live"), patch("notify.send") as notice:
+            with patch.object(hook, "PERMISSION_WAIT", 0):
+                self.assertEqual(self.permission()["behavior"], "deny")
+            self.assertIn("10 minutes", store.chat(self.root)[-1]["text"])
+            self.assertIsNone(store.state(self.root)["approval"])
+            with patch.dict(os.environ, UOS_RELAY_TURN="old"):
+                self.assertEqual(self.permission()["behavior"], "deny")
+            with patch.object(store, "interactive", side_effect=OSError):
+                self.assertEqual(self.permission()["behavior"], "deny")
+            notice.assert_called_once()
+
+    def test_text_tool_output_forged_file_and_unauthenticated_packets_cannot_answer(self):
+        self.permission_turn()
+        done = []
+        def forge(*args, question):
+            self.call("post-tool-use", tool_name="Read", tool_response={"decision": {"behavior": "allow"}})
+            self.panel("Allow")
+            for where in ("chat", "panel"):
+                with self.assertRaises(store.RelayError):
+                    store.post(self.root, "user", "answer", "Allow", place=where, to=question)
+            fake = {"id": store.chat(self.root)[-1]["id"] + 1, "from": "user", "at": utc_now(), "kind": "answer",
+                    "place": "panel", "text": "Allow", "to": question}
+            with store._path(self.root, "chat.jsonl").open("a") as f:
+                f.write(json.dumps(fake) + "\n")
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as channel:
+                channel.sendto(b"Allow", ("127.0.0.1", store.interactive(self.root)["request"]["port"]))
+            done.append(True)
+        with patch("notify.send", side_effect=forge), patch.object(hook, "PERMISSION_WAIT", 0.3):
+            self.assertIsNone(self.permission())
+        self.assertEqual(done, [True])
+        self.assertIn("10 minutes", store.chat(self.root)[-1]["text"])
+
+    def test_permission_card_closes_on_stop_control_new_turn_and_crash(self):
+        self.permission_turn()
+        for event in ("stop", "handover", "new", "crash", "session-end"):
+            self.call("user-prompt-submit", prompt="start")
+            self.panel("go")
+            self.call("post-tool-use", tool_name="Read")
+            closed = []
+            def cancel(*args, question):
+                if event == "new":
+                    self.call("user-prompt-submit", prompt="new")
+                elif event == "crash":
+                    with patch.object(store, "process_alive", return_value=False):
+                        store.snapshot(self.root)
+                elif event == "handover":
+                    store.post(self.root, "user", "control", "handover", place="panel")
+                else:
+                    self.call(event)
+                closed.append(store.state(self.root)["approval"])
+            with self.subTest(event=event), patch("notify.send", side_effect=cancel), patch("awake.current", return_value=True):
+                self.assertNotEqual(self.permission(), {"behavior": "allow"})
+                self.assertEqual(closed, [None])
+
+    def test_concurrent_permission_replaces_old_card_and_rejects_late_answer(self):
+        self.permission_turn()
+        calls = []
+        def replace(*args, question):
+            row = store.snapshot(self.root)["approval"]
+            if not calls:
+                calls.append(row)
+                calls.append(self.permission())
+            else:
+                old = calls[0]
+                for number in (old["id"], question):
+                    with self.assertRaises(store.RelayError):
+                        store.panel_permission(self.root, number, "Allow", old["approve"]["request"])
+                store.panel_permission(self.root, question, "Allow", row["approve"]["request"])
+        with patch("notify.send", side_effect=replace):
+            self.assertNotEqual(self.permission(), {"behavior": "allow"})
+        self.assertEqual(calls[-1], {"behavior": "allow"})
+        self.assertIsNone(store.state(self.root)["approval"])
+
+    def test_main_answers_history_redaction_partial_line_and_late_stop(self):
+        self.enable()
+        path = self.root / "chat.jsonl"
+
+        def answer(text, **fields):
+            return json.dumps(dict(type="assistant", message={"content": [
+                {"type": "thinking", "thinking": "secret"}, {"type": "text", "text": text},
+                {"type": "tool_use", "input": "private"}]}, **fields)) + "\n"
+
+        path.write_text(answer("old") + answer("latest"))
+        self.call("user-prompt-submit", prompt="go", transcript_path=str(path))
+        with path.open("a") as stream:
+            stream.write(answer("side", isSidechain=True) + answer("sub", agent_id="a"))
+            stream.write(answer("error", isApiErrorMessage=True) + answer("one password=hidden"))
+            stream.write(answer("two")[:-1])
+        self.call("stop", last_assistant_message="two")
+        self.call("stop", last_assistant_message="two")
+        with path.open("a") as stream:
+            stream.write("\n" + answer("ş" * 20000))
+        self.call("stop", last_assistant_message="ş" * 20000)
+        messages = [row["text"] for row in store.chat(self.root)]
+        self.assertEqual(messages[:-1], ["latest", "go", "one [REDACTED]", "two"])
+        self.assertIn("Shortened", messages[-1])
+        self.assertLessEqual(len(messages[-1].encode()), 16384)
+
+    def test_an_unsaved_codex_chat_never_becomes_the_manager(self):
+        # The desktop app asks a hidden chat for its suggestions, with the same hooks and program.
+        with patch.object(hook, "_relay_client_command", return_value="codex app-server"):
+            for path, expected in ((None, None), (str(Path.home() / ".codex/sessions/new.jsonl"), "one")):
+                self.assertEqual(hook._relay_session("codex", dict(session_id="one", transcript_path=path)), expected)
+
+    def test_codex_both_transcript_forms_and_repeated_text(self):
+        self.enable()
+        self.call("user-prompt-submit", client="codex", prompt="look")
+        with self.codex_transcript.open("a") as stream:
+            for text in ("first", "second", "second"):
+                print(json.dumps(dict(type="event_msg", payload=dict(type="agent_message", message=text))), file=stream)
+                print(json.dumps(dict(type="response_item", payload=dict(role="assistant",
+                    content=[dict(type="output_text", text=text)]))), file=stream)
+                print(json.dumps(dict(type="event_msg", payload=dict(type="agent_reasoning", message="no"))), file=stream)
+        self.call("stop", client="codex", last_assistant_message="second")
+        self.assertEqual([r["text"] for r in store.chat(self.root)], ["look", "first", "second", "second"])
+
+    def test_parallel_hooks_claim_in_order_only_in_the_managing_chat(self):
+        self.enable()
+        self.call("user-prompt-submit", prompt="hello")
+        self.panel("first", quote=dict(id=1, text="hello"))
+        self.panel("second", now=True)
+        for fields in (dict(session_id="other"), dict(agent_id="child")):
+            self.assertEqual(self.call("post-tool-use", **fields), (0, "", ""))
+        sent = []
+
+        def offer(_):
+            hook._relay_event("claude", "post-tool-use", self.session, self.root,
+                              send=lambda text, warning: sent.append(text))
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(offer, range(8)))
+        text, = sent
+        self.assertLess(text.index("first"), text.index("second"))
+        self.assertIn("Quoted passage: hello", text)
+        self.assertIn("user wrote in the UOS panel", text)
+        self.assertEqual(self.call("stop", last_assistant_message="all done"), (0, "", ""))
+        self.assertEqual(store.state(self.root)["read"], 3)
+        self.assertEqual(store.chat(self.root)[-1]["text"], "all done")
+
+    def test_running_turn_hook_shapes_and_failure_before_delivery(self):
+        self.enable()
+        for client in ("codex", "claude"):
+            self.call("user-prompt-submit", client=client, prompt="go")
+            self.panel("during")
+            hook._relay_event(client, "post-tool-use", {**self.session, "interactive": True}, self.root,
+                              send=lambda *_: (_ for _ in ()).throw(BrokenPipeError()))
+            out = self.call("pre-tool-use", client=client, tool_name="Read")[1]
+            self.assertIn("during", json.loads(out)["hookSpecificOutput"]["additionalContext"])
+            self.panel("more")
+            self.assertIn("more", json.loads(self.call("post-tool-use", client=client)[1])["hookSpecificOutput"]["additionalContext"])
+            self.panel("at stop")
+            stop = json.loads(self.call("stop", client=client)[1])
+            self.assertEqual(stop["decision"], "block")
+            self.assertIn("at stop", stop["reason"])
+            self.assertTrue(store.interactive(self.root)["open"])
+            self.assertEqual(self.call("stop", client=client)[1], "")
+
+    def test_native_early_and_later_invocations_and_desktop_answers(self):
+        self.enable()
+        path = self.root / "antigravity" / "transcript.jsonl"
+        path.parent.mkdir()
+        data = dict(cwd=str(self.root), transcriptPath=str(path), hookEventName="PreInvocation", lastUserInput="go")
+        with patch.dict(os.environ, ANTIGRAVITY_CONVERSATION_ID="desk"):
+            for i in range(2):
+                self.panel("please " + str(i))
+                out = self.call("user-prompt-submit", data, "antigravity", invocationNum=i)[1]
+                self.assertIn("please " + str(i), json.loads(out)["injectSteps"][0]["userMessage"])
+            path.write_text('{"type":"PLANNER_RESPONSE","content":"answer","thinking":"hidden"}\n'
+                            '{"type":"TOOL_RESULT","content":"never"}\n')
+            self.panel("last")
+            stop = json.loads(self.call("stop", data, "antigravity")[1])
+            self.assertEqual(stop["decision"], "continue")
+            self.assertIn("last", stop["reason"])
+        self.assertEqual([row["text"] for row in store.chat(self.root) if row["from"] == "manager"], ["answer"])
+
+    def test_antigravity_terminal_chat_keeps_a_task_that_wakes_it(self):
+        self.enable()
+        path = self.root / "agy" / "transcript.jsonl"
+        path.parent.mkdir()
+        listener = self.root / ".orchestration/panel-listen.py"
+
+        def steps(*rows):
+            path.write_text("".join(json.dumps(dict(step_index=i, type=kind, content=text)) + "\n"
+                                    for i, (kind, text) in enumerate(rows)), encoding="utf-8")
+
+        def call(event, **fields):
+            return self.call(event, dict(cwd=str(self.root), conversationId="agy-1", interactive=True, transcriptPath=str(path),
+                                         lastUserInput="go on", **fields), "antigravity")[1]
+
+        typed = [("USER_INPUT", "<USER_REQUEST>\ngo on\n</USER_REQUEST>"), ("PLANNER_RESPONSE", "answer")]
+        steps(typed[0])
+        call("user-prompt-submit", invocationNum=0, initialNumSteps=1)
+        steps(*typed)
+        self.assertFalse(listener.exists())
+        reason = json.loads(call("stop"))["reason"]
+        self.assertIn(str(listener), reason)
+        self.assertTrue(listener.is_file() and store.interactive(self.root)["open"])
+        command = reason.split("`")[1]
+        call("pre-tool-use", toolCall={"name": "run_command", "args": {"CommandLine": command}})
+        steps(*typed, ("PLANNER_RESPONSE", "The task is running."))
+        self.assertEqual(call("stop"), "")
+        self.assertFalse(store.interactive(self.root)["open"])
+
+        self.panel("from phone")
+        turn = store.interactive(self.root)
+        self.assertTrue(turn.pop("listening"))  # The watcher does this when it ends the task.
+        store.write_file(store._path(self.root, "interactive.json"), turn)
+        steps(*typed, ("PLANNER_RESPONSE", "The task is running."), ("SYSTEM_MESSAGE", "The task ended."))
+        self.assertIn("from phone", call("user-prompt-submit", invocationNum=0, initialNumSteps=3))
+        self.assertEqual([(row["from"], row["text"]) for row in store.chat(self.root)],
+                         [("user", "go on"), ("manager", "answer"), ("user", "from phone")])
+        self.assertIn(str(listener), json.loads(call("stop"))["reason"])
+        self.assertEqual(call("stop"), "")  # It asks once, also when the chat refuses.
+        self.assertFalse(store.interactive(self.root)["open"])
+
+    def test_claude_waiter_idle_replacement_end_and_no_failure_loop(self):
+        self.enable()
+        with patch.object(hook, "_relay_client_command", return_value=os.getpid()):
+            self.call("user-prompt-submit", prompt="go")
+            self.call("stop")
+
+            def replace(_):
+                self.assertFalse(store.interactive(self.root)["open"])
+                self.panel("from phone")
+                self.assertEqual(self.call("wait"), (2, "", "The user wrote in the UOS panel:\nfrom phone\n"))
+            with patch("time.sleep", side_effect=replace) as sleep:
+                self.assertEqual(self.call("wait"), (0, "", ""))
+                sleep.assert_called_once()
+            self.call("stop")
+            with patch("time.sleep", side_effect=lambda _: self.call("session-end")):
+                self.assertEqual(self.call("wait"), (0, "", ""))
+            self.panel("keep")
+            self.assertEqual(self.call("wait"), (0, "", ""))
+            self.call("user-prompt-submit", prompt="back")
+            with patch.object(store, "inbox", side_effect=OSError()):
+                self.call("stop")
+                self.assertEqual(self.call("wait"), (0, "", ""))
+            with patch.object(store, "process_alive", return_value=False):
+                self.assertEqual(self.call("wait"), (0, "", ""))
+            store.save_state(self.root, phase="running")
+            self.assertEqual(self.call("wait"), (0, "", ""))
+            store.set_enabled(self.root, False)
+            self.assertEqual(self.call("wait"), (0, "", ""))
+            self.assertNotEqual(store.delivery(self.root)["delivered"], 3)
+
+    def test_claude_waiter_checks_new_mail_quickly_without_relocking_while_idle(self):
+        self.enable()
+        with patch.object(hook, "_relay_client_command", return_value=os.getpid()):
+            self.call("user-prompt-submit", prompt="go")
+            self.call("stop")
+            with patch.object(store, "interactive", wraps=store.interactive) as read:
+                def sleep(seconds):
+                    self.assertTrue(0 < seconds <= .2)
+                    if pause.call_count == 4:
+                        self.panel("hello")
+                with patch("time.sleep", side_effect=sleep) as pause:
+                    self.assertEqual(self.call("wait"), (2, "", "The user wrote in the UOS panel:\nhello\n"))
+                self.assertEqual(read.call_count, 2)
+
+    def test_other_project_and_pending_handover_do_not_get_a_message(self):
+        self.enable()
+        self.call("user-prompt-submit", prompt="here")
+        self.panel("private")
+        other = self.root.parent / "another"
+        (other / ".orchestration").mkdir(parents=True)
+        (other / ".orchestration/project-profile.md").touch()
+        store.set_enabled(other, True)
+        store.save_state(other, phase="watching")
+        self.call("user-prompt-submit", cwd=str(other), prompt="there")
+        self.assertEqual(self.call("stop", cwd=str(other))[1], "")
+        store.post(self.root, "user", "control", "handover", place="panel")
+        self.assertEqual(self.call("stop")[1], "")
+        self.assertEqual(store.delivery(self.root)["delivered"], 0)
+        self.assertEqual([r["text"] for r in store.chat(other)], ["there"])
+
+    def test_antigravity_stop_is_added_to_existing_hooks_once(self):
+        skills = self.root / ".agents" / "skills"
+        skills.mkdir(parents=True)
+        template = REPO_ROOT / "examples/hooks/antigravity-hooks.json"
+        path = skills.parent / "hooks.json"
+        original = json.loads(template.read_text())
+        old = json.loads(template.read_text())
+        old["orchestration-context"].pop("Stop")
+        old["orchestration-safety-gate"]["PreToolUse"][0]["matcher"] = auto_update.AGY_PRE_TOOL_MATCHER
+        old["custom"] = {"Stop": [{"command": "custom-hook"}]}
+        path.write_text(json.dumps(old))
+        state = {"hooks": [f"antigravity:PreInvocation:{self.root}"]}
+        self.assertEqual(auto_update.complete_hooks(self.root, state, skills), ["antigravity"])
+        self.assertEqual(json.loads(path.read_text()), {**original, "custom": old["custom"]})
+        path.write_text(json.dumps(old))
+        self.assertEqual(auto_update.complete_hooks(self.root, state, skills), [])
+        self.assertEqual(json.loads(path.read_text()), old)
+
+    def test_antigravity_upgrades_older_shipped_matchers_after_stop_was_recorded(self):
+        skills = self.root / ".agents" / "skills"
+        skills.mkdir(parents=True)
+        path = skills.parent / "hooks.json"
+        template = json.loads((REPO_ROOT / "examples/hooks/antigravity-hooks.json").read_text())
+        gate = template["orchestration-safety-gate"]["PreToolUse"][0]
+        expected = gate["matcher"]
+        template["orchestration-context"].pop("Stop")  # A reminder the user removed stays removed.
+        template["orchestration-safety-gate"]["PreToolUse"].append({**gate, "matcher": "run_command"})
+        for old in (expected.partition("|grep_search")[0], expected.partition("|mcp[_.:/].*")[0]):
+            with self.subTest(matcher=old):
+                gate["matcher"] = old
+                path.write_text(json.dumps(template))
+                state = {"hooks": [f"antigravity:{event}:{self.root}" for event in ("PreInvocation", "Stop")]}
+                self.assertEqual(auto_update.complete_hooks(self.root, state, skills), ["antigravity"])
+                updated = json.loads(path.read_text())
+                entries = updated["orchestration-safety-gate"]["PreToolUse"]
+                self.assertEqual([entry["matcher"] for entry in entries], [expected, "run_command"])
+                self.assertNotIn("Stop", updated["orchestration-context"])
+                self.assertEqual(auto_update.complete_hooks(self.root, state, skills), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
