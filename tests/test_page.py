@@ -71,19 +71,24 @@ class PageTests(unittest.TestCase):
             used.add(scene["result"])
             used.update(scene["checks"])
             used.update(scene["phone"])
+        # The private case takes its other states from the controls.
+        lab = self.script.split("function labScene() {")[1].split("\n  }")[0]
+        used.update(re.findall(r'(?:result:|\? |: |phone:\[)"(\w+)"', lab))
+        used -= {"private", "Astra", "Opus", "partial", "reason", "codex", "Codex", "Claude"}
         self.assertEqual(set(en), used)
 
     def test_story_and_cases(self):
         steps, cases = self.scenes[:8], self.scenes[8:]
         self.assertEqual([s["id"] for s in steps],
                          ["start", "limit", "handover", "mistake", "fixed", "review", "ask", "done"])
-        self.assertEqual([s["ms"] for s in steps], [3700, 3700, 5400, 3900, 3300, 3200, 0, 0])
+        self.assertEqual([s["ms"] for s in steps], [2700, 3000, 3500, 3400, 2800, 2800, 0, 0])
         self.assertEqual([s["cart"] for s in steps], ["initial", "partial", "partial", "wrong"] + ["fixed"] * 4)
         self.assertEqual([s["id"] for s in cases], ["private", "full", "kept", "changed", "undo", "failed"])
         self.assertEqual([s["result"] for s in cases],
                          ["waiting", "waiting", "kept", "expired", "restored", "rejected"])
         self.assertEqual(cases[0]["use"], steps[1]["use"])
         self.assertEqual(cases[1]["use"], [95, 95, 95])
+        self.assertTrue(all(s["use"][0] == 100 for s in (*steps[1:], cases[0], *cases[2:])))
         self.assertEqual(steps[2]["roles"], ["Astra", "Sol"])
         self.assertEqual(steps[5]["roles"], ["Astra", "Sol", "Neon"])
         for scene in self.scenes:
@@ -122,7 +127,7 @@ class PageTests(unittest.TestCase):
                 self.assertCountEqual([key for key in words if re.fullmatch(pattern, key)], expected)
 
     def test_offline_page(self):
-        self.assertLessEqual(len(self.html.encode("utf-8")), 135_000)
+        self.assertLessEqual(len(self.html.encode("utf-8")), 140_000)
         self.assertIn("default-src 'none'", self.html)
         self.assertIn("connect-src 'none'", self.html)
         self.assertEqual([attrs for tag, attrs in self.tags if tag == "script"], [{}])
@@ -154,7 +159,7 @@ class PageTests(unittest.TestCase):
         start, limit = self.scenes[:2]
         self.assertEqual(start["roles"], ["Opus", "Sonnet"])
         self.assertEqual(start["use"], [82, 25, 30])
-        self.assertEqual(limit["use"], [95, 25, 30])
+        self.assertEqual(limit["use"], [100, 25, 30])
         now = "2026-12-26T12:00:00Z"
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
@@ -197,6 +202,41 @@ vm.runInNewContext(script.replace("const state =", check + "const state ="),
         self.assertEqual(proc.returncode, 0, proc.stderr)
         sol = ["Sol", 25, 32]
         self.assertEqual(json.loads(proc.stdout), [[["Sonnet", 82, 87.46], sol], [sol], []])
+
+    @unittest.skipUnless(NODE, "Node.js is needed to run the page calculator")
+    def test_private_case_follows_its_controls(self):
+        runner = r"""
+const vm = require("node:vm");
+const script = require("node:fs").readFileSync(0, "utf8");
+const start = script.indexOf("  function labScene() {");
+const labScene = script.slice(start, script.indexOf("\n  }", start) + 4);
+const check = `
+{
+  let left, locked;
+  const byId = id => ({usage: {value: left}, size: {value: "m"}, private: {checked: locked}})[id];
+  const cases = SCENES.slice(8), state = {lang: "en"}, text = key => key;
+  ${labScene}
+  report([[58, true], [18, true], [18, false], [0, false], [0, true]].map(pair => {
+    [left, locked] = pair;
+    const s = labScene();
+    return [s.use[0], s.active, s.roles, s.result, s.checks[0], s.en[1]];
+  }));
+  return;
+}
+`;
+vm.runInNewContext(script.replace("const state =", check + "const state ="),
+  {report: result => console.log(JSON.stringify(result))});
+"""
+        proc = subprocess.run([NODE, "-e", runner], input=self.script, timeout=20,
+                              encoding="utf-8", capture_output=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout), [
+            [42, "claude", ["Opus", "Opus"], "working", "onlyClaude", "privateReason"],
+            [82, "claude", ["Opus", "Sonnet"], "working", "onlyClaude", "privateReason"],
+            [82, "claude", ["Opus", "Sonnet"], "working", "shared", "reasonSonnet"],
+            [100, "codex", ["Astra", "Sol"], "working", "shared", "reasonSol"],
+            [100, None, [], "waiting", "onlyClaude", self.scenes[8]["en"][1]],
+        ])
 
     def test_moving_the_mouse_does_not_stop_the_simulation(self):
         self.assertIn('["pointerdown", "keydown", "focusin", "click"]', self.script)

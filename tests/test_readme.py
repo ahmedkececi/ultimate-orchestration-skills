@@ -14,6 +14,7 @@ from test_skills import REPO_ROOT, extract_markdown_heading_anchors, strip_fence
 
 SITE = "https://ahmedkececi.github.io/ultimate-orchestration-skills/"
 READMES = {"en": "README.md", "tr": "README.tr.md"}
+FEATURES = {"en": "docs/features.md", "tr": "docs/features.tr.md"}
 
 
 class Page(HTMLParser):
@@ -49,7 +50,7 @@ def destination(link):
     if link.startswith(SITE):
         return link.replace("?lang=tr&", "?").removesuffix("?lang=tr")
     return (link.partition("#")[0].replace("README.tr.md", "README.md")
-            .replace("panel-web.tr.png", "panel-web.png").replace("handoff-tr-", "handoff-en-"))
+            .replace("features.tr.md", "features.md").replace("panel-web.tr.png", "panel-web.png").replace("handoff-tr-", "handoff-en-"))
 
 
 class ReadmeTests(unittest.TestCase):
@@ -59,14 +60,19 @@ class ReadmeTests(unittest.TestCase):
             lang: (REPO_ROOT / name).read_text(encoding="utf-8")
             for lang, name in READMES.items()
         }
+        cls.features = {
+            lang: (REPO_ROOT / name).read_text(encoding="utf-8")
+            for lang, name in FEATURES.items()
+        }
 
     def test_feature_guides(self):
         page = Page((REPO_ROOT / "docs/index.html").read_text(encoding="utf-8"))
         self.assertEqual(len(page.features), 48, "docs/index.html")
-        for lang, text in self.readmes.items():
+        for lang, text in self.features.items():
             with self.subTest(lang=lang):
+                self.assertIn(f"({FEATURES[lang]})", self.readmes[lang])
                 heading = "All features" if lang == "en" else "Tüm özellikler"
-                section = text.split("## " + heading + "\n", 1)[1].split("\n## ", 1)[0]
+                section = text.split("# " + heading + "\n", 1)[1].split("\n## ", 1)[0]
                 groups = re.findall(r"<details>\s*<summary>(.*?)</summary>(.*?)</details>", section, re.S)
                 self.assertEqual(len(groups), 8)
                 guides = []
@@ -75,7 +81,7 @@ class ReadmeTests(unittest.TestCase):
                     self.assertTrue(entries, title)
                     self.assertTrue(title.endswith(f"({len(entries)})"), title)
                     # Each translation links to its own section of the same guide.
-                    guides.extend(link.partition("#")[0] for link in entries)
+                    guides.extend(link.partition("#")[0].removeprefix("../") for link in entries)
                 self.assertEqual(len(guides), 48)
                 self.assertEqual(guides, page.features)
                 self.assertEqual(guides.count("skills/uos-awake/SKILL.md"), 1)
@@ -83,22 +89,25 @@ class ReadmeTests(unittest.TestCase):
                 self.assertEqual(section.lower().count(caveat), 7)
 
     def test_matching_destinations(self):
-        self.assertEqual(
-            [destination(link) for link in links(strip_fenced_code_blocks(self.readmes["en"]))],
-            [destination(link) for link in links(strip_fenced_code_blocks(self.readmes["tr"]))],
-        )
+        for texts in (self.readmes, self.features):
+            self.assertEqual(
+                [destination(link) for link in links(strip_fenced_code_blocks(texts["en"]))],
+                [destination(link) for link in links(strip_fenced_code_blocks(texts["tr"]))],
+            )
 
     def test_local_links_and_fragments(self):
         anchors = {}
-        for lang, text in self.readmes.items():
+        for name in (*READMES.values(), *FEATURES.values()):
+            text = (REPO_ROOT / name).read_text(encoding="utf-8")
             for link in links(strip_fenced_code_blocks(text)):
-                with self.subTest(lang=lang, link=link):
+                with self.subTest(name=name, link=link):
                     if link.startswith(SITE):
-                        link = "docs/index.html" + link[len(SITE):]
+                        link = "/docs/index.html" + link[len(SITE):]
                     url = urlsplit(link)
                     if url.scheme or url.netloc:
                         continue
-                    path = (REPO_ROOT / (unquote(url.path) or READMES[lang])).resolve()
+                    base = REPO_ROOT if url.path.startswith("/") else (REPO_ROOT / name).parent
+                    path = (base / (unquote(url.path).lstrip("/") or Path(name).name)).resolve()
                     self.assertTrue(path.is_relative_to(REPO_ROOT))
                     self.assertTrue(path.is_file(), path)
                     if url.fragment:
@@ -127,14 +136,18 @@ class ReadmeTests(unittest.TestCase):
                 picture = re.search(r'<a href="([^"]+)">\s*<picture>(.*?)</picture>\s*</a>', text, re.S)
                 self.assertIsNotNone(picture)
                 self.assertEqual(picture[1], target)
-                self.assertIn("prefers-color-scheme: dark", picture[2])
-                self.assertIn(f'srcset="assets/handoff-{lang}-dark.svg"', picture[2])
+                sources = re.findall(r'<source media="([^"]+)" srcset="([^"]+)">', picture[2])
+                self.assertEqual(sources, [
+                    ("(max-width: 600px) and (prefers-color-scheme: dark)", f"assets/handoff-{lang}-dark-phone.svg"),
+                    ("(max-width: 600px)", f"assets/handoff-{lang}-light-phone.svg"),
+                    ("(prefers-color-scheme: dark)", f"assets/handoff-{lang}-dark.svg"),
+                ])
                 self.assertIn(f'src="assets/handoff-{lang}-light.svg"', picture[2])
                 self.assertRegex(picture[2], r'<img\b[^>]*\balt="[^"]+"')
 
     def test_handoff_svgs_are_self_contained(self):
         for lang in READMES:
-            for theme in ("light", "dark"):
+            for theme in ("light", "dark", "light-phone", "dark-phone"):
                 path = REPO_ROOT / "assets" / f"handoff-{lang}-{theme}.svg"
                 with self.subTest(file=path.name):
                     source = path.read_text(encoding="utf-8")
@@ -148,7 +161,7 @@ class ReadmeTests(unittest.TestCase):
                             self.assertFalse(name.startswith("on"), attr)
                             self.assertNotIn(name, ("href", "src", "base"))
                         for value in [node.text or "", node.tail or "", *node.attrib.values()]:
-                            self.assertNotRegex(value, r"(?i)//|@import|url\s*\(|(?:javascript|data|file):")
+                            self.assertNotRegex(value, r"(?i)//|@import|url\s*\((?!#\w+\))|(?:javascript|data|file):")
 
     def test_picture_starts_an_html_block(self):
         # Without the block, GitHub splits <picture> and shows the light picture in the dark theme.

@@ -8,7 +8,7 @@
   <meta name="referrer" content="no-referrer">
   <meta http-equiv="x-dns-prefetch-control" content="off">
   <title>UOS · Ultimate Orchestration Skills</title>
-  <meta name="description" content="See how Claude Code, Codex and Antigravity can hand off a fix, check the result and keep private files with approved models. Interactive offline example.">
+  <meta name="description" content="Claude Code, Codex and Antigravity on one project. When one runs out of quota, another goes on from the same files. Your test checks the result and you decide. Interactive example.">
   <link id="icon" rel="icon" type="image/png" href="icon.png">
   <style>
     * { box-sizing:border-box; margin:0 }
@@ -69,7 +69,7 @@
     .option.chosen { color:var(--good); font-weight:680 }
     .option.blocked { color:var(--warn) }
     .meter { position:relative; height:10px; background:var(--soft); border-radius:5px; overflow:hidden }
-    .meter::after { content:""; position:absolute; top:0; bottom:0; left:90%; width:1px; background:var(--ink) }
+    .meter::after { content:""; position:absolute; top:0; bottom:0; left:10%; width:1px; background:var(--ink) }
     .meter span { display:block; height:100%; background:currentColor; transition:width .14s }
     .formula,.muted { font-size:14px; color:var(--body); line-height:1.5 }
     .formula { margin-top:21px; border-top:1px solid var(--line); padding-top:12px }
@@ -136,13 +136,16 @@
      --tint:#ece9ff;--card:#fff;--in:#f4f6f9;--rule:#dfe4eb;--dim:#515f74;--good:#187344;--bad:#b13938;--warn:#885300;--claude:#cd7342;--codex:#209b7d;--gemini:#7772de;--track:#e3e8ef;--btn:#161d2a;--onbtn:#fff}
     :root[data-mode=dark]{color-scheme:dark;--paper:#0c111c;--surface:#171f30;--ink:#f2f2ed;--body:#bbc6db;--line:#344058;--soft:#222b3d;--accent:#b5aaff;
      --tint:#302957;--card:#131a2a;--in:#1a2234;--rule:#2b3650;--dim:#a9b5ca;--good:#7fdca4;--bad:#fc9998;--warn:#f5c768;--claude:#e39b74;--codex:#5fc4a4;--gemini:#9a98f8;--track:#2a3449;--btn:#f2f2ed;--onbtn:#0c111c}
-    body{background:var(--paper);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums}
+    html,body{overflow-x:clip}body{background:var(--paper);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums}
     :focus-visible{outline:3px solid var(--accent);outline-offset:3px}
     .wrap{width:min(1120px,100% - 32px);margin-inline:auto}
     h1{font-size:clamp(33px,5.2vw,62px);line-height:1.04;letter-spacing:-.036em;font-weight:730;margin:6px 0 10px}
-    h1 em{font:italic 1.05em/1 Georgia,"Times New Roman",serif;color:var(--accent);letter-spacing:-.03em}
-    .lead{color:var(--body);font-size:18px;max-width:74ch;margin-bottom:18px;text-wrap:pretty}
-    .sim{background:var(--card);border:1px solid var(--line);border-radius:24px;padding:20px 22px 14px;box-shadow:0 18px 50px -28px #0b122466}
+    h1 em{font-style:normal;display:block}
+    .hero{text-align:center;position:relative}.hero .sim,.noscript{text-align:left}
+    .hero::before{content:"";position:absolute;z-index:-1;inset:-90px -12vw auto;height:560px;opacity:.34;pointer-events:none;background:radial-gradient(closest-side at 18% 62%,var(--claude),transparent),radial-gradient(closest-side at 50% 40%,var(--codex),transparent),radial-gradient(closest-side at 82% 58%,var(--gemini),transparent)}
+    .cta{background:var(--btn);color:var(--onbtn);border-radius:13px;padding:0 22px;font-weight:660;text-decoration:none;margin-bottom:24px}.cta:hover{color:var(--onbtn);opacity:.88}
+    .lead{color:var(--body);font-size:18px;max-width:66ch;margin:0 auto 16px;text-wrap:balance}
+    .sim{background:var(--card);border:1px solid var(--line);border-radius:24px;padding:20px 22px 14px;box-shadow:0 30px 100px -34px var(--now,var(--claude)),0 18px 50px -28px #0b122466;transition:box-shadow 1.2s}
     .say{display:flex;gap:14px;align-items:baseline;justify-content:space-between}
     .say h2{margin:0;font-size:clamp(23px,2.7vw,33px);letter-spacing:-.03em;line-height:1.15}
     .tag{font-size:12.5px;color:var(--dim);white-space:nowrap;flex:none}
@@ -155,7 +158,7 @@
     .ai .n span{margin-left:auto;font-weight:600;font-size:14px;color:var(--dim)}.ai.out .n span{color:var(--bad)}
     .bar{position:relative;height:9px;border-radius:9px;background:var(--track);margin:9px 0 10px}
     .bar b{display:block;height:100%;border-radius:9px;background:var(--c);transition:width 1.5s cubic-bezier(.4,0,.3,1)}
-    .bar::after{content:"";position:absolute;left:90%;top:-3px;bottom:-3px;width:2px;background:var(--dim);opacity:.65}
+    .bar::after{content:"";position:absolute;left:10%;top:-3px;bottom:-3px;width:2px;background:var(--dim);opacity:.65}
     .roles{display:flex;align-content:flex-start;align-items:flex-start;flex-wrap:wrap;gap:6px;min-height:30px;color:var(--dim);font-size:13px}
     .role{background:color-mix(in srgb,var(--c) 66%,#000);color:#fff;font-weight:680;font-size:13.5px;border-radius:9px;padding:4px 10px;position:relative;z-index:3;white-space:nowrap}
     :root[data-mode=dark] .role{background:var(--c);color:#0c111c}.role small{font-weight:500;font-size:12px;color:inherit}
@@ -169,18 +172,23 @@
     .pill{border-radius:9px;padding:4px 10px;font-weight:680;font-size:13.5px;background:color-mix(in srgb,var(--k,var(--dim)) 9%,var(--card));color:var(--k,var(--dim));white-space:nowrap}
     .pill.bad{--k:var(--bad)}.pill.good{--k:var(--good)}
     .fh b{font-weight:680;font-size:16px;margin-right:5px}.fh code{font-weight:450;color:var(--dim);font-size:13px}
-    .rows{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
-    .inv{position:relative;border:1.5px solid var(--rule);background:var(--card);border-radius:12px;padding:8px 12px;display:flex;justify-content:space-between;align-items:center;min-height:46px;font-size:14.5px}
-    .inv span{color:var(--dim)}.inv.none{border:1.5px dashed var(--bad)}.inv.none b,.inv.none span{text-decoration:line-through}
-    .inv em{position:absolute;top:-9px;right:9px;background:var(--in);color:var(--bad);font:650 11.5px/1.3 system-ui;padding:0 5px;border-radius:5px}
-    .sum{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:10px}.sum div{border-radius:12px;padding:8px 14px;background:var(--card);display:flex;justify-content:space-between;align-items:center}
-    .sum span{color:var(--dim);font-size:14px}.sum b{font-size:25px;letter-spacing:-.02em;white-space:nowrap}.sum .good{background:color-mix(in srgb,var(--good) 13%,var(--card))}.sum .good b{color:var(--good)}.sum .bad{background:color-mix(in srgb,var(--bad) 12%,var(--card))}.sum .bad b{color:var(--bad)}
+    .file{display:grid;grid-template:auto 1fr/minmax(0,1fr) minmax(0,1.08fr);gap:12px 16px}.fh{grid-column:1/-1}
+    .shop{background:var(--card);border:1px solid var(--rule);border-radius:14px;padding:10px 14px 12px;display:grid;gap:5px;align-content:start}
+    .item,.total{display:flex;align-items:center;gap:8px;min-height:27px}.item b,.total b{margin-left:auto;font-weight:600;white-space:nowrap}.item em{font:650 12.5px/1.3 system-ui;color:var(--bad);order:1}
+    .ghost::before{content:"";height:9px;width:62%;border-radius:9px;background:var(--track)}.lost span,.lost b{text-decoration:line-through;text-decoration-color:var(--bad);color:var(--dim)}
+    .total{border-top:1.5px solid var(--rule);min-height:42px;padding-top:4px;font-weight:680}.total b{font-size:27px;letter-spacing:-.03em;font-weight:730}.total.bad b{color:var(--bad)}
+    .pay,.gap{min-height:40px;border-radius:10px;display:grid;place-items:center;font-weight:680;text-align:center;line-height:1.2}.pay{background:color-mix(in srgb,var(--codex) 66%,#000);color:#fff}:root[data-mode=dark] .pay{background:var(--codex);color:#0c111c}
+    .gap{border:2px dashed var(--track);color:var(--dim);font-weight:500;font-size:14.5px;border-color:color-mix(in srgb,var(--dim) 45%,transparent)}
+    .proof{display:flex;flex-direction:column;gap:10px}
+    .sum{display:grid;gap:8px}.sum div{border-radius:12px;padding:7px 14px;background:var(--card);display:flex;justify-content:space-between;align-items:center;gap:8px}
+    .sum span{color:var(--dim);font-size:14px}.sum b{font-size:23px;letter-spacing:-.02em;white-space:nowrap}.sum .good{background:color-mix(in srgb,var(--good) 13%,var(--card))}.sum .good b{color:var(--good)}.sum .bad{background:color-mix(in srgb,var(--bad) 12%,var(--card))}.sum .bad b{color:var(--bad)}
+    @media(max-width:900px){.item{flex-wrap:wrap;gap:0 8px}}
     .ticks{display:flex;gap:8px;flex-wrap:wrap;min-height:30px;margin-top:auto}
     .phone{display:grid;background:#090c13;border-radius:30px;padding:9px;color:#f3f5f8;min-height:316px}
     .scr{background:#0d0f13;border:1px solid #262c37;border-radius:22px;padding:10px 11px;display:flex;flex-direction:column;gap:7px;font-size:13.5px;line-height:1.36}
     .scr .ph{display:flex;justify-content:space-between;color:#a2aec0;font-size:12px;padding:0 3px}
-    .scr .empty{margin:auto;text-align:center;color:#949fb2;padding:0 14px}
-    .msg{background:#15181e;border-radius:14px;padding:9px 11px}.msg b{color:#5fc4a4}
+    .scr .me{align-self:flex-end;background:#292f39;border-radius:14px 14px 4px 14px;padding:8px 11px}
+    .msg{background:#15181e;border-radius:14px;padding:9px 11px}.msg b{color:#5fc4a4}.msg .by{color:#e39b74}
     .ask{background:#1c2028;border-radius:14px;padding:10px 11px;margin-top:auto;border:1px solid #333a46}.ask strong{font-size:15px;display:block}.ask p{color:#a2aec0;margin:3px 0 8px;font-size:12.5px}
     .ask div{display:grid;grid-template-columns:1fr 1.5fr;gap:7px}.ask button{border-radius:12px;background:#292f39;font-weight:650;text-align:center}.ask .yes{background:#f3f5f8;color:#0d0f13}
     .wait .ask{animation:pu 1.8s infinite}@keyframes pu{50%{box-shadow:0 0 0 4px #5fc4a455}}
@@ -203,9 +211,9 @@
      .stage{grid-template-columns:1fr;margin-top:8px}.file{padding:11px;gap:9px}.phone{display:none}
      .sim.tel .file{display:none}.sim.tel .phone{display:grid}
      .sim.branch .phone{display:grid;min-height:0}
-     .fh code{display:none}.rows{gap:9px 6px}.inv{flex-direction:column;align-items:flex-start;padding:7px 9px;gap:0;font-size:13.5px;line-height:1.3}.inv em{right:5px;font-size:10.5px;padding:0 3px}.sum{gap:6px}.sum div{flex-direction:column;align-items:flex-start;padding:7px 10px}.sum span{font-size:12.5px}.sum b{font-size:22px;line-height:1.2}
+     .fh code{display:none}.file{grid-template:none/minmax(0,1fr)}.shop{grid-template-columns:repeat(6,minmax(0,1fr));gap:7px;padding:9px 11px}.item{grid-column:span 2;flex-wrap:wrap;gap:0 5px;font-size:14px;min-height:42px;align-content:center;line-height:1.3}.item b{margin:0;width:100%}.item em{font-size:11px}.ghost::before{width:80%}.total{grid-column:span 3;min-height:44px;border:0;padding:0}.total b{margin-left:4px;font-size:24px}.pay,.gap{grid-column:span 3;font-size:14px}.sum{grid-template-columns:1fr 1fr;gap:6px}.sum div{flex-direction:column;align-items:flex-start;padding:7px 10px;gap:0}.sum span{font-size:12.5px}.sum b{font-size:22px;line-height:1.2}
      .ctl{gap:2px;margin-top:6px}.ctl button{padding:0 10px}.ctl .main{min-width:96px}.dots i{width:7px;height:7px}.dots [aria-current] i{width:14px}
-     .hero{display:flex;flex-direction:column}.lead{order:1}.summary{order:2}.lead{margin:16px 0 0}
+     .hero{display:flex;flex-direction:column}.lead{order:1}.cta{order:2;align-self:center;margin:14px 0 0}.summary{order:3}.lead{margin:16px 0 0}.hero::before{height:420px}
      .ai{min-height:126px}.ai .n span{margin:0;width:100%;line-height:1.2}.file,.phone{min-height:296px}.wait .scr>.ph+.msg{display:none}.ticks .pill{font-size:12px;padding:3px 8px}.ticks{gap:5px;align-content:flex-end;align-items:center}
      .dots{flex-basis:calc(100% + 24px);margin-inline:-12px;justify-content:center}.dots button{min-height:28px;padding:0}
     }
@@ -226,9 +234,6 @@
     .reading { margin-bottom:24px }
     .noscript { padding:16px 0 }
     .noscript ol { margin:12px 0 }
-    @media(max-width:900px) {
-      .inv,.sum div { flex-direction:column; align-items:flex-start }
-    }
     @media(max-width:760px) {
       .brand { gap:7px }
       .brand span { font-size:10.5px; max-width:92px }
@@ -258,7 +263,8 @@
     }
     @media(max-width:350px) { #skip { display:none } }
     #cap::first-letter { text-transform:uppercase }
-    @media(max-width:640px) { header { flex-wrap:nowrap } #nav>a { display:none } }
+    @media(max-width:640px) { header { flex-wrap:nowrap } #nav>a:first-child,.brand span { display:none } nav { gap:9px } #nav { width:auto; margin-left:auto } .brand { flex:none } }
+    @media(max-width:370px) { #nav>a { display:none } .total b { font-size:19px } }
     @media(max-width:400px) { #storyControls { gap:4px } #storyControls button:not(#play) { padding-inline:8px } }
   </style>
 </head>
@@ -279,7 +285,8 @@
   <main id="main">
     <section class="hero wrap">
       <h1><span data-i18n="title">Your quota runs out.</span> <em data-i18n="accent">Your work goes on.</em></h1>
-      <p class="lead" data-i18n="lead">When Claude’s quota runs out, UOS goes on from the same files with another AI that you allow and that has quota left. It runs your test itself, and you have the last word.</p>
+      <p class="lead" data-i18n="lead">UOS runs Claude Code, Codex and Antigravity on the same project, with your own accounts. When one runs out of quota, another that you allow goes on from the same files. UOS runs your test itself, and by default you have the last word.</p>
+      <a class="cta" href="#install" data-i18n="install">Install</a>
       <section class="sim" id="sim" hidden tabindex="-1" aria-labelledby="cap">
         <div class="say"><h2 id="cap"></h2><span class="tag" id="tag"></span></div>
         <p class="sub" id="sub"></p>
@@ -290,8 +297,8 @@
          <div class="ai gemini"><div class="n"><i></i>Gemini<span></span></div><div class="bar"><b></b></div><div class="roles"></div></div>
         </div>
         <div class="stage">
-         <div class="file"><div class="fh"><span><b id="cart"></b> <code>checkout.py</code></span><span class="pill" id="res"></span></div><div class="code"><code id="code"></code></div>
-          <div class="rows" id="rows"></div><div class="ticks" id="ticks"></div></div>
+         <div class="file"><div class="fh"><span><b id="cart"></b> <code>checkout.py</code></span><span class="pill" id="res"></span></div><div class="shop" id="rows"></div>
+          <div class="proof"><div class="code"><code id="code"></code></div><div class="sum" id="sum"></div><div class="ticks" id="ticks"></div></div></div>
          <div class="phone" id="phone"><div class="scr" id="scr"></div></div>
         </div>
         <p id="phoneNote" class="muted" data-i18n="phoneNote" hidden></p>
@@ -303,18 +310,18 @@
           <div class="dots" id="dots"></div>
         </div>
         <div class="ctl" id="caseControls" hidden><button class="main" id="returnStory" data-i18n="returnStory">Back to the story</button></div>
-        <p class="note" data-i18n="note">It uses no account, file or model. Times are for show. You supply the test, and a pass proves only what that test covers.</p>
+        <p class="note" data-i18n="note">No account, file or model is used. Times are for show. You supply the test, and a pass proves only what that test covers. Automatic handover of the manager was not yet tried with a quota that really ran out. “Hand over now” does it by hand.</p>
         <details id="lab" hidden>
           <summary data-i18n="labTitle">Why?</summary>
-          <p data-i18n="labIntro">Change Claude’s usage or the task size. Clear the private box to let Sol take the job.</p>
+          <p data-i18n="labIntro">Change Claude’s quota or the size of the job. Clear the private box to let Codex take it. The whole example above changes with it.</p>
             <div class="lab">
               <div class="controls">
-                <div class="row"><label for="usage" data-i18n="used">Claude usage · 5 hours</label><output id="pct" for="usage">95%</output></div>
-                <input type="range" id="usage" min="0" max="100" value="95">
+                <div class="row"><label for="usage" data-i18n="used">Claude’s quota left · 5 hours</label><output id="pct" for="usage">0%</output></div>
+                <input type="range" id="usage" min="0" max="100" value="0">
                 <div class="quick">
-                  <button type="button" data-pct="42" data-i18n="clear">42% · Room</button>
-                  <button type="button" data-pct="82" data-i18n="tight">82% · Tight</button>
-                  <button type="button" data-pct="92" data-i18n="limit">92% · Switch</button>
+                  <button type="button" data-pct="58" data-i18n="clear">58% · Room</button>
+                  <button type="button" data-pct="18" data-i18n="tight">18% · Tight</button>
+                  <button type="button" data-pct="8" data-i18n="limit">8% · Switch</button>
                 </div>
                 <div class="row options">
                   <label for="size" data-i18n="jobSize">Task size</label>
@@ -322,7 +329,7 @@
                 </div>
                 <label class="private">
                   <input type="checkbox" id="private" checked>
-                  <span><strong data-i18n="restricted">Private file</strong><small data-i18n="access">In this example, only Claude may see it.</small></span>
+                  <span><strong data-i18n="restricted">checkout.py is private</strong><small data-i18n="access">In this example, only Claude may see it.</small></span>
                 </label>
               </div>
               <div class="result">
@@ -330,40 +337,40 @@
                   <h3 id="winner"></h3>
                   <p id="reason"></p>
                 </div>
-                <div class="row caption"><span data-i18n="candidate">Model · effort</span><span data-i18n="projection">Estimated 5h use</span></div>
+                <div class="row caption"><span data-i18n="candidate">Model · effort</span><span data-i18n="projection">Left after the job</span></div>
                 <div id="ranks"></div>
                 <p class="formula" id="math"></p>
-                <p class="estimate" data-i18n="equation">Estimate = current use + provider baseline × model weight × task size × 1.4 safety margin. The line marks 90%.</p>
+                <p class="estimate" data-i18n="equation">Estimate = quota left − provider baseline × model weight × task size × 1.4 safety margin. The line marks 10% left, the 90% limit.</p>
               </div>
             </div>
             <p class="muted" data-i18n="simSub">Sample accounts only. Model scores come from the Dec 26, 2026 snapshot. No account, file or model is accessed.</p>
         </details>
       </section>
       <noscript>
-        <div class="noscript" lang="tr">
-          <strong>Simülasyon · uydurma veri</strong> Hesabına, dosyana veya bir modele bağlanmaz. Süreler gösterim içindir. Testi sen verirsin, geçmesi yalnızca o testin baktığını kanıtlar.
+        <div class="noscript" lang="en">
+          <strong>Simulation · invented data</strong> No account, file or model is used. Times are for show. You supply the test, and a pass proves only what that test covers. Automatic handover of the manager was not yet tried with a quota that really ran out. “Hand over now” does it by hand.
           <ol>
-            <li><b>Claude işe başladı.</b> Sepet toplamı 60 ₺ olmalı, ama 30 ₺ çıkıyor. UOS testi işten önce çalıştırdı ve geri alma noktası kaydetti.</li>
-            <li><b>Claude’un kotası bitti.</b> %90’da devir notu hazırlandı, %95’te Claude durdu. Dosya yarım kaldı.</li>
-            <li><b>Codex işi ve yönetimi devraldı.</b> Aynı yarım dosya, aynı devir notu. Otomatik yönetici devri gerçekten biten bir kotayla henüz denenmedi. “Şimdi devret” ile elle de yapabilirsin.</li>
-            <li><b>Codex “bitti” dedi. Ama bitmemiş.</b> Toplam 60 ₺ yerine 50 ₺ çıktı. UOS testi kendisi çalıştırdı ve hatayı yakaladı.</li>
-            <li><b>Codex düzeltti. Test geçti.</b> Toplam 60 ₺. İşten önce geçmeyen test şimdi geçiyor. Bu yüzden sonuç “Düzeldi”.</li>
-            <li><b>Gemini bağımsız inceledi.</b> İşi yapanlardan başka bir aileden. Yalnızca okur, dosyaya dokunmaz.</li>
-            <li><b>Son söz sende.</b> Yönetici telefonundan izin istiyor. Ne derdin? GitHub’a yükleyeyim mi? İzin ver / Hayır. Bir kez kurulur. Bilgisayar açık kalmalı. iPhone’da denendi, Android’de henüz denenmedi.</li>
-            <li><b>İş bitti. Kararı sen verdin.</b> Bir kota bitti, bir hata yakalandı, sana bir soru soruldu. Hayır: Hiçbir şey yüklenmedi.</li>
+            <li><b>Claude starts the checkout page.</b> Your test expects a total of $60. UOS ran it before the work, so it does not pass yet. An undo point is saved.</li>
+            <li><b>Claude’s quota runs out halfway.</b> The products are there, but the total and the pay button are missing. The files and the handover note stay.</li>
+            <li><b>Codex goes on from the same files.</b> It has quota left, and you allow it to see this file. It also manages the project now.</li>
+            <li><b>Codex says “done”. Your test says no.</b> The page shows $50 instead of $60. The mug was not counted. Codex gets one correction.</li>
+            <li><b>Now your test passes.</b> Expected $60, got $60. It did not pass before the work, so the result is “Fixed”.</li>
+            <li><b>Gemini reviews the code.</b> Payment code is risky, so a model from another family checks it. It only reads.</li>
+            <li><b>You have the last word.</b> The question waits on your computer and on your phone. What would you say? May I upload to GitHub? Allow / No. Set up once. The computer must stay on. Tried on an iPhone, not yet on Android.</li>
+            <li><b>The page is done. You decided.</b> One quota ran out, one mistake was caught, you were asked one question. No: Nothing was uploaded.</li>
           </ol>
         </div>
-        <div class="noscript" lang="en">
-          <strong>Simulation · invented data</strong> It uses no account, file or model. Times are for show. You supply the test, and a pass proves only what that test covers.
+        <div class="noscript" lang="tr">
+          <strong>Simülasyon · uydurma veri</strong> Hesap, dosya veya model kullanılmaz. Süreler gösterim içindir. Testi sen verirsin, geçmesi yalnızca o testin baktığını kanıtlar. Otomatik yönetici devri gerçekten biten bir kotayla henüz denenmedi. “Şimdi devret” ile elle de yapabilirsin.
           <ol>
-            <li><b>Claude starts the job.</b> The cart total should be $60, but it shows $30. UOS ran the test before the work and saved an undo point.</li>
-            <li><b>Claude is out of quota.</b> At 90% the handover note was ready. At 95% Claude stopped. The file is half done.</li>
-            <li><b>Codex takes over both roles.</b> The same half-finished file, the same note. The automatic change of manager was not yet tried with a quota that really ran out. “Hand over now” does it by hand.</li>
-            <li><b>Codex said “done”. It was not.</b> The total shows $50 instead of $60. UOS ran the test itself and caught the mistake.</li>
-            <li><b>Codex corrects it. Test passed.</b> The total is $60. The test failed before the work and passes now. So the result is “Fixed”.</li>
-            <li><b>Gemini reviews it independently.</b> From another family than the AIs that did the work. It only reads and changes no file.</li>
-            <li><b>You have the last word.</b> The manager asks you on your phone. What would you say? May I upload to GitHub? Allow / No. Set up once. The computer must stay on. Tried on an iPhone, not yet on Android.</li>
-            <li><b>Done. You decided.</b> One quota ran out, one mistake was caught, you were asked one question. No: Nothing was uploaded.</li>
+            <li><b>Claude ödeme sayfasına başladı.</b> Testin 60 ₺ toplam bekliyor. UOS onu işten önce çalıştırdı, daha geçmiyor. Geri alma noktası kaydedildi.</li>
+            <li><b>Claude’un kotası işin yarısında bitti.</b> Ürünler var ama toplam ve ödeme düğmesi eksik. Dosyalar ve devir notu duruyor.</li>
+            <li><b>Codex aynı dosyalardan devam ediyor.</b> Kotası var ve bu dosyayı görmesine izin verdin. Projeyi de artık o yönetiyor.</li>
+            <li><b>Codex “bitti” dedi. Testin “hayır” dedi.</b> Sayfa 60 ₺ yerine 50 ₺ gösteriyor. Kupa sayılmamış. Codex’in bir düzeltme hakkı var.</li>
+            <li><b>Şimdi testin geçti.</b> Beklenen 60 ₺, çıkan 60 ₺. İşten önce geçmiyordu, bu yüzden sonuç “Düzeldi”.</li>
+            <li><b>Gemini kodu inceliyor.</b> Ödeme kodu risklidir, bu yüzden başka bir model ailesi bakar. Yalnızca okur.</li>
+            <li><b>Son söz sende.</b> Soru bilgisayarında ve telefonunda bekliyor. Ne derdin? GitHub’a yükleyeyim mi? İzin ver / Hayır. Bir kez kurulur. Bilgisayar açık kalmalı. iPhone’da denendi, Android’de henüz denenmedi.</li>
+            <li><b>Sayfa bitti. Kararı sen verdin.</b> Bir kota bitti, bir hata yakalandı, sana bir soru soruldu. Hayır: Hiçbir şey yüklenmedi.</li>
           </ol>
         </div>
       </noscript>
@@ -722,48 +729,48 @@
   }
 
   const SCENES = [
-    {"id": "start", "ms": 3700, "use": [82, 25, 30], "active": "claude", "roles": ["Opus", "Sonnet"], "cart": "initial", "result": "before", "checks": ["saved"], "phone": [],
-      "tr": ["Claude işe başladı.", "Sepet toplamı 60 ₺ olmalı, ama 30 ₺ çıkıyor. UOS testi işten önce çalıştırdı ve geri alma noktası kaydetti."],
-      "en": ["Claude starts the job.", "The cart total should be $60, but it shows $30. UOS ran the test before the work and saved an undo point."]},
-    {"id": "limit", "ms": 3700, "use": [95, 25, 30], "active": null, "roles": ["Opus", "Sonnet"], "cart": "partial", "result": "before", "checks": ["saved", "memo"], "phone": [],
-      "tr": ["Claude’un kotası bitti.", "%90’da devir notu hazırlandı, %95’te Claude durdu. Dosya yarım kaldı."],
-      "en": ["Claude is out of quota.", "At 90% the handover note was ready. At 95% Claude stopped. The file is half done."]},
-    {"id": "handover", "ms": 5400, "use": [95, 31, 30], "active": "codex", "roles": ["Astra", "Sol"], "cart": "partial", "result": "before", "checks": ["saved", "memo"], "phone": ["m1"],
-      "tr": ["Codex işi ve yönetimi devraldı.", "Aynı yarım dosya, aynı devir notu. Otomatik yönetici devri gerçekten biten bir kotayla henüz denenmedi. “Şimdi devret” ile elle de yapabilirsin."],
-      "en": ["Codex takes over both roles.", "The same half-finished file, the same note. The automatic change of manager was not yet tried with a quota that really ran out. “Hand over now” does it by hand."]},
-    {"id": "mistake", "ms": 3900, "use": [95, 31, 30], "active": "codex", "roles": ["Astra", "Sol"], "cart": "wrong", "result": "order", "checks": ["saved", "ran"], "phone": ["m1"],
-      "tr": ["Codex “bitti” dedi. Ama bitmemiş.", "Toplam 60 ₺ yerine 50 ₺ çıktı. UOS testi kendisi çalıştırdı ve hatayı yakaladı."],
-      "en": ["Codex said “done”. It was not.", "The total shows $50 instead of $60. UOS ran the test itself and caught the mistake."]},
-    {"id": "fixed", "ms": 3300, "use": [95, 33, 30], "active": "codex", "roles": ["Astra", "Sol"], "cart": "fixed", "result": "fixed", "checks": ["saved", "ran"], "phone": ["m1"],
-      "tr": ["Codex düzeltti. Test geçti.", "Toplam 60 ₺. İşten önce geçmeyen test şimdi geçiyor. Bu yüzden sonuç “Düzeldi”."],
-      "en": ["Codex corrects it. Test passed.", "The total is $60. The test failed before the work and passes now. So the result is “Fixed”."]},
-    {"id": "review", "ms": 3200, "use": [95, 33, 33], "active": "gemini", "roles": ["Astra", "Sol", "Neon"], "cart": "fixed", "result": "fixed", "checks": ["scope", "qual"], "phone": ["m1"],
-      "tr": ["Gemini bağımsız inceledi.", "İşi yapanlardan başka bir aileden. Yalnızca okur, dosyaya dokunmaz."],
-      "en": ["Gemini reviews it independently.", "From another family than the AIs that did the work. It only reads and changes no file."]},
-    {"id": "ask", "ms": 0, "use": [95, 33, 33], "active": "codex", "roles": ["Astra"], "cart": "fixed", "result": "fixed", "checks": ["scope", "qual"], "phone": ["m1", "m2"],
-      "tr": ["Son söz sende.", "Yönetici telefonundan izin istiyor. Ne derdin?"],
-      "en": ["You have the last word.", "The manager asks you on your phone. What would you say?"]},
-    {"id": "done", "ms": 0, "use": [95, 33, 33], "active": "codex", "roles": ["Astra"], "cart": "fixed", "result": "fixed", "checks": ["scope", "qual"], "phone": ["m1", "m2"],
-      "tr": ["İş bitti. Kararı sen verdin.", "Bir kota bitti, bir hata yakalandı, sana bir soru soruldu."],
+    {"id": "start", "ms": 2700, "use": [82, 25, 30], "active": "claude", "roles": ["Opus", "Sonnet"], "cart": "initial", "result": "before", "checks": ["saved"], "phone": ["s1"],
+      "tr": ["Claude ödeme sayfasına başladı.", "Testin 60 ₺ toplam bekliyor. UOS onu işten önce çalıştırdı, daha geçmiyor. Geri alma noktası kaydedildi."],
+      "en": ["Claude starts the checkout page.", "Your test expects a total of $60. UOS ran it before the work, so it does not pass yet. An undo point is saved."]},
+    {"id": "limit", "ms": 3000, "use": [100, 25, 30], "active": null, "roles": ["Opus", "Sonnet"], "cart": "partial", "result": "unfinished", "checks": ["saved", "memo"], "phone": ["s1", "s2"],
+      "tr": ["Claude’un kotası işin yarısında bitti.", "Ürünler var ama toplam ve ödeme düğmesi eksik. Dosyalar ve devir notu duruyor."],
+      "en": ["Claude’s quota runs out halfway.", "The products are there, but the total and the pay button are missing. The files and the handover note stay."]},
+    {"id": "handover", "ms": 3500, "use": [100, 31, 30], "active": "codex", "roles": ["Astra", "Sol"], "cart": "partial", "result": "unfinished", "checks": ["saved", "memo"], "phone": ["s2", "m1"],
+      "tr": ["Codex aynı dosyalardan devam ediyor.", "Kotası var ve bu dosyayı görmesine izin verdin. Projeyi de artık o yönetiyor."],
+      "en": ["Codex goes on from the same files.", "It has quota left, and you allow it to see this file. It also manages the project now."]},
+    {"id": "mistake", "ms": 3400, "use": [100, 31, 30], "active": "codex", "roles": ["Astra", "Sol"], "cart": "wrong", "result": "order", "checks": ["saved", "ran"], "phone": ["m1", "s3"],
+      "tr": ["Codex “bitti” dedi. Testin “hayır” dedi.", "Sayfa 60 ₺ yerine 50 ₺ gösteriyor. Kupa sayılmamış. Codex’in bir düzeltme hakkı var."],
+      "en": ["Codex says “done”. Your test says no.", "The page shows $50 instead of $60. The mug was not counted. Codex gets one correction."]},
+    {"id": "fixed", "ms": 2800, "use": [100, 33, 30], "active": "codex", "roles": ["Astra", "Sol"], "cart": "fixed", "result": "fixed", "checks": ["saved", "ran"], "phone": ["m1", "s4"],
+      "tr": ["Şimdi testin geçti.", "Beklenen 60 ₺, çıkan 60 ₺. İşten önce geçmiyordu, bu yüzden sonuç “Düzeldi”."],
+      "en": ["Now your test passes.", "Expected $60, got $60. It did not pass before the work, so the result is “Fixed”."]},
+    {"id": "review", "ms": 2800, "use": [100, 33, 33], "active": "gemini", "roles": ["Astra", "Sol", "Neon"], "cart": "fixed", "result": "fixed", "checks": ["scope", "qual"], "phone": ["m1", "s4"],
+      "tr": ["Gemini kodu inceliyor.", "Ödeme kodu risklidir, bu yüzden başka bir model ailesi bakar. Yalnızca okur."],
+      "en": ["Gemini reviews the code.", "Payment code is risky, so a model from another family checks it. It only reads."]},
+    {"id": "ask", "ms": 0, "use": [100, 33, 33], "active": "codex", "roles": ["Astra"], "cart": "fixed", "result": "fixed", "checks": ["scope", "qual"], "phone": ["m1", "m2"],
+      "tr": ["Son söz sende.", "Soru bilgisayarında ve telefonunda bekliyor. Ne derdin?"],
+      "en": ["You have the last word.", "The question waits on your computer and on your phone. What would you say?"]},
+    {"id": "done", "ms": 0, "use": [100, 33, 33], "active": "codex", "roles": ["Astra"], "cart": "fixed", "result": "fixed", "checks": ["scope", "qual"], "phone": ["m1", "m2"],
+      "tr": ["Sayfa bitti. Kararı sen verdin.", "Bir kota bitti, bir hata yakalandı, sana bir soru soruldu."],
       "noTR": ["Hiçbir şey yüklenmedi.", "İş bilgisayarında kayıtlı duruyor. Yönetici sen istemeden yeniden sormaz."],
-      "en": ["Done. You decided.", "One quota ran out, one mistake was caught, you were asked one question."],
+      "en": ["The page is done. You decided.", "One quota ran out, one mistake was caught, you were asked one question."],
       "noEN": ["Nothing was uploaded.", "The work stays saved on your computer. The manager does not ask again unless you want it."]},
-    {"id": "private", "ms": 0, "use": [95, 25, 30], "active": null, "roles": [], "cart": "partial", "result": "waiting", "checks": ["onlyClaude", "memo"], "phone": ["privateMsg"],
-      "tr": ["Dosya özelse", "Dosyayı özel işaretlersin ve yalnızca Claude’a izin verirsin. Codex’te yer olsa da iş ona gitmez, Claude’u bekler."],
-      "en": ["the file is private", "You mark it private and allow only Claude. Codex has room, but the job does not go there. It waits for Claude."]},
+    {"id": "private", "ms": 0, "use": [100, 25, 30], "active": null, "roles": [], "cart": "partial", "result": "waiting", "checks": ["onlyClaude"], "phone": ["privateMsg"], "locked": true,
+      "tr": ["Dosya özelse", "Dosyayı yalnızca Claude’un görmesine izin verirsin. Codex’in kotası var ama izni yok. Ne dosya ne devir notu ona gider, iş bekler."],
+      "en": ["the file is private", "You allow only Claude to see it. Codex has quota but no permission. Neither the file nor the handover note is sent to it, so the job waits."]},
     {"id": "full", "ms": 0, "use": [95, 95, 95], "active": null, "roles": [], "cart": "partial", "result": "waiting", "checks": ["renew", "memo"], "phone": ["fullMsg"],
-      "tr": ["Bütün kotalar doluysa", "UOS bekler, sana haber verir ve kota yenilenince devam eder. Kredi satın almaz."],
-      "en": ["every quota is full", "UOS waits, tells you and goes on when a quota renews. It never buys credits."]},
-    {"id": "kept", "ms": 0, "use": [95, 31, 30], "active": "codex", "roles": ["Astra"], "cart": "fixed", "result": "kept", "checks": ["passedBefore", "yourturn"], "phone": ["keptMsg"],
+      "tr": ["Bütün kotalar biterse", "UOS bekler, sana haber verir ve kota yenilenince devam eder. Kredi satın almaz."],
+      "en": ["every quota is used up", "UOS waits, tells you and goes on when a quota renews. It never buys credits."]},
+    {"id": "kept", "ms": 0, "use": [100, 31, 30], "active": "codex", "roles": ["Astra"], "cart": "fixed", "result": "kept", "checks": ["passedBefore", "yourturn"], "phone": ["keptMsg"],
       "tr": ["Test baştan geçiyorduysa", "Sonuç “Bozulmadı” olur. Hata düzeltmesi kendiliğinden kabul edilmez, sen bakarsın."],
       "en": ["the test already passed", "The result is “Kept”. A bug fix is then not accepted by itself. You look at it."]},
-    {"id": "changed", "ms": 0, "use": [95, 33, 33], "active": "codex", "roles": ["Astra"], "cart": "changed", "result": "expired", "checks": ["retest"], "phone": ["changedMsg"],
+    {"id": "changed", "ms": 0, "use": [100, 33, 33], "active": "codex", "roles": ["Astra"], "cart": "changed", "result": "expired", "checks": ["retest"], "phone": ["changedMsg"],
       "tr": ["İncelemeden sonra dosya değişirse", "İnceleme geçersiz olur. Test ve inceleme yeni hâliyle tekrarlanır."],
       "en": ["the file changes after the review", "The review no longer counts. Test and review are repeated for the new version."]},
-    {"id": "undo", "ms": 0, "use": [95, 33, 33], "active": "codex", "roles": ["Astra"], "cart": "initial", "result": "restored", "checks": ["original"], "phone": ["undoMsg"],
+    {"id": "undo", "ms": 0, "use": [100, 33, 33], "active": "codex", "roles": ["Astra"], "cart": "initial", "result": "restored", "checks": ["original"], "phone": ["undoMsg"],
       "tr": ["Geri alırsam", "Dosya işten önceki hâline döner. Git’in yok saydığı dosyalar geri alınmaz."],
       "en": ["I undo it", "The file goes back to its state before the work. Files that Git ignores are not covered."]},
-    {"id": "failed", "ms": 0, "use": [95, 33, 30], "active": "codex", "roles": ["Astra"], "cart": "wrong", "result": "rejected", "checks": ["failedAgain", "yourturn"], "phone": ["failedMsg"],
+    {"id": "failed", "ms": 0, "use": [100, 33, 30], "active": "codex", "roles": ["Astra"], "cart": "wrong", "result": "rejected", "checks": ["failedAgain", "yourturn"], "phone": ["failedMsg"],
       "tr": ["Düzeltme de tutmazsa", "İş kabul edilmez ve sana döner."],
       "en": ["the correction fails too", "The job is not accepted and comes back to you."]}
   ];
@@ -778,21 +785,21 @@
       install: "Install",
       title: "Your quota runs out.",
       accent: "Your work goes on.",
-      lead: "When Claude’s quota runs out, UOS goes on from the same files with another AI that you allow and that has quota left. It runs your test itself, and you have the last word.",
+      lead: "UOS runs Claude Code, Codex and Antigravity on the same project, with your own accounts. When one runs out of quota, another that you allow goes on from the same files. UOS runs your test itself, and by default you have the last word.",
       summary: "No proxy or extra packages. Use your own accounts. One is enough to start. A handover needs a second suitable model.",
-      labIntro: "Change Claude’s usage or the task size. Clear the private box to let Sol take the job.",
-      used: "Claude usage · 5 hours",
-      clear: "42% · Room",
-      tight: "82% · Tight",
-      limit: "92% · Switch",
+      labIntro: "Change Claude’s quota or the size of the job. Clear the private box to let Codex take it. The whole example above changes with it.",
+      used: "Claude’s quota left · 5 hours",
+      clear: "58% · Room",
+      tight: "18% · Tight",
+      limit: "8% · Switch",
       jobSize: "Task size",
       small: "Small",
       medium: "Medium",
       large: "Large",
-      restricted: "Private file",
+      restricted: "checkout.py is private",
       access: "In this example, only Claude may see it.",
       candidate: "Model · effort",
-      projection: "Estimated 5h use",
+      projection: "Left after the job",
       winner: "{model} can start.",
       wait: "Wait for Claude.",
       reasonOpus: "Opus has room in both quota windows. Neon can review the result.",
@@ -801,7 +808,7 @@
       privateReason: "Only Claude may edit. Another family must review this job. Acceptance has to wait for an authorized reviewer.",
       waitReason: "Claude has too little quota. Sol has quota but no permission. The file stays put.",
       denied: "No access",
-      math: "{name} · {now} used + {extra} percentage points = {total} estimated.",
+      math: "{name}: {now} left − {extra} points = about {total} left.",
       simSub: "Sample accounts only. Model scores come from the Dec 26, 2026 snapshot. No account, file or model is accessed.",
       method: "How does UOS decide?",
       estimate: "This example uses one of the sample profiles below. Effort is how much work a model may put into an answer. We show one level for each model. We show the first coding option that can start. If the top choice is blocked, UOS lists a possible alternative. The coordinator must check it before starting.",
@@ -955,7 +962,7 @@
       footerLeft: "Bundled scores · Dec 26, 2026 · Artificial Analysis",
       dark: "Use dark theme",
       light: "Use light theme",
-      equation: "Estimate = current use + provider baseline × model weight × task size × 1.4 safety margin. The line marks 90%.",
+      equation: "Estimate = quota left − provider baseline × model weight × task size × 1.4 safety margin. The line marks 10% left, the 90% limit.",
       installNote: "The Claude plugin includes hooks that check actions as you work. For Codex or Antigravity, inspect the installer first. Run it in the project folder with sh (Git Bash on Windows). It verifies the release archive and leaves hooks off.",
       guide: "More options, including npx ↗",
       launcher: "Next, open /uos-panel in chat once to set up the uos terminal command.",
@@ -965,36 +972,34 @@
       highEffort: "high",
       mediumEffort: "medium",
       tag: "Simulation · invented data",
-      full: "No quota",
       manage: "Manages",
       work: "Works",
       reviews: "Reviews",
-      exp: "Should be",
-      got: "Total shown",
+      exp: "Your test expects",
+      got: "The page shows",
       miss: "not counted",
-      cart: "Cart total",
+      cart: "Checkout page",
       play: "Play",
       pause: "Pause",
       again: "Replay",
       yourturn: "Your turn",
       back: "Back",
       next: "Next",
-      jump: "Show result",
-      half: "left half done",
-      note: "It uses no account, file or model. Times are for show. You supply the test, and a pass proves only what that test covers.",
-      before: "Test failed",
+      jump: "To the question",
+      half: "cut off here",
+      note: "No account, file or model is used. Times are for show. You supply the test, and a pass proves only what that test covers. Automatic handover of the manager was not yet tried with a quota that really ran out. “Hand over now” does it by hand.",
+      before: "Test not passed",
       order: "Wrong total",
       fixed: "Fixed",
       saved: "Undo point saved",
       memo: "Handover note ready",
       ran: "UOS ran the test",
       scope: "✓ Only what you asked for",
-      qual: "✓ The fix works",
+      qual: "✓ No problem found",
       phoneChat: "Chat",
       mode: "Approve for me",
-      empty: "You are away from your computer. It tells you when something happens.",
-      m1: "Claude is out of quota. I go on where it stopped.",
-      m2: "The cart total is right now. Test passed, review done.",
+      m1: "Claude is out of quota. I go on from where it stopped.",
+      m2: "The checkout page is ready. Your test passed and Gemini approved it.",
       ask: "May I upload to GitHub?",
       facts: "main · 1 commit · 1 file · test ✓",
       yes: "Allow",
@@ -1002,9 +1007,6 @@
       done: "Uploaded. Your yes counted only for this content.",
       nod: "All right, I did not upload it.",
       wt: "What if…",
-      pen: "Pen",
-      pad: "Pad",
-      book: "Book",
       phoneNote: "Set up once. The computer must stay on. Tried on an iPhone, not yet on Android.",
       returnStory: "Back to the story",
       labTitle: "Why?",
@@ -1022,12 +1024,29 @@
       original: "Original file",
       rejected: "Rejected",
       failedAgain: "Correction failed",
-      privateMsg: "The file stays with Claude.",
-      fullMsg: "No quota left. Waiting for a reset.",
+      privateMsg: "The file is private. It stays with Claude.",
+      fullMsg: "No model has enough quota. I am waiting for a reset.",
       keptMsg: "The test already passed. Please check the fix.",
       changedMsg: "The file changed. We need a new test run and review.",
       undoMsg: "I restored checkout.py.",
-      failedMsg: "The test still fails. What should we do?"
+      failedMsg: "The test still fails. What should we do?",
+      mug: "Mug",
+      book: "Book",
+      lamp: "Lamp",
+      noTotal: "total missing",
+      noPay: "pay button missing",
+      total: "Total",
+      pay: "Pay",
+      left: "{n} left",
+      unfinished: "Half finished",
+      working: "In progress",
+      shared: "All three may see it",
+      wish: "Build the checkout page.",
+      s1: "I started the checkout page.",
+      s2: "My quota is gone. The handover note is ready.",
+      s3: "My first try failed your test. I am correcting it.",
+      s4: "The total is right now. Your test passes.",
+      labMsg: "The job is running. I will ask you at the end."
     },
     tr: {
       skip: "Örneğe geç",
@@ -1039,21 +1058,21 @@
       install: "Kurulum",
       title: "Kotan biter,",
       accent: "işin sürer.",
-      lead: "Claude’un kotası dolunca UOS, izin verdiğin ve kotası olan başka bir yapay zekâyla aynı dosyalardan devam eder. Testini kendisi çalıştırır, son sözü sen söylersin.",
+      lead: "UOS, Claude Code, Codex ve Antigravity’yi kendi hesaplarınla aynı projede çalıştırır. Birinin kotası bitince izin verdiğin bir başkası aynı dosyalardan devam eder. Testini UOS çalıştırır, varsayılan ayarda son sözü sen söylersin.",
       summary: "Aracı sunucu veya ek paket yok. Kendi hesaplarınla çalışırsın. Tek hesapla başlayabilirsin. Devir için ikinci bir uygun model gerekir.",
-      labIntro: "Claude’un kullanımını ya da işin büyüklüğünü değiştir. Sol’un işi alabilmesi için özel dosya işaretini kaldır.",
-      used: "Claude kullanımı · 5 saat",
-      clear: "%42 · Rahat",
-      tight: "%82 · Sınırlı",
-      limit: "%92 · Geçiş",
+      labIntro: "Claude’un kotasını ya da işin büyüklüğünü değiştir. Codex’in işi alabilmesi için özel işaretini kaldır. Üstteki örneğin tamamı birlikte değişir.",
+      used: "Claude’da kalan kota · 5 saat",
+      clear: "%58 · Rahat",
+      tight: "%18 · Sınırlı",
+      limit: "%8 · Geçiş",
       jobSize: "İş büyüklüğü",
       small: "Küçük",
       medium: "Orta",
       large: "Büyük",
-      restricted: "Özel dosya",
+      restricted: "checkout.py özel",
       access: "Bu örnekte dosyayı yalnızca Claude görebilir.",
       candidate: "Model · çaba",
-      projection: "5 saatlik tahmin",
+      projection: "İşten sonra kalan",
       winner: "{model} başlayabilir.",
       wait: "Claude’un kotasını bekle.",
       reasonOpus: "Opus için hem beş saatlik hem de haftalık kota yeterli. Neon sonucu inceleyebilir.",
@@ -1062,7 +1081,7 @@
       privateReason: "Yalnızca Claude dosyayı düzenleyebilir. İşi başka bir model ailesi incelemeli. Yetkili bir inceleyici bulunana kadar iş kabul edilemez.",
       waitReason: "Claude’un kotası yetmiyor. Sol’un kotası var ama izni yok. Dosya başka bir hesaba gitmez.",
       denied: "İzin yok",
-      math: "{name} · {now} kullanım + {extra} puan = tahmini {total}.",
+      math: "{name}: {now} kaldı − {extra} puan = tahminen {total} kalır.",
       simSub: "Hesaplar kurgusaldır. Model puanları 26 Aralık 2026 verilerinden gelir. Hesaba, dosyaya veya modele erişilmez.",
       method: "UOS nasıl karar veriyor?",
       estimate: "Bu örnek, aşağıdaki örnek profillerden birini kullanır. Çaba, modelin yanıt için ne kadar çalışabileceğidir. Her model için tek düzey gösteriyoruz. Kodlama işine başlayabilecek ilk seçeneği gösteriyoruz. İlk sıradaki model başlayamazsa UOS varsa bir alternatif belirtir. Koordinatör işe başlamadan önce onu da kontrol eder.",
@@ -1216,7 +1235,7 @@
       footerLeft: "Paketle gelen puanlar · 26 Aralık 2026 · Artificial Analysis",
       dark: "Koyu temaya geç",
       light: "Açık temaya geç",
-      equation: "Tahmin = mevcut kullanım + sağlayıcının temel değeri × model ağırlığı × iş büyüklüğü × 1,4 güvenlik payı. Çizgi %90 sınırını gösterir.",
+      equation: "Tahmin = kalan kota − sağlayıcının temel değeri × model ağırlığı × iş büyüklüğü × 1,4 güvenlik payı. Çizgi %10 kalanı, yani %90 sınırını gösterir.",
       installNote: "Claude eklentisi çalışırken işlemleri denetleyen kancalarla gelir. Codex veya Antigravity kullanıyorsan önce betiği incele. Proje klasöründe sh ile çalıştır. Windows’ta Git Bash kullan. Betik sürüm arşivini doğrular ve kancaları kapalı bırakır.",
       guide: "npx ve diğer seçenekler ↗",
       launcher: "Ardından uos terminal komutunu etkinleştirmek için sohbette bir kez /uos-panel aç.",
@@ -1226,23 +1245,22 @@
       highEffort: "yüksek",
       mediumEffort: "orta",
       tag: "Simülasyon · uydurma veri",
-      full: "Kota bitti",
       manage: "Yönetiyor",
       work: "Yapıyor",
       reviews: "İnceliyor",
-      exp: "Olması gereken",
-      got: "Çıkan toplam",
+      exp: "Testinin beklediği",
+      got: "Sayfada çıkan",
       miss: "sayılmadı",
-      cart: "Sepet toplamı",
+      cart: "Ödeme sayfası",
       play: "Oynat",
       pause: "Duraklat",
       again: "Baştan",
       yourturn: "Sıra sende",
       back: "Geri",
       next: "İleri",
-      jump: "Sonuca geç",
-      half: "yarım kaldı",
-      note: "Hesabına, dosyana veya bir modele bağlanmaz. Süreler gösterim içindir. Testi sen verirsin, geçmesi yalnızca o testin baktığını kanıtlar.",
+      jump: "Soruya geç",
+      half: "burada kesildi",
+      note: "Hesap, dosya veya model kullanılmaz. Süreler gösterim içindir. Testi sen verirsin, geçmesi yalnızca o testin baktığını kanıtlar. Otomatik yönetici devri gerçekten biten bir kotayla henüz denenmedi. “Şimdi devret” ile elle de yapabilirsin.",
       before: "Test geçmedi",
       order: "Toplam yanlış",
       fixed: "Düzeldi",
@@ -1250,12 +1268,11 @@
       memo: "Devir notu hazır",
       ran: "Testi UOS çalıştırdı",
       scope: "✓ Yalnızca istenen değişti",
-      qual: "✓ Düzeltme çalışıyor",
+      qual: "✓ Sorun bulunmadı",
       phoneChat: "Sohbet",
       mode: "Benim yerime onayla",
-      empty: "Bilgisayar başında değilsin. Yeni bir şey olunca haber verir.",
       m1: "Claude’un kotası bitti. Kaldığı yerden ben devam ediyorum.",
-      m2: "Sepet toplamı artık doğru. Test geçti, inceleme tamam.",
+      m2: "Ödeme sayfası hazır. Testin geçti, Gemini de onayladı.",
       ask: "GitHub’a yükleyeyim mi?",
       facts: "main · 1 commit · 1 dosya · test ✓",
       yes: "İzin ver",
@@ -1263,9 +1280,6 @@
       done: "Yüklendi. Bu izin yalnızca bu içerik içindi.",
       nod: "Tamam, yüklemedim.",
       wt: "Ya şöyle olsaydı?",
-      pen: "Kalem",
-      pad: "Defter",
-      book: "Kitap",
       phoneNote: "Bir kez kurulur. Bilgisayar açık kalmalı. iPhone’da denendi, Android’de henüz denenmedi.",
       returnStory: "Hikâyeye dön",
       labTitle: "Neden?",
@@ -1283,12 +1297,29 @@
       original: "İlk dosya",
       rejected: "Kabul edilmedi",
       failedAgain: "Düzeltme başarısız",
-      privateMsg: "Dosya Claude’da kalıyor.",
-      fullMsg: "Kota kalmadı. Yenilenmesini bekliyorum.",
+      privateMsg: "Dosya özel. Claude’da kalıyor.",
+      fullMsg: "Hiçbir modelin kotası yetmiyor. Yenilenmesini bekliyorum.",
       keptMsg: "Test zaten geçiyordu. Düzeltmeyi kontrol et.",
       changedMsg: "Dosya değişti. Test ve inceleme tekrarlanmalı.",
       undoMsg: "checkout.py dosyasını geri aldım.",
-      failedMsg: "Test hâlâ geçmiyor. Ne yapalım?"
+      failedMsg: "Test hâlâ geçmiyor. Ne yapalım?",
+      mug: "Kupa",
+      book: "Kitap",
+      lamp: "Lamba",
+      noTotal: "toplam yok",
+      noPay: "ödeme düğmesi yok",
+      total: "Toplam",
+      pay: "Öde",
+      left: "{n} kaldı",
+      unfinished: "Yarım kaldı",
+      working: "Sürüyor",
+      shared: "Üçü de görebilir",
+      wish: "Ödeme sayfasını yap.",
+      s1: "Ödeme sayfasına başladım.",
+      s2: "Kotam bitti. Devir notu hazır.",
+      s3: "İlk denemem testinden geçmedi. Düzeltiyorum.",
+      s4: "Toplam artık doğru. Testin geçiyor.",
+      labMsg: "İş sürüyor. Sonunda sana soracağım."
     },
   };
   const state = {
@@ -1326,16 +1357,18 @@
     const from = roles.map(({chip}) => chip.getBoundingClientRect());
     pools.forEach((name, i) => {
       const tile = sim.querySelector("." + name), used = scene.use[i];
-      tile.querySelector(".bar b").style.width = used + "%";
-      tile.querySelector(".n span").textContent = used >= 95 ? text("full") : pct(used);
+      tile.querySelector(".bar b").style.width = 100 - used + "%";
+      tile.querySelector(".n span").textContent = text("left", {n: pct(100 - used)});
       tile.classList.toggle("out", used >= 95);
       tile.classList.toggle("on", scene.active === name);
       const slot = tile.querySelector(".roles");
       slot.replaceChildren();
       if (!scene.roles.length) {
-        slot.textContent = scene.id === "private" && i > 0 ? text("denied") : text("waiting");
+        slot.textContent = text("waiting");
       }
+      if (scene.locked && i) slot.textContent = text("denied");
     });
+    sim.style.setProperty("--now", `var(--${scene.active || "claude"})`);
     roles.forEach(({key, chip}, i) => {
       const model = scene.roles[i];
       if (!model) return;
@@ -1360,36 +1393,33 @@
   function showCart({cart, result, checks}, move) {
     const code = byId("code"), rows = byId("rows");
     const price = n => state.lang === "tr" ? n + " ₺" : "$" + n;
-    const missing = {initial:2, partial:2, wrong:0}[cart];
-    const ok = missing === undefined;
-    code.textContent = "total = sum(";
-    if (cart === "partial") {
-      code.append(make("u", "prices[", "bad"), make("i", null, "cur"), "   # " + text("half"));
-    } else {
-      const arg = {initial:"prices[:-1]", wrong:"prices[1:]", fixed:"prices", changed:"list(prices)"}[cart];
-      code.append(make("u", arg, ok ? "good" : "bad"), ")");
-    }
+    const empty = cart === "initial", ready = !empty && cart !== "partial", ok = ready && cart !== "wrong";
+    const total = ok ? 60 : 50;
+    code.textContent = empty ? "def checkout(items):" : "total = sum(";
+    if (ready) code.append(make("u", {wrong:"items[1:]", fixed:"items", changed:"list(items)"}[cart], ok ? "good" : "bad"), ")");
+    else code.append(make("i", null, "cur"));
+    if (cart === "partial") code.append("  # " + text("half"));
     byId("cart").textContent = text("cart");
-    let total = 0;
     rows.replaceChildren();
-    ["pen", "pad", "book"].forEach((name, i) => {
-      const amount = 10 * (i + 1);
-      const item = make("div", null, i === missing ? "inv none" : "inv");
-      item.append(make("span", text(name)), make("b", price(amount)));
-      if (i === missing) item.append(make("em", text("miss")));
-      else total += amount;
+    ["mug", "book", "lamp"].forEach((name, i) => {
+      const lost = cart === "wrong" && !i;
+      const item = make("div", null, empty ? "item ghost" : lost ? "item lost" : "item");
+      if (!empty) item.append(make("span", text(name)), make("b", price(10 * (i + 1))));
+      if (lost) item.append(make("em", text("miss")));
       rows.append(item);
     });
-    const sum = make("div", null, "sum"), expected = make("div"), got = make("div", null, ok ? "good" : "bad");
+    if (ready) {
+      const sum = make("div", null, ok ? "total good" : "total bad");
+      sum.append(make("span", text("total")), make("b", price(total)));
+      rows.append(sum, make("div", state.lang === "tr" ? price(total) + " " + text("pay") : text("pay") + " " + price(total), "pay"));
+      if (move) sum.animate?.([{transform:"scale(.9)", opacity:0}, {transform:"none", opacity:1}], 320);
+    } else rows.append(make("div", text("noTotal"), "gap"), make("div", text("noPay"), "gap"));
+    const expected = make("div"), got = make("div", null, ok ? "good" : "bad");
     expected.append(make("span", text("exp")), make("b", price(60)));
-    got.append(make("span", text("got")), make("b", price(total) + (ok ? " ✓" : " ✕")));
-    sum.append(expected, got);
-    rows.append(sum);
-    if (move && (cart === "wrong" || cart === "fixed" && checks.includes("ran"))) {
-      got.animate?.([{transform:"rotateX(90deg)", opacity:0}, {transform:"none", opacity:1}], 320);
-    }
+    got.append(make("span", text("got")), make("b", ready ? price(total) + (ok ? " ✓" : " ✕") : "– ✕"));
+    byId("sum").replaceChildren(expected, got);
     const badge = byId("res");
-    const failed = ["before", "order", "rejected", "expired"].includes(result);
+    const failed = ["before", "unfinished", "order", "rejected", "expired"].includes(result);
     badge.className = "pill" + (failed ? " bad" : result === "fixed" ? " good" : "");
     badge.textContent = (failed ? "✕ " : result === "fixed" ? "✓ " : "") + text(result);
     byId("ticks").replaceChildren(...checks.map(k =>
@@ -1400,13 +1430,13 @@
     const asking = scene.id === "ask", done = scene.id === "done";
     const screen = byId("scr"), head = make("div", null, "ph");
     head.append(make("span", text("phoneChat")), make("span", text("mode")));
-    screen.replaceChildren(head);
-    function message(key) {
-      const msg = make("div", null, "msg pop");
-      msg.append(make("b", scene.roles.length ? "Codex " : "UOS "), text(key));
+    screen.replaceChildren(head, make("div", text("wish"), "me"));
+    function message(key, i, all) {
+      const claude = key === "s2" || scene.roles[0] === "Opus";
+      const msg = make("div", null, i === all?.length - 1 ? "msg pop" : "msg");
+      msg.append(make("b", claude ? "Claude " : scene.roles.length ? "Codex " : "UOS ", claude ? "by" : ""), text(key));
       screen.append(msg);
     }
-    if (!scene.phone.length) screen.append(make("div", text("empty"), "empty"));
     scene.phone.forEach(message);
     if (asking) {
       const ask = make("div", null, "ask pop"), buttons = make("div");
@@ -1422,9 +1452,9 @@
       ask.append(make("strong", text("ask")), make("p", text("facts")), buttons);
       screen.append(ask);
     }
-    if (done) message(state.answer === "no" ? "nod" : "done");
+    if (done) message(state.answer === "no" ? "nod" : "done", 0, [0]);
     const phone = byId("phone");
-    sim.classList.toggle("tel", asking || done || scene.id === "handover");
+    sim.classList.toggle("tel", asking || done);
     sim.classList.toggle("wait", asking);
     byId("phoneNote").hidden = !asking;
     phone.classList.remove("buzz");
@@ -1451,9 +1481,20 @@
     const {lang, answer} = state;
     return scene.id === "done" && answer === "no" ? scene["no" + lang.toUpperCase()] : scene[lang];
   }
-  function showStory(move = false) {
+  // The private case follows the controls below it.
+  function labScene() {
+    const used = 100 - byId("usage").value, locked = byId("private").checked;
+    const winner = choices(used, byId("size").value, locked).find(r => r.allowed && r.ready);
+    const use = [used, 25, 30];
+    if (!winner) return {...cases[0], use};
+    const manager = used >= 90 ? "Astra" : "Opus";
+    return {id:"private", use, locked, active:winner.pool, roles:[manager, winner.name], cart:"partial", result:"working",
+      checks:[locked ? "onlyClaude" : "shared"], phone:["labMsg"],
+      [state.lang]:[text("winner", {model:winner.pool === "codex" ? "Codex" : "Claude"}), text(locked ? "privateReason" : "reason" + winner.name)]};
+  }
+  function showStory(move = false, quiet = false) {
     const {step, branch, answer, lang} = state;
-    const scene = branch || steps[step];
+    const scene = branch === cases[0] ? labScene() : branch || steps[step];
     const [title, body] = caption(scene);
     byId("cap").textContent = title;
     byId("sub").textContent = body;
@@ -1481,7 +1522,7 @@
       b.setAttribute("aria-pressed", branch === cases[i]);
     });
     const question = scene.id === "ask" ? " " + text("ask") + " " + text("facts") : "";
-    byId("announcement").textContent = title + " " + body + question;
+    if (!quiet) byId("announcement").textContent = title + " " + body + question;
     playLabel();
   }
 
@@ -1513,7 +1554,7 @@
     state.branch = scene;
     lab.open = scene?.id === "private";
     if (lab.open) {
-      byId("usage").value = scene.use[0];
+      byId("usage").value = 100 - scene.use[0];
       byId("private").checked = true;
       byId("size").value = "m";
       showLab();
@@ -1541,16 +1582,17 @@
   motion.addEventListener?.("change", () => { if (motion.matches) playback(false); });
 
   function showLab() {
-    const usage = Number(byId("usage").value);
+    const left = Number(byId("usage").value), usage = 100 - left;
     const restricted = byId("private").checked;
-    byId("pct").textContent = pct(usage);
-    byId("usage").setAttribute("aria-valuetext", pct(usage));
-    all("[data-pct]").forEach(b => b.setAttribute("aria-pressed", Number(b.dataset.pct) === usage));
+    byId("pct").textContent = pct(left);
+    byId("usage").setAttribute("aria-valuetext", pct(left));
+    all("[data-pct]").forEach(b => b.setAttribute("aria-pressed", Number(b.dataset.pct) === left));
     const rows = choices(usage, byId("size").value, restricted);
     const winner = rows.find(r => r.allowed && r.ready);
     byId("winner").textContent = winner ? text("winner", { model: winner.name }) : text("wait");
     byId("winner").classList.toggle("wait", !winner);
     byId("reason").textContent = text(!winner ? "waitReason" : restricted ? "privateReason" : "reason" + winner.name);
+    const after = r => Math.max(0, round2(100 - r.total));
     const ranks = byId("ranks");
     ranks.replaceChildren();
     for (const r of rows) {
@@ -1562,24 +1604,27 @@
       if (r.allowed) {
         const current = make("span");
         const extra = make("span", null, "extra");
-        current.style.width = r.used + "%";
-        extra.style.width = Math.min(100 - r.used, r.total - r.used) + "%";
+        current.style.width = after(r) + "%";
+        extra.style.width = 100 - r.used - after(r) + "%";
         bar.append(current, extra);
       }
       const effort = r.effort === "medium" ? text("mediumEffort") : text("highEffort");
-      row.append(make("span", r.name + " · " + effort), bar, make("code", r.allowed ? pct(r.total) : text("denied")));
+      row.append(make("span", r.name + " · " + effort), bar, make("code", r.allowed ? pct(after(r)) : text("denied")));
       ranks.append(row);
     }
     const row = winner || rows[1];
     byId("math").textContent = text("math", {
-      name: row.name, now: pct(row.used), extra: num(round2(row.total - row.used)), total: pct(row.total)
+      name: row.name, now: pct(100 - row.used), extra: num(round2(row.total - row.used)), total: pct(after(row))
     });
   }
-  byId("usage").oninput = showLab;
-  byId("private").onchange = byId("size").onchange = showLab;
+  function labChanged() {
+    showLab();
+    showStory(false, true);
+  }
+  byId("usage").oninput = byId("private").onchange = byId("size").onchange = labChanged;
   all("[data-pct]").forEach(b => b.onclick = () => {
     byId("usage").value = b.dataset.pct;
-    showLab();
+    labChanged();
   });
 
   function showProfile() {

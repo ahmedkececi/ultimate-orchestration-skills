@@ -56,6 +56,8 @@ MAX_DESCRIPTION_CHARS = 1024
 TOP_LEVEL_DOCS = (
     REPO_ROOT / "README.md",
     REPO_ROOT / "README.tr.md",
+    REPO_ROOT / "docs" / "features.md",
+    REPO_ROOT / "docs" / "features.tr.md",
     REPO_ROOT / "SECURITY.md",
     REPO_ROOT / "examples" / "first-run.md",
     REPO_ROOT / "examples" / "autonomous-and-hooks.md",
@@ -544,12 +546,12 @@ class SkillIntegrityTests(unittest.TestCase):
                 self.assertNotIn("dispatch_ok", skill)
 
     def test_routing_guidance_in_both_languages(self):
-        readme_en = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-        readme_tr = (REPO_ROOT / "README.tr.md").read_text(encoding="utf-8")
+        features_en = (REPO_ROOT / "docs/features.md").read_text(encoding="utf-8")
+        features_tr = (REPO_ROOT / "docs/features.tr.md").read_text(encoding="utf-8")
         first_en, first_tr = (REPO_ROOT / "examples/first-run.md").read_text(encoding="utf-8").split("## Türkçe", 1)
         sections = (
-            ("README.md", "en", readme_en),
-            ("README.tr.md", "tr", readme_tr),
+            ("docs/features.md", "en", features_en),
+            ("docs/features.tr.md", "tr", features_tr),
             ("examples/first-run.md", "en", first_en),
             ("examples/first-run.md", "tr", first_tr),
         )
@@ -568,7 +570,8 @@ class SkillIntegrityTests(unittest.TestCase):
         self.assertNotIn("## Türkçe", en)
         self.assertIn("(README.tr.md)", "\n".join(en_lines[:15]))
         self.assertIn("(README.md)", "\n".join(tr_lines[:15]))
-        for name, text in (("README.md", en), ("README.tr.md", tr)):
+        for name in ("docs/features.md", "docs/features.tr.md"):
+            text = (REPO_ROOT / name).read_text(encoding="utf-8")
             for tool in ("unit.py", "plan.py", "panel.py", "shared_quota.py", "session_audit.py", "orchestration_hook.py"):
                 with self.subTest(file=name, tool=tool):
                     self.assertIn(tool, text)

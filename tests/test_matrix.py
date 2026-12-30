@@ -176,10 +176,8 @@ class BrowserSimulatorTests(unittest.TestCase):
             pcts.append(round(100 * refs / (skill + refs), 1))
         low, high = min(pcts), max(pcts)
 
-        en_readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        tr_readme = (ROOT / "README.tr.md").read_text(encoding="utf-8")
-        en_section = en_readme[en_readme.index("## What is measured and what is not"):en_readme.index("## Safety")]
-        tr_section = tr_readme[tr_readme.index("## Neler ölçülüyor, neler ölçülmüyor"):tr_readme.index("## Güvenlik")]
+        en_section = (ROOT / "docs/features.md").read_text(encoding="utf-8").split("## Size of the skill text\n", 1)[1]
+        tr_section = (ROOT / "docs/features.tr.md").read_text(encoding="utf-8").split("## Skill metinlerinin boyutu\n", 1)[1]
 
         en_upfront_row = next(line for line in en_section.splitlines() if "Upfront skill" in line)
         self.assertIn(f"{low:.1f}–{high:.1f}%", en_upfront_row)
