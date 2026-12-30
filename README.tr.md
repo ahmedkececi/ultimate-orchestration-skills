@@ -9,7 +9,7 @@ UOS; **Claude Code, Codex ve Antigravity**’yi (Gemini) kendi hesaplarınla ayn
 
 https://github.com/user-attachments/assets/f7f67a7c-6658-47b4-a35f-8ff25e0b0485
 
-<sub>37 saniye, sesli. Konuşma İngilizce, [Türkçe altyazılısı sayfada](https://ahmedkececi.github.io/ultimate-orchestration-skills/?lang=tr#film). Veriler uydurma. Ses: elevenlabs.io</sub>
+<sub>37 saniye, sesli. Konuşma İngilizce, [Türkçe altyazılısı sayfada](https://ahmedkececi.github.io/ultimate-orchestration-skills/?lang=tr#film). Veriler uydurma.</sub>
 
 **Burada ne oluyor?** Claude yarım bir sayfayla duruyor. Codex bitiriyor. Codex yanlış bir toplamla “bitti” derse testin bunu yakalar ve Codex bir düzeltme hakkı alır. Simülasyonda bunu da görürsün. Ödeme sayfası gibi riskli kodu başka bir model ailesi inceler. Sonra UOS sana sorar.
 
