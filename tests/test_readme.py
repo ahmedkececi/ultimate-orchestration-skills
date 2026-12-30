@@ -48,7 +48,7 @@ def links(text):
 def destination(link):
     # Localized guides have different heading slugs. Check each fragment separately.
     if link.startswith(SITE):
-        return link.replace("?lang=tr&", "?").removesuffix("?lang=tr")
+        return link.replace("?lang=tr&", "?").replace("?lang=tr#", "#").removesuffix("?lang=tr")
     return (link.partition("#")[0].replace("README.tr.md", "README.md")
             .replace("features.tr.md", "features.md").replace("panel-web.tr.png", "panel-web.png").replace("handoff-tr-", "handoff-en-"))
 
