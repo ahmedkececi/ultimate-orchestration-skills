@@ -152,17 +152,42 @@ print(sys.argv[1], file=sys.stderr)
             self.assertEqual(self.prove("--check", "sh -c 'true && true;'")["verdict"], "proven")
 
     def test_show_prints_only_the_last_fifteen_redacted_lines_of_a_failure(self):
-        self.write("fail.py", "for i in range(20): print('line', i)\nprint('token=hidden')\nexit(1)\n")
+        self.write("fail.py", "for i in range(20): print('line', i)\nprint('token=private-value')\nexit(1)\n")
         self.prove("--check", shlex.join([sys.executable, "fail.py"]), code=1)
         text = self.cli("show", code=1, as_json=False)
         self.assertEqual(text.splitlines()[-15:], [f"line {i}" for i in range(6, 20)] + ["[REDACTED]"])
         self.assertNotIn("line 5", text)
-        self.assertNotIn("hidden", text)
+        self.assertNotIn("private-value", text)
 
     def test_failed_check_cannot_echo_its_credential(self):
         check = command("import sys; print(sys.argv[-1]); sys.exit(1)", "--token", "private-value")
         self.prove("--check", check, code=1)
         self.assertNotIn("private-value", self.cli("show", code=1, as_json=False))
+
+    def test_check_hides_secrets_and_reports_names_only(self):
+        self.env.update(GH_TOKEN="never-echo", AWS_SECRET_ACCESS_KEY="never-echo",
+                        DATABASE_URL="private", PUBLIC_URL="postgres://u:pass@db", SSH_AUTH_SOCK="socket",
+                        EXTRA="ghp_" + "b" * 20, STRIPE_SECRET_KEY="private")
+        check = command("import os; print('Missing DATABASE_URL'); "
+                        "assert 'SSH_AUTH_SOCK' in os.environ; assert not set('GH_TOKEN AWS_SECRET_ACCESS_KEY PUBLIC_URL EXTRA "
+                        "STRIPE_SECRET_KEY'.split()).intersection(os.environ); exit('DATABASE_URL' not in os.environ)")
+        text = self.prove("--check", check, code=1, as_json=False)
+        self.assertIn("checks allow DATABASE_URL", text)
+        self.assertNotIn("never-echo", text)
+        fallback = self.prove("--check", command("exit(1)"), code=1, as_json=False)
+        line = next(line for line in fallback.splitlines() if "These settings were hidden from the check:" in line)
+        self.assertLessEqual(line.count(","), 4)
+        self.write(".orchestration/check-env.json", '{"version":1,"allow":["DATABASE_URL"]}')
+        self.prove("--check", check)
+
+    def test_inline_check_environment_overrides_the_filter(self):
+        self.env["GH_TOKEN"] = "inherited"
+        check = command("import os; assert os.getenv('GH_TOKEN') == 'inline-value'")
+        for prefix in ("GH_TOKEN=inline-value ", "env GH_TOKEN=inline-value "):
+            with self.subTest(prefix=prefix):
+                row = self.prove("--check", prefix + check)["checks"][-1]
+                self.assertEqual(row["exit_code"], 0)
+                self.assertNotIn("GH_TOKEN=inline-value", row["argv"])
 
     def test_checks_retry_once_and_can_prove_stable_generated_files(self):
         build = command("from pathlib import Path; Path('f.txt').write_text('generated')")
@@ -179,6 +204,24 @@ print(sys.argv[1], file=sys.stderr)
         self.assertEqual(self.cli("show", code=1), data)
         self.assertIn("Files changed again during checks: 'f.txt'", self.cli("show", code=1, as_json=False))
 
+    def test_windows_finds_the_scripts_of_the_project(self):
+        with mock.patch.object(receipt.shutil, "which", return_value=None):
+            for name in ("./gradlew", "gradlew.bat", "./gradlew.bat"):
+                self.assertEqual(receipt.windows_program(self.ws, name), name)
+            (self.ws / "gradlew").touch()
+            (self.ws / "gradlew.bat").touch()
+            (self.ws / "npm.bat").touch()
+            for name in ("./gradlew", "gradlew.bat", "./gradlew.bat"):
+                self.assertEqual(receipt.windows_program(self.ws, name), str(self.ws / "gradlew.bat"))
+            self.assertEqual(receipt.windows_program(self.ws, "npm"), "npm")  # Only from PATH.
+
+    @unittest.skipUnless(os.name == "nt", "needs cmd.exe")
+    def test_windows_runs_a_script_of_the_project(self):
+        (self.ws / "gradlew.bat").write_text("@echo off\necho task %1\n")
+        for name in ("./gradlew", "gradlew.bat"):
+            check = receipt.run_check(self.ws, [name, "test"], 60)
+            self.assertEqual((check["exit_code"], check["output_tail"].strip()), (0, "task test"))
+
     def test_windows_batch_check_kills_the_job_on_timeout(self):
         program = r"C:\Program Files\nodejs\npm.cmd"
         with mock.patch.object(receipt.shutil, "which", return_value=program), \
@@ -186,14 +229,15 @@ print(sys.argv[1], file=sys.stderr)
                 mock.patch.object(receipt.runners, "_WindowsJob") as job, \
                 mock.patch.object(receipt.runners, "_signal_group") as kill, mock.patch.object(os, "name", "nt"):
             proc = popen.return_value.__enter__.return_value
-            proc.communicate.side_effect = subprocess.TimeoutExpired("npm", 1, output=b"testing")
+            proc.stdout.read.side_effect = [b"testing", b""]
+            proc.wait.side_effect = subprocess.TimeoutExpired("npm", 1)
             check = receipt.run_check(self.ws, ["npm", "test"], 1)
             self.assertEqual(popen.call_args.args[0], [program, "test"])
             self.assertFalse(popen.call_args.kwargs.get("shell"))
             job.assert_called_once_with(proc)
             kill.assert_called_once_with(proc, job.return_value, hard=True)
             job.return_value.close.assert_called_once_with()
-            proc.communicate.assert_called_once_with(timeout=1)
+            proc.wait.assert_called_once_with(timeout=1)
             self.assertEqual(check["argv"], ["npm", "test"])
             self.assertEqual((check["exit_code"], check["timed_out"], check["output_tail"]), (124, True, "testing"))
             self.assertEqual(receipt.run_check(self.ws, ["npm", "test&echo"], 1)["exit_code"], 127)
@@ -232,6 +276,11 @@ print(sys.argv[1], file=sys.stderr)
         self.assertIn("other/file", data["fingerprints"])
         self.assertNotIn("other_units", data)
 
+    def test_action_gate_settings_are_visible_to_review(self):
+        name = ".orchestration/action-gate.json"
+        self.write(name, "{}")
+        self.assertIn(name, self.prove()["fingerprints"])
+
     def test_move_and_rename_keep_tests(self):
         old = self.ws / "tests/test_one.py"
         self.write("tests/test with spaces.py", old.read_text().replace("test_one", "test_renamed"))
@@ -252,6 +301,46 @@ print(sys.argv[1], file=sys.stderr)
         flags = self.prove(code=3)["flags"]
         self.assertIn("deleted-file", {f["kind"] for f in flags})
         self.assertTrue(all(f["file"] == path for f in flags))
+
+    def test_weaker_assertions_per_test(self):
+        python = ("class Tests:\n    async def test_one(self):\n        assert value == 42\n"
+                  "    def test_two(self):\n        self.assertEqual(other, 9)\n")
+        script = "it('one', () => { expect(value).toBe(42); });\ntest('two', () => {\n  expect(other).toEqual(9);\n});\n"
+        sources = {"tests/test_one.py": python, "a.spec.ts": script, "b.test.js": script}
+        for name, text in sources.items():
+            self.write(name, text)
+        self.base = self.snapshot()
+        for name, text in sources.items():
+            self.write(name, text.replace("42", "43"))
+        self.assertEqual(self.prove()["flags"], [])
+        for case, (left, right) in {
+            "moved": (python.replace("assert value == 42", "pass").replace("self.assert", "assert value == 42\n        self.assert"),
+                      script.replace("expect(value).toBe(42);", "").replace("expect(other)", "expect(value).toBe(42); expect(other)")),
+            "return": (python.replace("assert value", "return\n        assert value"),
+                       script.replace("expect(other)", "return;\n  expect(other)")),
+            "condition": (python.replace("assert value", "if slow:\n            return\n        assert value"),
+                          script.replace("expect(other)", "if (slow) { return; }\n  expect(other)")),
+            "truth": (python.replace(" == 42", ""), script.replace("toBe(42)", "toBeTruthy()")),
+            "nonnull": (python.replace(" == 42", " is not None"), script.replace("toEqual(9)", "toBeDefined()")),
+            "method": (python.replace("assertEqual(other, 9)", "assertTrue(other)"),
+                       script.replace("toEqual(9)", "toBeTruthy()")),
+        }.items():
+            with self.subTest(case=case):
+                for name in sources:
+                    self.write(name, left if name.endswith(".py") else right)
+                flags = self.prove(code=3)["flags"]
+                self.assertEqual({flag["file"] for flag in flags}, set(sources))
+
+    def test_stronger_check_and_return_of_a_helper_are_not_weaker(self):
+        self.write("tests/test_one.py", "def test_one():\n    assert value == 42\n")
+        self.base = self.snapshot()
+        self.write("tests/test_one.py", "def test_one():\n    def helper():\n        return 42\n"
+                                        "    assert value == helper() and other == 9\n")
+        self.assertEqual(self.prove()["flags"], [])
+
+    def test_comment_between_except_and_pass_is_not_a_skip(self):
+        self.write("test_error.py", "def test_x():\n    try:\n        run()\n    except Exception:\n        # ignore\n        pass\n")
+        self.assertEqual([f["kind"] for f in self.prove(code=3)["flags"]], ["swallowed-exception"])
 
     def test_move_does_not_hide_loss_in_another_test(self):
         self.write("tests/test_one.py", "def test_one():\n    run()\n")

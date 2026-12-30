@@ -29,6 +29,15 @@ class ExpiryTests(RoutingCase):
         self.reading("codex", weekly_pct=weekly, weekly_resets_at=(NOW + timedelta(hours=hours)).isoformat(),
                      **changes)
 
+    def test_expiry_preserves_other_slots_and_ready(self):
+        rows = [dict(model=p, effort="high", pool=p, account=None, reason_codes=["ready"])
+                for p in ("codex", "claude", "gemini")]
+        states = {p: {"observations": {"weekly": {"pct": 30, "resets_at": (NOW + timedelta(hours=h)).isoformat()}}}
+                  for p, h in (("codex", 90), ("gemini", 10))}
+        r._prefer_expiring(rows, states, {}, NOW, lambda row: None if row["pool"] == "claude" else 1)
+        self.assertEqual([row["pool"] for row in rows], ["gemini", "claude", "codex"])
+        self.assertEqual(rows[0]["reason_codes"], ["ready", "expires_soon"])
+
     def test_equivalent_startable_lane_moves_up_and_reports_prior_order(self):
         self.expires()
         report = self.resolve()
@@ -36,6 +45,7 @@ class ExpiryTests(RoutingCase):
         self.assertEqual([label(row) for row in report["order_without_expiry"]], [OPUS, ASTRA])
         row, decision = report["ranked"][0], report["decision"]
         self.assertIn("expires_soon", row["reason_codes"])
+        self.assertIn("ready", decision["reason_codes"])
         self.assertIn("expires_soon", decision["reason_codes"])
         self.assertEqual(row["reason"], decision["reason"])
         self.assertIn(row["reason"], r.render_markdown(report))

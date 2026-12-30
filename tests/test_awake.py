@@ -84,6 +84,13 @@ class AwakeTests(unittest.TestCase):
         awake.stop()
         self.assertFalse(awake._ours("next"))
 
+    def test_refusal_stops_polling(self):
+        with patch.object(subprocess, "Popen") as start, patch.object(time, "sleep") as wait:
+            start.return_value.poll.return_value = 1
+            self.assertFalse(awake.start(1))
+            self.assertLessEqual(wait.call_count, 1)
+            self.assertFalse(awake._path().exists())
+
     def test_says_so_when_the_computer_does_not_allow_it(self):
         with patch.object(subprocess, "Popen"), patch.object(time, "sleep"):
             code, text = self.say("on")

@@ -50,6 +50,12 @@ class ScheduledCheckTests(unittest.TestCase):
         self.assertEqual(status, code, err.getvalue() + out.getvalue())
         return out.getvalue()
 
+    def test_expiry_is_not_a_blocker(self):
+        result = {"advisory": False, "warnings": [], "candidate": {"reasons": []},
+                  "decision": {"reason_codes": ["ready", "expires_soon"]}}
+        with patch.object(audit, "resolve_from_paths", return_value=result):
+            self.assertIsNone(audit.check_lanes(self.ws, self.now, scheduled=True)["error"])
+
     def test_isolated_cli_and_failed_check(self):
         result = run_cli(self.ws, "--scheduled", "--format", "json", env_extra={"PATH": os.defpath})
         self.assertEqual(result.returncode, 0, result.stderr)

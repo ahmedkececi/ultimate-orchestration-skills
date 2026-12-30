@@ -101,13 +101,16 @@ def start(hours):
     """Start a hold in its own process, instead of an earlier one. False if this computer does not allow it."""
     token, until = os.urandom(8).hex(), time.time() + hours * 3600
     _save(dict(token=token, until=until, seen=0))
-    subprocess.Popen([sys.executable, "-I", "-B", os.path.abspath(__file__), "_hold", token, str(until)],
-                     cwd=Path.home(), **QUIET, **DETACHED)
+    child = subprocess.Popen([sys.executable, "-I", "-B", os.path.abspath(__file__), "_hold", token, str(until)],
+                             cwd=Path.home(), **QUIET, **DETACHED)
     for _ in range(150):  # A busy computer can need seconds to start a program.
+        if child.poll() is not None:
+            break
         time.sleep(0.1)
         if current():
             return True
-    stop()
+    if _ours(token):
+        stop()
     return False
 
 

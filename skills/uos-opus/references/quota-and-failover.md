@@ -173,10 +173,11 @@ backoff, treat it as B.
   depleted DeepSeek balance, ask the operator to top up.
 - **D, not a limit.** Do not fail over. Fix the request.
 - **E, lane's own failure.** Count these per lane in `.orchestration/orchestration-ledger.md`. A failure the main loop caused (a wrong path or conversation id in the brief, overlapping file scopes) does not count. After each one, add the trap to the brief and relaunch on the same lane. When a lane has made **more than three** (on the fourth), new units for that lane go to its 1st fallback in the ladder below, and a unit that was running moves too. If the fallback fails as well, the next step in the ladder continues from where it stopped, from files, not from zero. The quota thresholds still apply to the fallback. Reset per-lane Class E counters per session (or after a clean cooldown probe) so a lane is not permanently blacklisted across days.
-- **F, timeout / hung lane.** Terminate the hung process, revert only that
-  interrupted unit's broken unaccepted edits if needed (see Handoff rules), and
-  tighten scope or constraints once before retrying. On a second hang for the
-  same lane/unit, treat it as Class E and fail over along the ladder.
+- **F, timeout / hung lane.** Terminate the hung process. Go on with the same
+  files (`uos run resume`, or give the next lane the brief and present diff),
+  and revert only that unit's own edits if the files are unusable (see Handoff
+  rules). Tighten scope or constraints once before retrying. On a second hang
+  for the same lane/unit, treat it as Class E and fail over along the ladder.
 
 ### 3. Failover ladders
 
@@ -260,20 +261,25 @@ A fallback lane starts from files, never from another model's memory.
   re-read `.orchestration/orchestration-checkpoint.md`,
   `.orchestration/provider-state.json`, and `git status --short` before spawning
   any new delegate.
-- **Units are idempotent.** Each unit writes its own output file. A unit that
-  was running when the limit hit is rerun whole on the new lane.
+- **Continue from the same files.** When quota, login or time ends mid-unit,
+  another allowed model goes on with the same half-finished files, at most
+  twice. `uos run` does this by itself (`uos run resume` continues an
+  interrupted run). By hand, give the next lane the brief and the present diff.
+  For steps that must not run twice (migrations, sends, live writes), check the
+  state first before continuing.
 - **Rewrite the brief for the new reader.** An Opus brief handed to Sol
   unchanged will underperform. Use the brief shape of the receiving lane.
 - **Tag outputs with the model that produced them**, and sample each model's
   share separately before merging.
 - **Raise verification one step** for work that fell to a lighter lane than
   the policy intended.
-- **Do not fail over mid-edit on unaccepted source edits.** If a writer
-  stopped while editing code or project files, revert **only that interrupted
-  unit's unaccepted edits** back to HEAD (never touch pre-existing dirty or
-  user-owned files or other units' committed work) before the new lane begins.
-  Idempotent output reports/artifacts inside the unit's work directory may be
-  preserved as evidence.
+- **Revert only when the files are unusable.** Keep the interrupted unit's
+  half-finished edits when the next lane can continue from them. Revert only
+  when the files are unusable (for example a file cut in the middle that the
+  next lane cannot repair), and revert **only that unit's own edits** back to
+  HEAD (never touch pre-existing dirty or user-owned files or other units'
+  committed work). Output reports and artifacts inside the unit's work directory
+  may be preserved as evidence.
 
 ### 5. Provider state and recovery
 

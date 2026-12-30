@@ -59,7 +59,7 @@ runs approved read-only verification. The worker writes and fixes the scripts.
   restricted data, localized UI/prompt quality and open-ended architectural
   debugging; use `high` for escalation, cross-family review of Google-authored
   (or fallback GPT-authored) work, and peer architecture/security questions.
-- **Sonnet (`high`, restricted data, network, installs, or Codex outage).**
+- **Sonnet (`high`, restricted data or Codex outage).**
   Name the files, steps, output format, boundaries and stop condition. Give
   each agent one task.
 - **gpt-6.2-sol (detailed, complete).** Write numbered steps, exact paths

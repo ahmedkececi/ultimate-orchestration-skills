@@ -309,7 +309,7 @@ def pair_start(workspace=None, *, transfer=None):
     """One secret, even for the manual fallback. Only a successful exchange shares the project."""
     secret = f"{secrets.randbelow(10**8):08d}" if transfer else secrets.token_urlsafe(24)
     with store() as data:
-        data["pair"] = {"hash": _digest(secret), "until": time.time() + 300, "left": 5}
+        data["pair"] = {"hash": _digest(secret), "until": time.time() + 300, "left": 20, "tries": {}}
         if transfer:
             if not any(d["id"] == transfer for d in data["devices"]):
                 raise PhoneError("This phone is no longer paired.")
@@ -319,15 +319,22 @@ def pair_start(workspace=None, *, transfer=None):
     return secret
 
 
-def pair_finish(secret, name):
+def pair_finish(secret, name, *, sender="", login=""):
     """Return the device key once, or None for an invalid or expired pairing."""
     with store() as data:
         pair = data.get("pair")
         if not pair or not 0 < pair["until"] - time.time() <= 305:  # Clocks can step back a little.
             data.pop("pair", None)
             return None
+        if "tries" not in pair:  # A code issued before the update had five tries in all.
+            pair.update(tries={}, left=pair["left"] + 15)
+        source = _digest(sender)
+        tries = pair["tries"].get(source, 0)
+        if tries >= 5:
+            return None
         if (not isinstance(secret, str) or not secret.isascii() or len(secret) not in (8, 32)
                 or not hmac.compare_digest(pair["hash"], _digest(secret))):
+            pair["tries"][source] = tries + 1
             pair["left"] -= 1
             if pair["left"] <= 0:
                 del data["pair"]
@@ -345,7 +352,10 @@ def pair_finish(secret, name):
         if "project" in pair:
             remember(data, pair["project"], True)
         key = secrets.token_urlsafe(32)
-        data["devices"].append({"id": secrets.token_hex(16), "name": name.strip(), "hash": _digest(key)})
+        device = {"id": secrets.token_hex(16), "name": name.strip(), "hash": _digest(key)}
+        if login:
+            device["login"] = _digest(login)
+        data["devices"].append(device)
         return key
 
 
@@ -353,7 +363,7 @@ def _public(device):
     return {"id": device["id"], "name": device["name"]}
 
 
-def device_of(key):
+def device_of(key, *, login=""):
     if not isinstance(key, str) or not key.isascii() or len(key) != 43:
         return None
     digest = _digest(key)
@@ -361,6 +371,10 @@ def device_of(key):
         found = None
         for device in data["devices"]:
             if hmac.compare_digest(device["hash"], digest):
+                if login:
+                    device.setdefault("login", _digest(login))
+                if "login" in device and device["login"] != _digest(login):
+                    return None
                 found = _public(device)
         return found
 

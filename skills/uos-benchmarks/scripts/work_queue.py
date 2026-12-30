@@ -4,6 +4,7 @@ import argparse
 from collections import Counter
 from contextlib import ExitStack, suppress
 from datetime import datetime, timedelta, timezone
+from graphlib import CycleError, TopologicalSorter
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,7 @@ import resolve_lanes as lanes
 from catalogs import _configure_stdio, safe_output, write_atomic
 from state_lock import file_mutex, state_lock
 from uos import HERE, command_language
+import workcopy
 
 
 RUN = HERE / "run.py"
@@ -53,7 +55,48 @@ def save(path, data):
 def unit_rows(ws):
     result = subprocess.run([sys.executable, "-I", "-B", str(HERE / "unit.py"), "list", "--format", "json"],
                             cwd=ws, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=True, **GROUP)
-    return {row["id"]: row for row in json.loads(result.stdout)}
+    rows = {row["id"]: row for row in json.loads(result.stdout)}
+    runs = safe_output(ws, ".orchestration/runs")
+    jobs = rows.copy()
+    for uid in rows:
+        receipt.receipt_path(ws, uid)
+        path = safe_output(safe_output(runs, uid), "job.json")
+        if path.is_file():
+            attempts = json.loads(path.read_text(encoding="utf-8")).get("attempts", [])
+            jobs[uid] = next((rows[key] for key in reversed(attempts) if key in rows), rows[uid])
+    # A later accepted job can go on from the files of an earlier one. That keeps the earlier acceptance.
+    for row in rows.values():
+        if row["status"] == "stale" and row["changed"]:
+            with suppress(OSError, ValueError, KeyError):
+                if workcopy.accepted(ws, row["changed"]):
+                    row["status"] = "accepted"
+    return jobs
+
+
+def failures(data, rows):
+    """An open unit may still be accepted. A missing, rejected or cyclic prerequisite cannot."""
+    states = {item["id"]: item["state"] for item in data["units"]}
+    failed = {uid for uid, state in states.items()
+              if state == "failed" and rows.get(uid, {}).get("status") != "accepted"}
+    graph = TopologicalSorter()
+    pending = set()
+    for item in data["units"]:
+        uid = item["id"]
+        if item["state"] == "queued" and rows.get(uid, {}).get("status") != "accepted":
+            graph.add(uid, *item["after"])
+            pending.add(uid)
+    # Old queues can contain cycles. The rest of the graph can still go ahead.
+    with suppress(CycleError):
+        graph.prepare()
+    while ready := graph.get_ready():
+        for uid in ready:
+            status = rows.get(uid, {}).get("status")
+            if (uid in failed or status in ("rejected", "cancelled")
+                    or (uid not in states and status is None)):
+                continue
+            graph.done(uid)
+            pending.discard(uid)
+    return len(failed), len(pending)
 
 
 def candidates(ws, data, rows, say):
@@ -109,17 +152,35 @@ def edit(ws, path, args, say):
             after = list(dict.fromkeys(args.after))
             for dep in after:
                 receipt.receipt_path(ws, dep)
-            if uid in by_id or uid in after:
+            if uid in by_id:
                 raise ValueError(say(f"Check the unit ID {uid}.", f"{uid} iş kimliğini kontrol et."))
+            seen, pending = set(), after[:]
+            while pending:
+                dep = pending.pop()
+                if dep == uid:
+                    raise ValueError(say(f"Dependency cycle for {uid}. Check --after.",
+                                         f"{uid} için bağımlılık döngüsü var. --after değerini kontrol et."))
+                if dep in by_id and dep not in seen:
+                    seen.add(dep)
+                    pending.extend(by_id[dep]["after"])
+            unknown = set(after) - by_id.keys()
+            if unknown:
+                unknown.difference_update(unit_rows(ws))
+            if unknown:
+                names = ", ".join(sorted(unknown))
+                raise ValueError(say(f"Unknown --after unit: {names}. Add it first.",
+                                     f"Bilinmeyen --after işi: {names}. Önce bu işi ekle."))
             owns = list(dict.fromkeys(receipt.owned_path(name) for name in args.owns))
             owned_paths(ws, owns)
             brief = ws / args.brief
             if not brief.is_file():
                 raise ValueError(say("Brief file is missing.", "İş tanımı dosyası yok."))
             item = dict(id=uid, state="queued", role=args.role, size=args.unit_size, brief=args.brief,
-                        owns=owns, check=args.check, after=after)
+                        owns=owns, check=args.check, after=after, restricted_data=args.restricted_data,
+                        high_stakes=args.high_stakes, review=args.review)
             if args.copy:
-                item["copy"] = brief.read_text(encoding="utf-8-sig")
+                item["copy"] = True
+                item["brief_text"] = brief.read_text(encoding="utf-8-sig")
             units.append(item)
             message = say(f"Added {uid}.", f"{uid} eklendi.")
         else:
@@ -144,27 +205,38 @@ def edit(ws, path, args, say):
     print(message)
 
 
-def start(ws, item, accept, files):
+def start(ws, item, accept, files, parallel=False):
     brief = item["brief"]
-    if "copy" in item:
+    # In older queues "copy" was the saved brief, and "check" was a string.
+    saved = item.get("brief_text", item.get("copy"))
+    if isinstance(saved, str):
         folder = Path(files.enter_context(TemporaryDirectory(dir=ws / ".orchestration")))
         brief = folder / Path(brief).name
-        brief.write_text(item["copy"], encoding="utf-8")
+        brief.write_text(saved, encoding="utf-8")
     argv = [sys.executable, "-I", "-B", str(RUN), "start", "--unit", item["id"], "--role", item["role"],
-            "--unit-size", item["size"], "--brief", str(brief), "--owns", *item["owns"], "--check", item["check"]]
+            "--unit-size", item["size"], "--brief", str(brief), "--owns", *item["owns"]]
+    checks = item["check"]
+    for check in [checks] if isinstance(checks, str) else checks:
+        argv.extend(["--check", check])
+    argv.extend("--" + key.replace("_", "-") for key in ("high_stakes", "restricted_data", "review") if item.get(key))
     if accept:
         argv.append("--accept")
-    return subprocess.Popen(argv, cwd=ws, stdin=subprocess.DEVNULL, **GROUP)
+    env = None
+    if parallel or item.get("copy") is True:
+        argv.append("--copy")
+        env = dict(os.environ, UOS_AUTO_LAND="1")
+    return subprocess.Popen(argv, cwd=ws, env=env, stdin=subprocess.DEVNULL, **GROUP)
 
 
-def stop(process):
+def stop(process, *, force=False):
     if os.name == "nt":
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True)
         if process.poll() is None:
             process.kill()
     else:
         with suppress(ProcessLookupError, PermissionError):
-            os.killpg(process.pid, signal.SIGKILL)
+            # run.py handles TERM and stops the client in its own process group.
+            os.killpg(process.pid, signal.SIGKILL if force else signal.SIGTERM)
 
 
 def next_reset(ws):
@@ -221,16 +293,20 @@ def run(ws, path, args, say):
     counts = Counter()
     quota = notified = False
     interrupts = 0
+    stopping = None
     look = 0.0  # Listing units is slow: look again when a worker ends, else every two seconds.
 
     def interrupt(signum, frame):
         nonlocal interrupts
-        interrupts += 1
+        interrupts = interrupts + 1 if signum == signal.SIGINT else 2
 
     def wait():
-        if interrupts >= 2:
+        nonlocal stopping
+        if interrupts >= 2 and (stopping is None or time.monotonic() >= stopping):
             for process, _ in active.values():
-                stop(process)
+                if process.poll() is None:
+                    stop(process, force=stopping is not None)
+            stopping = time.monotonic() + 15
         time.sleep(0.1)
 
     def reap():
@@ -246,6 +322,8 @@ def run(ws, path, args, say):
                 if uid in done:
                     code = done[uid]
                     state = {0: "finished", 1: "failed", 3: "queued"}.get(code, "waiting for you")
+                    if interrupts >= 2 and code:
+                        state = "waiting for you"
                     item["state"] = state
                     counts[state] += 1
                     quota |= code == 3
@@ -254,27 +332,30 @@ def run(ws, path, args, say):
             _, files = active.pop(uid)
             files.close()
 
-    def notice():
+    def summary(failed, blocked):
         finished, waiting = counts["finished"], counts["waiting for you"]
-        notify.send("UOS", say(f"{finished} done, {waiting} waiting for you",
-                               f"{finished} iş bitti, {waiting} iş seni bekliyor"))
+        return say(f"{finished} done, {waiting} waiting for you, {failed} failed, {blocked} blocked",
+                   f"{finished} iş bitti, {waiting} iş seni bekliyor, {failed} başarısız, {blocked} engellendi")
 
     def draining():
         return interrupts or quota or (end and datetime.now().astimezone() >= end)
 
-    previous = signal.signal(signal.SIGINT, interrupt)
+    previous = {sig: signal.signal(sig, interrupt) for sig in
+                (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGBREAK", None)) if sig is not None}
     entries = []
+    failed = blocked = 0
     try:
         while True:
             reap()
-            if counts["waiting for you"] and not notified:
-                notice()
-                notified = True
             if len(active) < args.max and time.monotonic() >= look and not draining():
                 with state_lock(path):
                     data = load(path)
-                    entries = (list(candidates(ws, data, unit_rows(ws), say)) if
-                               any(item["state"] == "queued" for item in data["units"]) else [])
+                    rows = unit_rows(ws) if any(i["state"] in ("queued", "failed") for i in data["units"]) else {}
+                    entries = list(candidates(ws, data, rows, say))
+                    failed, blocked = failures(data, rows)
+                    if counts["waiting for you"] and not notified:
+                        notify.send("UOS", summary(failed, blocked))
+                        notified = (failed, blocked)
                     item = next((item for item, why in entries if not why), None)
                     if item and not draining():
                         if any(process.poll() is not None for process, _ in active.values()):
@@ -285,7 +366,7 @@ def run(ws, path, args, say):
                         save(path, data)
                         with ExitStack() as files:
                             try:
-                                process = start(ws, item, args.accept, files)
+                                process = start(ws, item, args.accept, files, args.max > 1)
                             except (OSError, ValueError):
                                 item["state"] = "queued"
                                 save(path, data)
@@ -304,10 +385,15 @@ def run(ws, path, args, say):
         finally:
             for _, files in active.values():
                 files.close()
-            signal.signal(signal.SIGINT, previous)
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
 
-    if counts and not notified:
-        notice()
+    failed = max(failed, counts["failed"])
+    if counts or failed or blocked:
+        message = summary(failed, blocked)
+        print(message)
+        if notified != (failed, blocked):
+            notify.send("UOS", message)
     if quota:
         reset = next_reset(ws)
         when = reset.astimezone().strftime("%Y-%m-%d %H:%M %Z") if reset else None
@@ -319,9 +405,9 @@ def run(ws, path, args, say):
         return 3
     if draining():
         print(say("Work time is up.", "Çalışma süresi doldu."))
-    else:
+    elif entries or not failed:
         show_next(entries, say)
-    return 0
+    return int(bool(failed or blocked))
 
 
 def main(argv=None):
@@ -336,7 +422,9 @@ def main(argv=None):
     add.add_argument("--unit-size", choices=lanes.UNIT_SIZES, required=True)
     add.add_argument("--brief", required=True)
     add.add_argument("--owns", nargs="+", action="extend", required=True)
-    add.add_argument("--check", required=True)
+    add.add_argument("--check", required=True, action="append")
+    for flag in ("--restricted-data", "--high-stakes", "--review"):
+        add.add_argument(flag, action="store_true")
     add.add_argument("--after", nargs="+", action="extend", default=[])
     add.add_argument("--copy", action="store_true")
     for name in ("list", "next", "pause", "go"):

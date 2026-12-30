@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -96,6 +97,47 @@ class PhoneTests(unittest.TestCase):
         self.assertNotIn("Domain", cookie)
         self.assertEqual(self.http("/pair", fields=fields)[0], 403)
         return cookie.split(";")[0]
+
+    def test_wrong_guesses_only_lock_out_the_sender(self):
+        self.serve()
+        fields = dict(secret=link.pair_start(self.ws), name="Phone")
+        first = [("X-Forwarded-For", "100.64.0.1")]
+        second = [("X-Forwarded-For", "100.64.0.2")]
+        for _ in range(5):
+            self.assertEqual(self.http("/pair", fields=dict(fields, secret="bad"), headers=first)[0], 403)
+        self.assertEqual(self.http("/pair", fields=fields, headers=first)[0], 403)
+        self.assertEqual(self.http("/pair", fields=fields, headers=second)[0], 200)
+
+    def test_new_and_existing_phones_bind_to_serve_login(self):
+        self.serve()
+        owner = [("Tailscale-User-Login", "one@example.invalid")]
+        other = [("Tailscale-User-Login", "two@example.invalid")]
+        legacy = self.pair()
+        fields = dict(secret=link.pair_start(self.ws), name="New")
+        status, headers, _ = self.http("/pair", fields=fields, headers=owner)
+        self.assertEqual(status, 200)
+        for cookie in (headers["Set-Cookie"].split(";")[0], legacy):
+            self.assertEqual(self.http("/projects", cookie, headers=owner)[0], 200)
+            self.assertEqual(self.http("/projects", cookie, headers=other)[0], 401)
+            self.assertEqual(self.http("/projects", cookie)[0], 401)
+            self.assertEqual(self.http("/installed", cookie, {}, headers=owner)[0], 200)
+
+    def test_idle_reader_stops_and_is_removed(self):
+        server = self.serve()
+        cookie = self.pair()
+        path = f"/p/{link.project_id(self.ws)}/data"
+        self.assertEqual(self.http(path, cookie)[0], 200)
+        reader = server.readers[self.ws]
+        deadline = time.monotonic() + 5
+        while reader.users and time.monotonic() < deadline:
+            time.sleep(0.01)  # The answer arrives before the server has finished with the reader.
+        with patch.object(reader.screen, "stop") as stop:
+            server.expire_readers()
+            stop.assert_not_called()
+            reader.last_used -= 3600
+            server.expire_readers()
+            stop.assert_called_once()
+        self.assertNotIn(self.ws, server.readers)
 
     def test_public_surface_origin_cookie_and_desktop_only_controls(self):
         server = self.serve()
@@ -287,22 +329,22 @@ class PhoneTests(unittest.TestCase):
             for device in data["devices"]:
                 device["notice"] = dict(title="shop", body="Ready?", project=a, at=5, question=row["id"], options=["Yes"])
         with patch.object(web_push, "send"):
-            web_push.deliver("UOS · other", "Old", 2)
-            web_push.deliver("UOS · other", "New", 4)
-            web_push.deliver("UOS · shop", "Late", 1)
+            web_push.deliver("UOS · other", "Old", 2, cwd=self.second)
+            web_push.deliver("UOS · other", "New", 4, cwd=self.second)
+            web_push.deliver("UOS · shop", "Late", 1, cwd=self.ws)
             web_push.deliver("UOS", "General", 3)
             notices = {n["project"]: n for n in self.notices(first)}
             self.assertEqual({k: n["body"] for k, n in notices.items()}, {a: "Ready?", b: "New", None: "General"})
             self.assertEqual(notices[a]["options"], ["Yes"])
-            web_push.deliver("UOS · other", "Late", 3)
+            web_push.deliver("UOS · other", "Late", 3, cwd=self.second)
             again = json.loads(self.http("/notice", first)[2])  # For a push that came together with the last one.
             self.assertEqual((again["project"], [n["body"] for n in again["notices"]]), (a, ["Ready?"]))
             self.assertEqual({n["project"]: n for n in self.notices(second)}, notices)
-            web_push.deliver("UOS · shop", "Gone", 6)
+            web_push.deliver("UOS · shop", "Gone", 6, cwd=self.ws)
             with link.store() as data:
                 del data["projects"][a]
             self.assertEqual([n["body"] for n in self.notices(first)], ["New"])
-            web_push.deliver("UOS · other", "Still here", 7)
+            web_push.deliver("UOS · other", "Still here", 7, cwd=self.second)
             self.assertNotIn("Gone", link._path().read_text())
 
     def test_a_slow_sender_keeps_notices_for_a_newly_shared_project(self):
@@ -314,11 +356,11 @@ class PhoneTests(unittest.TestCase):
             if ws == self.ws:
                 with link.store() as data:
                     link.remember(data, self.second, True)
-                web_push.deliver("UOS · other", "New project", 2)
+                web_push.deliver("UOS · other", "New project", 2, cwd=self.second)
             return {}, [], {1: dict(id=1, text="First project")}
 
         with patch.object(web_push.relay_state, "conversation", conversation):
-            web_push.deliver("UOS · shop", "First project", 1, 1)
+            web_push.deliver("UOS · shop", "First project", 1, 1, cwd=self.ws)
             self.assertCountEqual([n["body"] for n in self.notices(cookie)], ["First project", "New project"])
 
     def test_a_question_reaches_the_phone_when_the_chat_cannot_be_read(self):
@@ -326,9 +368,29 @@ class PhoneTests(unittest.TestCase):
         cookie = self.pair()
         self.http("/push", cookie, {"endpoint": "https://web.push.apple.com/id/1"})
         with patch.object(web_push.relay_state, "conversation", side_effect=OSError("busy")):
-            web_push.deliver("UOS · shop", "Which color?", 1, 1)
+            web_push.deliver("UOS · shop", "Which color?", 1, 1, cwd=self.ws)
             notice, = self.notices(cookie)
         self.assertEqual((notice["body"], notice.get("options")), ("Which color?", None))
+
+    def test_subfolder_and_same_name_use_the_right_question(self):
+        twin = self.second / self.ws.name
+        inner = twin / "src"
+        inner.mkdir(parents=True)
+        device = link.device_of(link.pair_finish(link.pair_start(twin), "Phone"))["id"]
+        with link.store() as data:
+            link.remember(data, self.ws, True)
+        web_push.subscribe(device, "https://web.push.apple.com/id/1")
+        store = web_push.relay_state
+        row = store.post(twin, "manager", "question", "Ready?", options=["Yes", "No"])
+        store.save_state(twin, phase="running", question=row["id"])
+        with patch.object(web_push.Path, "cwd", return_value=inner), patch.object(web_push, "send") as send:
+            web_push.deliver("UOS · shop", "Ready?", 1, row["id"])
+            web_push.deliver("UOS", "Ready?", 2, row["id"])
+            web_push.deliver("UOS", "Update", 3)
+            notice = web_push.take(device)
+            self.assertEqual(notice["project"], link.project_id(twin))
+            self.assertEqual(notice["options"], row["options"])
+            send.assert_called_once_with(device)
 
     def test_approval_options_only_for_actions_that_can_be_approved_here(self):
         self.serve()
@@ -337,14 +399,14 @@ class PhoneTests(unittest.TestCase):
         row = dict(id=7, text="Allow `this`?", options=["Allow", "No"], approve={"do": "commit"}, tr="`Buna` izin ver?")
         conversation = ({}, [], {5: dict(id=5, text="Color?"), 7: row})
         with patch.object(web_push.relay_state, "conversation", return_value=conversation):
-            web_push.deliver("UOS · shop", "Buna izin ver?", 1, 7)
+            web_push.deliver("UOS · shop", "Buna izin ver?", 1, 7, cwd=self.ws)
             notice, = self.notices(cookie)
             self.assertEqual((notice["question"], notice["options"], notice["approval"]), (7, row["options"], True))
-            web_push.deliver("UOS · shop", "Other news", 2)
-            self.assertNotIn("options", self.notices(cookie)[0])
+            web_push.deliver("UOS · shop", "Other news", 2, cwd=self.ws)
+            self.assertEqual(self.notices(cookie)[0]["options"], row["options"])
             for at, action in enumerate(("push", "release"), 3):
-                row["approve"]["do"] = action
-                web_push.deliver("UOS · shop", "Allow this?", at, 7)
+                conversation[2][at + 5] = dict(row, id=at + 5, approve={"do": action})
+                web_push.deliver("UOS · shop", "Allow this?", at, at + 5, cwd=self.ws)
                 self.assertNotIn("options", self.notices(cookie)[0])
 
     def test_a_late_notice_is_dropped_after_an_answer_or_close(self):
@@ -353,13 +415,13 @@ class PhoneTests(unittest.TestCase):
         web_push.subscribe(device, "https://web.push.apple.com/id/1")
         row = store.post(self.ws, "manager", "question", "Which color?", options=["Blue", "Red"])
         with patch.object(web_push, "send") as send:
-            web_push.deliver("UOS · shop", "Other news", 1)
+            web_push.deliver("UOS · shop", "Other news", 1, cwd=self.ws)
             for at, question in enumerate((None, row["id"]), 2):
                 with self.subTest(question=question):
                     store.save_state(self.ws, phase="running", question=question)
                     if question:
                         store.post(self.ws, "user", "answer", "Red", to=question)
-                    web_push.deliver("UOS · shop", "Which color?", at, row["id"])
+                    web_push.deliver("UOS · shop", "Which color?", at, row["id"], cwd=self.ws)
                     self.assertEqual(web_push.take(device)["body"], "Other news")
             send.assert_called_once_with(device)
 
@@ -370,7 +432,7 @@ class PhoneTests(unittest.TestCase):
         row = store.post(self.ws, "manager", "question", "Which color?", options=["Blue", "Red"])
         store.save_state(self.ws, phase="running", question=row["id"])
         with patch.object(web_push, "send") as send:
-            web_push.deliver("UOS · shop", "Which color?", 1, row["id"])
+            web_push.deliver("UOS · shop", "Which color?", 1, row["id"], cwd=self.ws)
             send.assert_called_once_with(device)
         store.post(self.ws, "user", "answer", "Red", to=row["id"])
         self.assertEqual(web_push.take(device), {"notices": []})
@@ -403,13 +465,14 @@ class PhoneTests(unittest.TestCase):
             self.assertEqual(self.http("/installed", cookie, {})[0], 200)
             self.assertEqual(self.http("/push", cookie, {"endpoint": f"https://web.push.apple.com/id/{i}"})[0], 200)
         with patch.object(notify, "command", return_value=None), patch.object(subprocess, "Popen") as child:
-            self.assertFalse(notify.send("UOS · other", "password=secret123"))
+            self.assertFalse(notify.send("UOS · other", "password=secret123", cwd=self.second))
+            self.assertEqual(child.call_args.kwargs["cwd"], self.second)
             self.assertEqual(child.call_count, 1)
             self.assertFalse(self.push.called)
             env = child.call_args.kwargs["env"]
             self.assertNotIn("secret123", env["UOS_NOTIFY_BODY"])
         self.push.return_value.request.side_effect = [OSError("offline"), None]
-        web_push.deliver(env["UOS_NOTIFY_TITLE"], env["UOS_NOTIFY_BODY"], int(env["UOS_NOTIFY_AT"]))
+        web_push.deliver(env["UOS_NOTIFY_TITLE"], env["UOS_NOTIFY_BODY"], int(env["UOS_NOTIFY_AT"]), cwd=child.call_args.kwargs["cwd"])
         self.assertEqual([c.args[2] for c in self.push.return_value.request.call_args_list], [b"", b""])
         for cookie in cookies:
             notice, = self.notices(cookie)
@@ -440,6 +503,20 @@ class PageTests(unittest.TestCase):
             location.pathname="/"; location.search="";
             location.replace=path=>sent.push(path);
             """ + setup + "\n" + code + "\nawait tick(); await tick();\n" + checks)
+
+    def test_desktop_token_leaves_history_and_survives_reload(self):
+        for reload in (False, True):
+            self.page("""
+                const token="/"+ "a".repeat(43) + "/";
+                location.pathname=token;
+                location.hash="";
+                const routes=[];
+                const original=fetch;
+                fetch=async(route,options)=>{routes.push(route);return original("data",options)};
+                """ + ('stored["uos-panel"]=token; location.pathname="/panel/";' if reload else ""), """
+                assert.equal(stored["uos-panel"],token);
+                assert.equal(routes[0],token+"data");
+                """ + ("" if reload else 'assert.equal(sent[0][2],"/panel/");'))
 
     def test_camera_fragment_is_removed_then_exchanged_only_by_post(self):
         self.page("""

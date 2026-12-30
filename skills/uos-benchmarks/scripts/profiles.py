@@ -1,4 +1,4 @@
-"""Scale complete profiles against models from the same source, cohort and edition."""
+"""Scale complete profiles against the fixed reference of their benchmark edition."""
 
 from collections import defaultdict
 import hashlib
@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from benchmarks import PROFILE_METRIC_UNITS, RUBRIC, SUITES, validate_metric_unit
 
 SOURCE = RUBRIC["source"]
-MIN_MODELS = 3  # Scaling against one or two models would only compare them with themselves.
+MIN_MODELS = 3  # One or two models give the resolver nothing to compare.
 
 
 def _latest(rows, tests):
@@ -35,11 +35,10 @@ def _label(prefix, name):
     return label if len(label) <= 128 else f"{prefix}:{hashlib.sha256(name.encode()).hexdigest()}"
 
 
-def _coverage(required, variants, touched, models, best):
+def _coverage(required, variants, touched, models, zero):
     present = max(len(required.intersection(variants[key])) for key in touched)
     count = f"{models} of {MIN_MODELS}" if models <= MIN_MODELS else str(models)
     reason = f"{present} of {len(required)} tests present, {count} comparison models"
-    zero = sorted(test for test, value in best.items() if not value)
     return reason + (", no positive comparison value for " + ", ".join(zero) if zero else "")
 
 
@@ -50,6 +49,9 @@ def derive(rows, *, imported=()):
     result = []
     for edition in sorted(SUITES, reverse=True):
         tests = {item["metric"].lower(): item["test"] for item in SUITES[edition]}
+        # The best values when UOS adopted the edition. They stay, so a stronger new model gets more than 100 points
+        # and takes none from the others.
+        scale = {test: value - RUBRIC["offsets"].get(test, 0) for test, value in RUBRIC["references"][edition].items()}
         found = _latest(rows, tests)
         changed = _latest(imported, tests)
         for group, variants in sorted(found.items()):
@@ -64,13 +66,11 @@ def derive(rows, *, imported=()):
                 def points(test, key):
                     return max(0.0, variants[key][test]["value"] - RUBRIC["offsets"].get(test, 0))
 
-                best = {}
-                if models >= MIN_MODELS:
-                    best = {test: max(points(test, key) for key in keys) for test in required}
+                zero = sorted(test for test in required if keys and not any(points(test, key) for key in keys))
                 if touched and edition == max(SUITES):
-                    reason = _coverage(required, variants, touched, models, best)
+                    reason = _coverage(required, variants, touched, models, zero if models >= MIN_MODELS else ())
                     messages.append(f"{evaluator}/{cohort} {profile}: {reason}")
-                if not best or not all(best.values()):
+                if models < MIN_MODELS or zero:
                     continue
                 scored = scored or not touched.isdisjoint(keys)
                 for key in keys:
@@ -79,13 +79,12 @@ def derive(rows, *, imported=()):
                         "model": used[0]["model"], "effort": used[0]["effort"], "metric": profile,
                         "cohort": cohort, "unit": "points", "source": _label(SOURCE, evaluator),
                         "date": min(row["date"] for row in used), "url": used[0]["url"],
-                        "value": round(sum(weight * 100 * points(test, key) / best[test] for test, weight in parts), 1),
+                        "value": round(sum(weight * 100 * points(test, key) / scale[test] for test, weight in parts), 1),
                     })
         if result:
             prefix = f"uos-rubric-{edition}"
-            multiple = len({row["cohort"] for row in result}) > 1
             for row in result:
-                row["cohort"] = _label(prefix, row["cohort"]) if multiple else prefix
+                row["cohort"] = _label(prefix, row["cohort"])
             break
     if imported and not scored:
         for message in messages or ["No imported tests match the current profile rubric"]:

@@ -356,6 +356,8 @@ class DashboardTests(unittest.TestCase):
         def notices():
             with patch.object(notify, "send") as send:
                 screen.update(NOW)
+            for call in send.call_args_list:
+                self.assertEqual(call.kwargs["cwd"], self.ws)
             return [call.args for call in send.call_args_list]
 
         self.log_unit("private-name", "rejected")
@@ -452,11 +454,11 @@ class DashboardTests(unittest.TestCase):
             send.assert_not_called()
             self.log_unit("u2", "rejected")
             screen.update(NOW)
-            send.assert_called_once_with("UOS · alpha", "u2 is done: rejected")
+            send.assert_called_once_with("UOS · alpha", "u2 is done: rejected", cwd=self.ws)
             self.log_unit("u3", "accepted")
             self.log_unit("u4", "accepted")
             screen.update(NOW)
-            send.assert_called_with("UOS · alpha", "u4 is done: accepted  stale")
+            send.assert_called_with("UOS · alpha", "u4 is done: accepted  stale", cwd=self.ws)
         self.assertTrue(dashboard.load_settings()["notify"])
         with patch.object(notify, "send", return_value=False):
             other = self.screen()

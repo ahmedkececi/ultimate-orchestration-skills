@@ -216,10 +216,13 @@ def available(rows):
     return found
 
 
-def _save(notices, notice):
+def _save(notices, notice, closed=()):
     key = notice["project"] or ""
-    if key in notices and notices[key]["at"] >= notice["at"]:
-        return False
+    if key in notices:
+        old = notices[key]
+        number = old.get("question")
+        if old["at"] >= notice["at"] or (number and number not in closed and notice.get("question") in (None, number)):
+            return False
     notices[key] = notice
     return True
 
@@ -277,15 +280,16 @@ def _question(ws, notice, number):
     return True
 
 
-def deliver(title, body, at, question=0):
+def deliver(title, body, at, question=0, *, cwd=None):
     """Run only in the notification child."""
-    # Relay watchers run in the project. The multi-project dashboard names it in the title.
-    rows = project_rows()
+    folder = (Path(cwd) if cwd else Path.cwd()).resolve()
+    with store() as data:
+        rows = data.get("projects", {})
+        project = next((key for path in (folder, *folder.parents) if (key := project_id(path)) in rows), None)
+        pending = {row["question"] for device in data["devices"]
+                   for row in (device.get("notices", {}).get(project), device.get("notice"))
+                   if row and row.get("project") == project and row.get("question")}
     choices = available(rows)
-    project = project_id(Path.cwd().resolve())
-    if title.startswith("UOS · "):
-        matches = [k for k, row in rows.items() if Path(row["path"]).name == title[6:]]
-        project = matches[0] if len(matches) == 1 else None
     ws = choices.get(project)
     if ws:
         title = ws.name
@@ -294,8 +298,12 @@ def deliver(title, body, at, question=0):
     else:
         project = None
     notice = {"title": title, "body": body, "at": at, "project": project}
+    if ws and question:
+        notice["question"] = question  # Even approvals without buttons need an answer.
     if not _question(ws, notice, question):
         return
+    # Check outside the phone lock. A newer question saved meanwhile stays protected.
+    closed = {number for number in pending if not question and not _question(ws, {}, number)}
     gone = rows.keys() - choices.keys()
     ids = []
     with store() as data:
@@ -303,7 +311,7 @@ def deliver(title, body, at, question=0):
         if project and project not in allowed:
             return
         for device in data["devices"]:
-            if device.get("endpoint") and _save(_notices(device, allowed), notice):
+            if device.get("endpoint") and _save(_notices(device, allowed), notice, closed):
                 ids.append(device["id"])
     for device_id in ids:
         with suppress(Exception):

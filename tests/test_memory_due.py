@@ -39,6 +39,13 @@ class MemoryDueTests(unittest.TestCase):
                          CLAUDE_CODE_SESSION_ATTENDED="1")
         env.start()
         self.addCleanup(env.stop)
+        self.client = self.home / ("claude.cmd" if os.name == "nt" else "claude")
+        self.client.touch(mode=0o755)
+        self.client.chmod(0o755)
+        (self.home / ".claude/.credentials.json").write_text("{}")
+        path = patch.dict(os.environ, PATH=str(self.home) + os.pathsep + os.environ["PATH"])
+        path.start()
+        self.addCleanup(path.stop)
 
     def clock(self, **later):
         return patch.object(memory_due.time, "time", return_value=(self.now + timedelta(**later)).timestamp())
@@ -75,7 +82,7 @@ class MemoryDueTests(unittest.TestCase):
         cursor = memory_due.extractor
         due = cursor.due_path(self.audit)
         due.parent.mkdir(parents=True)
-        hook = orchestration_hook.__file__
+        hook = SCRIPT.parents[2] / "uos-benchmarks/scripts/orchestration_hook.py"
         for client, worker, manager in (
             ("claude", {"agent_type": "worker"}, {}),
             ("codex", {"originator": "codex_exec"}, {"originator": "codex_cli_rs"}),
@@ -87,7 +94,7 @@ class MemoryDueTests(unittest.TestCase):
 
                 def start(fields):
                     return subprocess.run(
-                        [sys.executable, "-I", "-B", hook, "--client", client, "--event", "session-start"],
+                        [sys.executable, "-I", "-B", str(hook), "--client", client, "--event", "session-start"],
                         input=json.dumps(dict(cwd=str(self.ws), source="startup", **fields)), capture_output=True,
                         text=True, encoding="utf-8", env={**os.environ, "UOS_NO_UPDATE": "1",
                                                           "CLAUDE_CODE_ENTRYPOINT": "cli"}).stdout
@@ -123,6 +130,16 @@ class MemoryDueTests(unittest.TestCase):
         self.assertRegex(present, "120[,.]000")
         self.assertEqual(count.call_count, 2)
 
+    def test_review_needs_claude_and_caps_this_portion(self):
+        memory_due._change(self.ws, chars=800000)
+        with patch.object(memory_due.shutil, "which", return_value=None):
+            self.assertIsNone(memory_due.notice(self.ws))
+        credentials = self.home / ".claude/.credentials.json"
+        credentials.unlink()
+        self.assertIsNone(memory_due.notice(self.ws))
+        credentials.touch()
+        self.assertIn("99,750", memory_due.notice(self.ws, language="en"))
+
     def test_thresholds_and_daily_notice(self):
         cursor = memory_due.extractor
         cursor.write_cursor(self.audit, self.project, {
@@ -140,7 +157,7 @@ class MemoryDueTests(unittest.TestCase):
             self.assertIsNone(memory_due.notice(self.ws))
         with self.clock(days=7):
             notice = memory_due.notice(self.ws, language="en")
-            for phrase in ("20,000", "about 45,000", "Claude", "undo", '"ok"', "SKILL.md"):
+            for phrase in ("20,000", "about 30,000", "Claude", "undo", '"ok"', "SKILL.md"):
                 self.assertIn(phrase, notice)
             self.assertIsNone(memory_due.notice(self.ws))
         with self.clock(days=8):

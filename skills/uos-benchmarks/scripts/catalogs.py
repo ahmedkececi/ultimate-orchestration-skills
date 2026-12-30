@@ -111,27 +111,27 @@ def safe_output(workspace, relative):
     return output
 
 
-def _default_file_mode():
-    mask = os.umask(0o022)
-    os.umask(mask)
-    return 0o666 & ~mask
-
-
 def write_atomic(path, contents, newline=None):
     path.parent.mkdir(exist_ok=True)
     _replace_file(path, contents, mode="w", encoding="utf-8", newline=newline)
 
 
-def _replace_file(path, contents, **options):
-    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else _default_file_mode()
-    file = NamedTemporaryFile(dir=path.parent, delete=False, **options)
-    temp = Path(file.name)
+def _replace_file(path, contents, mode="w+b", **options):
+    rights = stat.S_IMODE(path.stat().st_mode) if path.exists() else None
+    if rights is None:
+        # The system applies the umask. Reading it would change it for every other thread.
+        temp = path.with_name(".uos-" + os.urandom(12).hex())
+        file = temp.open(mode.replace("w", "x"), **options)
+    else:
+        file = NamedTemporaryFile(mode, dir=path.parent, delete=False, **options)
+        temp = Path(file.name)
     try:
         with file:  # Windows can neither replace nor delete a file that is still open.
             file.write(contents)
             file.flush()
             os.fsync(file.fileno())
-        os.chmod(temp, mode)
+        if rights is not None:
+            os.chmod(temp, rights)
         replace_file(temp, path)
     finally:
         temp.unlink(missing_ok=True)

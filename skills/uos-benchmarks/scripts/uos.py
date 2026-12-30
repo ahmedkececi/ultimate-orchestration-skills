@@ -219,6 +219,14 @@ def main(argv=None):
         if args.place in ("todo", "memory"):
             prefix += ["--workspace", str(workspace)]
         rest = argv[index + 1:]
+        if not rest and args.place in ("queue", "plan"):
+            tr = command_language(args.lang) == "tr"
+            if args.place == "queue":
+                usage, example = ("uos queue KOMUT" if tr else "uos queue COMMAND"), "uos queue list"
+            else:
+                usage, example = ("uos plan --units DOSYA" if tr else "uos plan --units FILE"), "uos plan --units units.json"
+            print(f"Kullanım: {usage}\nÖrnek: {example}" if tr else f"Usage: {usage}\nExample: {example}", file=sys.stderr)
+            return 2
         if args.place == "review" and not rest:
             rest = ["status"]
         if args.place == "rename" and len(rest) == 2:

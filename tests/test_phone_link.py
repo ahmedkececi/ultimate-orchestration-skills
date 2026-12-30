@@ -65,6 +65,12 @@ class PhoneTests(unittest.TestCase):
         with self.assertRaises(phone.PhoneError):
             phone.pair_finish(phone.pair_start(), "bad\nname")
 
+    def test_rotating_senders_still_have_a_total_limit(self):
+        secret = phone.pair_start()
+        for sender in range(20):
+            self.assertIsNone(phone.pair_finish("bad", "Phone", sender=str(sender)))
+        self.assertIsNone(phone.pair_finish(secret, "Phone", sender="another"))
+
     def test_only_one_simultaneous_exchange(self):
         secret = phone.pair_start()
         with ThreadPoolExecutor(2) as pool:

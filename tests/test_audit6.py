@@ -542,17 +542,17 @@ class HookTests(Workspace):
         for name in ("brief.md", "brief-ölçüm.md"):
             (self.ws / name).write_text("Target: billing\n" + CONTRACT, encoding="utf-8")
             for end in ("", ".", "...", "!", ", then stop"):
-                self.assertEqual(self._agent(f"LANE: 20%\nFollow {name}{end}"), "deny", name + end)
-        self.assertEqual(self._agent(f"LANE: 20%\nUse {self.ws / 'brief.md'}", self.ws / "src"), "deny")
+                self.assertEqual(self._agent(f"LANE: codex 20%\nFollow {name}{end}"), "deny", name + end)
+        self.assertEqual(self._agent(f"LANE: codex 20%\nUse {self.ws / 'brief.md'}", self.ws / "src"), "deny")
         (self.ws / "brief.md").write_bytes("Target: x\nRésumé\n".encode("cp1252"))
-        self.assertEqual(self._agent("LANE: 20%\nUse brief.md"), "deny")
+        self.assertEqual(self._agent("LANE: codex 20%\nUse brief.md"), "deny")
 
     def test_the_brief_is_read_from_the_workers_directory(self):
         reject_tracker.set_lock_status(self.ws, target="billing", status="LOCKED")
         (self.ws / "src").mkdir()
         (self.ws / "src/brief.md").write_text("Target: billing\n" + CONTRACT, encoding="utf-8")
         (self.ws / "brief.md").write_text("Target: open\n" + CONTRACT, encoding="utf-8")
-        text = "'LANE: 20%\nRead brief.md'"
+        text = "'LANE: codex 20%\nRead brief.md'"
         for command, expected in (
             (f"codex exec {text}", "allow"), (f"cd src && codex exec {text}", "deny"),
             (f"cd src\ncodex exec {text}", "deny"), (f"cd src; codex exec {text}", "deny"),
@@ -569,13 +569,13 @@ class HookTests(Workspace):
         for command, expected in (
             ("grep -etoken .env", "deny"), ("grep -rnetoken .env", "deny"), ("rg -n -eTODO .env.local", "deny"),
             ("grep --file=patterns.txt .env", "deny"), ("bash -c -- 'cat .env'", "deny"),
-            ("sed -i --file=edit.sed .claude/settings.json", "deny"),
+            ("sed -i --file=edit.sed .claude/settings.json", "ask"),
             ("bash -c 'cat ./.claude/settings.json'", "allow"), ("sh -c 'cat /repo/.codex/hooks.json'", "allow"),
-            ("bash -c 'rm ./.claude/settings.json'", "deny"), ("grep -e.env README.md", "allow"), ("grep -A3 x README.md", "allow"), ("grep -f.env README.md", "deny"),
-            ("cp config/settings.json .claude/", "deny"), ("cp config/settings.json .claude", "deny"),
-            ("cp -t .claude config/settings.json", "deny"), ("mv config/settings.json .claude/", "deny"),
+            ("bash -c 'rm ./.claude/settings.json'", "ask"), ("grep -e.env README.md", "allow"), ("grep -A3 x README.md", "allow"), ("grep -f.env README.md", "deny"),
+            ("cp config/settings.json .claude/", "ask"), ("cp config/settings.json .claude", "ask"),
+            ("cp -t .claude config/settings.json", "ask"), ("mv config/settings.json .claude/", "ask"),
             ("cp config/notes.md .claude/", "allow"), ("cp .claude/settings.json config/", "allow"),
-            ("git -C .claude rm settings.json", "deny"), ("git -C config rm settings.json", "allow"),
+            ("git -C .claude rm settings.json", "ask"), ("git -C config rm settings.json", "allow"),
             ("find . -name .env", "allow"), ("find . -name .env -exec cat {} +", "deny"),
             ("find . -name .env | xargs cat", "deny"), ("rm -rf .claude", "deny"), ("rm -rf config", "ask"),
             ("bash -o pipefail -c 'git push origin main'", "ask"), ("bash -euo pipefail -c 'cat .env'", "deny"),
@@ -584,7 +584,7 @@ class HookTests(Workspace):
             with self.subTest(command=command):
                 self.assertEqual(self._shell(command), expected)
         for folder, command, expected in (
-            (".claude", "rm settings.json", "deny"), (".claude", "cat settings.json", "allow"),
+            (".claude", "rm settings.json", "ask"), (".claude", "cat settings.json", "allow"),
             ("secrets", "cat token.txt", "deny"), ("config", "cat token.txt", "allow"),
             ("secrets", "cat ../config/x", "allow"),
         ):
@@ -615,9 +615,9 @@ class HookTests(Workspace):
             ("cat data/tmp/../pii/users.csv", "deny"), ("cat data/tmp/users.csv", "allow"),
             ("grep --regexp=.env README.md", "allow"), ("grep --regexp=x .env", "deny"),
             ("bash -c 'cat .claude/settings.json'", "allow"),
-            ("bash -c 'echo x > .claude/settings.json'", "deny"),
-            ("bash -c 'f=.claude/settings.json; echo x > $f'", "deny"),
-            ("bash -c 'rm .claude/settings.json'", "deny"),
+            ("bash -c 'echo x > .claude/settings.json'", "ask"),
+            ("bash -c 'f=.claude/settings.json; echo x > $f'", "ask"),
+            ("bash -c 'rm .claude/settings.json'", "ask"),
         ):
             with self.subTest(command=command):
                 self.assertEqual(self._shell(command), expected)
@@ -896,11 +896,11 @@ class NeonRoundThreeTests(unittest.TestCase):
     def test_a_directory_change_stays_in_its_own_shell(self):
         remove = "rm settings.json"
         for inner in ("(cd .. && ls)", "bash -c 'cd ..'", "x=$(cd ..; pwd)", "x=`cd ..`", "cd .. | cat", "((cd ..))"):
-            self.assertEqual(self._decide(f"cd .claude; {inner}; {remove}"), "deny", inner)
+            self.assertEqual(self._decide(f"cd .claude; {inner}; {remove}"), "ask", inner)
         for command in (f"cd sub; cd ../.claude; cd ..; cd -; {remove}", f"pushd .claude; {remove}",
                         f"cd .claude; pushd ..; popd; {remove}", f"(cd .claude; {remove})", f"env -C .claude {remove}",
                         f"sudo --chdir=.claude {remove}", f"cd .claude; {{ cd ../sub; cd -; }}; {remove}"):
-            self.assertEqual(self._decide(command), "deny", command)
+            self.assertEqual(self._decide(command), "ask", command)
         for command in (f"(cd .claude); {remove}", f"cd .claude; eval 'cd ..'; {remove}", f"pushd .claude; popd; {remove}"):
             self.assertEqual(self._decide(command), "allow", command)
         self.assertEqual(self._decide("(cd .. && ls) && cat token.txt", "secrets"), "deny")
@@ -915,7 +915,7 @@ class NeonRoundThreeTests(unittest.TestCase):
                         "rg -g '!.env' token"):
             self.assertEqual(self._decide(command), "allow", command)
         for flags in ("-Ei", "-Ei ''", "-ri.bak", "-ni", "-I ''", "--in-place=.bak"):
-            self.assertEqual(self._decide(f"sed {flags} s/a/b/ .claude/settings.json"), "deny", flags)
+            self.assertEqual(self._decide(f"sed {flags} s/a/b/ .claude/settings.json"), "ask", flags)
         self.assertEqual(self._decide("sed -nE s/a/b/p .claude/settings.json"), "allow")
 
     def test_a_search_without_a_path_covers_the_current_directory(self):
@@ -985,12 +985,12 @@ class RoundFourTests(RoundHelpers):
     def test_background_jobs_and_pipelines_keep_the_shells_directory(self):
         for inner in ("cd .. && true & wait", "{ cd ..; true; } & wait", "true | cd ..", "{ cd ..; true; } | cat",
                       "true |\n cd ..", "if true; then cd ..; fi | cat"):
-            self.assertEqual(self._decide(f"cd .claude; {inner}; rm settings.json"), "deny", inner)
+            self.assertEqual(self._decide(f"cd .claude; {inner}; rm settings.json"), "ask", inner)
         for inner in ("cd .. && true", "{ cd ..; }", "if true; then cd ..; fi", "true | true; cd .."):
             self.assertEqual(self._decide(f"cd .claude; {inner}; rm settings.json"), "allow", inner)
         for command in ("env -C .claude bash -c 'rm settings.json'", "sudo --chdir=secrets sh -c 'cat token.txt'",
                         "env -S '-C .claude rm settings.json'", "git -C sub -C ../.claude rm settings.json"):
-            self.assertEqual(self._decide(command), "deny", command)
+            self.assertEqual(self._decide(command), "deny" if "secrets" in command else "ask", command)
 
     def test_briefs_are_read_where_the_shell_or_the_worker_opens_them(self):
         reject_tracker.set_lock_status(self.ws, target="billing", status="LOCKED")

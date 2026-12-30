@@ -277,6 +277,29 @@ class AutoUpdateTests(unittest.TestCase):
         self.assertIsNone(self.apply())
         self.assertFalse((auto_update.home(self.skills) / "staged").exists())
 
+    def test_runtime_hook_error_only_fails_smoke_run(self):
+        hook = self.skills / "uos-benchmarks/scripts/orchestration_hook.py"
+        hook.write_bytes(hook.read_bytes().replace(b"sys.exit(main())", b"raise RuntimeError('broken')"))
+        self.assertEqual(subprocess.run([sys.executable, "-I", "-B", str(hook)]).returncode, 0)
+        self.assertFalse(auto_update.runs(self.skills))
+
+    def test_rollback_removes_only_new_helpers(self):
+        self.stage()
+        staged = auto_update.home(self.skills) / "staged"
+        for name in ("uos-extra", "uos-mine"):
+            shutil.copytree(staged / "skills/uos-close", staged / "skills" / name)
+        mine = self.skills / "uos-mine"
+        mine.mkdir()
+        (mine / "local").write_text("keep")
+        with auto_update._change_state(self.skills) as state:
+            state["skills"].extend(["uos-extra", "uos-mine"])
+        with mock.patch.object(auto_update, "runs", return_value=False) as smoke:
+            self.assertIsNone(self.apply())
+        smoke.assert_called_once()
+        self.assertEqual(self.version(), OLD)
+        self.assertFalse((self.skills / "uos-extra").exists())
+        self.assertEqual([p.name for p in mine.iterdir()], ["local"])
+
     def test_a_release_that_does_not_run_is_not_kept(self):
         def broken(root):
             (root / "skills/uos-benchmarks/scripts/resolve_lanes.py").write_text("raise SystemExit(3)\n")

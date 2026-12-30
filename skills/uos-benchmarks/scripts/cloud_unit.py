@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import accounts
 import codex_pool
+import connect_ai
 import read_quota
 import receipt
 import resolve_lanes as lanes
@@ -47,11 +48,18 @@ def run(ws, *argv, data=None, env=None, check=True, limit=MAX_DIFF):
     workdir = TemporaryDirectory() if argv[:2] == ("codex", "cloud") else nullcontext(ws)
     with workdir as cwd, TemporaryFile(dir=ws / ".orchestration") as output:
         env = {**os.environ, "GIT_NO_LAZY_FETCH": "1", **(env or {})}
+        if argv[0] == "codex":
+            from run import worker_env, worker_hint
+            env = worker_env(ws, "codex", env)
+        else:
+            env = connect_ai.check_env(ws, env)
         result = subprocess.run([program, *argv[1:]], cwd=cwd, env=env, timeout=120,
                                 input=data, stdin=subprocess.DEVNULL if data is None else None,
                                 stdout=output, stderr=subprocess.DEVNULL)
         if check and result.returncode:
-            hint = " Check the login and the environment at chatgpt.com/codex." if argv[0] == "codex" else ""
+            hint = ""
+            if argv[0] == "codex":
+                hint = " Check the login and the environment at chatgpt.com/codex." + worker_hint("codex", env)
             raise Refused(f"{argv[0]} {argv[1]} failed.{hint}")
         output.seek(0)
         raw = output.read(limit + 1)
@@ -105,6 +113,9 @@ def open_unit(ws, uid, runner, events=("started",)):
     state = safe_output(ws, lanes.WORKSPACE_STATE)
     with state_lock(state):
         snap, skipped = unit.burn_snapshot(state, uid, datetime.now(timezone.utc))
+    if skipped == "burn expired" and item["event"] == "launched":
+        # The remote task already ran. Its result can outlive the burn snapshot.
+        return item, snap
     if (skipped or (snap.get("started_at") and "launched_at" not in item)
             or snap.get("finished_at") or snap["pool"] != item["account"]):
         raise Refused("Use a live, unused reservation.")
@@ -179,6 +190,11 @@ def launch(ws, path, args, prior):
         prompt += f" Push only to branch uos/{uid}."
         row.update(state="waiting", remote=remote)
         cmd = [runner, "--cloud" if runner == "claude" else "--remote-agent", prompt]
+        from run import OWN_KEYS, worker_env
+        child = worker_env(ws, runner, {**os.environ, **env})
+        remove = [name for names in OWN_KEYS.values() for name in names if name in os.environ and name not in child]
+        if remove:
+            cmd = ["env", *(part for name in remove for part in ("-u", name)), *cmd]
         prefix = "".join(f"{key}={shlex.quote(value)} " for key, value in env.items())
         command = prefix + shlex.join(cmd)
         if receipt.redact(command) != command or any(not c.isprintable() and c not in "\n\t" for c in command):
@@ -299,7 +315,7 @@ def fetch(ws, path, uid, row):
     check_patch(ws, patch, item["owned"])
     git(ws, "apply", "-p1", data=patch)
     save(path, uid, dict(row, state="applied"))
-    lanes.mark_unit_finished(ws / lanes.WORKSPACE_STATE, unit=uid)
+    lanes.mark_unit_finished(ws / lanes.WORKSPACE_STATE, unit=uid, skip_expired=True)
     print("Review the changes, then replace CHECK with a local command:")
     print(shlex.join(["python3", "-I", "-B", str(Path(unit.__file__).resolve()), "finish",
                       "--unit", uid, "--result", "accepted", "--check", "CHECK"]))

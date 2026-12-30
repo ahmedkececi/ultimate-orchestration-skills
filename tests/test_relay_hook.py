@@ -72,6 +72,14 @@ class RelayHookTests(unittest.TestCase):
         store.set_enabled(self.root, True)
         store.save_state(self.root, phase=phase, **changes)
 
+    def test_sessionless_tools_skip_relay_imports(self):
+        import builtins
+
+        with patch.object(builtins, "__import__", wraps=__import__) as imports:
+            self.assertEqual(self.call("pre-tool-use", {}, tool_name="Bash", tool_input={"command": "git status"}),
+                             (0, "", ""))
+        self.assertNotIn("hashlib", [call.args[0] for call in imports.call_args_list])
+
     def test_missing_settings_leave_the_gate_and_relay_folder_alone(self):
         with patch.dict(sys.modules, {"relay_state": None, "relay": None}):
             expected = hook._relay_settings_path(self.root)
@@ -640,7 +648,9 @@ class RelayHookTests(unittest.TestCase):
         call("user-prompt-submit", invocationNum=0, initialNumSteps=1)
         steps(*typed)
         self.assertFalse(listener.exists())
-        reason = json.loads(call("stop"))["reason"]
+        stop = json.loads(call("stop"))
+        self.assertEqual(stop["decision"], "continue")
+        reason = stop["reason"]
         self.assertIn(str(listener), reason)
         self.assertTrue(listener.is_file() and store.interactive(self.root)["open"])
         command = reason.split("`")[1]

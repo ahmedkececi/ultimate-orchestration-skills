@@ -35,14 +35,23 @@ REQUEST = ("role", "unit_size", "difficulty", "high_stakes", "restricted_data", 
 LOG = ".orchestration/units.jsonl"
 REVIEW_MODE = ".orchestration/review-mode.json"
 FRESH_READING = timedelta(minutes=5)
-SENSITIVE_PARTS = {"auth", "security", "permissions", "migrations", "payments", "billing", "hooks", ".githooks"}
+SENSITIVE_PARTS = {".githooks", ".husky", "supabase", "database", "prisma", "migrations"}
 SENSITIVE_WORDS = {"login", "logins", "logout", "signin", "signup", "signout", "auth", "oauth", "authn", "authz",
                    "authentication", "authenticate", "authenticator", "authorization", "authorize", "sso",
                    "jwt", "rbac", "password", "passwords", "passwd", "credential", "credentials", "security",
                    "permission", "permissions", "payment", "payments", "checkout", "billing", "refund", "refunds",
+                   "session", "sessions", "token", "tokens", "crypto", "secret", "secrets", "apikey", "apikeys",
+                   "middleware", "stripe", "webhook", "webhooks", "csrf", "2fa", "cookie", "cookies",
                    "migrate", "migration", "migrations"}
+SENSITIVE_FILES = {"firestore.rules", "schema.prisma", "dockerfile", "compose.yaml", "compose.yml", ".gitlab-ci.yml",
+                   "fly.toml", "vercel.json", "netlify.toml", ".npmrc", ".yarnrc.yml", "pnpm-workspace.yaml",
+                   "release.config.js", ".releaserc", ".releaserc.json"}
+MANIFESTS = {"package.json", "pyproject.toml"}
+ASSETS = {".css", ".scss", ".sass", ".less", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp", ".avif"}
 SENSITIVE_PATHS = {(".github", "workflows"), (".claude", "settings.json"), (".claude", "settings.local.json"),
-                   (".codex", "config.toml"), (".gemini", "settings.json"), (".agents", "settings.json")}
+                   (".codex", "config.toml"), (".gemini", "settings.json"), (".agents", "settings.json"),
+                   (".orchestration", "action-gate.json"), (".git", "hooks"), (".claude", "hooks"),
+                   (".codex", "hooks"), (".agents", "hooks"), (".gemini", "hooks")}
 PATH_WORD = re.compile(r"A?a+|A+(?!a)|0+")
 # Another account cannot help with these.
 NOT_QUOTA = {"not_authorized", "restricted_data", "pool_not_allowed", "pool_closed", "pool_up", "protected", "no_score"}
@@ -223,7 +232,8 @@ def save_launch(ws, uid, fields, *, submitted=False):
         if fields.keys() & (item.keys() | {"result", "finished_at", "review", "review_waived", "review_mode"}):
             raise ValueError("Launch metadata conflicts with unit fields.")
         stamp = receipt.utc_now()
-        if uid in raw.get(lanes.PENDING_KEY, {}):  # An old reservation may have expired.
+        # connect_ai.run claims a connected reservation under the state lock at the actual start.
+        if pending and "connection" not in pending:
             raw[lanes.PENDING_KEY][uid]["started_at"] = stamp
             lanes._write_json_atomic(state, raw)
         shared_quota.update(ws, uid, "started")
@@ -391,10 +401,12 @@ def overlap(item, other):
 
 
 def eligible_owner(ws, item, other):
-    if other["base"] == item["base"] or overlap(item, other):
+    # An automatic copy starts from its own snapshot. The commit below it is comparable.
+    start, end = (row.get("origin", row["base"]) for row in (other, item))
+    if start == end or overlap(item, other):
         return True
     try:
-        receipt.git(ws, "merge-base", "--is-ancestor", "--", other["base"], item["base"])
+        receipt.git(ws, "merge-base", "--is-ancestor", "--", start, end)
     except ValueError:
         return False
     return True
@@ -402,6 +414,10 @@ def eligible_owner(ws, item, other):
 
 def unit_changes(ws, item, *, units=None):
     initial = item.get("initial", {})
+    outside = item.get("run", {}).get("outside_edits", {})
+    if outside:
+        initial = {**initial, **outside}
+        initial = {name: state for name, state in initial.items() if state is not None}
     changes, unchanged = receipt.since_start(ws, item["base"], initial)
     remaining = unchanged | {name for name in changes if not receipt.owns(name, item["owned"])}
     others = {}
@@ -432,7 +448,9 @@ def unit_changes(ws, item, *, units=None):
                 matches = {name for name in matches & files.keys() if receipt.fingerprint(ws, name) == files[name]}
             for name in sorted(matches):
                 others[name] = other["id"]
-                changes.pop(name, None)
+                # An accepted unit has claimed what is in the file now, whoever wrote it.
+                if name not in outside or "result" in other:
+                    changes.pop(name, None)
             remaining -= matches
             if not remaining:
                 break
@@ -459,6 +477,8 @@ def record_review(ws, uid, *, by, scope, quality, note=None):
             raise ValueError("Cannot review a unit with no changed files.")
         review = {"model": model, "effort": effort, "family": lanes._infer_model_family(model),
                   "scope": scope, "quality": quality, "fingerprints": receipt.fingerprints(ws, changes)}
+        if os.name != "nt":
+            review["executable"] = {name: os.access(ws / name, os.X_OK) for name in changes}
         if note:
             review["note"] = receipt.redact(note.strip())
         return append_event(path, uid, "review", review=review)
@@ -477,9 +497,16 @@ def has_sensitive_word(part):
 
 def sensitive_file(changes):
     for name in changes:
-        path = Path(name)
+        path = Path(name.replace("\\", "/"))
+        filename = path.name.lower()
+        if (path.suffix.lower() in ASSETS or filename in MANIFESTS or filename.endswith((".lock", ".lockb"))
+                or filename in ("package-lock.json", "pnpm-lock.yaml", "npm-shrinkwrap.json")):
+            continue
         lower_parts = tuple(part.lower() for part in path.parts)
-        if (SENSITIVE_PARTS.intersection((*lower_parts, path.stem.lower()))
+        if (filename in SENSITIVE_FILES or filename.startswith(("docker-compose", "dockerfile."))
+                or filename.endswith(".sql") or path.stem.lower() in ("hooks", "db")
+                or ("hooks" in lower_parts and filename.startswith(("pre-", "post-", "commit-msg", "prepare-commit-msg")))
+                or SENSITIVE_PARTS.intersection((*lower_parts, path.stem.lower()))
                 or any(pair in SENSITIVE_PATHS for pair in zip(lower_parts, lower_parts[1:]))
                 or any(has_sensitive_word(part) for part in path.parts)):
             return name
@@ -488,6 +515,10 @@ def sensitive_file(changes):
 
 def author_family(item):
     return item["lane"].get("family") or lanes._infer_model_family(item["lane"]["model"])
+
+
+def author_families(item):
+    return {author_family(item), *item.get("author_families", [])}
 
 
 def high_stakes(item):
@@ -533,17 +564,23 @@ def review_details(ws, item, changes, *, files=None, mode=None):
         if files is None:
             files = receipt.fingerprints(ws, changes)
         different = receipt.different_files(review["fingerprints"], files)
-        author = author_family(item)
+        if os.name != "nt" and "executable" in review:
+            modes = {name: os.access(ws / name, os.X_OK) for name in files}
+            different = sorted(set(different) | set(receipt.different_files(review["executable"], modes)))
+        authors = author_families(item)
         if different:
             state = "stale"
         elif review["scope"] != "pass" or review["quality"] != "pass":
             state = "failed"
-        elif "unknown" in (author, review["family"]):
+        elif "unknown" in authors or review["family"] == "unknown":
             state = "unknown-family"
         else:
-            state = "same-family" if author == review["family"] else "passed"
+            state = "same-family" if review["family"] in authors else "passed"
     elif risky:
         state = "required" if mode == "on" else "not-reviewed"
+    elif (item["lane"].get("verification") == "one step higher"
+          or any(Path(name.replace("\\", "/")).name.lower() in MANIFESTS for name in changes)):
+        state = "recommended"
     else:
         state = "not-required"
     return {"review_required": risky and mode == "on", "risk_file": risk_file, "review_state": state,
@@ -585,6 +622,7 @@ def proof(ws, item, args, steps, commands):
             changes, others = unit_changes(ws, item)
             if ((args.result != "accepted" or saved["verdict"] != "failed") and not changed(ws, saved)
                     and saved["fingerprints"].keys() == changes.keys()
+                    and saved["outside_owned"] == receipt.outside_owned(saved["fingerprints"], item["owned"])
                     and (not commands or same or item.get("check_id") == check_id(commands, saved))):
                 data = saved
                 if args.accept_flag:
@@ -604,7 +642,8 @@ def proof(ws, item, args, steps, commands):
         run = argparse.Namespace(unit=args.unit, base=item["base"], owned=item["owned"], timeout=args.timeout,
                                  check=args.check, accept_flag=args.accept_flag,
                                  reason=args.reason if args.accept_flag else "")
-        data = receipt.run(ws, run, unit_changes=lambda: unit_changes(ws, item))
+        env = connect_ai.check_env(ws, lane=item["lane"], checks=args.check)
+        data = receipt.run(ws, run, unit_changes=lambda: unit_changes(ws, item), env=env)
         if commands != [check["argv"] for check in data["checks"]]:
             with state_lock(ws / LOG):
                 append_event(ws / LOG, args.unit, "receipt", receipt=path.relative_to(ws).as_posix(),
@@ -754,11 +793,25 @@ def outcome(ws, item, steps):
         if any(row["unit"] == item["id"] for row in rows):
             return
         now = datetime.now(timezone.utc)
+        corrected = item.get("corrected") is True
+        if not corrected and item.get("run", {}).get("turn", 0) > 1:
+            # A second turn can also be a retry. Only the job knows whether checks led to a correction.
+            uid = item["id"]
+            for name in (uid, uid.rpartition("-")[0]):
+                if not name:
+                    continue
+                with suppress(OSError, ValueError, TypeError, RecursionError):
+                    folder = safe_output(safe_output(ws, ".orchestration/runs"), name)
+                    job = json.loads(safe_output(folder, "job.json").read_text(encoding="utf-8"))
+                    if isinstance(job, dict) and uid in job.get("attempts", [name]):
+                        corrected = job.get("fixed") is True and job.get("fixed_unit", uid) == uid
+                        break
         rows.append({"unit": item["id"], "role": item["role"], "model": item["lane"]["model"],
+                     "pool": item["lane"]["pool"], "corrected": corrected,
                      "effort": item["lane"]["effort"], "result": "pass" if item["result"] == "accepted" else "fail",
                      "size": item.get("size", "unknown"), "date": now.date().isoformat(),
                      "recorded_at": now.isoformat()})
-        write_atomic(path, json.dumps(rows, indent=1) + "\n")
+        outcomes.save_outcomes(ws, rows)
         steps.append("recorded outcome")
 
 
@@ -806,8 +859,7 @@ def finish(ws, path, args):
                 early_mode, _ = read_review_mode(ws)
                 if early_mode == "on":
                     require_review(review_details(ws, item, unit_changes(ws, item)[0], mode=early_mode))
-            with connect_ai.without_keys(ws, item["lane"], args.check):
-                fields, fingerprints = proof(ws, item, args, steps, commands)
+            fields, fingerprints = proof(ws, item, args, steps, commands)
             if args.result == "accepted":
                 files = fingerprints
                 if files or high_stakes(item):

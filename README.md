@@ -206,7 +206,7 @@ In **chat**, `/uos-protect claude` saves Claude for work other accounts can’t 
 
 **Longer work (estimate).** Three plans of equal size give up to **2.7 times** the five-hour quota of one. That is 3 plans × the 90% at which UOS moves on. It assumes any of the three can do the task.
 
-**Upfront skill text** is **87.2–87.9% smaller** across the five coordinators when they read reference files only as needed. Measured 2026-12-29 by counting UTF-8 bytes in each `SKILL.md` alone and with its `references/*.md` files. [Reproduce the measurement](tests/test_matrix.py).
+**Upfront skill text** is **87.3–88.0% smaller** across the five coordinators when they read reference files only as needed. Measured 2026-12-30 by counting UTF-8 bytes in each `SKILL.md` alone and with its `references/*.md` files. [Reproduce the measurement](tests/test_matrix.py).
 
 This measures file size. Token use depends on what the chat reads. Subscription quota depends on the plan and model. The quota numbers in the demo are sample starting estimates.
 

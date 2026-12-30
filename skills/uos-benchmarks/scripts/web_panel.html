@@ -454,6 +454,17 @@ svg.sign { fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:roun
 "use strict";
 const $ = selector => document.querySelector(selector);
 const phone = document.documentElement.hasAttribute("data-phone");
+if (!phone) {
+  try {
+    if (/^\/[\w-]{43}\/$/.test(location.pathname)) {
+      request.prefix = location.pathname;
+      sessionStorage.setItem("uos-panel",request.prefix);
+      history.replaceState(null,"","/panel/"+location.hash);
+    } else if (location.pathname==="/panel/") {
+      request.prefix = sessionStorage.getItem("uos-panel");
+    }
+  } catch {}  // Keep the terminal link working when storage is disabled.
+}
 const installed = phone && (navigator.standalone || matchMedia("(display-mode:standalone)").matches);
 if (installed) {
   // An app does not zoom. iOS needs the events, the others follow the viewport.
@@ -506,9 +517,9 @@ function section(title, rows, detail="") {
 async function request(route, options={}) {
   const controller=new AbortController(), timeout=setTimeout(()=>controller.abort(),route==="phone" ? 30000 : 6000);
   try {
-    if (request.prefix && (["relay","todo","data"].includes(route) || route.startsWith("history?"))) route=request.prefix+route;
+    if (request.prefix && !route.startsWith("/")) route=request.prefix+route;
     const response=await fetch(route,{cache:"no-store",signal:controller.signal,redirect:"error",...options});
-    if (request.prefix && [401,404].includes(response.status)) location.replace("/");
+    if (request.prefix && phone && [401,404].includes(response.status)) location.replace("/");
     if (!response.headers.get("Content-Type")?.includes("application/json")) return [response,null];
     const result=await response.json().catch(error=>{
       if (response.ok) throw error;
@@ -563,7 +574,7 @@ let todoDraft = "", todoAsk = null, todoSending = false, todoFeedback = "";
 let relaySending = false, relayMore = false, relayQuota = false, relayModes = false, askFull = false;
 let relayDraft = "", draftFor = null, draftQuote = null, draftEdit = null, draftBefore = "";
 // A tapped notice can load another project into this window. This window keeps an unsent text for each project.
-const draftKey = () => "uos-draft-"+(phone ? current : location.pathname);
+const draftKey = () => "uos-draft-"+(phone ? current : request.prefix || location.pathname);
 function readDraft() {
   try { [relayDraft,draftFor,draftQuote=null,draftEdit=null,draftBefore=""] = JSON.parse(sessionStorage.getItem(draftKey())) || ["",null] } catch {}
 }
@@ -2109,7 +2120,7 @@ function tickClock() {
 }
 function render() {
   document.documentElement.lang=lang;
-  $("#alert").textContent=problem==="offline" ? local("Server stopped or unreachable. Updates paused.","Sunucu durdu veya bağlantı kesildi. Güncellemeler duraklatıldı.")
+  $("#alert").textContent=problem==="offline" ? phone || request.prefix ? local("Server stopped or unreachable. Updates paused.","Sunucu durdu veya bağlantı kesildi. Güncellemeler duraklatıldı.") : local("Open the panel again with uos.","Paneli uos komutuyla yeniden aç.")
     : problem==="invalid" ? local("Cannot read the project. Updates paused.","Proje okunamadı. Güncellemeler duraklatıldı.") : "";
   if (!data) {
     $("#status").textContent=problem ? "" : local("Loading…","Yükleniyor…");

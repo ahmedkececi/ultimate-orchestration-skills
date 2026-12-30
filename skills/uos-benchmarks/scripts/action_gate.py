@@ -16,9 +16,11 @@ _COMMANDS = {
     "deploy": (
         "terraform apply", "terraform destroy", "kubectl apply", "kubectl delete", "helm install",
         "helm upgrade", "helm uninstall", "fly deploy", "firebase deploy", "wrangler deploy",
+        "pulumi up", "pulumi destroy", "railway up",
     ),
     "live-db": ("supabase db push", "prisma migrate deploy"),
-    "delete": ("git stash drop", "git stash clear", "docker volume rm", "shred", "unlink"),
+    "delete": ("git stash drop", "git stash clear", "docker volume rm", "shred", "unlink",
+               "aws s3 rb", "gh repo delete"),
     "message": ("mail", "sendmail", "gh issue comment", "gh issue create", "gh pr comment", "gh pr create"),
     "spend": ("gh codespace create",),
 }
@@ -26,7 +28,7 @@ _PREFIXES = {tuple(cmd.split()): (kind, cmd) for kind, commands in _COMMANDS.ite
 _GLOBAL_VALUES = {
     "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "-R", "--repo",
     "--context", "--kube-context", "--kubeconfig", "-n", "--project", "--profile",
-    "--prefix", "--registry", "--workspace", "-w", "--config", "--cwd", "--host",
+    "--prefix", "--registry", "--workspace", "-w", "--config", "--cwd", "--host", "--region",
 }
 _SHORT_VALUES = {"curl": "AbcCdDeEFHhKmoPQrtTuUwXxyYz", "wget": "aABDeiIlOoPQRtTUwX"}
 _REQUEST_DATA = {
@@ -70,7 +72,8 @@ _NODE_FS = re.compile(r"""\brequire\(\s*["'](?:node:)?fs(?:/promises)?["']\s*\)"
 
 _INLINE_ACTIONS = {
     "mongo": (("--eval",), r"(?:dropDatabase|drop)", "live-db", "drop"),
-    "python": (("-c",), r"(?:shutil\s*\.\s*rmtree|os\s*\.\s*(?:remove|unlink))", "delete", "file removal"),
+    "python": (("-c",), r"(?:shutil\s*\.\s*rmtree|os\s*\.\s*(?:remove|unlink)|Path\s*\([^)]*\)\s*\.\s*unlink)",
+               "delete", "file removal"),
     "node": (("-e", "--eval"), r"fs\s*\.\s*(?:promises\s*\.\s*)?(?:rm|unlink)\w*", "delete", "file removal"),
 }
 _INLINE_ACTIONS.update(mongosh=_INLINE_ACTIONS["mongo"], python3=_INLINE_ACTIONS["python"])
@@ -205,6 +208,23 @@ def _file_removal(workspace, directory, arg):
     return not _output_dir(workspace, path.parent.as_posix(), nested=True)
 
 
+def _empties_file(workspace, directory, target):
+    folder = Path(workspace) / directory
+    if not (folder / target).is_file():
+        return False
+    import subprocess
+
+    try:
+        result = subprocess.run(["git", "--literal-pathspecs", "ls-files", "--error-unmatch", "--", target],
+                                cwd=folder, capture_output=True, timeout=1,
+                                env={**os.environ, "GIT_ALLOW_PROTOCOL": ""})
+        if result.returncode in (0, 1):
+            return result.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return _file_removal(workspace, directory, target)
+
+
 def _expand(workspace, directory, arg):
     """The argument as written, plus the files that a shell would put in its place."""
     arg = os.path.expanduser(arg)
@@ -263,6 +283,9 @@ def _deletion(program, args, workspace, directory, xargs):
                 arg = "-s" + args[i + 1]
             if re.fullmatch(r"(?:-s|--size=)0+", arg):
                 return "truncate to zero"
+    if program == "git" and args[:1] == ("clean",):
+        options = list(_options(options[1:], ("-e", "--exclude")))
+        options = [a if a.startswith("--") else a.partition("e")[0] for a in options]
     flags = set("".join(a[1:] for a in options if a.startswith("-") and not a.startswith("--")))
     if program == "rm":
         if xargs:
@@ -321,6 +344,46 @@ def _command_args(program, args):
     return _skip_options(args, _GLOBAL_VALUES)
 
 
+def _options(args, values):
+    """Skip operands, option values and everything after the option terminator."""
+    rest = iter(args)
+    for arg in rest:
+        if arg == "--":
+            break
+        if arg.startswith("-"):
+            yield arg
+            if arg in values:
+                next(rest, None)
+
+
+def push_preview(args):
+    return any(flag in ("-n", "--dry-run", "--help") for flag in _options(
+        args, ("-o", "--push-option", "--receive-pack", "--exec", "--repo")))
+
+
+def _preview(program, args, original):
+    # Only options of a known command can signal a preview. In particular, exec passes its
+    # arguments to another program, and git clean is checked for its own -n in _deletion.
+    if not (program in ("shred", "gh", "twine", "helm")
+            or program in ("npm", "pnpm", "yarn", "cargo") and args[:1] == ("publish",)
+            or program == "git" and args and args[0] != "clean"
+            or program == "kubectl" and args and args[0] in ("apply", "delete")
+            or program == "docker" and (args[:1] in (("push",), ("volume",), ("system",))
+                                        or args[:2] == ("compose", "down"))):
+        return False
+    flags = set(_options(original, _GLOBAL_VALUES | {"-f", "--file", "--tag", "--set", "--values", "--namespace",
+                                                    "--body", "--title", "-b", "-t", "--message", "-m"}))
+    if "--help" in flags:
+        return True
+    if program == "kubectl":
+        return bool(flags & {"--dry-run=client", "--dry-run=server"})
+    if program == "helm":
+        return bool(flags & {"--dry-run", "--dry-run=client", "--dry-run=server"})
+    if program == "docker":
+        return args[:2] == ("compose", "down") and "--dry-run" in flags
+    return program in ("npm", "pnpm", "yarn", "cargo") and bool(flags & {"--dry-run", "--dry-run=true"})
+
+
 def _split_script(text):
     """Split a short script into commands. The local parser of the hook does more, this is one level."""
     import shlex
@@ -340,6 +403,9 @@ def _split_script(text):
 
 
 def _remote_commands(program, args):
+    if program == "awk":
+        return [words for arg in args for script in re.findall(r'\bsystem\s*\(\s*"([^"]+)"', arg)
+                for words in _split_script(script)]
     if program == "ssh":
         return _split_script(" ".join(_skip_options(
             args, ("-p", "-i", "-l", "-o", "-J", "-F", "-L", "-R", "-D", "-W"))[1:]))
@@ -371,14 +437,42 @@ def _inline_code(args, flags):
             yield _CODE_STRINGS.sub(" ", code)
 
 
-def classify(program, args, *, workspace=".", directory="", xargs=False, stdin=()):
+_RUNNERS = {"npx": (), "bunx": (), "uvx": (), "pnpm": ("exec", "dlx"), "yarn": ("dlx",),
+            "poetry": ("run",), "uv": ("run",)}
+
+
+def _package_command(program, args):
+    if program in _RUNNERS:
+        commands = _RUNNERS[program]
+        words = args
+        if commands:
+            words = _skip_options(words, _GLOBAL_VALUES | {"--filter", "--directory"})
+            if not words or words[0] not in commands:
+                return program, args
+            words = words[1:]
+        words = _skip_options(words, {"-p", "--package", "--with", "--from", "--python", "--project"})
+        if words:
+            name = PureWindowsPath(words[0]).name.lower()
+            return re.sub(r"\.(exe|cmd|bat)$", "", name.split("@", 1)[0]), words[1:]
+    return program, args
+
+
+def classify(program, args, **context):
     """Return (class, reason) pairs for the hook's cmd.prog and cmd.args."""
-    args = tuple(args)
+    return _classify(*_package_command(program, tuple(args)), **context)
+
+
+def _classify(program, args, *, workspace=".", directory="", xargs=False, stdin=(), redirs=()):
+    if program in ("", ":") and workspace is not None and any(
+            op in (">", ">|", "&>") and _empties_file(workspace, directory, target) for op, target in redirs):
+        return [("delete", "empty file")]
     script, script_args = program, args
     if program in ("python", "python3"):
         words = _skip_options(args, ("-W", "-X"))
         if words:
             script, script_args = PureWindowsPath(words[0]).name, words[1:]
+    if script.lower() == "connect_ai.py" and "allow" in script_args and {"checks", "workers"}.intersection(script_args):
+        return [("review-off", "allow a project setting for checks or workers")]
     if script in ("uos", "uos.py", "unit.py"):
         command = "review-mode" if script == "unit.py" else "review"
         words = _skip_options(script_args, ("--workspace", "--lang"))
@@ -388,8 +482,6 @@ def classify(program, args, *, workspace=".", directory="", xargs=False, stdin=(
         if words[:1] == (command,) and _skip_options(words[1:], ("--workspace",))[:1] == ("off",):
             return [("review-off", "turn off independent review")]
     options = args[:args.index("--")] if "--" in args else args
-    if any(arg in ("--help", "--dry-run", "--dry-run=true", "--dry-run=client", "--dry-run=server") for arg in options):
-        return []
     if program in ("curl", "wget"):
         return [("message", program + " remote write")] if _writes_remote(program, args) else []
     if program in ("psql", "mysql", "sqlite3"):
@@ -404,18 +496,34 @@ def classify(program, args, *, workspace=".", directory="", xargs=False, stdin=(
         for code in _inline_code(args, flags):
             if re.search(r"\b" + pattern + r"\s*\(", code):
                 return [(kind, program + " " + reason)]
+    original = args
     if program not in ("ssh", "dd", "truncate"):
         args = _command_args(program, args)
     if program == "docker" and args[:1] == ("compose",):
         values = ("-f", "--file", "-p", "--project-name", "--profile", "--project-directory", "--env-file")
         args = ("compose", *_skip_options(args[1:], values))
+    if _preview(program, args, original):
+        return []
     # Unwrap once. A remote path has no local workspace or cleanup exemptions.
-    if workspace is not None and program in ("ssh", "docker", "kubectl"):
+    if workspace is not None and program in ("ssh", "docker", "kubectl", "awk"):
         remote = _remote_commands(program, args)
         if remote:
             hits = (classify(Path(words[0]).name, words[1:], workspace=None, stdin=stdin) for words in remote)
             return next((hit for hit in hits if hit), [])
     words = (program, *args)
+    if program in ("npm", "pnpm", "yarn", "bun") and args[:1] == ("run",):
+        scripts = _skip_options(args[1:], _GLOBAL_VALUES)
+        if scripts and scripts[0].startswith(("deploy", "publish", "release")):
+            kind = "deploy" if scripts[0].startswith("deploy") else "publish"
+            return [(kind, program + " run " + scripts[0])]
+    if words[:3] == ("supabase", "db", "reset") and "--linked" in options:
+        return [("live-db", "supabase db reset --linked")]
+    if words[:3] == ("aws", "s3", "rm") and "--recursive" in options:
+        return [("delete", "aws s3 rm --recursive")]
+    if program == "heroku" and any(arg.split(":")[-1] == "destroy" for arg in args[:3]):
+        return [("delete", "heroku destroy")]
+    if program == "gcloud" and "delete" in args:
+        return [("delete", "gcloud delete")]
     for size in (3, 2, 1):
         hit = _PREFIXES.get(words[:size])
         if hit:
@@ -488,13 +596,17 @@ def decide(program, args, rules=None, **context):
     rules = rules or {}
     tool = args is None or isinstance(args, dict)
     words = (program,) if tool else (program, *args)
-    stripped = (program, *_command_args(program, words[1:])) if rules and not tool else words
+    forms = [words]
+    if not tool:
+        inner, rest = _package_command(program, words[1:])
+        if rules.get("deny") or rules.get("ask"):
+            forms.extend(((program, *_command_args(program, words[1:])),
+                          (inner, *rest), (inner, *_command_args(inner, rest))))
     for mode in ("deny", "ask"):
         for prefix in rules.get(mode, ()):
-            if words[:len(prefix)] == prefix or stripped[:len(prefix)] == prefix:
+            if any(form[:len(prefix)] == prefix for form in forms):
                 return mode, f"Project {mode} rule for {' '.join(prefix)}"
-    hits = classify_tool(program, args) if tool else classify(
-        program, words[1:], workspace=rules.get("workspace", "."), **context)
+    hits = classify_tool(program, args) if tool else _classify(inner, rest, workspace=rules.get("workspace", "."), **context)
     allowed = {s.strip() for s in os.environ.get("ORCHESTRATION_ALLOW_ACTIONS", "").split(",")}
     for kind, reason in hits:
         if rules.get("error"):

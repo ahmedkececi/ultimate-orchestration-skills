@@ -86,7 +86,7 @@ From the profile or the start message. Push only accepted, verified commits, nev
 - **Waiting:** if all eligible pools are at a limit and one resets before the closing time, wait until 2–3 minutes after the reset. **Never** sleep longer than **20 minutes** at once. On each wake run `manager_lock.py heartbeat --claim-file <path>` (the lock ends after 30 minutes) and check time and quota again. Never end a turn without an active worker or timer while approved work and time remain.
 - **No prompts:** never run a command that is known to ask for approval. Nobody is there to answer.
 - **Hangs:** give every external command a time limit. After a hang or an empty answer stop it cleanly, retry once, then switch lanes.
-- **Commits:** one per accepted unit. Update and commit the checkpoint before a compaction or a long wait.
+- **Commits:** one per accepted unit. Update and commit the checkpoint before compaction or a long wait; past one records-only commit per session, pass `RECORDS_COMMIT_REASON='<reason>'`.
 
 ## 6. Close (at the closing time or when the work is done)
 

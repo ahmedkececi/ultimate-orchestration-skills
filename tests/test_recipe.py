@@ -56,6 +56,21 @@ class RecipeTests(unittest.TestCase):
         self.assertEqual(self.profile.read_bytes(), saved)
         self.assertFalse((self.ws / "ran").exists())
 
+    def test_draft_uses_the_package_manager(self):
+        package = self.ws / "package.json"
+        for lock, manager in (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"),
+                              ("bun.lock", "bun"), ("bun.lockb", "bun")):
+            with self.subTest(lock=lock):
+                package.write_text('{"scripts":{"dev":"serve","test":"check"}}')
+                (self.ws / lock).touch()
+                draft = self.cli("draft").stdout
+                (self.ws / lock).unlink()
+                self.assertIn(f"Run `{manager} run dev`", draft)
+                self.assertIn(f"Run `{manager} run test`", draft)
+        package.write_text('{"packageManager":"yarn@4.2.1","scripts":{"test":"check"}}')
+        (self.ws / "package-lock.json").touch()
+        self.assertIn("Run `yarn run test`", self.cli("draft").stdout)
+
     def test_windows_line_ends_stay(self):
         self.profile.parent.mkdir()
         self.profile.write_bytes(b"# Profile\r\n")

@@ -71,6 +71,13 @@ def run(*args, env=None):
 
 
 class ReadQuotaTests(unittest.TestCase):
+    def test_legacy_reset_cannot_preserve_a_weekly_counter(self):
+        old = {"weekly_pct": 20, "resets_at": "2026-11-23T15:00:00Z"}
+        new = {"source": "codex", "observed_at": NOW, "weekly_pct": None}
+        self.assertFalse(read_quota._keep_window(old, new, "weekly"))
+        resolve_lanes.preserve_window_metadata(old, "weekly")
+        self.assertIsNone(old["weekly_resets_at"])
+
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)

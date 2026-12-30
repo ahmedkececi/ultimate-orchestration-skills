@@ -4,7 +4,7 @@
   outcomes.py --workspace . record --unit u12 --role coding --model claude-opus-5-6 --effort medium --result pass
   outcomes.py --workspace . report [--format json]
 
-`pass` means the manager accepted the first delivery. `fail` means a rejection for the work itself.
+`pass` means the manager accepted the work. `corrected` marks a correction round. `fail` means a rejection for the work itself.
 Do not record environment failures such as a quota limit or a wrong path.
 """
 
@@ -24,10 +24,13 @@ from catalogs import _configure_stdio, IDENTIFIER, safe_output, valid_date, work
 from state_lock import state_lock
 
 OUTCOMES_FILE = Path(".orchestration/lane-outcomes.json")
+# Versions up to 4.8.0 reject unknown fields in the file above. A project can meet both versions.
+DETAILS_FILE = Path(".orchestration/lane-outcome-details.json")
+DETAILS = ("pool", "corrected")
 ROLES = ("coding", "reasoning", "accuracy", "knowledge", "review")
 SIZES = ("xs", "s", "m", "l", "xl")
 FIELDS = {"unit", "model", "effort", "result", "date"}
-OPTIONAL = {"recorded_at", "role", "size", "seconds", "quota_pct", "environment"}
+OPTIONAL = {"recorded_at", "role", "size", "seconds", "quota_pct", "environment", "pool", "corrected"}
 MIN_UNITS = 8  # Fewer units say too little about a lane.
 WEAK_RATE = 0.7
 RECENT = 40  # Older units may describe an earlier model version or earlier briefs.
@@ -50,6 +53,24 @@ def _check_measurements(row):
             raise ValueError(f"Invalid {field}.")
 
 
+def _details(workspace):
+    try:
+        found = json.loads((Path(workspace) / DETAILS_FILE).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RecursionError):
+        return {}  # Without them a result counts for every pool, as before.
+    return {unit: row for unit, row in found.items() if isinstance(row, dict)} if isinstance(found, dict) else {}
+
+
+def save_outcomes(workspace, rows):
+    """Called under the lock of the main file."""
+    details = {row["unit"]: {key: row[key] for key in DETAILS if key in row} for row in rows}
+    write_atomic(safe_output(workspace, DETAILS_FILE),
+                 json.dumps({unit: row for unit, row in details.items() if row}, indent=1) + "\n")
+    write_atomic(safe_output(workspace, OUTCOMES_FILE),
+                 json.dumps([{key: value for key, value in row.items() if key not in DETAILS} for row in rows],
+                            indent=1) + "\n")
+
+
 def load_outcomes(workspace):
     path = Path(workspace) / OUTCOMES_FILE
     if not path.is_file():
@@ -58,15 +79,23 @@ def load_outcomes(workspace):
         rows = json.loads(path.read_text(encoding="utf-8-sig"))
         if not isinstance(rows, list):
             raise ValueError("expected an array")
+        details = _details(workspace)
         for row in rows:
             if (not isinstance(row, dict) or not FIELDS <= row.keys() <= FIELDS | OPTIONAL
                     or not all(isinstance(row[k], str) for k in FIELDS)
                     or row.get("role", "unknown") not in (*ROLES, "unknown")
                     or row.get("size", "unknown") not in (*SIZES, "unknown")
                     or not isinstance(row.get("environment", False), bool)
+                    or not isinstance(row.get("corrected", False), bool)
+                    or ("pool" in row and (not isinstance(row["pool"], str) or not IDENTIFIER.fullmatch(row["pool"])))
                     or row["result"] not in ("pass", "fail", "environment") or not valid_date(row["date"])
                     or not isinstance(row.get("recorded_at", ""), str)):
                 raise ValueError("a row is incomplete")
+            found = details.get(row["unit"], {})
+            if isinstance(found.get("pool"), str) and IDENTIFIER.fullmatch(found["pool"]):
+                row.setdefault("pool", found["pool"])
+            if isinstance(found.get("corrected"), bool):
+                row.setdefault("corrected", found["corrected"])
             row.setdefault("role", "unknown")
             _check_measurements(row)
             if "recorded_at" in row:
@@ -94,7 +123,8 @@ def by_class(rows, canonical=str, warnings=None):
         key = (row.get("role", "unknown"), canonical(row["model"]).lower(),
                row["effort"].lower(), row.get("size", "unknown"))
         first_key, first = units.setdefault(unit, (key, row))
-        if first_key != key or first["result"] != row["result"]:
+        if (first_key != key or first["result"] != row["result"]
+                or any(k in first and k in row and first[k] != row[k] for k in ("pool", "corrected"))):
             conflicts.add(unit)
     for unit in sorted(conflicts):
         message = f"Ignored conflicting outcomes for unit '{unit}'."
@@ -113,6 +143,25 @@ def summarize(rows, canonical=str, warnings=None):
     return verdicts(by_class(rows, canonical, warnings))
 
 
+def per_pool(rows):
+    """Poolless history still applies to every pool. Keep it as the fallback for an unseen pool."""
+    old = [row for row in rows if "pool" not in row]
+    if old:
+        yield (), old
+    for pool in sorted({row["pool"] for row in rows if "pool" in row}):
+        yield (pool,), [row for row in rows if row.get("pool", pool) == pool]
+
+
+def for_pool(table, key, pool):
+    return table.get((*key, pool), table.get(key))
+
+
+def _passes(rows):
+    accepted = sum(row["result"] == "pass" for row in rows)
+    corrected = sum(row["result"] == "pass" and row.get("corrected", False) for row in rows)
+    return accepted - corrected, accepted - 0.1 * corrected
+
+
 def verdicts(classes):
     """Use the latest units across all sizes for each lane and role."""
     lanes = {}
@@ -120,19 +169,23 @@ def verdicts(classes):
         lanes.setdefault((role, model, effort), []).extend(rows)
     summary = {}
     for key, rows in lanes.items():
-        recent = sorted(rows, key=lambda row: (_recorded_at(row), row["unit"]))[-RECENT:]
-        passed, total = sum(row["result"] == "pass" for row in recent), len(recent)
-        low, high = _bounds(passed, total, z=1.645)
-        verdict = ("too few" if total < MIN_UNITS else "weak" if high < WEAK_RATE
-                   else "proven" if low >= WEAK_RATE else "mixed")
-        summary[key] = {"passed": passed, "total": total, "verdict": verdict}
+        rows.sort(key=lambda row: (_recorded_at(row), row["unit"]))
+        for suffix, group in per_pool(rows):
+            recent = group[-RECENT:]
+            total = len(recent)
+            passed, credit = _passes(recent)
+            low, high = _bounds(credit, total, z=1.645)
+            verdict = ("too few" if total < MIN_UNITS else "weak" if high < WEAK_RATE
+                       else "proven" if low >= WEAK_RATE else "mixed")
+            summary[key + suffix] = {"passed": passed, "total": total, "verdict": verdict}
     return summary
 
 
 def class_stats(rows):
     recent = rows[-RECENT:]
     accepted = [row for row in recent if row["result"] == "pass"]
-    passed, total = len(accepted), len(recent)
+    total = len(recent)
+    passed, credit = _passes(recent)
     low, high = _bounds(passed, total)
 
     def measured(field):
@@ -141,7 +194,7 @@ def class_stats(rows):
 
     return {
         "units": total, "passed": passed, "acceptance": passed / total,
-        "wilson_low": low, "wilson_high": high,
+        "wilson_low": low, "wilson_high": high, "ranking_low": _bounds(credit, total)[0],
         "median_seconds": measured("seconds"), "median_quota_pct": measured("quota_pct"),
         "first_date": recent[0]["date"], "last_date": recent[-1]["date"],
         "status": "not enough data" if total < MIN_UNITS else "enough data",
@@ -155,10 +208,13 @@ def report(workspace, rows):
     lanes, ranking = [], []
     comparisons = {}
     for (role, model, effort, size), results in sorted(classes.items()):
-        stats = class_stats(results)
-        lanes.append({"role": role, "size": size, "model": model, "effort": effort, **stats})
-        if role not in ("unknown", "review") and size != "unknown" and stats["units"] >= MIN_UNITS:
-            comparisons.setdefault((role, size), {})[model, effort] = stats["wilson_low"]
+        for suffix, group in per_pool(results):
+            stats = class_stats(group)
+            if suffix or len(group) == len(results):
+                lanes.append({"role": role, "size": size, "model": model, "effort": effort,
+                              **({"pool": suffix[0]} if suffix else {}), **stats})
+            if role not in ("unknown", "review") and size != "unknown" and stats["units"] >= MIN_UNITS:
+                comparisons.setdefault((role, size), {})[(model, effort) + suffix] = stats["ranking_low"]
     for (role, size), bounds in comparisons.items():
         if len(bounds) < 2:
             continue
@@ -175,11 +231,11 @@ def report(workspace, rows):
                 model, effort = canonical_model_id(item["model"]).lower(), item["effort"].lower()
                 ranking.append(f"{role} {size} · {model}:{effort} ({item['pool']}) would move from "
                                f"{item['rank_before_learning']} to {item['rank']} · "
-                               f"95% Wilson lower bound {bounds[model, effort]:.1%}")
+                               f"weighted 95% Wilson lower bound {for_pool(bounds, (model, effort), item['pool']):.1%}")
     if not ranking:
         ranking.append("No change to the easy ranking.")
     ranking.append(f"Learning needs at least {MIN_UNITS} units per lane with the same known role and size. "
-                   "Among lanes that meet the floor and share a headroom band, a higher 95% Wilson lower bound "
+                   "Among lanes that meet the floor and share a headroom band, a higher weighted 95% Wilson lower bound "
                    "comes before speed.")
     return {"lanes": lanes, "ranking": ranking}
 
@@ -188,7 +244,8 @@ def _print_report(result):
     if not result["lanes"]:
         print("No outcomes recorded yet.")
     for lane in result["lanes"]:
-        print(f"{lane['role']} {lane['size']} · {lane['model']}:{lane['effort']} · "
+        pool = f" ({lane['pool']})" if "pool" in lane else ""
+        print(f"{lane['role']} {lane['size']} · {lane['model']}:{lane['effort']}{pool} · "
               f"{lane['first_date']} to {lane['last_date']} · first delivery accepted "
               f"{lane['passed']}/{lane['units']} units ({lane['acceptance']:.1%}, "
               f"95% Wilson {lane['wilson_low']:.1%} to {lane['wilson_high']:.1%}) · {lane['status']}")
@@ -211,6 +268,8 @@ def main(argv=None):
     record.add_argument("--role", required=True, choices=ROLES)
     record.add_argument("--result", required=True, choices=("pass", "fail"))
     record.add_argument("--size", "--unit-size", choices=SIZES)
+    record.add_argument("--pool")
+    record.add_argument("--corrected", action="store_true", default=None)
     for flag in ("--seconds", "--quota-pct"):
         record.add_argument(flag, type=float)
     actions.add_parser("report").add_argument("--format", choices=("text", "json"), default="text")
@@ -219,9 +278,13 @@ def main(argv=None):
         workspace = workspace_path(args.workspace)
         if args.action == "record":
             row = {name: getattr(args, name) for name in ("unit", "role", "model", "effort", "result")}
+            if args.pool is not None:
+                from resolve_lanes import normalize_pool
+
+                row["pool"] = normalize_pool(args.pool)
             if not all(IDENTIFIER.fullmatch(value) for value in row.values()):
-                raise ValueError("Use a plain ID for the unit, model and effort.")
-            for name in ("size", "seconds", "quota_pct"):
+                raise ValueError("Use a plain ID for the unit, model, effort and pool.")
+            for name in ("size", "seconds", "quota_pct", "corrected"):
                 if (value := getattr(args, name)) is not None:
                     row[name] = value
             _check_measurements(row)
@@ -232,7 +295,7 @@ def main(argv=None):
                     raise ValueError(f"Unit {row['unit']} is already recorded. Only its first delivery counts.")
                 now = datetime.now(timezone.utc)
                 rows.append({**row, "date": now.date().isoformat(), "recorded_at": now.isoformat()})
-                write_atomic(path, json.dumps(rows, indent=1) + "\n")
+                save_outcomes(workspace, rows)
         rows = load_outcomes(workspace)
         if args.action == "report":
             result = report(workspace, rows)
@@ -246,9 +309,10 @@ def main(argv=None):
         summary = summarize(rows, canonical_model_id)
     except (OSError, ValueError) as error:
         parser.exit(1, f"Outcomes failed: {error}\n")
-    for (role, model, effort), item in sorted(summary.items()):
+    for (role, model, effort, *pool), item in sorted(summary.items()):
+        label = f" ({pool[0]})" if pool else ""
         ratio = f"{item['passed']}/{item['total']}"
-        print(f"{role} · {model}:{effort} · first delivery accepted {ratio} · {item['verdict']}")
+        print(f"{role} · {model}:{effort}{label} · first delivery accepted {ratio} · {item['verdict']}")
     if not summary:
         print("No outcomes recorded yet.")
     return 0

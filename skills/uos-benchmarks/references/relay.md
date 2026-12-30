@@ -18,7 +18,9 @@ The AI in your chat manages the project. When its quota ends, the chat stops. Wi
 
 Before a push you see the target, the number of commits and files, and whether UOS checked all changes. A yes counts once and only for exactly that content. If a file, the branch or the online copy changes meanwhile, it asks again. Meanwhile the manager goes on with work that does not depend on your answer.
 
-The terminal panel has the same page. Commands work too: `uos relay on`, `order`, `move POOL up`, `use POOL off`, `model POOL MODEL`, `effort POOL high`, `fast POOL on`, `adapt on`, `mode ask`, `mode auto`, `mode full --hours 8`, `handover`, `fresh`, `pause`, `resume`, `stop`, `back`, `off`.
+The terminal panel has a simpler Managers page: you can switch handover on or off, reorder or toggle accounts, pick a model, change the mode, hand over, answer open questions and send a message. It shows only the latest answer or open question, with no chat history, and its **Full access** confirmation does not name the branch. Commands work too: `uos relay on`, `order`, `move POOL up`, `use POOL off`, `model POOL MODEL`, `effort POOL high`, `fast POOL on`, `adapt on`, `mode ask`, `mode auto`, `mode full --hours 8`, `handover`, `fresh`, `pause`, `resume`, `stop`, `back`, `off`.
+
+Before pushing, UOS runs your Git `pre-push` hook with a limit of five minutes. If the outgoing work changed the hook folder, review it and push by hand. UOS looks for the usual `filter=lfs` setting in committed `.gitattributes` files. It can miss custom rules. If that setting is present and the hook is missing, install Git LFS and push by hand.
 
 ## Continue the same chat from your phone
 
@@ -32,6 +34,8 @@ With automatic handover on, write once in the app chat that manages the project.
 - With the app open, UOS waits only after a message from the panel or while `/uos-awake` is on. Otherwise use the app as usual. Codex shows its own prompt after hooks finish. Background runs keep the chat’s permissions or stricter limits. A rule or managed check can still block the call. Antigravity does not tell its hook when it would ask, so its permissions stay in the app.
 
 The panel can show an answer as soon as the app saves it in the transcript, even while the turn is still open. UOS reads only assistant text from the main conversation. It skips private reasoning, tool output and other agents. The panel marks shortened answers. Some clients save only the final answer. UOS uses that answer when the transcript is missing or late. Codex may ask you to trust new project hooks in `/hooks`.
+
+The Antigravity helper only calls the chat, with a short line such as "New message from the UOS panel". The chat's own hook then brings your message, so its text never appears on a command line. To remove the helper, turn off **UOS panel** in **Automations**, quit Antigravity and delete `~/.gemini/config/sidecars/uos-panel/`. The relay can recreate the files, so leave the helper disabled.
 
 ## Model, thinking level and context
 
@@ -53,10 +57,13 @@ The same sheet shows the quota left in every account.
 - Scroll up to read earlier messages, even after a context refresh or a change of manager. Select a passage, tap **Quote** and write your reply, then tap the sent quote to return to the original.
 - Tap the pencil under one of your messages to edit it. If nobody has read it yet, only the new version is sent. Otherwise the chat is told to ignore what was said after it and to go on from the new version, and the panel folds that part. The app itself still shows the old messages. File changes stay as they are.
 - The new manager never changes files itself. It asks a program on your computer to start workers, run checks and commit accepted files. That program asks you first where your choice says so. If a Git hook of your project changes files during a commit, it does not commit and tells the manager.
+- The relay recognises common test, lint, type check and build commands with simple targets. It checks command names and arguments. It cannot tell what a project script does. Hook warnings check common settings and cannot tell whether the client trusts the hooks.
 - When the work is finished it tells you, and asks who should manage the project from now on: your own chat, which then takes over from the new state, or the present manager. You can also skip the question and write the next job. If your own chat still has no quota, it says when that renews and asks then. It never interrupts the work for this question. With **Approve for me** or **Full access** it does not stop for questions.
 - After three handovers without finished work, or when every quota is full, it stops or waits and tells you.
 
-The computer must stay on. UOS keeps it from falling asleep by itself while a manager works or waits. While your own chat manages, write `/uos-awake` before you leave, or tell the chat that you are leaving. Closing the lid of a laptop still stops everything. Managers and workers use your own subscriptions. UOS never buys credits. It also keeps API keys such as `ANTHROPIC_API_KEY` away from them, unless you connected that key to UOS yourself. Checks and Git hooks never get a key.
+The computer must stay on. UOS keeps it from falling asleep by itself while a manager works or waits. While your own chat manages, write `/uos-awake` before you leave, or tell the chat that you are leaving. Closing the lid of a laptop still stops everything. Managers and workers use your own subscriptions. UOS never buys credits. It also keeps API keys such as `ANTHROPIC_API_KEY` away from them, unless you connected that key to UOS yourself.
+
+UOS hides likely secrets from checks and Git hooks by default. [Project permissions](run.md) can allow individual settings. The relay still blocks paid API keys. The filter can miss secrets. A check runs as you and can still read files in your home folder, including `~/.aws`.
 
 ## Phone
 
@@ -66,7 +73,7 @@ The panel becomes an app on your phone, with notices. It uses [Tailscale](https:
 2. On the computer open **Settings**, then **Connected phones**. Choose **Show QR** and scan it with the phone’s camera.
 3. Add the page to the home screen and open UOS there. If it asks for a code, choose **Get a code** beside your phone on the computer. On your phone, open **Settings** and tap **Turn on notices**. Choose the project here if you have several.
 
-You do this once. A paired phone opens and controls every project where the relay is on or that you shared. It can also allow a push or release. Remove a phone in the same place. After a restart of the computer, open the panel or start the relay once.
+You do this once. A paired phone controls every project where the relay is on or that you shared. It can approve a push or release and turn on **Full access**. Its cookie lasts one year and renews on use. When Tailscale Serve supplies a login, UOS links the phone to that login at pairing or on its next visit. Remove a phone in the same place. After a restart of the computer, open the panel or start the relay once.
 
 ## What is stored and sent
 
@@ -96,7 +103,9 @@ Başta **Bana sor** seçilidir. Bunu istediğin zaman **Sohbet**'te, model adın
 
 Yüklemeden önce hedefi, commit ve dosya sayısını ve UOS'un bütün değişiklikleri kontrol edip etmediğini görürsün. İzin bir kez ve yalnızca o içerik için geçerlidir. Bu arada bir dosya, dal veya çevrimiçi kopya değişirse yeniden sorulur. Yönetici bu sırada yanıtına bağlı olmayan işlere devam eder.
 
-Terminal panelinde de aynı sayfa var. Komutlar da çalışır: `uos relay on`, `order`, `move HAVUZ up`, `use HAVUZ off`, `model HAVUZ MODEL`, `effort HAVUZ high`, `fast HAVUZ on`, `adapt on`, `mode ask`, `mode auto`, `mode full --hours 8`, `handover`, `fresh`, `pause`, `resume`, `stop`, `back`, `off`.
+Terminal panelinde daha sade bir Yöneticiler sayfası var: devri açıp kapatabilir, hesapları sıralayabilir veya kapatabilir, model ve kip seçebilir, devredebilir, açık soruları yanıtlayabilir ve mesaj gönderebilirsin. Yalnızca son yanıtı veya açık soruyu gösterir, sohbet geçmişi yoktur ve **Tam yetki** onay sorusunda dal adı yazmaz. Komutlar da çalışır: `uos relay on`, `order`, `move HAVUZ up`, `use HAVUZ off`, `model HAVUZ MODEL`, `effort HAVUZ high`, `fast HAVUZ on`, `adapt on`, `mode ask`, `mode auto`, `mode full --hours 8`, `handover`, `fresh`, `pause`, `resume`, `stop`, `back`, `off`.
+
+UOS yüklemeden önce Git `pre-push` kancanı çalıştırır ve en fazla beş dakika bekler. Yüklenecek iş kanca klasörünü değiştirdiyse değişiklikleri inceleyip elle yükle. UOS, Git'e kaydedilen `.gitattributes` dosyalarında yaygın `filter=lfs` ayarını arar. Özel kuralları gözden kaçırabilir. Bu ayar varsa ve kanca yoksa Git LFS'i kurup elle yükle.
 
 ## Aynı sohbete telefondan devam etmek
 
@@ -110,6 +119,8 @@ Otomatik devir açıkken uygulamada projeyi yöneten sohbete bir kez yaz. **Sohb
 - Uygulama açıksa UOS yalnızca son mesajını panelden gönderdiğinde veya `/uos-awake` açıkken bekler. Diğer durumlarda uygulamadan yanıtla. Codex kendi sorusunu kancalar bittikten sonra gösterir. Arka planda sohbetin izinleri ya da daha dar izinler geçerlidir. Kurallar ve kurum politikaları işlemi engelleyebilir. Antigravity ne zaman izin isteyeceğini kancaya bildirmediği için izinler uygulamada kalır.
 
 Uygulama yanıtı sohbet kaydına yazar yazmaz, adım henüz bitmemiş olsa bile panel yanıtı gösterebilir. UOS yalnızca ana sohbetteki yanıt metinlerini alır. Düşünme adımlarını, araç çıktılarını ve diğer ajanların yazdıklarını atlar. Kısaltılan yanıtları panelde belirtir. Bazı uygulamalar yalnızca son yanıtı kaydeder. Sohbet kaydı yoksa veya geç gelirse UOS son yanıtı kullanır. Codex yeni proje kancalarına `/hooks` üzerinden izin vermeni isteyebilir.
+
+Antigravity yardımcısı sohbete yalnızca "UOS panelinden yeni mesaj" gibi kısa bir satır gönderir. Mesajını sohbetin kendi kancası getirir, bu yüzden metin komut satırında görünmez. Yardımcıyı kaldırmak için **Automations** sayfasında **UOS panel**'i kapat, Antigravity'den çık ve `~/.gemini/config/sidecars/uos-panel/` klasörünü sil. Devir bu dosyaları yeniden oluşturabilir. Bu yüzden yardımcıyı kapalı tut.
 
 ## Model, düşünme seviyesi ve bağlam
 
@@ -131,10 +142,13 @@ Aynı yerde her hesabın kalan kotasını da görürsün.
 - Bağlam tazelense veya yönetici değişse de yukarı kaydırarak eski mesajları okuyabilirsin. Bir bölümü seçip **Alıntıla**'ya dokun ve yanıtını yaz, gönderdikten sonra alıntıya dokunarak asıl mesaja dön.
 - Bir mesajını düzenlemek için altındaki kaleme dokun. Mesajı henüz kimse okumadıysa yalnızca yeni hâli gider. Okunduysa sohbete, ondan sonra konuşulanları yok sayıp yeni hâlinden devam etmesi söylenir ve panel o bölümü katlar. Uygulamanın kendisi eski mesajları göstermeyi sürdürür. Dosya değişiklikleri olduğu gibi kalır.
 - Yeni yönetici dosyaları kendisi değiştirmez. İşleri başlatmayı, kontrolleri ve kabul edilen dosyaların commit edilmesini bilgisayarındaki bir programdan ister. O program, seçimine göre gereken yerde önce sana sorar. Projendeki bir Git kancası commit sırasında dosyaları değiştirirse commit etmez ve bunu yöneticiye bildirir.
+- Devir, basit hedefli yaygın test, lint, tür denetimi ve derleme komutlarını tanır. Komut adını ve bağımsız değişkenleri denetler. Proje betiğinin ne yaptığını bilemez. Kanca uyarısı yaygın ayarlara bakar. İstemcinin kancalara güvenip güvenmediğini bilemez.
 - İş bitince haber verir ve projeyi bundan sonra kimin yönetmesini istediğini sorar: son durumdan devam edecek olan kendi sohbetin mi, şimdiki yönetici mi? Soruyu geçip yeni bir iş de yazabilirsin. Kendi sohbetinin kotası hâlâ doluysa ne zaman yenileneceğini söyler ve o zaman sorar. Bu soru için çalışmayı hiç bölmez. **Benim yerime onayla** ve **Tam yetki** seçiliyken soru için durmaz.
 - Biten iş olmadan üç devir yapılırsa veya tüm kotalar doluysa durur ya da bekler ve sana haber verir.
 
-Bilgisayar açık kalmalı. Bir yönetici çalışırken veya beklerken UOS bilgisayarın kendiliğinden uyumasını önler. Projeyi kendi sohbetin yönetiyorsa çıkmadan önce `/uos-awake` yaz veya sohbete çıktığını söyle. Dizüstü bilgisayarın kapağını kapatırsan yine her şey durur. Yöneticiler ve işler kendi üyeliklerini kullanır. UOS hiçbir zaman kredi satın almaz. `ANTHROPIC_API_KEY` gibi API anahtarlarını da onlara vermez. Yalnızca UOS'a kendin bağladığın anahtarlar kullanılır. Kontrollere ve Git kancalarına hiçbir anahtar verilmez.
+Bilgisayar açık kalmalı. Bir yönetici çalışırken veya beklerken UOS bilgisayarın kendiliğinden uyumasını önler. Projeyi kendi sohbetin yönetiyorsa çıkmadan önce `/uos-awake` yaz veya sohbete çıktığını söyle. Dizüstü bilgisayarın kapağını kapatırsan yine her şey durur. Yöneticiler ve işler kendi üyeliklerini kullanır. UOS hiçbir zaman kredi satın almaz. `ANTHROPIC_API_KEY` gibi API anahtarlarını da onlara vermez. Yalnızca UOS'a kendin bağladığın anahtarlar kullanılır.
+
+UOS gizli görünen ortam değişkenlerini varsayılan olarak kontrollerden ve Git kancalarından saklar. [Proje izinleriyle](run.md) tek tek ayarlara izin verebilirsin. Devir sırasında ücretli API anahtarları yine engellenir. Filtre bazı gizli bilgileri kaçırabilir. Kontrol senin yetkilerinle çalışır ve ev klasöründeki dosyaları, örneğin `~/.aws` içeriğini okuyabilir.
 
 ## Telefon
 
@@ -144,7 +158,7 @@ Panel, telefonunda bildirim gönderen bir uygulama olur. Kendi cihazların aras�
 2. Bilgisayarda **Ayarlar**’ı aç. **Bağlı telefonlar** bölümünde **QR göster**’i seç ve kodu telefonun kamerasıyla okut.
 3. Sayfayı ana ekrana ekle ve UOS’u oradan aç. Kod isterse bilgisayarda telefonunun yanındaki **Kod al**’ı seç. Telefonda **Ayarlar**’ı açıp **Bildirimleri aç**’a dokun. Birden fazla proje varsa buradan seçebilirsin.
 
-Bunu bir kez yaparsın. Eşleşen telefon, devrin açık olduğu veya paylaştığın tüm projeleri açıp yönetir. Yükleme ve yayın izni de verebilir. Telefonu aynı yerden kaldırabilirsin. Bilgisayar yeniden başlarsa paneli bir kez aç veya devri başlat.
+Bunu bir kez yaparsın. Eşleşen telefon, devrin açık olduğu veya paylaştığın tüm projeleri yönetir. Yükleme ve yayın izni verebilir, **Tam yetki**'yi açabilir. Telefonun çerezi bir yıl geçerlidir ve her kullanımda yenilenir. Tailscale Serve hesap bilgisini iletirse UOS telefonu eşleşirken veya ilk ziyarette o hesaba bağlar. Telefonu aynı yerden kaldırabilirsin. Bilgisayar yeniden başlarsa paneli bir kez aç veya devri başlat.
 
 ## Neler saklanır ve gönderilir
 

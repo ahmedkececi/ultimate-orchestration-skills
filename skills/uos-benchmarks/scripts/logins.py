@@ -63,7 +63,7 @@ def default_login(pool, home):
     return folder if known else None
 
 
-def find():
+def find(*, aliases=None):
     """Every login: its pool, its name, and its folder unless it is the ordinary one."""
     home, found = Path.home(), []
     for pool in POOLS:
@@ -81,9 +81,17 @@ def find():
             if marks & seen:
                 continue
             seen |= marks
+            base, number = name, 1
             while name in names:
-                name += "-2"
+                number += 1
+                name = f"{base}-{number}"
             names.add(name)
+            if aliases is not None:
+                # Existing --skip commands can still use the old repeated suffix.
+                old = f"{pool}:{base}"
+                while old in aliases:
+                    old += "-2"
+                aliases[old] = f"{pool}:{name}"
             found.append({"pool": pool, "name": name, "folder": str(folder), "own": bool(own),
                           "tier": "business" if BUSINESS.search(plan) else "personal"})
     return found
@@ -193,15 +201,17 @@ def main(argv=None):
                         help="List them in the project, so that the manager can use them.")
     parser.add_argument("--skip", action="append", default=[], metavar="POOL:NAME", help="Leave this login out.")
     args = parser.parse_args(argv)
-    names = {f"{login['pool']}:{login['name']}": login for login in find()}
-    unknown = set(args.skip) - names.keys()
+    aliases = {}
+    names = {f"{login['pool']}:{login['name']}": login for login in find(aliases=aliases)}
+    skip = {key if key in names else aliases.get(key, key) for key in args.skip}
+    unknown = skip - names.keys()
     if unknown:
         parser.error("Unknown login: " + ", ".join(sorted(unknown)))
     if args.add:
         if not args.workspace.is_dir():
             parser.error("--workspace must be a directory")
         try:
-            added = add(args.workspace, [login for name, login in names.items() if name not in args.skip])
+            added = add(args.workspace, [login for name, login in names.items() if name not in skip])
         except (OSError, ValueError, RuntimeError) as error:
             parser.exit(1, f"Logins failed: {error}\n")
         print("Added: " + (", ".join(added) or "nothing. The project needs no list or already has one."))

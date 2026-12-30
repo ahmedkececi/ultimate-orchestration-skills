@@ -124,9 +124,63 @@ class ClassificationTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(action_gate.classify(*command(text)), [])
 
+    def test_only_the_commands_own_preview_options_count(self):
+        for text in (
+            "rm -rf src", "find . -delete", "git clean -fd", "terraform apply", "terraform destroy",
+            "python3 -c 'shutil.rmtree(\"src\")'", "node -e 'fs.rmSync(\"src\")'",
+            "ssh host 'rm -rf src'", "docker exec app rm -rf src", "psql -c 'DROP TABLE t'",
+            "kubectl exec app -- rm -rf src", "docker compose exec app rm -rf src",
+        ):
+            for suffix in (" --dry-run", " --help"):
+                with self.subTest(text=text, suffix=suffix):
+                    self.assertTrue(action_gate.classify(*command(text + suffix)))
+        for text in (
+            "npm publish -- --dry-run", "npm publish --tag --dry-run", "kubectl delete pod x --dry-run",
+            "helm upgrade app chart --set --help", "git clean -fd -e --help", "git clean -fd -e -n",
+            "python3 -c 'pathlib.Path(\"notes\").unlink()'", """awk 'BEGIN{system("rm -rf src")}'""",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(action_gate.classify(*command(text)))
+        for text in (
+            "npm publish --dry-run", "pnpm publish --dry-run", "yarn publish --help",
+            "cargo publish --dry-run", "twine check dist/*", "git clean -ndf",
+            "kubectl delete pod x --dry-run=server", "helm install x chart --dry-run",
+            """awk 'BEGIN{system("echo hi")}'""", """python3 -c 'print("Path(x).unlink()")'""",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(action_gate.classify(*command(text)), [])
+
+    def test_package_runners_and_named_actions(self):
+        for prefix in ("npx", "npx -y", "npx -p tool", "pnpm exec", "pnpm dlx", "bunx", "yarn dlx", "uvx",
+                       "poetry run", "uv run", "uv run --with tool"):
+            with self.subTest(prefix=prefix):
+                hits = action_gate.classify(*command(prefix + " prisma migrate deploy"))
+                self.assertEqual([hit[0] for hit in hits], ["live-db"])
+                self.assertEqual(action_gate.classify(*command(prefix + " vitest")), [])
+        for kind, commands in (
+            ("live-db", ("supabase db reset --linked", "npx supabase db push")),
+            ("delete", ("aws s3 rm s3://bucket --recursive", "aws s3 rb s3://bucket", "gh repo delete a/b",
+                        "heroku apps:destroy app", "heroku addons destroy x", "gcloud compute instances delete vm")),
+            ("deploy", ("pulumi up", "pulumi destroy", "railway up", "pnpm exec wrangler deploy",
+                        "npx vercel --prod", "npx firebase deploy", "bunx kubectl delete pod x", "yarn dlx helm upgrade x y")),
+            ("publish", ("uvx twine upload dist/*",)),
+        ):
+            for text in commands:
+                with self.subTest(text=text):
+                    self.assertEqual([hit[0] for hit in action_gate.classify(*command(text))], [kind])
+        for manager in ("npm", "pnpm", "yarn", "bun"):
+            for script, kind in (("deploy:prod", "deploy"), ("publish", "publish"), ("release-next", "publish")):
+                with self.subTest(manager=manager, script=script):
+                    self.assertEqual([hit[0] for hit in action_gate.classify(manager, ["run", script])], [kind])
+        for text in ("supabase db reset --local", "aws s3 ls", "heroku apps", "gcloud projects list",
+                     "pulumi preview", "npm run predeploy", "npm run build deploy", "yarn run test",
+                     "pnpm exec helm list", "npx kubectl get pods", "uv run pytest", "poetry run pytest"):
+            with self.subTest(text=text):
+                self.assertEqual(action_gate.classify(*command(text)), [])
+
     def test_near_misses(self):
         for text in (
-            "npm pack", "npm run publish", "npm publish --dry-run", "cargo publish --help",
+            "npm pack", "npm run build", "npm publish --dry-run", "cargo publish --help",
             "gh release view v1", "gh pr view 12", "gh pr list --search merge", "echo 'gh pr merge'",
             "vercel", "netlify deploy", "terraform plan", "kubectl get pods", "helm template app",
             "vercel list --prod", "git reset -- --hard", "git clean -- --force", "rm -- --recursive",
@@ -263,6 +317,13 @@ class DecisionTests(unittest.TestCase):
         path.write_text("AUTONOMOUS ACTIVE\n")
         self.assertEqual(orchestration_hook.evaluate_pre_tool_use(payload, self.root)[0], "deny")
 
+    def test_allowing_a_setting_requires_approval(self):
+        os.environ["ORCHESTRATION_ALLOW_ACTIONS"] = "review-off"
+        for group in ("checks", "workers"):
+            command = "python3 -I -B scripts/connect_ai.py --workspace project " + group
+            self.assertEqual(self.decide(command)[0], "allow")
+            self.assertEqual(self.decide(command + " allow DATABASE_URL")[0], "ask")
+
     def test_file_removal_checks_local_files(self):
         (self.root / "important.txt").touch()
         (self.root / "docs").mkdir()
@@ -274,12 +335,12 @@ class DecisionTests(unittest.TestCase):
         scratch.mkdir()
         (scratch / "note").touch()
         with mock.patch.object(tempfile, "tempdir", str(scratch)):
-            for text in ("rm important.txt", "rm -f -- important.txt", "rm missing important.txt",
+            for text in ("rm important.txt", "rm --help important.txt", "rm -f -- important.txt", "rm missing important.txt",
                          "rm dist/important.txt", "rm pkg/build/../../important.txt",
                          "rm docs/*.md", "rm -f ./impor?ant.txt", "rm docs/[ab].md"):
                 with self.subTest(text=text):
                     self.assertEqual(self.decide(text)[0], "ask")
-            for text in ("rm missing", "rm docs/*.txt", "rm pkg/build/sub/*", "rm pkg/build/sub/file", f"rm '{scratch}/note'", "rm --help important.txt"):
+            for text in ("rm missing", "rm docs/*.txt", "rm pkg/build/sub/*", "rm pkg/build/sub/file", f"rm '{scratch}/note'"):
                 with self.subTest(text=text):
                     self.assertEqual(self.decide(text)[0], "allow")
 
@@ -352,6 +413,7 @@ class DecisionTests(unittest.TestCase):
             for text, mode, prefix in (
                 ("terraform -chdir=infra destroy", "deny", "terraform destroy"),
                 ("terraform -chdir=prod destroy", "deny", "terraform destroy"),
+                ("uv run terraform -chdir=prod destroy", "deny", "terraform destroy"),
                 ("gh -R owner/repo pr merge 1", "deny", "gh pr merge"),
                 ("npm -w pkg publish", "ask", "npm publish"),
                 ("npm --silent publish", "ask", "npm publish"),
@@ -360,7 +422,7 @@ class DecisionTests(unittest.TestCase):
             ):
                 with self.subTest(allowed=allowed, text=text):
                     self.assertEqual(self.decide(text), (mode, f"Project {mode} rule for {prefix}"))
-            self.assertEqual(self.decide("npm -w pkg run release-local"), ("allow", None))
+            self.assertEqual(self.decide("npm -w pkg run release-local")[0], "allow" if allowed else "ask")
 
     def test_command_iterator(self):
         self.assertEqual(action_gate.decide("npm", iter(["publish"]))[0], "ask")

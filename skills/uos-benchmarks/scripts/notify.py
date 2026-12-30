@@ -66,7 +66,7 @@ def short(text, question=False):
     return (cut.rpartition(" ")[0] or cut).rstrip(" ,;:") + "…"
 
 
-def send(title, body, question=None):
+def send(title, body, question=None, *, cwd=None):
     """Never wait for phone settings or the network. Return the desktop notifier's status.
 
     `question` is the ID of the question in the chat that the notice is about.
@@ -83,7 +83,7 @@ def send(title, body, question=None):
             env = dict(os.environ, UOS_NOTIFY_TITLE=title[:120], UOS_NOTIFY_BODY=body,
                        UOS_NOTIFY_AT=str(time.time_ns()), UOS_NOTIFY_QUESTION=str(question or ""))
             _started.append(subprocess.Popen([sys.executable, "-I", "-B", os.path.abspath(__file__), "--push"],
-                                             env=env, **QUIET, **DETACHED))
+                                             cwd=cwd, env=env, **QUIET, **DETACHED))
     found = command(title, body)
     if not found:
         return False

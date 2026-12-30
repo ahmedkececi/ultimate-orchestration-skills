@@ -36,6 +36,7 @@ from resolve_lanes import (  # noqa: E402
     _write_json_atomic,
     _expired_pending,
     _quota_observation,
+    _window_reset_time,
     _quota_time,
     account_scope,
     format_iso_precise,
@@ -1802,7 +1803,7 @@ def _keep_window(entry, reading, window):
     current = reading[f"{window}_pct"]
     if reading.get("source") == "codex" and read and (expired or current is None) and previous is not None:
         # Neither an estimate nor a missing counter can displace a live limit.
-        end = _parse_iso_optional(entry.get(f"{window}_resets_at", entry.get("resets_at")))
+        end = _parse_iso_optional(_window_reset_time(entry, window))
         if (end and end > read) or (not end and (_pct(previous) or 0) >= 90):
             return True
     if old is None or (old_read and old > old_read):
@@ -1921,7 +1922,7 @@ def apply_reading(state, reading):
         pct_key = f"{window}_pct"
         reset_key = f"{window}_resets_at"
         if window in updated_windows:
-            stored_reset = _parse_iso_optional(entry.get(reset_key, entry.get("resets_at")))
+            stored_reset = _parse_iso_optional(_window_reset_time(entry, window))
             entry[pct_key] = reading[pct_key]
             # A free window is an estimate, never a worker dispatch or calibration measurement.
             reset = _parse_iso_optional(reading[reset_key])
@@ -1931,7 +1932,7 @@ def apply_reading(state, reading):
                     or not (stored_reset and now and stored_reset > now)):
                 entry[reset_key] = reading[reset_key]
             elif reset_key not in entry:
-                entry[reset_key] = entry["resets_at"]
+                entry[reset_key] = _window_reset_time(entry, window)
             for field, value in metadata.items():
                 entry[f"{window}_{field}"] = value
         elif pct_key in entry:

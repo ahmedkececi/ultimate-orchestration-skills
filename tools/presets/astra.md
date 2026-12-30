@@ -5,7 +5,7 @@ Delegation and quota policy for a Codex gpt-6.3-astra (medium) manager. Use at s
 Astra
 
 <!-- field: effort -->
-`medium`. Launch `codex -m gpt-6.3-astra -c model_reasoning_effort=medium` and call `$uos-astra`. Raise to `high` only when the operator asks.
+`medium` (`codex -m gpt-6.3-astra -c model_reasoning_effort=medium`, `$uos-astra`). Raise to `high` only when the operator asks or on a handover.
 
 <!-- field: client -->
 Check `/status`. Switch to `$uos-sol` for lower burn.

@@ -61,6 +61,18 @@ class LoginTests(unittest.TestCase):
     def names(self):
         return [f"{login['pool']}:{login['name']}" for login in logins.find()]
 
+    def test_number_repeated_names(self):
+        for ending in ("", "_", "--"):
+            self.claude(".claude-work" + ending)
+        self.assertEqual(self.names(), ["claude:work", "claude:work-2", "claude:work-3"])
+
+    def test_skip_accepts_old_duplicate_name(self):
+        for ending in ("", "_", "--"):
+            self.claude(".claude-work" + ending)
+        with patch.object(logins, "add", return_value=[]) as add:
+            logins.main(["--workspace", str(self.ws), "--add", "--skip", "claude:work-2-2"])
+        self.assertEqual([row["name"] for row in add.call_args.args[1]], ["work", "work-2"])
+
     def test_finds_each_login_once(self):
         self.assertEqual(self.names(), [])
         self.codex(".codex", "a")

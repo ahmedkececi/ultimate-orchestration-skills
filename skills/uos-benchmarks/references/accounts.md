@@ -2,8 +2,12 @@
 
 A project can name the Claude and Gemini accounts it uses. Each account keeps
 its own quota, reservations and calibration under a key such as `claude:work`.
-This is for your own accounts, up to five for each provider. The Codex pool has
-its own file, see `quota-routing.md`.
+This is for your own accounts, up to five for each provider. Each provider's
+own terms decide whether one person may use several subscriptions this way, so
+check those terms before adding extra accounts. (Türkçe: Bir kişinin birden
+fazla aboneliği bu şekilde kullanıp kullanamayacağını her sağlayıcının kendi
+koşulları belirler; ek hesap eklemeden önce bu koşulları kontrol et.) The Codex
+pool has its own file, see `quota-routing.md`.
 
 `logins.py --workspace . --add` finds logins in folders such as `~/.claude-work` and
 lists them for you. The commands below do the same by hand.

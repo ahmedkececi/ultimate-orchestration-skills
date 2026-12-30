@@ -186,7 +186,7 @@ class EvidenceTests(ProtectTests):
         tests = ("frontiercode-aa-2.0", "terminal-bench-4.1", "automationbench-aa-v1.5")
         rows = [row(model, test, value) for model, value in (("a", 80), ("b", 40), ("c", 20)) for test in tests]
         derived = {item["model"]: item["value"] for item in profiles.derive(rows + [row("d", tests[0], 80)])}
-        self.assertEqual(derived, {"a": 100.0, "b": 50.0, "c": 25.0})
+        self.assertEqual(derived, {"a": 121.0, "b": 60.5, "c": 30.2})  # Against the fixed references of the edition.
         self.assertEqual(profiles.derive(rows[:6]), [])
 
 

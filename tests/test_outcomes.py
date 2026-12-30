@@ -37,6 +37,28 @@ class OutcomeTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)["lanes"]
 
+    def test_unit_records_correction_and_pool(self):
+        import unit
+        job = self.path.parent / "runs/a"
+        job.mkdir(parents=True)
+        (job / "job.json").write_text('{"fixed":true,"attempts":["a"]}')
+        lane = dict(model="m", effort="high", pool="codex")
+        unit.outcome(self.ws, dict(id="a", role="coding", lane=lane, result="accepted", run={"turn": 2}), [])
+        row, = outcomes.load_outcomes(self.ws)
+        self.assertEqual((row.get("pool"), row.get("corrected")), ("codex", True))
+        # Version 4.8.0 rejects a row with any other field.
+        self.assertLessEqual(json.loads(self.path.read_text(encoding="utf-8"))[0].keys(), outcomes.FIELDS | {
+            "recorded_at", "role", "size", "seconds", "quota_pct", "environment"})
+        details = self.ws / outcomes.DETAILS_FILE
+        for text in ("broken", "[]", '{"a": 1}', '{"a": {"pool": 5, "corrected": "no"}}'):
+            details.write_text(text, encoding="utf-8")
+            row, = outcomes.load_outcomes(self.ws)
+            self.assertFalse({"pool", "corrected"} & row.keys())
+
+    def test_report_separates_pools_and_first_deliveries(self):
+        lanes = self.report([outcome("a", pool="codex", corrected=True), outcome("b", pool="other")])
+        self.assertEqual({row["pool"]: row["passed"] for row in lanes}, {"codex": 0, "other": 1})
+
     def test_only_accepted_units_supply_measurements(self):
         rows = [outcome("a", seconds=9, quota_pct=0), outcome("b", seconds=3, date="2026-12-18"),
                 outcome("c", quota_pct=4), outcome("d", result="fail", seconds=100, quota_pct=100),
@@ -63,6 +85,13 @@ class OutcomeTests(unittest.TestCase):
             self.assertIsNone(row["median_seconds"])
             self.assertIsNone(row["median_quota_pct"])
             self.assertEqual(row["units"], 1)
+
+    def test_record_optional_correction_and_pool(self):
+        result = self.command("record", "--role", "coding", "--model", "m", "--effort", "high",
+                              "--result", "pass", "--unit", "fix", "--pool", "codex", "--corrected")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        row, = outcomes.load_outcomes(self.ws)
+        self.assertEqual((row["pool"], row["corrected"]), ("codex", True))
 
     def test_record_optional_fields(self):
         args = ("record", "--role", "coding", "--model", "m", "--effort", "high", "--result", "pass")

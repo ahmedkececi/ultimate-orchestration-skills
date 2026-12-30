@@ -257,14 +257,94 @@ class Publishing(unittest.TestCase):
         self.assertEqual(publish.push(self.ws), (True, "The branch is already pushed."))
         self.assertEqual(self.count("push"), 1)
 
-    def test_ignores_project_hooks_and_unrequested_refs(self):
+    def test_pre_push_receives_the_update_without_secrets_and_can_refuse(self):
+        self.grant_push()
+        head = self.accepted_commit()
+        hook = self.ws / ".git/hooks/pre-push"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_bytes(b'#!/bin/sh\nprintf "%s\\n" "$1" "$2" "$GH_TOKEN$CUSTOM_API_KEY" > received\n'
+                         b'cat >> received\necho "check failed" >&2\nexit 1\n')
+        hook.chmod(0o755)
+        with patch.dict(os.environ, GH_TOKEN="secret", CUSTOM_API_KEY="private"):
+            ok, message = publish.push(self.ws)
+        self.assertFalse(ok)
+        self.assertIn("check failed", message)
+        self.assertEqual((self.ws / "received").read_text().splitlines(),
+                         ["origin", str(self.remote), "", f"refs/heads/main {head} refs/heads/main {self.base}"])
+        self.assertEqual(self.count("push"), 0)
+
+    def test_global_hook_and_new_branch(self):
+        self.git("switch", "-c", "topic")
+        self.git("config", "branch.topic.remote", "origin")
+        head = self.accepted_commit()
+        self.grant_push("topic")
+        (self.root / "home/.gitconfig").write_text("[core]\n hooksPath = ~/my-hooks\n")
+        hook = self.root / "home/my-hooks/pre-push"
+        hook.parent.mkdir()
+        hook.write_bytes(b"#!/bin/sh\ncat > received\n")
+        hook.chmod(0o755)
+        self.assertTrue(publish.push(self.ws)[0])
+        self.assertEqual((self.ws / "received").read_text().strip(),
+                         f"refs/heads/topic {head} refs/heads/topic {'0' * len(head)}")
+
+    def test_never_runs_a_hook_from_outgoing_work(self):
+        self.git("config", "core.hooksPath", ".husky")
+        hook = self.ws / ".husky/pre-push"
+        hook.parent.mkdir()
+        hook.write_bytes(b"#!/bin/sh\ntouch ran\n")
+        hook.chmod(0o755)
+        self.commit("New hook", ".husky")
+        self.grant_push()
+        ok, message = publish.push(self.ws)
+        self.assertFalse(ok)
+        self.assertIn("pre-push", message)
+        self.assertFalse((self.ws / "ran").exists())
+        self.assertEqual(self.count("push"), 0)
+
+    def test_lfs_without_hook_needs_manual_push(self):
+        self.write("assets/.gitattributes", "*.bin filter=lfs diff=lfs merge=lfs -text\n")
+        self.commit("Large files", "assets")
+        self.grant_push()
+        ok, message = publish.push(self.ws)
+        self.assertFalse(ok)
+        self.assertIn("Git LFS", message)
+        self.assertIn("by hand", message)
+        self.assertEqual(self.count("push"), 0)
+
+    def test_only_receipts_needed_for_outgoing_changes(self):
+        self.grant_push()
+        self.accepted_commit()
+        self.assertTrue(publish.push(self.ws)[0])
+        receipt.receipt_path(self.ws, "u1").unlink()
+        self.write("other.txt", "new\n")
+        self.accept("u2", "other.txt")
+        self.commit("Next", "other.txt")
+        self.assertTrue(publish.preview(self.ws, "push")[0]["checked"])
+        self.assertTrue(publish.push(self.ws)[0])
+        self.write("app.txt", "newer\n")
+        self.accept("u3", "app.txt")
+        self.commit("Same path", "app.txt")
+        self.assertTrue(publish.push(self.ws)[0])
+
+    def test_missing_required_receipt_names_unit_and_repair(self):
+        self.grant_push()
+        self.accepted_commit()
+        receipt.receipt_path(self.ws, "u1").unlink()
+        ok, message = publish.push(self.ws)
+        self.assertFalse(ok)
+        self.assertIn("receipt.py", message)
+        self.assertIn("run --unit u1", message)
+        self.assertIn("--check", message)
+        self.assertEqual(self.count("push"), 0)
+
+    def test_ignores_unrelated_project_hooks_and_unrequested_refs(self):
         head = self.accepted_commit()
         self.grant_push()
         self.git("tag", "-a", "do-not-send", "-m", "Local tag")
         hook_dir = self.ws / "hooks"
         hook_dir.mkdir()
         marker = self.root / "ran-hook"
-        for name in ("pre-push", "fsmonitor"):
+        for name in ("post-commit", "fsmonitor"):
             hook = hook_dir / name
             hook.write_text(f"#!/bin/sh\ntouch {shlex.quote(marker.as_posix())}\nexit 1\n", encoding="utf-8")
             hook.chmod(0o755)

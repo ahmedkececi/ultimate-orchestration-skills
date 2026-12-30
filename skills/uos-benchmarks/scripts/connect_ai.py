@@ -1,7 +1,6 @@
 """Connect a pool, test one model or run a reserved unit."""
 
 import argparse
-from contextlib import contextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
 import hashlib
@@ -30,6 +29,13 @@ from state_lock import state_lock
 
 
 CARDS = ".orchestration/ai-connections.json"
+CHECK_ENV = ".orchestration/check-env.json"
+ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+KEY_NAME = re.compile(r"(?:^|[^a-z0-9])(?:APIKEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|CREDENTIALS?|AUTH|PAT|"
+                      r"DSN|PRIVATE|COOKIE|SESSION|WEBHOOK|DATABASE_URL)(?:[^a-z0-9]|$)", re.I)
+# These only look like secrets. The agent's socket is open to every program of the user anyway.
+PLAIN_NAME = re.compile(r"(?:OLD)?PWD|SSH_AUTH_SOCK|GIT_CONFIG_KEY_\d+|(?:TERM|XDG|DBUS)_SESSION_\w+"
+                        r"|DESKTOP_SESSION|SESSION_MANAGER", re.I)
 LEDGER = ".orchestration/ai-spend.json"
 BUDGETS = dict(monthly_usd="money", total_usd="money", monthly_tokens="tokens", total_tokens="tokens")
 PRICES = ("input_usd", "output_usd", "cache_read_usd", "cache_write_usd")
@@ -37,7 +43,9 @@ ESTIMATE = (10000, 2000)
 MOVE = Decimal(str(lanes.WEEKLY_MOVE_PCT)) / 100
 STOP = Decimal(str(lanes.WEEKLY_STOP_PCT)) / 100
 SECRET = re.compile(r"(?i)(?:^|[./_-])(?:sk[-_]|gh[pousr]_|github_pat_|xox[baprs]-|AIza|AKIA|bearer[-_]"
-                    r"|(?:hf|gsk)_[a-z0-9]{16})|[a-z0-9]{32}")
+                    r"|(?:hf|gsk)_[a-z0-9]{16})")
+# A long unbroken string can be an address or a model ID. Keep the stricter guard for names.
+SECRET_NAME = re.compile(SECRET.pattern + r"|[a-z0-9]{32}")
 NAMES = ("auto_name", "name")  # Only shown. No trial or budget depends on them.
 API_HOSTS = {"openai": "api.openai.com", "anthropic": "api.anthropic.com",
              "google": "generativelanguage.googleapis.com", "deepseek": "api.deepseek.com"}
@@ -53,13 +61,13 @@ def read(path):
 
 
 def pool_id(value):
-    if not lanes.POOL_ID.fullmatch(value) or SECRET.search(value) or lanes.normalize_pool(value) == "unknown":
+    if not lanes.POOL_ID.fullmatch(value) or SECRET_NAME.search(value) or lanes.normalize_pool(value) == "unknown":
         raise ValueError("Use a pool name without credentials.")
     return lanes.normalize_pool(value)
 
 
 def budget_name(value):
-    if not lanes.POOL_ID.fullmatch(value) or SECRET.search(value):
+    if not lanes.POOL_ID.fullmatch(value) or SECRET_NAME.search(value):
         raise ValueError("Use a budget name without credentials.")
     return value.lower()
 
@@ -131,7 +139,7 @@ def validate(card):
         raise ValueError("Check the runner, limit and data class.")
     name = card["key_env"]
     if name is not None and (not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", name)
-                             or SECRET.search(name) or name in ("PATH", "HOME", "TMPDIR")):
+                             or SECRET_NAME.search(name) or name in ("PATH", "HOME", "TMPDIR")):
         raise ValueError("Give the environment variable name only. Never supply a key.")
     url = card["base_url"]
     if SECRET.search(url) or not re.fullmatch(
@@ -231,19 +239,80 @@ def approved(card, model):
     return model in card["models"] and trial.get("passed") is True and trial["digest"] == digest(card)
 
 
-@contextmanager
-def without_keys(ws, lane, checks):
-    names = {card["key_env"] for card in load(ws).values()} | {lane.get("key_env")}
-    values = {os.environ[name] for name in names if name and os.getenv(name)}
-    if any(value in arg for value in values for check in checks for arg in shlex.split(check)):
-        raise ValueError("Remove the key from the check command.")
-    hidden = {name: value for name, value in os.environ.items() if value in values}
+def setting_name(name):
+    return isinstance(name, str) and ENV_NAME.fullmatch(name) and not SECRET_NAME.search(name)
+
+
+def permissions(ws, *, editing=False):
+    empty = {"version": 1, "allow": [], "workers": []}
     try:
-        for name in hidden:
-            del os.environ[name]
-        yield
-    finally:
-        os.environ.update(hidden)
+        path = safe_output(ws, CHECK_ENV)
+        if not path.exists():
+            return empty
+        data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=shared_quota._unique)
+        if (not isinstance(data, dict) or data.keys() - empty.keys()
+                or type(data.get("version")) is not int or data["version"] != 1):
+            raise ValueError
+        for field in ("allow", "workers"):
+            names = data.get(field, [])
+            if not isinstance(names, list) or not all(map(setting_name, names)):
+                raise ValueError
+            data[field] = [name.upper() if os.name == "nt" else name for name in names]
+        return data
+    except (OSError, ValueError, RecursionError):
+        message = f"Cannot read {CHECK_ENV}. No settings allowed. Repair the file or remove it."
+        if editing:
+            raise ValueError(message) from None
+        print(message, file=sys.stderr)
+        return empty
+
+
+def settings(ws, group, action, name):
+    field = "allow" if group == "checks" else "workers"
+    if action is None:
+        print(json.dumps(permissions(ws, editing=True)[field]))
+        return
+    if not setting_name(name):
+        raise ValueError("Give one environment variable name only.")
+    path = safe_output(ws, CHECK_ENV)
+    with state_lock(path):
+        data = permissions(ws, editing=True)
+        data[field] = sorted(set(data[field]) | {name.upper() if os.name == "nt" else name})
+        lanes._write_json_atomic(path, data)
+    print(json.dumps(data[field]))
+
+
+def allow_command(group, name):
+    args = ["python" if os.name == "nt" else "python3", "-I", "-B", str(Path(__file__).resolve()), group, "allow", name]
+    return subprocess.list2cmdline(args) if os.name == "nt" else shlex.join(args)
+
+
+def secret_name(name):
+    return KEY_NAME.search(name) and not PLAIN_NAME.fullmatch(name)
+
+
+def whole_git_settings(env):
+    """Git stops if one numbered setting is missing. Leave out all of them then."""
+    count = env.get("GIT_CONFIG_COUNT", "")
+    if count.isdigit() and not all(f"GIT_CONFIG_{part}_{i}" in env for i in range(int(count)) for part in ("KEY", "VALUE")):
+        return {name: value for name, value in env.items() if not name.startswith("GIT_CONFIG_")}
+    return env
+
+
+def check_env(ws, env=None, *, lane=None, checks=()):
+    """Build a child environment without changing the manager's or another check's environment."""
+    import receipt
+
+    env = os.environ if env is None else env
+    names = {card["key_env"] for card in load(ws).values()} | {(lane or {}).get("key_env")}
+    if os.name == "nt":
+        names = {name.upper() for name in names if name}
+    values = {env[name] for name in names if name and env.get(name)}
+    if any(value in arg for value in values for check in checks for arg in receipt.split_check(check)):
+        raise ValueError("Remove the key from the check command.")
+    allowed = permissions(ws)["allow"]
+    return whole_git_settings({name: value for name, value in env.items() if name in allowed or (
+        name not in names and value not in values and not receipt.SECRET.search(value) and not secret_name(name))})
 
 
 def prices_for(card, model):
@@ -287,8 +356,13 @@ def balance(ledger, pool, card, month):
     kind = budget_kind(card)
     name = card.get("budget", pool)
     period = "total" if kind.startswith("total_") else month
-    entry = ledger.get("limits", {}).get(name, {} if "budget" in card else dict(kind=kind, amount=card[kind]))
-    if entry.get("kind") != kind or not amount_ok(entry.get("amount"), kind):
+    limits = ledger.get("limits", {})
+    if not isinstance(limits, dict):
+        raise ValueError("Check the budget limits.")
+    if "budget" in card and name not in limits:
+        raise ValueError(f"Missing budget. Restore api-budgets.json or use budget --pool {pool} --set AMOUNT.")
+    entry = limits.get(name, dict(kind=kind, amount=card[kind]))
+    if not isinstance(entry, dict) or entry.get("kind") != kind or not amount_ok(entry.get("amount"), kind):
         raise ValueError("Check the budget unit, period and amount.")
     if not isinstance(ledger.get(period, {}), dict):
         raise ValueError("Check the spending ledger.")
@@ -328,11 +402,17 @@ def set_budget(ws, pool, card, amount):
         raise ValueError("Use a positive budget amount.") from None
     if not amount_ok(amount, kind):
         raise ValueError("Use a positive budget amount.")
-    path = budget_path(ws, card)
+    path = budget_path(ws, card, create=True)
     with state_lock(path):
         ledger = read(path)
-        name, _, _, _ = balance(ledger, pool, card, datetime.now(timezone.utc).strftime("%Y-%m"))
-        ledger.setdefault("limits", {})[name] = dict(kind=kind, amount=amount)
+        name = card.get("budget", pool)
+        limit = dict(kind=kind, amount=amount)
+        # Fill only a missing entry. Validate existing limits and spending before writing anything.
+        limits = ledger.setdefault("limits", {})
+        if isinstance(limits, dict):
+            limits.setdefault(name, limit)
+        balance(ledger, pool, card, datetime.now(timezone.utc).strftime("%Y-%m"))
+        limits[name] = limit
         save_budget(path, card, ledger)
 
 
@@ -421,7 +501,12 @@ def prepare(ws, cards, candidates, states, authorized, candidate, now):
                             observations={}, supported_windows=[], observed_at=None, five_hour_usable_pct=None,
                             weekly_usable_pct=None, five_hour_pct=None, weekly_pct=None)
         if budget_kind(card):
-            _, _, used, limit = balance(read(budget_path(ws, card)), pool, card, now.strftime("%Y-%m"))
+            try:
+                _, _, used, limit = balance(read(budget_path(ws, card)), pool, card, now.strftime("%Y-%m"))
+            except (OSError, ValueError, OverflowError, RecursionError):
+                reason = f"API budget unavailable. Check budget --pool {pool}. For a missing limit use --set AMOUNT."
+                states[pool].update(excluded=True, effective_state="budget", reasons=[reason])
+                continue
             states[pool]["api_budget"] = dict(spent=str(used), limit=str(limit))
             if "budget" in card:
                 states[pool]["headroom"] = max(0.0, float(100 - used * 100 / limit))
@@ -603,10 +688,7 @@ def run(ws, uid, prompt):
             raise ValueError("Set the key variable before starting.")
         state[lanes.PENDING_KEY][uid]["started_at"] = lanes.format_iso_precise(datetime.now(timezone.utc))
         lanes._write_json_atomic(path, state)
-    try:
-        launch(ws, pool, card, model, prompt, snap["effort"], uid, snap["unit_size"])
-    finally:
-        lanes.mark_unit_finished(path, unit=uid)
+    launch(ws, pool, card, model, prompt, snap["effort"], uid, snap["unit_size"])
 
 
 class Parser(argparse.ArgumentParser):
@@ -695,6 +777,10 @@ def main(argv=None):
                      metavar="MODEL=INPUT,OUTPUT[,CACHE_READ[,CACHE_WRITE]]")
     for name in ("list", "show", "remove"):
         commands.add_parser(name)
+    for name in ("checks", "workers"):
+        group = commands.add_parser(name, help="List allowed settings or allow one by name.")
+        group.add_argument("action", nargs="?", choices=("allow",))
+        group.add_argument("name", nargs="?")
     naming = commands.add_parser("rename", help="Change the shown name only. An empty name restores the automatic one.")
     naming.add_argument("--name", required=True)
     budget = commands.add_parser("budget", allow_abbrev=False)
@@ -709,11 +795,14 @@ def main(argv=None):
     worker.add_argument("--prompt", help="Read from standard input if omitted.")
     for name, command in commands.choices.items():
         command.add_argument("--workspace", type=Path, default=argparse.SUPPRESS)
-        if name not in ("list", "run", "budget"):
+        if name not in ("list", "run", "budget", "checks", "workers"):
             command.add_argument("--pool", required=True)
     args = parser.parse_args(argv)
     try:
         ws = workspace_path(args.workspace)
+        if args.command in ("checks", "workers"):
+            settings(ws, args.command, args.action, args.name)
+            return 0
         path = safe_output(ws, CARDS)
         if args.command == "run":
             prompt = args.prompt if args.prompt is not None else sys.stdin.read()

@@ -4,9 +4,11 @@ import json
 import math
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
@@ -35,6 +37,36 @@ def _symlink_or_skip(test_case, link_path, target_path, *, is_dir=False):
 class QuotaFreshnessTests(unittest.TestCase):
     def setUp(self):
         self.now = resolve_lanes.parse_iso_utc("2026-11-21T16:00:00Z")
+
+    def test_atomic_write_leaves_process_umask_alone(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(os, "umask", wraps=os.umask) as mask:
+            resolve_lanes._write_json_atomic(Path(folder) / "file", {})
+            mask.assert_not_called()
+
+    def test_stale_room_is_unknown(self):
+        for field in ("headroom", "projected_headroom_pct"):
+            self.assertIsNone(resolve_lanes._effective_headroom({"stale": True, field: 91}))
+
+    def test_single_reset_is_only_for_five_hours(self):
+        entry = {"resets_at": self.now.isoformat(), "five_hour_pct": 10, "weekly_pct": 30}
+        self.assertIsNone(resolve_lanes._quota_observation(entry, "weekly")["resets_at"])
+        self.assertEqual(resolve_lanes._quota_observation(entry, "five_hour")["resets_at"], entry["resets_at"])
+        entry["weekly_resets_at"] = "2026-11-24T00:00:00Z"
+        self.assertEqual(resolve_lanes._quota_observation(entry, "weekly")["resets_at"], entry["weekly_resets_at"])
+
+    def test_weekly_reading_does_not_take_the_five_hour_reset(self):
+        entry = {"status": "up", "five_hour_pct": 20, "weekly_pct": 10, "observed_at": "2026-11-21T15:55:00Z",
+                 "resets_at": "2026-11-21T20:00:00Z"}
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder) / ".orchestration/provider-state.json"
+            resolve_lanes._write_json_atomic(state, {"claude": entry})
+            subprocess.run([sys.executable, "-I", "-B", str(Path(resolve_lanes.__file__).with_name("read_quota.py")),
+                            "--workspace", folder, "--source", "manual", "--provider", "claude", "--weekly", "15",
+                            "--now", "2026-11-21T16:00:00Z", "--write"], check=True, capture_output=True)
+            saved = json.loads(state.read_text(encoding="utf-8"))["claude"]
+        self.assertEqual(saved["weekly_pct"], 15)
+        self.assertIsNone(saved["weekly_resets_at"])
+        self.assertEqual(resolve_lanes._quota_observation(saved, "five_hour")["resets_at"], entry["resets_at"])
 
     def test_stale_or_future_percentages_cannot_rank_or_stop_a_lane(self):
         for timestamp in (None, "2026-11-21T15:35:00Z", "2026-11-21T16:03:00Z"):
@@ -84,7 +116,9 @@ class QuotaFreshnessTests(unittest.TestCase):
         )
         self.assertTrue(states["codex"]["stale"])
         self.assertIsNone(states["codex"]["headroom"])
-        self.assertFalse(states["codex"]["excluded"])
+        self.assertTrue(states["codex"]["excluded"])  # Only the five-hour window reset.
+        self.assertEqual(states["codex"]["weekly_usable_pct"], 97)
+        self.assertIsNone(states["codex"]["five_hour_usable_pct"])
         self.assertEqual(states["codex"]["weekly_pct"], 97)
         self.assertEqual(states["codex"]["five_hour_pct"], 96)
         self.assertIn("reset after observed_at", warnings[0])

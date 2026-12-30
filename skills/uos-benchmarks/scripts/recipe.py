@@ -58,7 +58,12 @@ def _draft(ws):
     scripts = package.get("scripts") if isinstance(package, dict) else None
     items = scripts.items() if isinstance(scripts, dict) else ()
     names = {name for name, cmd in items if isinstance(cmd, str) and cmd.strip()}
-    start, use = _commands(names, "npm run ")
+    manager = package.get("packageManager") if isinstance(package, dict) else None
+    manager = manager.partition("@")[0] if isinstance(manager, str) else ""
+    if manager not in ("npm", "pnpm", "yarn", "bun"):
+        locks = (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("bun.lock", "bun"), ("bun.lockb", "bun"))
+        manager = next((tool for lock, tool in locks if (ws / lock).is_file()), "npm")
+    start, use = _commands(names, manager + " run ")
     if not (start and use):
         makefile = next((ws / name for name in ("GNUmakefile", "makefile", "Makefile") if (ws / name).is_file()), None)
         if makefile is not None:

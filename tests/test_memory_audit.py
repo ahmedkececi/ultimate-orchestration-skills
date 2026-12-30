@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -112,6 +113,17 @@ class MemoryAuditTests(unittest.TestCase):
             rows = json.loads(res.stdout)
             self.assertEqual([r["project"] for r in rows], ["-Users-dev-alpha"])
             self.assertEqual(rows[0]["sessions"], 1)
+
+    def test_basic_is_a_secret_only_before_credentials(self):
+        with patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]):
+            import extract_transcripts as ext
+
+        text = "Allow basic auth on /api, basic authentication and basic tests in python3.9."
+        self.assertEqual(ext.sanitize_text(text), text)
+        for text in ("Authorization: Basic c2VjcmV0", "curl with basic dXNlcjpwYXNzd29yZA== now", "Bearer hidden",
+                     'HTTP_AUTHORIZATION="Basic dXNlcjpwd2Q="', "The value is Basic YWxpY2U6c2VjcmV0."):
+            self.assertIn("[REDACTED]", ext.sanitize_text(text))
+            self.assertNotRegex(ext.sanitize_text(text), "c2Vj|dXNl|YWxp|hidden")
 
     def test_extract_redacts_secrets_and_filters_noise(self):
         now = datetime.now(timezone.utc)
@@ -454,6 +466,20 @@ class MemoryAuditTests(unittest.TestCase):
     def _close_extraction(self, summary):
         closed = run_cli("--close", str(summary))
         self.assertEqual(closed.returncode, 0, closed.stderr)
+
+    def test_review_hides_credentials_and_preserves_identifiers(self):
+        root, project, out_dir, transcript = self._cursor_fixture()
+        identifiers = "20261230 12345678-1234-4234-a567-123456789012 " + "abcdef1234567890abcd" * 2
+        secrets = ["gsk_" + "a" * 40, "hf_" + "b" * 34, "sk_live_" + "c" * 24, "ya29." + "d" * 40,
+                   "eyJ" + "a" * 20 + "." + "b" * 20 + "." + "c" * 20, "password=hidden",
+                   "postgres://user:hide-me@db/name", "-----BEGIN PRIVATE KEY-----\r\nprivate-data\r\n-----END PRIVATE KEY-----"]
+        write_jsonl(transcript, [make_msg("2026-12-20T12:00:00Z", "user", identifiers + "\n" + "\n".join(secrets))])
+        summary = self._run_extraction(root, project, out_dir, "--since", "2026-12-19").read_text(encoding="utf-8")
+        for value in secrets[:5] + ["hidden", "hide-me", "private-data", "PRIVATE KEY"]:
+            with self.subTest(value=value):
+                self.assertNotIn(value, summary)
+        self.assertIn(identifiers, summary)
+        self.assertEqual(summary.count("[REDACTED]"), len(secrets))
 
     def test_bounded_review_closes_only_the_oldest_portion(self):
         root, project, out_dir, transcript = self._cursor_fixture()

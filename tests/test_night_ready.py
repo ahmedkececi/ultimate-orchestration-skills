@@ -57,7 +57,7 @@ class NightReadyTests(unittest.TestCase):
         self.assertEqual(report["plan_complete"]["status"], "no")
         self.assertEqual(run_cli(self.ws, "--autonomous", "--dry-run", *args).returncode, 0)
         self.write_plan({"id": "private", "restricted": True}, {"id": "public", "restricted": False})
-        self.assertEqual(self.audit(*args, code=1)["first_unit"]["id"], "private")
+        self.assertEqual(self.audit(*args)["first_unit"]["id"], "public")
 
     def test_author_can_start_without_an_independent_reviewer(self):
         self.write_plan({"id": "billing", "restricted": True, "lane": OPUS, "review": "independent"})
@@ -149,19 +149,24 @@ class NightReadyTests(unittest.TestCase):
         self.assertEqual([u["id"] for u in complete["blocked"]], ["review", "join"])
         self.assertEqual([u["id"] for u in complete["waiting"]], ["C"])
 
-    def test_planner_requires_review_for_below_tier_work(self):
-        self.write_plan({"id": "fallback", "restricted": True, "lane": "claude-sonnet-5-6:high"})
+    def test_missing_reviewer_blocks_only_a_required_review(self):
+        unit = {"id": "fallback", "restricted": True, "lane": "claude-sonnet-5-6:high"}
+        self.write_plan(unit)
+        # For work below the tier a review is only recommended.
+        self.assertEqual(self.audit("--autonomous-plan", self.plan.name)["plan_complete"]["status"], "yes")
+        self.write_plan(dict(unit, review="independent"))
         report = self.audit("--autonomous-plan", self.plan.name)
         self.assertTrue(report["first_unit"]["can_start"])
         self.assertIn("independent", report["plan_complete"]["blocked"][0]["reason"])
         self.assertTrue(any("Morning Queue" in item and "fallback" in item
                             for item in report["context_budget"]["warnings"]))
 
-    def test_first_unit_waits_for_prerequisite_even_with_a_lane(self):
+    def test_first_unit_starts_with_prerequisite(self):
         self.write_plan({"id": "audit", "restricted": False, "after": ["build"]},
                         {"id": "build", "restricted": False})
-        report = self.audit("--autonomous-plan", self.plan.name, code=1)
-        self.assertIn("build", report["first_unit"]["reason"])
+        report = self.audit("--autonomous-plan", self.plan.name)
+        self.assertEqual("build", report["first_unit"]["id"])
+        self.assertTrue(report["first_unit"]["can_start"])
         self.assertEqual(report["plan_complete"]["status"], "yes")
 
     def test_invalid_unit_block_fails_even_in_validation_only_mode(self):

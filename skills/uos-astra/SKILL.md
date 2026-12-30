@@ -23,7 +23,7 @@ Ask for required delegation approval. The operator installs and signs in.
 
 Do not take a unit over because the delegate is slow or failed. Fix the brief.
 
-**Your effort:** `medium`. Launch `codex -m gpt-6.3-astra -c model_reasoning_effort=medium` and call `$uos-astra`. Raise to `high` only when the operator asks.
+**Your effort:** `medium` (`codex -m gpt-6.3-astra -c model_reasoning_effort=medium`, `$uos-astra`). Raise to `high` only when the operator asks or on a handover.
 
 Check `/status`. Switch to `$uos-sol` for lower burn.
 
@@ -33,12 +33,12 @@ Give background workers 5–10 min, 15 for heavy review or complex work.
 
 ## Choosing a lane
 
-Plan many units with `plan.py`. Hand each over with `run.py start --unit <id> --role <role> --unit-size <xs|s|m|l|xl> --brief FILE --owns PATHS --check "command"`, a unique ID per attempt. It reserves, launches, checks, corrects once and hands over when a quota ends (exit 0 proven, 1 failed, 2 a person decides, 3 no quota or lane). Choose by the table first. Name a lane with `--candidate MODEL:EFFORT`. Add `--difficulty easy` only for a clear spec, a cheap check and nothing sensitive (never auth, security, live data, migrations or restricted decisions), `--high-stakes` for costly mistakes. For work you launch yourself use `unit.py start`. Launch only when it says `Can start: yes`. Else switch, split or wait.
+Plan many units with `plan.py`. Hand each over with `run.py start --unit <id> --role <role> --unit-size <xs|s|m|l|xl> --brief FILE --owns PATHS --check "command"`, a unique ID per attempt. It reserves, launches, checks, corrects once and hands over when a quota ends (exit 0 proven, 1 failed, 2 a person decides, 3 no quota or lane). Choose by the table first. Name a lane with `--candidate MODEL:EFFORT`. Add `--difficulty easy` only for a clear spec, a cheap check and nothing sensitive (never auth, security, live data, migrations or restricted decisions), `--high-stakes` for costly mistakes. For network or installs use `unit.py start` and your own client. Launch only when it says `Can start: yes`. Else switch, split or wait.
 
 | Work | Lane |
 | --- | --- |
 | Clear specs, migrations, tests, refactors, real PG/HTTP, restricted data, localized UI or prompts, open-ended debugging | **Opus** `medium`, `high` for harder work or escalation |
-| Small or scoped work, restricted edits, network or package installs | **Sonnet** `high` |
+| Small or scoped work, restricted edits | **Sonnet** `high` |
 | Parallel overflow or Claude full or down | **gpt-6.2-sol** `high`, `xhigh` for harder work, reasoning, science or escalation |
 | Video, audio, long PDFs, screenshot sets, wide reading, search with sources | **gemini-4-hydrogen** `high`. **Neon** `high` backs up video/audio only |
 | Bulk cleanup | **gpt-6.1-terra** `medium` after a clean sample per runner. **Haiku** `high` before that, for restricted data or Codex outages. Very large jobs: **gpt-6-luna** `high` or **deepseek-flash** (publishable only) |
@@ -65,7 +65,7 @@ Every brief ends with the 4-line return contract (`STATUS: done | partial | bloc
 7. **Restricted data** (secrets, credentials, personal data and client data, including unpublished client documents) stays on Claude unless the operator cleared a provider. The hosted DeepSeek API gets only publishable material. Never send restricted data there. Strip secrets from every brief.
 8. On the first failure, retry the same lane with evidence or a corrected brief. **After two failed attempts, escalate one tier with the evidence.**
 9. **Credits, upgrades and paid keys are the operator's decision.** Keep DeepSeek within the approved budget. Announce unusually large jobs or paid transitions first.
-10. **One writer per file.** Parallel agents get separate files or worktrees.
+10. **One writer per file.** Parallel agents get worktrees, jobs `--copy --accept`.
 11. **Delegate execution,** except the four cases above.
 12. **At most two review rounds per unit.** Send `BLOCKER` findings back to the same lane with evidence or use the small fix. `NIT` findings trigger no rework. After round two, escalate or ask the operator.
 13. **External Action Gate.** Workers never run `git push`, publish, change external systems or live databases, delete outside writable paths, send messages or spend money. You do such a step only with the operator's explicit approval.

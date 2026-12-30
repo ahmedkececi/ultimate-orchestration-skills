@@ -26,13 +26,13 @@ Do not take a unit over because the delegate is slow or failed. Fix the brief.
 
 ## Choosing a lane
 
-Plan many units with `plan.py`. Hand each over with `run.py start --unit <id> --role <role> --unit-size <xs|s|m|l|xl> --brief FILE --owns PATHS --check "command"`, a unique ID per attempt. It reserves, launches, checks, corrects once and hands over when a quota ends (exit 0 proven, 1 failed, 2 a person decides, 3 no quota or lane). Use the resolver's score and headroom ranking unless the table fits better. Name a lane with `--candidate MODEL:EFFORT`. Add `--difficulty easy` only for a clear spec, a cheap check and nothing sensitive (never auth, security, live data, migrations or restricted decisions), `--high-stakes` for costly mistakes. For work you launch yourself use `unit.py start`. Launch only when it says `Can start: yes`. Else switch, split or wait.
+Plan many units with `plan.py`. Hand each over with `run.py start --unit <id> --role <role> --unit-size <xs|s|m|l|xl> --brief FILE --owns PATHS --check "command"`, a unique ID per attempt. It reserves, launches, checks, corrects once and hands over when a quota ends (exit 0 proven, 1 failed, 2 a person decides, 3 no quota or lane). Use the resolver's score and headroom ranking unless the table fits better. Name a lane with `--candidate MODEL:EFFORT`. Add `--difficulty easy` only for a clear spec, a cheap check and nothing sensitive (never auth, security, live data, migrations or restricted decisions), `--high-stakes` for costly mistakes. For network or installs use `unit.py start` and your own client. Launch only when it says `Can start: yes`. Else switch, split or wait.
 
 | Work | Lane |
 | --- | --- |
 | Clear specs and other coding | Resolver's choice. **gpt-6.2-sol** `high` while the Claude pool is protected or no scores exist. Use `xhigh` for harder work, reasoning, science or escalation |
-| Real PG/HTTP with local ports or network, localized UI or prompts, open-ended architectural debugging | **Opus** `medium` |
-| Restricted data, network access or package installs, Codex full or down | **Sonnet** `medium` for short, clear work, `high` for harder work. **Opus** `medium` when it needs judgment |
+| Real PG/HTTP with local ports, localized UI or prompts, open-ended architectural debugging | **Opus** `medium` |
+| Restricted data, Codex full or down | **Sonnet** `medium` for short, clear work, `high` for harder work. **Opus** `medium` when it needs judgment |
 | Video, audio, long PDFs, screenshot sets, wide reading, search with sources | **gemini-4-hydrogen** `high`. **Neon** `high` backs up video/audio only |
 | Bulk cleanup | **gpt-6.1-terra** `medium` after a clean sample per runner. **Haiku** `high` before that, for restricted data or Codex outages. Very large jobs: **gpt-6-luna** `high` or **deepseek-flash** (publishable only) |
 | Second opinion on a hard call | **gpt-6.3-astra** `medium`, one well-built question. Mythos/Fable instead, if the operator has it connected |
@@ -57,7 +57,7 @@ Every brief ends with the 4-line return contract (`STATUS: done | partial | bloc
 7. **Restricted data** (secrets, credentials, personal data and client data, including unpublished client documents) stays on Claude unless the operator cleared a provider. The hosted DeepSeek API gets only publishable material. Strip secrets from every brief.
 8. On the first failure, retry the same lane with evidence or a corrected brief. **After two failed attempts, escalate one tier with the evidence.**
 9. **Credits, upgrades and paid keys are the operator's decision.** Keep DeepSeek within the approved budget. Announce unusually large jobs first.
-10. **One writer per file.** Parallel agents get separate files or worktrees.
+10. **One writer per file.** Parallel agents get worktrees, jobs `--copy --accept`.
 11. **Delegate execution,** except the four cases above.
 12. **At most two review rounds per unit.** Send `BLOCKER` findings back to the same lane with evidence or use the small fix. `NIT` findings trigger no rework. After round two, escalate or ask the operator.
 13. **External Action Gate.** Workers never run `git push`, publish, change external systems or live databases, delete outside writable paths, send messages or spend money. You do such a step only with the operator's explicit approval.

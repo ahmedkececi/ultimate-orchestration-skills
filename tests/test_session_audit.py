@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -142,6 +143,38 @@ class SessionAuditTests(unittest.TestCase):
             strict = run_cli(ws, "--strict")
             self.assertEqual(strict.returncode, 1)
             self.assertIn("8192 B", strict.stdout)
+
+    def test_startup_counts_gemini_rules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            (ws / ".orchestration").mkdir()
+            (ws / "GEMINI.md").write_bytes(b"x" * 46081)
+            report = json.loads(run_cli(ws, "--dry-run", "--format", "json").stdout)
+            self.assertEqual(report["context_budget"]["startup_bytes"], 46081)
+            self.assertTrue(report["context_budget"]["over"])
+
+    def test_tracked_run_and_account_files(self):
+        import session_audit
+        for name in ("runs/a/job.json", "receipts/a.json", "units.jsonl", "work-queue.json", "ai-connections.json"):
+            with self.subTest(name=name):
+                self.assertTrue(session_audit._is_tracked_local_or_secret(".orchestration/" + name))
+
+    def test_prune_releases_shared_reservation(self):
+        import session_audit
+        import shared_quota
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            path = ws / "private/shared.json"
+            with patch.dict(os.environ, ORCHESTRATION_SHARED_QUOTA=str(path)):
+                shared_quota.main(["enable"])
+                rid = shared_quota.reserve(ws, "claude", "old", 1, 1)
+                state = ws / resolve_lanes.WORKSPACE_STATE
+                state.parent.mkdir()
+                state.write_text(json.dumps({"_pending": {"old": {"created_at": "2020-01-01T00:00:00Z"}}}))
+                session_audit.inspect_or_prune_pending(ws, prune=True, dry_run=True)
+                self.assertIn(rid, json.loads(path.read_bytes())["reservations"])
+                session_audit.inspect_or_prune_pending(ws, prune=True)
+                self.assertNotIn(rid, json.loads(path.read_bytes())["reservations"])
 
     def test_prune_pending_dry_run_and_apply(self):
         with tempfile.TemporaryDirectory() as tmp:

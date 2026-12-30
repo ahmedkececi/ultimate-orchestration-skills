@@ -26,14 +26,14 @@ These apply to the update by hand below.
 
 1. **Never delete existing skill folders with `rm -rf`.** Always let `install.sh` move each replaced folder to `<skills parent>/skill-backups/` (outside `skills/`, so clients never load duplicates).
 2. **Never modify `.orchestration/`.** Preserve `.orchestration/project-profile.md`, `backlog.md`, `target-rejects.json`, `provider-state.json` (including `_calibration` and `_pending`), `orchestration-checkpoint.md`, `orchestration-ledger.md`, `model-measurements.md`, `provider-catalogs.json`, `manager-lock.json`, `manager-claims/`, `update-check.json`, `autonomous-*.md`, `session-stamp.json`, `pool-limits.json`, `codex-pool.json`, and `skill-local/` untouched.
-3. **Never overwrite user hook files automatically.** Do not overwrite `.codex/hooks.json` or `.agents/hooks.json` unless the operator explicitly asks to install or replace them. If upstream `hooks/hooks.json` or `examples/hooks/*.json` templates changed, require an explicit `trust_review` of the hook diff before adopting any updated hook template.
+3. **Hook files.** The update by hand never changes `.codex/hooks.json` or `.agents/hooks.json` without operator approval and a `trust_review` of template diffs. Automatic updates (`auto_update.py`) add missing UOS lines once to a hook file already running the UOS hook, with a backup.
 4. **Always preview (`--dry-run`) and get explicit operator approval** before writing or moving files.
 
 ## 5-step update workflow
 
 ### 1. Detect current installation
 Inspect how `ultimate-orchestration-skills` is installed in this repository:
-- Check `.claude/skills/` and `.agents/skills/` for existing folders matching known upstream skill names (`uos-astra`, `uos-sol`, `uos-neon`, `uos-fable`, `uos-opus`, `uos-overnight`, `uos-memory`, `uos-benchmarks`, `uos-add-provider`, `uos-update`, `uos-protect`, `uos-close`, `uos-panel` — 13 total skills).
+- Check `.claude/skills/` and `.agents/skills/` for existing folders matching known upstream skill names (`uos-astra`, `uos-sol`, `uos-neon`, `uos-fable`, `uos-opus`, `uos-overnight`, `uos-memory`, `uos-benchmarks`, `uos-add-provider`, `uos-update`, `uos-protect`, `uos-close`, `uos-panel`, `uos-awake`, 14 total skills).
 - If the operator installed via the **Claude Code native plugin** (`/plugin install ultimate-orchestration-skills --marketplace ahmedkececi/ultimate-orchestration-skills`) rather than copying into `.claude/skills/`, stop before touching local folders and show the native plugin update commands:
   ```text
   /plugin marketplace update ahmedkececi/ultimate-orchestration-skills

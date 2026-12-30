@@ -1,6 +1,7 @@
 """Worker stages and reviews of the files a unit delivers."""
 
 import json
+import os
 from pathlib import Path
 import shlex
 import sys
@@ -151,6 +152,18 @@ class UnitStageTests(UnitWorkspace):
         row, = json.loads(self.cli("resume", "--format", "json"))
         self.assertEqual((row["review_state"], row["review_changed"]), ("stale", names))
         self.assertIn("Review: stale", self.cli("resume"))
+
+    def test_review_covers_the_execute_bit(self):
+        if os.name == "nt":
+            self.skipTest("No executable bit on Windows")
+        self.cli(*START, "--owns", "login.py")
+        path = self.write("login.py")
+        self.review()
+        path.chmod(0o755)
+        self.assertEqual(self.row()["review_state"], "stale")
+        self.assertIn("changed since review", self.cli(*FINISH, "accepted", "--check", CHECK, ok=False))
+        self.review()
+        self.cli(*FINISH, "accepted")
 
     def test_checks_that_change_reviewed_content_require_another_review(self):
         self.cli(*START, "--high-stakes", "--owns", "code.txt")

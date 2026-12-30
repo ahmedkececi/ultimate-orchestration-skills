@@ -277,7 +277,7 @@ def allowed(ws, branch=None):
     """Full access is on, for this branch if one is named."""
     row, now = grants(ws), datetime.now(timezone.utc)
     return bool(settings(ws)["mode"] == "full" and row and branch in (None, row["branch"])
-                and now < lanes.parse_iso_utc(row["until"]) <= now + timedelta(hours=8))
+                and now < lanes.parse_iso_utc(row["until"]) <= now + timedelta(hours=8, minutes=1))
 
 
 STEP = ("do", "ok", "detail", "lines")  # What a manager did. Only the panel shows these rows.
@@ -334,6 +334,36 @@ def _chat(path, *, repair=False):
             yield row, stamp
 
 
+def watch_version(ws, pid):
+    path = _path(ws, "watch.json")
+    running = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    return running.get("version") if pid and running.get("pid") == pid else "4.8.0"
+
+
+def older_watch(ws):
+    """Under the state lock. A v4.8.0 watcher puts panel messages on the command line."""
+    try:
+        with file_mutex(folder(ws) / WATCH_LOCK, timeout_sec=0):
+            return False
+    except TimeoutError:
+        from auto_update import newer
+
+        return not newer(watch_version(ws, state(ws)["pid"]), "4.8.0")
+
+
+def publish_waiting(ws):
+    """Only the new watcher, holding both locks, can make the rows visible to v4.8.0 hooks."""
+    path = _path(ws, "chat.jsonl")
+    rows = [row for row, _ in _chat(path)]
+    changed = False
+    for row in rows:
+        if row.get("place") == "waiting":
+            row["place"] = "panel"
+            changed = True
+    if changed:
+        write_atomic(path, "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), newline="\n")
+
+
 def post(ws, sender, kind, text, *, require_enabled=False, _held=False, _source=None, _request=None, **fields):
     with (nullcontext() if _held else _locked(ws)):
         if require_enabled and not settings(ws)["enabled"]:
@@ -349,10 +379,12 @@ def post(ws, sender, kind, text, *, require_enabled=False, _held=False, _source=
             fields["quote"] = dict(quote, text=redact(quote["text"]))
         path = _path(ws, "chat.jsonl")
         number, question, original, edited = 0, False, False, "edit" not in fields
+        held = False
         cutoff = datetime.now(timezone.utc) - timedelta(days=30)
         read, expired, references = None, set(), {}
         for row, stamp in _chat(path, repair=True):
             number = row["id"]
+            held = held or row.get("place") == "waiting"
             if _source and row.get("source") == _source:  # Restart between append and transcript cursor.
                 return row
             if quote and number == quote["id"]:
@@ -394,6 +426,12 @@ def post(ws, sender, kind, text, *, require_enabled=False, _held=False, _source=
             cancel_permission(ws, interactive(ws))
         row = {"id": number + 1, "at": utc_now(), "from": sender, "kind": kind, "text": redact(text), **fields}
         _message(sender, kind, row["text"], fields)
+        if sender == "user" and kind == "message" and fields.get("place") == "panel" and (held or older_watch(ws)):
+            # A later row must not advance the chat's delivery cursor past a held row during replacement.
+            from relay import start_watch
+
+            start_watch(ws)
+            row["place"] = "waiting"
         if _source:
             row["source"] = _source
         if _request:
@@ -595,7 +633,7 @@ def panel_text(ws, rows, *, plain=False):
 def delivered(turn, through):
     # The handover cursor (state.read) waits for a successful Stop.
     turn.update(delivered=max(through, turn.get("delivered", 0)), panel=True, open=True, stopped=False, wait=None)
-    for key in ("queued", "queue_sent", "quiet"):
+    for key in ("queued", "queue_sent", "quiet", "knocked", "knocks"):
         turn.pop(key, None)
 
 
@@ -685,7 +723,7 @@ def forget(ws):
         if settings(ws)["enabled"]:
             raise RelayError(FORGET_ON)
         files = [_path(ws, name) for name in ("chat.jsonl", "note.md", "interactive.json", "turn.json", "state.json",
-                                         "grants.json")]
+                                         "grants.json", "watch.json")]
         for path in files:
             path.unlink(missing_ok=True)
 
@@ -1039,7 +1077,7 @@ def successor(ws, *, avoid=(), rows=None):
     available = [r for r in rows if r["status"] in ("ready", "unknown", "protected")
                  and (r["pct"] is None or r["pct"] < 90)]
     if available:
-        return min(available, key=lambda r: (r["status"] == "protected", r["pct"] is None)), None
+        return min(available, key=lambda r: (r["pct"] is None or r["status"] == "unknown", r["status"] == "protected")), None
     resets = (r["reset"] for r in rows if r["status"] == "full" and r["reset"])
     return None, min(resets, key=lanes.parse_iso_utc, default=None)
 

@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from catalogs import safe_output
 import receipt
 import relay_state
+from secret_patterns import secret_path as _secret_path
 from shared_quota import write_file
 from state_lock import state_lock
 import unit
@@ -38,6 +40,12 @@ WORDS = {
     "The checked branch or commit changed. Ask again when it is ready.": "Denetlenen dal veya kayıt değişti. Hazır olduğunda yeniden isteyin.",
     "Update this branch from its remote before pushing.": "Göndermeden önce bu dalı uzak depodan güncelleyin.",
     "A commit contains changes that were never accepted.": "Bir kayıtta kabul edilmemiş değişiklikler var.",
+    "The receipt for {0} is missing or invalid. Run your check again.": "{0} görevinin kanıtı eksik veya geçersiz. Kontrolünü yeniden çalıştır.",
+    "The pre-push hook changed in this work. Review it and push by hand.": "Bu işte pre-push kancası değişti. İnceleyip elle gönderin.",
+    "Git LFS needs a pre-push hook. Install it and push by hand.": "Git LFS için pre-push kancası gerekir. Kurup elle gönderin.",
+    "The pre-push hook failed. Check it before pushing again.": "Pre-push kancası başarısız oldu. Yeniden göndermeden önce denetleyin.",
+    "The pre-push hook timed out. Push by hand.": "Pre-push kancası zaman aşımına uğradı. Elle gönderin.",
+    "Could not run the pre-push hook. Push by hand.": "Pre-push kancası çalıştırılamadı. Elle gönderin.",
     "Publishing found a possible secret in the changes.": "Yayımlanacak değişikliklerde gizli bilgi olabilecek içerik bulundu.",
     "A committed file is too large to check for secrets.": "Bir kayıt dosyası gizli bilgi denetimi için fazla büyük.",
     "A file from an accepted unit has uncommitted changes.": "Kabul edilen bir görevin dosyasında kaydedilmemiş değişiklikler var.",
@@ -75,7 +83,6 @@ BRANCH = re.compile(r"[^\x00-\x20\x7f]+")
 VERSION = re.compile(r"v?(?:0|[1-9][0-9]{0,15})(?:\.(?:0|[1-9][0-9]{0,15})){2}")
 HOST = r"[A-Za-z0-9][A-Za-z0-9.-]*"
 REPO = re.compile(r"/([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+)")
-KEY_FILES = re.compile(r"(?:\.(?:pem|key|p12|pfx)$|^service-account.*\.json$)")
 KEY_FORMAT = re.compile(
     r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"
     r"|\b(?:sk-[A-Za-z0-9_-]{16,}|sk_(?:live|test)_[A-Za-z0-9]{16,}"
@@ -95,10 +102,15 @@ PLACEHOLDER = re.compile(
     r"|\$\{[\w-]+\}$|\{\{[\w-]+\}\}$|<[\w-]+>$|(.{1,8})\1+$)", re.I
 )
 TIMEOUT = 30
+HOOK_TIMEOUT = 300  # Many projects run their tests in this hook.
 
 
 class PublishError(ValueError):
     pass
+
+
+def _message(ws, word):
+    return WORDS[word] if relay_state.settings(ws)["lang"] == "tr" else word
 
 
 def _env(ws):
@@ -123,7 +135,7 @@ def _env(ws):
     return env
 
 
-def _run(args, cwd, env, *, data=None, before=None):
+def _run(args, cwd, env, *, data=None, before=None, timeout=TIMEOUT):
     if not Path(args[0]).is_absolute():
         # On Windows the executable search can otherwise consider the current directory first.
         executable = next((found for path in os.get_exec_path(env)
@@ -133,13 +145,13 @@ def _run(args, cwd, env, *, data=None, before=None):
         args = [executable, *args[1:]]
     if before is None:
         options = {"input": data} if data is not None else {"stdin": subprocess.DEVNULL}
-        return subprocess.run(args, cwd=cwd, env=env, capture_output=True, timeout=TIMEOUT, **options)
+        return subprocess.run(args, cwd=cwd, env=env, capture_output=True, timeout=timeout, **options)
     with before():
         child = subprocess.Popen(args, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                  stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL)
     with child:
         try:
-            out, err = child.communicate(data, timeout=TIMEOUT)
+            out, err = child.communicate(data, timeout=timeout)
         except subprocess.TimeoutExpired:
             child.kill()
             raise
@@ -197,6 +209,7 @@ class Repository:
         self.branch, self.head = self.position(branch)
         self.ref = "refs/heads/" + self.branch
         self.common = (ws / os.fsdecode(self.source("rev-parse", "--git-common-dir").rstrip(b"\n"))).resolve()
+        self.outgoing = set()
         self.address, self.gh_repo, self.destination = self.remote()
 
     def prepare(self, scratch):
@@ -269,6 +282,7 @@ class Repository:
         if push_urls and _remote_address(self.ws, push_urls[0], self.env) != (address, repo, identity):
             raise PublishError("The branch has no single safe remote address.")
         destination = hashlib.sha256(os.fsencode(json.dumps([name, address, identity]))).hexdigest()
+        self.remote_name, self.remote_url = name, (push_urls or urls)[0]
         return address, repo, destination
 
     def recheck(self):
@@ -299,7 +313,57 @@ class Repository:
             os.fsdecode(item) for item in staged.split(b"\0") if item
         }
 
+    def pre_push(self, ref, oid, previous, authorize):
+        # Ask Git only for the path, including user config and linked worktrees.
+        # The actual push still runs in isolation. Give the hook no inherited credentials.
+        keep = {"HOME", "USERPROFILE", "PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "APPDATA",
+                "LOCALAPPDATA", "XDG_CONFIG_HOME", "TMPDIR", "TEMP", "TMP", "LC_ALL", "GIT_TERMINAL_PROMPT"}
+        env = {k: v for k, v in self.env.items() if k.upper() in keep}
+        raw = _output(_run(["git", "rev-parse", "--git-path", "hooks/pre-push"], self.ws, env))
+        hook = self.ws / os.fsdecode(raw.rstrip(b"\r\n"))
+        if not hook.is_file() or (os.name != "nt" and not os.access(hook, os.X_OK)):
+            result = _run(["git", "grep", "--quiet", "-iE", r"^[[:space:]]*[^#[:space:]].*[[:space:]]filter=lfs([[:space:]]|$)",
+                           self.head, "--", ".gitattributes", "**/.gitattributes"], self.scratch, self.env)
+            _output(result, codes=(0, 1))
+            if not result.returncode:
+                raise PublishError(_message(self.ws, "Git LFS needs a pre-push hook. Install it and push by hand."))
+            return
+
+        # Include the wrapper directory (Husky uses .husky/_), and both ends of a symlink.
+        for path in (Path(os.path.abspath(hook)), hook.resolve()):
+            if not path.is_relative_to(self.ws):
+                continue
+            folder = path.parent
+            if folder.name == "_" and folder.parent.name.casefold() == ".husky":
+                folder = folder.parent
+            root = (path if folder == self.ws else folder).relative_to(self.ws).as_posix().casefold()
+            if any(receipt.owns(name.casefold(), [root]) or receipt.owns(root, [name.casefold()]) for name in self.outgoing):
+                raise PublishError(_message(self.ws, "The pre-push hook changed in this work. Review it and push by hand."))
+
+        args = [str(hook), self.remote_name, self.remote_url]
+        data = os.fsencode(f"{ref} {oid} {ref} {previous or '0' * len(oid)}\n")
+        if ref != self.ref:  # The new annotated tag exists only in the temporary object store.
+            env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = str(self.scratch / "objects")
+        if os.name == "nt":
+            # Git for Windows knows how to launch extensionless scripts and their interpreters.
+            updates = self.scratch / "updates"
+            updates.write_bytes(data)
+            args = ["git", "-c", f"core.hooksPath={hook.parent}", "hook", "run", f"--to-stdin={updates}",
+                    "pre-push", "--", *args[1:]]
+            data = None
+        try:
+            result = _run(args, self.ws, env, data=data, before=authorize, timeout=HOOK_TIMEOUT)
+        except subprocess.TimeoutExpired as exc:
+            raise PublishError(_message(self.ws, "The pre-push hook timed out. Push by hand.")) from exc
+        except OSError as exc:
+            raise PublishError(_message(self.ws, "Could not run the pre-push hook. Push by hand.")) from exc
+        if result.returncode:
+            detail = receipt.redact((result.stderr + b"\n" + result.stdout).decode("utf-8", "replace").strip())
+            raise PublishError(_message(self.ws, "The pre-push hook failed. Check it before pushing again.") + " " + detail[-500:])
+        self.recheck()
+
     def send(self, ref, oid, previous, authorize):
+        self.pre_push(ref, oid, previous, authorize)
         # The exact lease seals the checked remote tip against a concurrent rewind.
         # Branch callers prove fast-forward ancestry before this command can run.
         args = ["git", "push", "--no-follow-tags", f"--force-with-lease={ref}:{previous or ''}",
@@ -328,30 +392,45 @@ class Repository:
 
 
 def _accepted(ws):
-    files, owned = defaultdict(set), []
-    for row in unit.load_units(safe_output(ws, unit.LOG)).values():
-        if row.get("result") != "accepted":
-            continue
-        owned.extend(row["owned"])
-        if not row.get("receipt"):
-            continue
-        path = receipt.receipt_path(ws, row["id"])
-        proof = receipt.read_receipt(path, row["id"])
-        if (row["receipt"] != path.relative_to(ws).as_posix() or proof["base"] != row["base"]
-                or proof["owned"] != row["owned"] or proof["verdict"] != "proven"):
-            raise PublishError(UNACCEPTED)
-        for name, digest in proof["fingerprints"].items():
-            files[name].add(digest)
-    return files, owned
+    rows = unit.load_units(safe_output(ws, unit.LOG))
+    return [row for row in reversed(rows.values()) if row.get("result") == "accepted"]
 
 
-def _secret_path(name):
-    parts = name.lower().replace("\\", "/").split("/")
-    base = parts[-1]
-    return (bool({"secrets", ".ssh", ".aws"} & set(parts))
-            or base in {".netrc", ".git-credentials", ".npmrc", ".pypirc"}
-            or (base == ".env" or base.startswith(".env.")) and not base.endswith((".example", ".sample", ".template"))
-            or KEY_FILES.search(base))
+def _verify_receipts(ws, accepted, needed):
+    # Several units may own the same file. A valid proof of each outgoing version suffices.
+    missing = {}
+    for row in accepted:
+        if not needed:
+            return
+        names = [name for name in needed if receipt.owns(name, row["owned"])]
+        if not names or not row.get("receipt"):
+            continue
+        try:
+            path = receipt.receipt_path(ws, row["id"])
+            proof = receipt.read_receipt(path, row["id"])
+            if (row["receipt"] != path.relative_to(ws).as_posix() or proof["base"] != row["base"]
+                    or proof["owned"] != row["owned"] or proof["verdict"] != "proven"):
+                raise ValueError
+        except (OSError, ValueError):
+            for name in names:
+                missing.setdefault(name, row)
+            continue
+        for name in names:
+            if name in proof["fingerprints"]:
+                digest = proof["fingerprints"][name]
+                needed[name] = [choices for choices in needed[name] if digest not in choices]
+                if not needed[name]:
+                    del needed[name]
+    for name in needed:
+        if name in missing:
+            row = missing[name]
+            args = [sys.executable, "-I", "-B", receipt.__file__, "run", "--unit", row["id"], "--base", row["base"],
+                    "--owned", *row["owned"], "--check", "<your check>"]
+            command = subprocess.list2cmdline(args) if os.name == "nt" else shlex.join(args)
+            word = _message(ws, "The receipt for {0} is missing or invalid. Run your check again.")
+            raise PublishError(word.format(row["id"]) + "\n" + command)
+    if needed:
+        raise PublishError(UNACCEPTED)
 
 
 def _secret(text):
@@ -393,6 +472,7 @@ def _check_history(repo, previous, accepted, granted_head):
     needs_proof = set(repo.git("rev-list", "--ignore-missing", *(["^" + granted_head] if granted_head else []), "--stdin",
                                data=revisions).splitlines())
     seen = {}
+    needed = defaultdict(list)
     for commit_oid in commits:
         commit = commit_oid.decode("ascii")
         require_proof = commit_oid in needs_proof
@@ -402,12 +482,13 @@ def _check_history(repo, previous, accepted, granted_head):
         fields = iter(data.split(b"\0")[:-1])
         for info, path in zip(fields, fields):
             name = os.fsdecode(path)
+            repo.outgoing.add(name)
             # Combined records have one leading colon and old mode per parent.
             meta = info.lstrip(b":")
             parts = meta.split()
             modes = parts[:len(info) - len(meta) + 1]
             mode, oid = modes[-1], parts[-2]
-            if require_proof and (name not in accepted or b"160000" in modes):
+            if require_proof and b"160000" in modes:
                 raise PublishError(UNACCEPTED)
             digests = {None}
             if mode != b"000000":
@@ -425,8 +506,9 @@ def _check_history(repo, previous, accepted, granted_head):
                     if mode != b"120000" and b"\r" not in blob and b"\0" not in blob and b"\n" in blob:
                         seen[key].add(hashlib.sha256(blob.replace(b"\n", b"\r\n")).hexdigest())
                 digests = seen[key]
-            if require_proof and not digests & accepted[name]:
-                raise PublishError(UNACCEPTED)
+            if require_proof:
+                needed[name].append(digests)
+    _verify_receipts(repo.ws, accepted, needed)
 
 
 @contextmanager
@@ -465,9 +547,10 @@ def _publishing(ws, what, approved):
         yield repo, journal.setdefault("tags", {}), save, launch, approved[1] if approved else grant["head"]
 
 
-def _finished(repo, accepted, owned):
+def _finished(repo, accepted):
     repo.recheck()
-    if any(name in accepted or receipt.owns(name, owned) for name in repo.dirty()):
+    owned = [root for row in accepted for root in row["owned"]]
+    if any(receipt.owns(name, owned) for name in repo.dirty()):
         raise PublishError("A file from an accepted unit has uncommitted changes.")
 
 
@@ -490,9 +573,9 @@ def preview(ws, what):
             else:
                 if previous == repo.head:
                     raise PublishError("The branch is already pushed.")
-                accepted, owned = _accepted(ws)
+                accepted = _accepted(ws)
                 _check_history(repo, previous, accepted, repo.head)
-                _finished(repo, accepted, owned)
+                _finished(repo, accepted)
                 try:
                     _check_history(repo, previous, accepted, None)
                     facts["checked"] = True
@@ -519,9 +602,9 @@ def push(ws, approved=None):
                 return True, "The branch is already pushed."
             if approved and previous != approved[3]:
                 raise PublishError(CHANGED)
-            accepted, owned = _accepted(ws)
+            accepted = _accepted(ws)
             _check_history(repo, previous, accepted, head)
-            _finished(repo, accepted, owned)
+            _finished(repo, accepted)
             if not repo.send(repo.ref, repo.head, previous, authorize):
                 raise PublishError(PUSH_UNCONFIRMED)
             return True, "The branch was pushed."

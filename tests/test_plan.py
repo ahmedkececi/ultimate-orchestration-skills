@@ -199,9 +199,13 @@ class PlanningTests(unittest.TestCase):
         raw = state((95, 10, 10))
         raw["claude"]["five_hour_resets_at"] = "2026-12-26T17:00:00Z"
         self.assertIn("17:00", self.run_plan(raw, unit("A", lane=OPUS))["conflict"])
-        row = self.run_plan(state(), unit("B", restricted=True, lane="claude-sonnet-5-6:high"))["units"][0]
-        self.assertEqual(row["status"], "operator needed")
-        self.assertEqual(row["review"], "independent")
+
+    def test_below_tier_review_can_proceed_with_one_family(self):
+        job = unit("B", restricted=True, lane="claude-sonnet-5-6:high")
+        row = self.run_plan(state(), job)["units"][0]
+        self.assertEqual((row["review"], row["status"]), ("recommended", "now"))
+        self.assertIsNone(row["review_lane"])
+        self.assertFalse(self.run_plan(state(), dict(job, review="independent"))["feasible"])
 
     def test_order_dependencies_and_optional_work(self):
         a = unit("A", lane=OPUS)
@@ -325,8 +329,9 @@ class PlanningTests(unittest.TestCase):
                     self.assertEqual(restricted["lane"], OPUS)
                     self.assertGreaterEqual(a["score"], floor)
                     if a["score"] < 91:
-                        self.assertIsNotNone(a["review_lane"])
-                        self.assertNotEqual(a["pool"], a["review_pool"])
+                        self.assertEqual(a["review"], "recommended")
+                        if a["review_lane"]:
+                            self.assertNotEqual(a["pool"], a["review_pool"])
                     count += 1
             self.assertGreaterEqual(count, minimum)
         self.assertLess(time.monotonic() - start, 20)

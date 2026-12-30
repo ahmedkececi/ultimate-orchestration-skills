@@ -63,6 +63,29 @@ def _locale():
     return "tr" if any(os.environ.get(key, "").lower().startswith("tr") for key in locales) else "en"
 
 
+def _has_claude(ws):
+    """Check the selected login locally. The review itself checks live quota."""
+    if not shutil.which("claude"):
+        return False
+    scripts = str(HERE.parents[1] / "uos-benchmarks" / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    try:
+        import accounts
+        import logins
+        import resolve_lanes
+
+        profile = ws / ".orchestration/project-profile.md"
+        lanes = resolve_lanes.parse_authorized_lanes(profile.read_text(encoding="utf-8")) if profile.exists() else None
+        if lanes is not None and not any(resolve_lanes.normalize_pool(lane["pool"]).partition(":")[0] == "claude"
+                                         for lane in lanes.values()):
+            return False
+        home = accounts.home_of(ws, accounts.load(ws).get("claude", {}))
+        return logins.signed_in("claude", home) if home else bool(logins.default_login("claude", Path.home()))
+    except (ImportError, OSError, ValueError):
+        return False
+
+
 def notice(ws, *, language=None):
     """Claim one notice for today without opening transcripts or the review cursor."""
     out = _out(ws)
@@ -70,7 +93,7 @@ def notice(ws, *, language=None):
     day = datetime.fromtimestamp(now).date().isoformat()
     try:
         state = extractor.read_due(out)
-        if state.get("told") == day or not _due(state, now):
+        if state.get("told") == day or not _due(state, now) or not _has_claude(ws):
             return None
         with extractor.cursor_lock(out, extractor.DUE_LOCK, blocking=False):
             state = extractor.read_due(out)
@@ -79,7 +102,8 @@ def notice(ws, *, language=None):
             extractor.write_json(extractor.due_path(out), {**state, "told": day})
     except (extractor.AuditError, OSError, TypeError, ValueError, IndexError):
         return None
-    chars, tokens = f"{state['chars']:,}", f"{state['chars'] + 25000:,}"
+    # One portion, roughly four characters per token, plus instructions, notes and output.
+    chars, tokens = f"{state['chars']:,}", f"{min(state['chars'], 299000) // 4 + 25000:,}"
     skill = HERE.parent / "SKILL.md"
     if (language or _locale()) == "tr":
         approval = ('Başlamak için "ok" de. Öneriler ayrıca onay ister.' if state.get("ask") else

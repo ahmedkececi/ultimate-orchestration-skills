@@ -186,6 +186,62 @@ class LiveQuotaTests(unittest.TestCase):
         self.addCleanup(client.stop)
         return client
 
+    def test_codex_request_distinguishes_refusal_from_a_lost_reply(self):
+        ready = 'input()\nprint(\'{"id":1,"result":{}}\', flush=True)\ninput()\ninput()\n'
+        for case, server in (("before", "input()"), ("after", ready),
+                             ("refused", ready + 'print(\'{"id":2,"error":{"code":-1}}\')')):
+            with self.subTest(case=case):
+                (self.root / "server.py").write_text(server)
+                with self.assertRaises(live_quota.NO_ANSWER) as error:
+                    live_quota.codex_request(self.home, "thread/queue/add", {})
+                self.assertEqual(isinstance(error.exception, live_quota.Unanswered), case == "after")
+
+    def test_google_refresh_keeps_legacy_reading(self):
+        root = self.root / ".gemini"
+        root.mkdir()
+        token = root / "oauth_creds.json"
+        token.write_text("{}")
+        info = token.stat()
+        old = live_quota.shared_quota._digest(str([(str(token), info.st_ino, info.st_mtime_ns, info.st_size)]))
+        live_quota.publish("gemini||" + old, {"source_time": datetime.now(timezone.utc).isoformat(), "weekly_pct": 33})
+        login = live_quota.login_name("gemini")
+        self.assertEqual(live_quota.heard(login)["weekly_pct"], 33)
+        token.write_text('{"access_token":"renewed"}')
+        self.assertEqual(live_quota.login_name("gemini"), login)
+        self.assertEqual(live_quota.heard(login)["weekly_pct"], 33)
+        account = root / "google_accounts.json"
+        account.write_text('{"active":"a"}')
+        first = live_quota.login_name("gemini")
+        account.write_text('{"active":"b"}')
+        self.assertNotEqual(live_quota.login_name("gemini"), first)
+
+    def test_old_inactive_notes_are_removed(self):
+        old, recent = "gemini||gone", "claude||recent"
+        for key in (old, recent):
+            live_quota.note(key, [5])
+        active = live_quota.login_name("codex", self.home)
+        live_quota.note(active, [3])
+        os.utime(live_quota._path(active), (1, 1))
+        os.utime(live_quota._path(old), (1, 1))
+        live_quota.due(live_quota.login_name("gemini"))
+        self.assertTrue(live_quota._path(active).is_file())
+        self.assertTrue(live_quota._path(recent).is_file())
+        self.assertFalse(live_quota._path(old).exists())
+
+    def test_busy_notes_are_not_overwritten(self):
+        for login in ("claude||", "gemini||"):
+            with live_quota.file_mutex(live_quota._path(login).with_suffix(".lock")):
+                live_quota.note(login, [50])
+                if login.startswith("claude"):
+                    windows = {k: {"utilization": 20, "resets_at": int(time.time()) + 3600}
+                               for k in ("five_hour", "seven_day")}
+                    live_quota._claude_said(windows, login, lambda: login)
+                else:
+                    worker = live_quota.Gemini(login, self.fail)
+                    with patch.object(worker, "_question", side_effect=ValueError):
+                        worker.run()
+                self.assertEqual(live_quota._read(login), {})
+
     def test_one_session_reads_again_after_one_and_three_seconds(self):
         client = self.gemini("normal")
         path = self.root / "asked"

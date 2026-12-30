@@ -788,7 +788,7 @@ class Dashboard:
                     continue
                 key = "note wait" if stage == "waiting" else "note done"
                 text = self.phrase(item) if stage == "done" else self.t(item["kind"])
-                notify.send(f"UOS · {item['ws'].name}", self.t(key, u=uid, r=text))
+                notify.send(f"UOS · {item['ws'].name}", self.t(key, u=uid, r=text), cwd=item["ws"])
         self.known = set(jobs)
 
     def counts(self, done, waiting):
@@ -1222,7 +1222,10 @@ class Dashboard:
                 return False
             relay_state.post(ws, "user", "answer", text, to=question, place="panel")
         else:
-            relay_state.post(ws, "user", "message", text, now=now, place="panel")
+            row = relay_state.post(ws, "user", "message", text, now=now, place="panel")
+            if row["place"] == "waiting":
+                self.message = panel.todo_word("Asked for, waiting for the manager.", self.lang)
+                return True
         self.message = self.t("relay sent")
         return True
 

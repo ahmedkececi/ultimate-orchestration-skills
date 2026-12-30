@@ -138,7 +138,8 @@ class MemoryClientsTests(unittest.TestCase):
         log = self.agy("human", "x" * 7000)
         self.agy("worker", "x" * 50000, mode="headless")
         now = datetime.fromisoformat(STAMP.replace("Z", "+00:00")) + timedelta(days=1)
-        with patch.dict(os.environ, self.env), patch.object(memory_due.time, "time", return_value=now.timestamp()):
+        with patch.dict(os.environ, self.env), patch.object(memory_due.time, "time", return_value=now.timestamp()), \
+                patch.object(memory_due, "_has_claude", return_value=True):
             memory_due._count(self.ws)
             self.assertIn("21,032", memory_due.notice(self.ws, language="en"))
             with log.open("a", encoding="utf-8") as handle:

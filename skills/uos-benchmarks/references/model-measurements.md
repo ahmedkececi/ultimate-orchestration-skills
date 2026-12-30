@@ -246,7 +246,7 @@ Source: [Artificial Analysis](https://artificialanalysis.ai/leaderboards/models)
 
 ## Historical routing reference
 
-The bundled default for projects without their own benchmark update. The scores are computed from the December 26, 2026 table above with the rubric in [profile-rubric.json](profile-rubric.json): each test is scaled against the best result in the table. Index and s/task come from the same source, [Artificial Analysis](https://artificialanalysis.ai/leaderboards/models). `deepseek-flash` is V4.1 Flash 1214, which [DeepSeek serves under that name](https://api-docs.deepseek.com/quick_start/pricing/).
+The bundled default for projects without their own benchmark update. The scores are computed from the December 26, 2026 table above with the rubric in [profile-rubric.json](profile-rubric.json). Each test is scaled against a fixed reference, the best result of that day, so a stronger new model gets more than 100 points and the other scores stay. Index and s/task come from the same source, [Artificial Analysis](https://artificialanalysis.ai/leaderboards/models). `deepseek-flash` is V4.1 Flash 1214, which [DeepSeek serves under that name](https://api-docs.deepseek.com/quick_start/pricing/).
 
 | Model (effort) | Provider / client | Index | Coding | Reasoning | Accuracy | Knowledge work | s/task |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |

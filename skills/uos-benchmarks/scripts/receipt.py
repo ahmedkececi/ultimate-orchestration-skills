@@ -1,6 +1,8 @@
 """Run checks and record the files and test changes they cover."""
 
 import argparse
+import ast
+import errno
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 import hashlib
@@ -15,44 +17,44 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 import time
 import unicodedata
+import warnings
 
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import connect_ai
 import runners
 from catalogs import _configure_stdio, safe_output
 from resolve_lanes import _write_json_atomic
+from secret_patterns import SECRET, SECRET_OPTION, redact
 from state_lock import state_lock
 
 
 EXIT = {"proven": 0, "valid": 0, "failed": 1, "needs-review": 3, "stale": 4}
 CHECK_TIMEOUT = dict(type=float, default=300, help="Seconds per check (default 300)")
-SECRET_OPTION = r"--[\w-]*(?:token|password|passwd|secret|api[_-]?key|private[_-]?key)"
-SECRET = re.compile(
-    rf"""(?ix)
-    (?:\b[\w-]*(?:token|password|passwd|secret|api[_-]?key|access[_-]?key(?:[_-]?id)?|private[_-]?key|pwd)
-       ["'\s*_`]*[:=][\s*_`]*|(?:bearer|basic|{SECRET_OPTION})\s+)
-    (?:"[^"\n]*"|'[^'\n]*'|[^\s,;"']+)
-    |(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|ASIA|AIza)[\w.-]{{8,}}
-    |://[^/\s:@]+:[^/\s@]+@
-    |-----BEGIN [\w ]*PRIVATE KEY-----[\s\S]*?(?:-----END [\w ]*PRIVATE KEY-----|\Z)
-    """
-)
+ERROR_LINE = re.compile(r"error|fail|exception|traceback|assert|expected|fatal|panic", re.I)
 
 
 def utc_now():
     return datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
-def redact(text):
-    return SECRET.sub("[REDACTED]", text)
-
-
 class CheckError(ValueError):
     pass
+
+
+def windows_program(ws, name):
+    """CreateProcess looks for npm.exe. Use PATHEXT to find npm.cmd, and the project for ./gradlew or gradlew.bat."""
+    path = ws / name
+    if "/" in name or path.suffix.lower() in (".bat", ".cmd"):
+        for file in (path, path.with_name(path.name + ".bat"), path.with_name(path.name + ".cmd")):
+            if file.suffix.lower() in (".bat", ".cmd", ".exe") and file.is_file():
+                return str(file)
+    return shutil.which(name) or name
 
 
 def split_check(check):
@@ -68,50 +70,105 @@ def split_check(check):
     return argv
 
 
+def error_lines(text, limit):
+    errors = "\n".join(line[:300] for line in text.splitlines() if ERROR_LINE.search(line))
+    return errors.encode("utf-8")[-limit:]
+
+
+def collect_output(stream, output):
+    """Drain the pipe without keeping an unbounded log, even for a single long line."""
+    for chunk in iter(lambda: stream.read(65536), b""):
+        output.extend(chunk)
+        if len(output) > 131072:
+            earlier = output[:-65536].decode("utf-8", "replace")
+            output[:-65536] = error_lines(redact(earlier), 8192) + b"\n...\n"
+
+
+def check_hint(row, *, tr=False):
+    names = row.get("hidden", [])
+    if not names or not isinstance(names, list) or not all(map(connect_ai.setting_name, names)):
+        return ""
+    command = connect_ai.allow_command("checks", names[0])
+    if tr:
+        return f"Şu ayarlar kontrolden gizlendi: {', '.join(names)}. {names[0]} gerekiyorsa şu komutu çalıştırın: {command}"
+    return f"These settings were hidden from the check: {', '.join(names)}. Allow {names[0]} with {command}"
+
+
 def run_check(ws, argv, timeout, env=None):
+    if env is None:
+        env = connect_ai.check_env(ws)
+    # Apply explicit assignments after filtering. Keep the original argv for the receipt.
+    offset = int(argv[0] == "env")
+    inline = {}
+    for arg in argv[offset:]:
+        name, equal, value = arg.partition("=")
+        if not equal or not connect_ai.ENV_NAME.fullmatch(name):
+            break
+        inline[name.upper() if os.name == "nt" else name] = value
+        offset += 1
+    command = argv
+    if inline and offset < len(argv):
+        env = {**env, **inline}
+        command = argv[offset:]
     start = time.monotonic()
     timed_out = False
     try:
-        command = argv
         if os.name == "nt":
-            # CreateProcess looks for npm.exe. Use PATHEXT to find npm.cmd.
-            program = shutil.which(argv[0]) or argv[0]
+            program = windows_program(ws, command[0])
             if program.lower().endswith((".cmd", ".bat")):
                 # Windows runs batch files through cmd.exe even with shell=False.
-                command = [program, *argv[1:]]
-                if re.search(r'["&|<>^%!]', program) or any(re.search(r'["&|<>^%!()\r\n]', arg) for arg in argv[1:]):
+                command = [program, *command[1:]]
+                if re.search(r'["&|<>^%!]', program) or any(re.search(r'["&|<>^%!()\r\n]', arg) for arg in command[1:]):
                     raise OSError("Shell characters in batch command. Run the underlying program directly.")
         with subprocess.Popen(command, cwd=ws, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, start_new_session=os.name != "nt") as proc:
+                              stderr=subprocess.STDOUT, start_new_session=os.name != "nt", bufsize=0) as proc:
             job = runners._WindowsJob(proc) if os.name == "nt" else None
+            output = bytearray()
+            reader = threading.Thread(target=collect_output, args=(proc.stdout, output), daemon=True)
+            reader.start()
             try:
-                output, _ = proc.communicate(timeout=timeout)
-                code = proc.returncode
-            except subprocess.TimeoutExpired as exc:
+                code = proc.wait(timeout=timeout)
+                reader.join(max(0, timeout - (time.monotonic() - start)))
+                if reader.is_alive():
+                    raise subprocess.TimeoutExpired(command, timeout)
+            except subprocess.TimeoutExpired:
                 timed_out = True
                 runners._signal_group(proc, job, hard=True)
-                output = exc.output or b""
+                reader.join(1)
                 code = 124
             finally:
                 if job:
                     job.close()
     except OSError as exc:
         output = str(exc).encode("utf-8", "replace")
-        code = 127
+        code = 126 if exc.errno in (errno.EACCES, errno.EPERM, errno.ENOEXEC) else 127
     recorded = ["[REDACTED]" if i and re.fullmatch(SECRET_OPTION, argv[i - 1], re.I) else redact(arg)
                 for i, arg in enumerate(argv)]
-    text = redact(output.decode("utf-8", "replace"))
-    if recorded != list(argv):
+    raw = output.decode("utf-8", "replace")
+    text = redact(raw)
+    if recorded != list(argv) or inline:
         from run import hide
         checks = [shlex.join(argv)]
         text = hide(text, checks)
         recorded = [hide(arg, checks) for arg in recorded]
-    tail = text.encode("utf-8")[-2048:].decode("utf-8", "ignore")
-    return {"argv": recorded, "exit_code": code, "timed_out": timed_out,
-            "duration": round(time.monotonic() - start, 6), "output_tail": tail}
+    shown = text.encode("utf-8")
+    row = {"argv": recorded, "exit_code": code, "timed_out": timed_out,
+           "duration": round(time.monotonic() - start, 6), "output_tail": shown[-2048:].decode("utf-8", "ignore")}
+    if code and len(shown) > 2048:
+        errors = error_lines(shown[:-2048].decode("utf-8", "ignore"), 1024)
+        if errors:
+            row["error_lines"] = errors.decode("utf-8", "ignore")
+    if code:
+        hidden = sorted(filter(connect_ai.setting_name, os.environ.keys() - env.keys()))
+        if hidden:
+            words = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", raw))
+            row["hidden"] = [name for name in hidden if name in words] or hidden[:5]
+    return row
 
 
 def git(ws, *args, env=None):
+    if env is None:
+        env = connect_ai.check_env(ws)
     result = subprocess.run(["git", *args], cwd=ws, env=env, stdin=subprocess.DEVNULL, capture_output=True)
     if result.returncode:
         raise ValueError(f"Git {args[0]} failed: {result.stderr.decode('utf-8', 'replace').strip()}")
@@ -135,7 +192,11 @@ def changed_files(ws, base, *, blobs=None):
             blobs[name] = oid
     for name in os.fsdecode(git(ws, "ls-files", "--others", "--exclude-standard", "-z")).split("\0")[:-1]:
         changes.setdefault(name, "A")
-    return {name: changes[name] for name in sorted(changes) if not name.startswith(".orchestration/")}
+    return {name: changes[name] for name in sorted(changes) if project_file(name)}
+
+
+def project_file(name):
+    return not name.startswith(".orchestration/") or name == ".orchestration/action-gate.json"
 
 
 def fingerprint(ws, name, *, blob=None):
@@ -199,7 +260,7 @@ def owns(name, owned):
 
 
 def outside_owned(files, owned):
-    return [name for name in files if owned and not owns(name, owned)]
+    return [name for name in files if not owns(name, owned)]
 
 
 def dirty_state(ws, base, name, status, blobs):
@@ -272,8 +333,62 @@ def without_title(match):
     return match.string[:start] + "<test>" + match.string[end:]
 
 
+def own_returns(node):
+    """The returns that end the test itself, also inside its conditions and loops."""
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, ast.Return):
+            yield child
+        elif not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            yield from own_returns(child)
+
+
+def python_checks(test):
+    for node in own_returns(test):
+        yield "return", node.lineno
+    for node in ast.walk(test):
+        if isinstance(node, ast.Assert):
+            expr = node.test
+            if isinstance(expr, ast.BoolOp) and isinstance(expr.op, ast.And):
+                expr = next((x for x in expr.values if isinstance(x, ast.Compare)), expr)
+            if isinstance(expr, ast.Compare) and isinstance(expr.ops[0], ast.Eq):
+                kind = "equal"
+            elif isinstance(expr, ast.Compare) and not isinstance(expr.ops[0], ast.IsNot):
+                kind = "other"
+            else:
+                kind = "truth"
+            yield kind, node.lineno
+        elif isinstance(node, ast.Call):
+            method = getattr(node.func, "attr", "") or getattr(node.func, "id", "")
+            if method.startswith("assert"):
+                kind = {"assertEqual": "equal", "assertEquals": "equal", "assertTrue": "truth",
+                        "assertIsNotNone": "truth"}.get(method, "other")
+                yield kind, node.lineno
+
+
+JS_CHECK = re.compile(
+    r"\b(?:(?P<equal>toBe|toEqual|toStrictEqual|assert\.(?:equal|(?:deep|strict|deepStrict)Equal))\s*\("
+    r"|(?P<truth>toBeTruthy|toBeDefined|not\.toBeNull|assert(?:\.ok)?)\s*\("
+    r"|(?P<other>to[A-Z]\w*)\s*\(|(?P<return>return)\s*(?:;|$))")
+
+
 def functions(files):
-    for name, lines in files.items():
+    for name, source in files.items():
+        lines = [line.strip() for line in source]
+        if name.lower().endswith(".py"):
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")  # Remarks about the project's own code are not for this output.
+                    tree = ast.parse("\n".join(source))
+            except (SyntaxError, ValueError, RecursionError):
+                pass  # Keep the line-based scan for incomplete files.
+            else:
+                for node in ast.walk(tree):
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
+                        i = node.lineno - 1
+                        header = lines[i].replace(node.name, "<test>", 1)
+                        body = (header,) + tuple(filter(None, lines[i + 1:node.end_lineno]))
+                        yield name, node.lineno, node.name, body, tuple(python_checks(node))
+                continue
         starts = []
         for i, line in enumerate(lines):
             match = FUNCTION.match(line)
@@ -287,17 +402,36 @@ def functions(files):
         for index, (i, title, header) in enumerate(starts):
             end = starts[index + 1][0] if index + 1 < len(starts) else len(lines)
             body = (header,) + tuple(filter(None, lines[i + 1:end]))
-            yield name, i + 1, title, body
+            checks = ()
+            if name.lower().endswith((".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs")):
+                checks = tuple((m.lastgroup, j) for j, line in enumerate([header, *lines[i + 1:end]], i + 1)
+                               if not line.startswith(("//", "/*")) for m in JS_CHECK.finditer(line))
+            yield name, i + 1, title, body, checks
 
 
 def assertions(lines):
     for number, line in enumerate(lines, 1):
+        line = line.strip()
         if not line.startswith(("#", "//", "/*")):
             match = FUNCTION.match(line)
             if match:
                 line = without_title(match)
             for _ in ASSERTION.finditer(line):
                 yield number, line
+
+
+def weaker(old, new):
+    before, after = (Counter(kind for kind, _ in test[4]) for test in (old, new))
+    if sum(before.values()) - before["return"] > sum(after.values()) - after["return"]:
+        yield "assertion-loss", old[0], next(n for kind, n in old[4] if kind != "return")
+    elif before["equal"] > after["equal"] and before["truth"] < after["truth"]:
+        yield "weaker-assertion", new[0], next(n for kind, n in new[4] if kind == "truth")
+    def early_return(test):
+        last = max((n for kind, n in test[4] if kind != "return"), default=0)
+        return next((n for kind, n in test[4] if kind == "return" and n <= last), None)
+
+    if after["return"] and early_return(new) and not early_return(old):
+        yield "early-return", new[0], early_return(new)
 
 
 def losses(before, after):
@@ -327,6 +461,7 @@ def losses(before, after):
                 continue
             match = matches.pop()
             del remaining[match]
+            yield from weaker(old, match)
             name = old[0]
             if match[0] != name:
                 moved.add(name)
@@ -335,7 +470,7 @@ def losses(before, after):
                 counts[match[0]].subtract(transferred)
                 counts.setdefault(name, Counter()).update(transferred)
     yield from (("deleted-file", name, 1) for name in before.keys() - after.keys() if name not in moved)
-    yield from (("deleted-test", name, number) for name, number, _, _ in unmatched)
+    yield from (("deleted-test", name, number) for name, number, *_ in unmatched)
 
     for name, lines in before.items():
         old = list(assertions(lines))
@@ -349,13 +484,19 @@ def losses(before, after):
 
 
 def markers(files):
-    for name, lines in files.items():
+    for name, source in files.items():
+        lines = [line.strip() for line in source]
         for i, line in enumerate(lines):
-            if not line or line.startswith(("//", "/*", "# ")) or line == "#":
+            if not line or line.startswith(("//", "/*", "# ")) or line == "#" or (
+                    name.endswith(".py") and line.startswith("#")):
                 continue
             text = line
-            if re.search(r"(?:except\b.*:|catch\b.*\{|rescue)$", line) and i + 1 < len(lines):
-                text += " " + lines[i + 1]
+            if re.search(r"(?:except\b.*:|catch\b.*\{|rescue)$", line):
+                j = i + 1
+                while j < len(lines) and (not lines[j] or lines[j].startswith(("#", "//"))):
+                    j += 1
+                if j < len(lines):
+                    text += " " + lines[j]
             for kind, pattern in MARKERS.items():
                 if re.search(pattern, text, re.I):
                     yield kind, name, i + 1, text
@@ -377,8 +518,8 @@ def scan(ws, base, changes, files):
         new = (ws / name).read_bytes() if present else b""
         if b"\0" in old or b"\0" in new:
             continue
-        left = [line.strip() for line in old.decode("utf-8", "replace").splitlines()]
-        right = [line.strip() for line in new.decode("utf-8", "replace").splitlines()]
+        left = old.decode("utf-8-sig", "replace").splitlines()
+        right = new.decode("utf-8-sig", "replace").splitlines()
         if name.endswith(".snap"):
             if old != new:
                 first = next((i for i, pair in enumerate(zip(left, right)) if pair[0] != pair[1]),
@@ -433,6 +574,23 @@ def verdict(data):
     return "proven"
 
 
+def proof_kind(data):
+    if not data.get("before") or data["verdict"] == "failed":
+        return None
+    return "fixed" if any(code not in (0, 127) for code in data["before"]) else "kept"
+
+
+def proof_lines(data):
+    kind = proof_kind(data)
+    if kind == "fixed":
+        yield "PROOF: fixed"
+    elif kind == "kept":
+        if 127 in data["before"]:
+            yield "PROOF: kept. A program was missing before the work. The checks do not show the change."
+        else:
+            yield "PROOF: kept. The checks passed before the work too, so they do not show the change."
+
+
 def read_receipt(path, unit):
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -441,6 +599,8 @@ def read_receipt(path, unit):
             data["schema_version"] == 1 and data["unit"] == unit
             and all(re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", data[k]) for k in ("base", "head"))
             and all(datetime.strptime(data[k], "%Y-%m-%dT%H:%M:%S.%fZ") for k in ("started_at", "finished_at"))
+            and ("before" not in data or (isinstance(data["before"], list)
+                 and len(data["before"]) == len(data["checks"]) and all(type(code) is int for code in data["before"])))
             and all(name and not PureWindowsPath(name).anchor and ".." not in PureWindowsPath(name).parts
                     and (digest is None or re.fullmatch("[0-9a-f]{64}", digest)) for name, digest in files.items())
             and isinstance(data["checks"], list) and all(
@@ -451,7 +611,9 @@ def read_receipt(path, unit):
             and isinstance(data["flags"], list) and all(
                 f["file"] in files and f["line"] > 0 and f["kind"] and f["id"]
                 and ("reason" not in f or f["reason"].strip()) for f in data["flags"])
-            and isinstance(data["owned"], list) and data["outside_owned"] == outside_owned(files, data["owned"])
+            and isinstance(data["owned"], list) and (
+                data["outside_owned"] == outside_owned(files, data["owned"])
+                or data["owned"] == data["outside_owned"] == [])  # Standalone or older receipts.
             and isinstance(data.get("unstable_files", []), list)
             and all(isinstance(name, str) and name for name in data.get("unstable_files", []))
             and data["verdict"] == verdict(data)
@@ -460,10 +622,10 @@ def read_receipt(path, unit):
             raise ValueError("invalid fields or verdict")
         return data
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError) as exc:
-        raise ValueError(f"Cannot read receipt {path}: {exc}") from exc
+        raise ValueError(f"Cannot read receipt {path}: {exc}. Move this file away to check again.") from exc
 
 
-def run(ws, args, *, unit_changes=None):
+def run(ws, args, *, unit_changes=None, env=None):
     base = commit(ws, args.base)
     commit(ws, "HEAD")
     commands = [split_check(check) for check in args.check]
@@ -473,6 +635,7 @@ def run(ws, args, *, unit_changes=None):
     if bool(args.accept_flag) != bool(args.reason.strip()):
         raise ValueError("Use --accept-flag with a non-empty --reason.")
     started = utc_now()
+    check_ownership = unit_changes is not None or bool(owned)
     if unit_changes is None:
         item = {}
         if owned and safe_output(ws, ".orchestration/units.jsonl").exists():
@@ -489,8 +652,10 @@ def run(ws, args, *, unit_changes=None):
     changes, others = unit_changes()
     files = fingerprints(ws, changes)
     unstable, checks = [], []
+    if commands and env is None:
+        env = connect_ai.check_env(ws, checks=args.check)
     for _ in range(2 if commands else 0):
-        checks = [run_check(ws, argv, args.timeout) for argv in commands]
+        checks = [run_check(ws, argv, args.timeout, env=env) for argv in commands]
         changes, others = unit_changes()
         after = fingerprints(ws, changes)
         unstable, files = different_files(files, after), after
@@ -506,7 +671,7 @@ def run(ws, args, *, unit_changes=None):
     data = {
         "schema_version": 1, "unit": args.unit, "base": base, "head": commit(ws, "HEAD"),
         "started_at": started, "finished_at": utc_now(), "checks": checks, "fingerprints": files,
-        "owned": owned, "outside_owned": outside_owned(files, owned), "flags": flags,
+        "owned": owned, "outside_owned": outside_owned(files, owned) if check_ownership else [], "flags": flags,
     }
     for field, value in (("other_units", others), ("unstable_files", unstable)):
         if value:
@@ -524,12 +689,14 @@ def failures(data):
     for check in data["checks"]:
         if check["exit_code"]:
             tail = redact(check["output_tail"]).splitlines()[-15:]
-            yield "\n".join([f"Exit {check['exit_code']} {shlex.join(check['argv'])!r}", *tail])
+            hint = check_hint(check)
+            yield "\n".join([f"Exit {check['exit_code']} {shlex.join(check['argv'])!r}", *([hint] if hint else []), *tail])
 
 
 def summary(data):
     yield f"{data['unit']} {data['verdict']}  {data['base'][:12]}..{data['head'][:12]}"
     yield f"{len(data['checks'])} checks, {len(data['fingerprints'])} files, {len(data['flags'])} flags"
+    yield from proof_lines(data)
     if data.get("unstable_files"):
         yield "Files changed again during checks: " + ", ".join(map(repr, data["unstable_files"]))
     yield from failures(data)

@@ -216,13 +216,13 @@ class UnitTests(UnitWorkspace):
 
     def test_finish_shows_redacted_failure_tail(self):
         self.cli(*START)
-        (self.ws / "fail.py").write_text("for i in range(20): print('line', i)\nprint('token=hidden')\nexit(1)")
+        (self.ws / "fail.py").write_text("for i in range(20): print('line', i)\nprint('token=private-value')\nexit(1)")
         check = shlex.join([sys.executable, "fail.py"])
         text = self.cli(*FINISH, "accepted", "--check", check, ok=False)
         self.assertIn("line 6\nline 7", text)
         self.assertIn("line 19\n[REDACTED]", text)
         self.assertNotIn("line 5", text)
-        self.assertNotIn("hidden", text)
+        self.assertNotIn("private-value", text)
 
     def test_proof_ignores_only_unchanged_files_outside_ownership(self):
         (self.ws / "README.md").write_text("draft")
@@ -292,6 +292,41 @@ class UnitTests(UnitWorkspace):
             self.assertLess(git.call_count, 15)
             self.assertNotIn("large", [call.args[1] for call in read.call_args_list])
 
+    def test_empty_ownership_cannot_prove_edits(self):
+        import receipt
+        (self.ws / "draft").write_text("earlier")
+        self.cli(*START)
+        (self.ws / "new").write_text("worker")
+        self.assertIn("Outside owned paths", self.cli(*FINISH, "accepted", "--check", CHECK, ok=False))
+        data = receipt.read_receipt(self.path, "u1")
+        self.assertEqual(data["outside_owned"], ["new"])
+        # Old receipts with no owned paths had no outside list entries.
+        data.update(outside_owned=[], verdict="proven")
+        self.path.write_text(json.dumps(data))
+        self.assertEqual(receipt.read_receipt(self.path, "u1"), data)
+        self.cli(*FINISH, "accepted", "--check", CHECK, ok=False)
+
+    def test_review_path_categories(self):
+        import unit
+        item = {"lane": {"model": MODEL}}
+        groups = {
+            "required": ("session.ts", "middleware.ts", "stripe.ts", "prisma/schema.prisma", "firestore.rules",
+                         "Dockerfile", ".gitlab-ci.yml", ".codex/hooks.json", ".agents/hooks.json",
+                         ".orchestration/action-gate.json", "api/crypto.ts", "refreshToken.ts", "webhooks/index.js",
+                         "secrets.py", "data.sql", "supabase/config.toml", "docker-compose.dev.yml", "fly.toml",
+                         "vercel.json", "netlify.toml", ".npmrc", ".git/hooks/pre-commit", ".claude/hooks/x.py",
+                         "src/token/session/secret.py", r"src\db\schema.sql"),
+            "recommended": ("package.json", "app/pyproject.toml"),
+            "not-required": ("src/hooks/useCart.ts", "PaymentButton.css", "login-bg.svg", "tokens.css",
+                             "tokenizer.py", "package-lock.json", "poetry.lock", "yarn.lock", "pnpm-lock.yaml"),
+        }
+        for state, paths in groups.items():
+            for path in paths:
+                with self.subTest(path=path):
+                    details = unit.review_details(self.ws, item, [path])
+                    self.assertEqual(details["review_state"], state)
+                    self.assertEqual(details["review_required"], state == "required")
+
     def test_sensitive_file_matches_words_within_path_parts(self):
         import unit
         cases = {
@@ -303,7 +338,7 @@ class UnitTests(UnitWorkspace):
                    "db/MiGRaTions/read.sql"),
             False: ("src/author.py", "authors/list.py", "src/tokenizer.py", "src/blogin.py", "src/paymentless.py",
                     "db/immigrations.py", "src/useHooks.ts", "src/ui-hooks/index.ts", "src/use.hooks",
-                    "src/token/session/secret.py", "src/sign/in.ts", "src/prélogin.py"),
+                    "src/sign/in.ts", "src/prélogin.py"),
         }
         for sensitive, paths in cases.items():
             for name in paths:
@@ -496,7 +531,7 @@ class UnitTests(UnitWorkspace):
         self.assertEqual(before, self.log.read_bytes())
 
     def test_a_review_can_acknowledge_the_saved_checks(self):
-        self.cli(*START)
+        self.cli(*START, "--owns", "review.snap")
         (self.ws / "review.snap").write_text("new")
         self.cli(*FINISH, "accepted", "--check", CHECK, ok=False)
         data = self.read(self.path)
@@ -647,9 +682,11 @@ class UnitTests(UnitWorkspace):
     def test_finish_timeout_and_next_command(self):
         import receipt
         self.cli(*START)
-        with patch.object(receipt, "run_check", wraps=receipt.run_check) as run:
+        with patch.dict(os.environ, GH_TOKEN="private"), patch.object(receipt, "run_check", wraps=receipt.run_check) as run:
             self.cli(*FINISH, "accepted", "--timeout", "4.5", "--check", CHECK)
-            run.assert_called_once_with(self.ws, shlex.split(CHECK), 4.5)
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args, (self.ws, shlex.split(CHECK), 4.5))
+            self.assertNotIn("GH_TOKEN", run.call_args.kwargs["env"])
         command = self.cli("show", "u1").split("Next: ")[1].strip()
         self.assertEqual(shlex.split(command),
                          ["python3", "-I", "-B", str(SCRIPTS_DIR / "unit.py"), *FINISH, "accepted"])

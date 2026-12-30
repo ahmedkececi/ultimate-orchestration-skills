@@ -202,6 +202,16 @@ class RelayTests(unittest.TestCase):
         relay._change(ws, mode="ask")  # A forgotten file must not count.
         self.assertFalse(relay.allowed(ws))
 
+    def test_full_access_tolerates_clock_step_without_extending_expiry(self):
+        start = datetime.now(timezone.utc)
+        until = start + timedelta(hours=8)
+        grant = dict(branch="main", until=lanes.format_iso_precise(until))
+        with patch.object(relay, "grants", return_value=grant), patch.object(relay, "settings", return_value={"mode": "full"}), \
+                patch.object(relay, "datetime") as clock:
+            for seconds, allowed in ((-1, True), (-60, True), (-61, False), (8 * 3600, False)):
+                clock.now.return_value = start + timedelta(seconds=seconds)
+                self.assertEqual(relay.allowed(self.ws), allowed)
+
     def test_the_language_of_the_last_panel_is_kept(self):
         relay.set_lang(self.ws, "tr")
         self.assertIsNone(relay.settings(self.ws)["lang"])  # Nothing is stored before the first choice.
@@ -483,7 +493,8 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(self.rows()["codex:one"]["status"], "protected")
         self.assertEqual(relay.successor(self.ws)[0]["pool"], "claude:a")
         self.quotas({"codex-one": {"five_hour_pct": 1}})
-        self.assertEqual(relay.successor(self.ws)[0]["status"], "unknown")
+        self.assertEqual(relay.successor(self.ws)[0]["status"], "protected")
+        self.assertEqual(relay.successor(self.ws, avoid=["codex:one"])[0]["status"], "unknown")
         write(self.orch / "pool-limits.json", {"claude": {"mode": "close", "until": None}})
         self.assertEqual(self.rows()["claude:a"]["status"], "closed")
         (self.ws / lanes.WORKSPACE_PROFILE).write_text(

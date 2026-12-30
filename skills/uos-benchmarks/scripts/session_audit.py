@@ -47,6 +47,7 @@ from resolve_lanes import (  # noqa: E402
     PROFILE_MARKER,
     WORKSPACE_STATE,
     _optional_pct,
+    _release_shared,
     _validate_unit_id,
     _is_codex_account,
     _write_json_atomic,
@@ -107,11 +108,12 @@ TRACKED_LOCAL_EXACT = frozenset({
     ".claude/settings.local.json", ".orchestration/pool-limits.json", ".orchestration/update-check.json",
     WORKSPACE_STATE.as_posix(), manager_lock.WORKSPACE_LOCK.as_posix(), SESSION_STAMP_REL.as_posix(),
     SCHEDULED_REL.as_posix(), CLOSING_REL.as_posix(),
+    ".orchestration/units.jsonl", ".orchestration/work-queue.json", ".orchestration/ai-connections.json",
 })
 TRACKED_LOCAL_PREFIXES = (
     PENDING_BACKUPS_REL.as_posix() + "/",
     manager_lock.CLAIMS_DIR.as_posix() + "/",
-    ".orchestration/memory-audit/",
+    ".orchestration/memory-audit/", ".orchestration/runs/", ".orchestration/receipts/",
 )
 ALLOWED_ENV_SUFFIXES = (".example", ".sample", ".template", ".dist", ".schema")  # Same as the hook's.
 
@@ -417,9 +419,9 @@ def check_context_budget(workspace, backlog_rel, verify_rel):
             if not _archive_target_exists(ws, target):
                 over.append(f"{rel_str}: missing archive target ({target})")
 
-    # Total startup read: CLAUDE.md / AGENTS.md + project-profile.md + checkpoint + backlog §0
+    # Total startup read: CLAUDE.md / AGENTS.md / GEMINI.md + project-profile.md + checkpoint + backlog §0
     startup_parts = {}
-    for rel in (Path("CLAUDE.md"), Path("AGENTS.md"), PROFILE_REL, CHECKPOINT_REL):
+    for rel in (Path("CLAUDE.md"), Path("AGENTS.md"), Path("GEMINI.md"), PROFILE_REL, CHECKPOINT_REL):
         raw = _read_regular_file(ws / rel)
         if raw is not None:
             startup_parts[rel.as_posix()] = len(raw)
@@ -543,7 +545,8 @@ def check_lanes(workspace, now, measurements=None, *, scheduled=False):
                 refused = gate["reasons"]
                 if scheduled:
                     # Only session startup needs fresh quota and a live launcher check.
-                    if result["decision"]["reason_codes"] in (["ready"], ["stale"]):
+                    codes = set(result["decision"]["reason_codes"]) - {"expires_soon"}
+                    if codes in ({"ready"}, {"stale"}):
                         break
                 elif gate["dispatch_ok"]:
                     refused = _launcher_reasons(
@@ -738,6 +741,12 @@ def _inspect_pending_file(workspace, state_path, now, age_delta, *, apply, dry_r
                     _write_json_atomic(state_path, data)
                     backup_rel = backup_path.relative_to(Path(workspace)).as_posix()
                     pruned_count = len(stale)
+                    for uid in stale:
+                        try:
+                            _validate_unit_id(uid)
+                        except ValueError:
+                            continue
+                        _release_shared(state_path, uid)
 
     return dict(**ages, pruned=pruned_count, dry_run=dry_run, backup=backup_rel, pools=pools,
                 pool_errors=pool_errors, measurements=measurements, **validation_error)
@@ -1123,8 +1132,15 @@ def _night_readiness(workspace, now, data, error, readiness, warnings, closing):
         return first, complete
 
     # The planner lists available authors even when the required review cannot fit.
-    row = result["units"][0]
-    after = data["units"][0].get("after")
+    units = {u["id"].strip(): u for u in data["units"]}
+    rows = {row["id"]: row for row in result["units"]}
+    if result["order"]:
+        row = rows[result["order"][0]]
+    else:
+        row = next((r for r in rows.values() if r["lanes"] and not units[r["id"]].get("after")),
+                   result["units"][0])
+    first["id"] = row["id"]
+    after = units[row["id"]].get("after")
     if after:
         first.update(can_start=False, reason="Waiting for " + ", ".join(after) + ".")
     elif row["lanes"]:
@@ -1135,7 +1151,6 @@ def _night_readiness(workspace, now, data, error, readiness, warnings, closing):
 
     # The order covers current windows only. Reset estimates need fresh readings.
     pending = {r["id"]: r for r in result["units"] if r["id"] not in result["order"]}
-    units = {u["id"].strip(): u for u in data["units"]}
     dependencies = {uid: pending.keys() & set(units[uid].get("after", ())) for uid in pending}
     waiting = set()
     complete.update(status="yes" if result["feasible"] else "unknown", reason=None)

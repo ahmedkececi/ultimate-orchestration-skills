@@ -22,6 +22,16 @@ def records(lane, passed, total, **fields):
 
 
 class LocalLearningTests(RoutingCase):
+    def test_correction_breaks_tie_and_other_pool_does_not_count(self):
+        rows = records(FAST, 8, 8) + records(SLOW, 8, 8)
+        rows[0].update(pool="codex", corrected=True)
+        self.put("lane-outcomes.json", rows)
+        self.assertEqual(self.order(unit_size="s")[:2], [SLOW, FAST])
+        rows[0].update(corrected=False)
+        rows.extend(dict(row, unit="x" + row["unit"]) for row in records(FAST, 0, 8, pool="other"))
+        self.put("lane-outcomes.json", rows)
+        self.assertEqual(self.order(unit_size="s")[:2], [FAST, SLOW])
+
     def test_lower_bound_before_time_only_on_easy(self):
         rows = records(FAST, 8, 8) + records(SLOW, 37, 40)
         self.put("lane-outcomes.json", rows)

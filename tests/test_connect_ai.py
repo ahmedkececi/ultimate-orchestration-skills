@@ -164,6 +164,34 @@ class ConnectionTests(unittest.TestCase):
     def test_key_in_invalid_port_does_not_reach_diagnostics(self):
         self.add("--limit", "percent", url="https://host:" + KEY, ok=False)
 
+    def test_long_addresses_and_models_are_not_keys(self):
+        url = "https://abcdefghijklmnopqrstuvwxyz123456.example.com/v1"
+        model = "deepseekcoderv3instructquantizedawq4bit"
+        self.add("--limit", "percent", "--model", model, url=url)
+        for value in ("sk-" + "a" * 35, "AIza" + "b" * 35, "github_pat_" + "c" * 32, KEY):
+            with self.subTest(value=value):
+                self.add("--limit", "percent", url=url + "/" + value, ok=False)
+                self.add("--model", value, "--limit", "percent", ok=False)
+
+    def test_manual_launch_claims_the_connection_only_once(self):
+        self.add()
+        self.profile()
+        with self.client():
+            self.cli(*TRIAL)
+        with patch.object(unit.receipt, "git", return_value=str(self.ws).encode()), \
+                patch.object(unit.receipt, "commit", return_value="a" * 40), redirect_stdout(io.StringIO()):
+            args = ["--workspace", str(self.ws)]
+            self.assertEqual(unit.main([*args, "start", "--unit", "u1", "--role", "coding", "--unit-size", "xs",
+                                        "--difficulty", "easy", "--candidate", MODEL + ":medium"]), 0)
+            self.assertEqual(unit.main([*args, "launched", "--unit", "u1"]), 0)
+        with self.client():
+            self.cli("run", "--unit", "u1", "--prompt", "go")
+            self.cli("run", "--unit", "u1", "--prompt", "again", ok=False)
+            self.assertEqual(self.starts, 1)
+        pending = unit.pending_unit(self.ws, "u1")
+        self.assertIn("started_at", pending)
+        self.assertNotIn("finished_at", pending)
+
     def test_trial_rejects_key_in_file_before_check(self):
         self.add()
         with self.client():
@@ -237,6 +265,14 @@ class ConnectionTests(unittest.TestCase):
             self.cli("budget", *POOL, "--set", "2")
             self.cli("run", "--unit", "u1", "--prompt", "go")
             self.assertEqual(self.starts, 2)
+
+    def test_connection_leaves_completion_for_unit_finish(self):
+        self.add()
+        with self.client():
+            self.cli(*TRIAL)
+            self.assertTrue(self.reserve()["decision"]["reserved"])
+            self.cli("run", "--unit", "u1", "--prompt", "go")
+        self.assertNotIn("finished_at", unit.pending_unit(self.ws, "u1"))
 
     def test_spend_at_move_line_is_deprioritized(self):
         import connect_ai
@@ -319,8 +355,28 @@ class ConnectionTests(unittest.TestCase):
         import connect_ai
         self.add()
         with self.assertRaisesRegex(ValueError, "key"):
-            with connect_ai.without_keys(self.ws, {}, ["check " + KEY[:5] + "''" + KEY[5:]]):
-                self.fail("the check would receive the key")
+            connect_ai.check_env(self.ws, checks=["check " + KEY[:5] + "''" + KEY[5:]])
+
+    def test_check_and_worker_permissions_are_separate_and_fail_closed(self):
+        (self.ws / "auth.json").write_text(json.dumps({"tokens": {"access_token": "subscription"}}))
+        import connect_ai
+        import run
+        self.cli("checks", "allow", "DATABASE_URL")
+        self.cli("workers", "allow", "OPENAI_API_KEY")
+        self.assertIn("DATABASE_URL", self.cli("checks"))
+        self.assertNotIn("OPENAI_API_KEY", self.cli("checks"))
+        env = dict(DATABASE_URL="db", OPENAI_API_KEY="paid", CODEX_HOME=str(self.ws))
+        self.assertEqual(set(connect_ai.check_env(self.ws, env)), {"DATABASE_URL", "CODEX_HOME"})
+        self.assertEqual(set(run.worker_env(self.ws, "codex", env)), {"DATABASE_URL", "OPENAI_API_KEY", "CODEX_HOME"})
+        path = self.folder / "check-env.json"
+        for text in ("{", '{"version":1,"allow":["DATABASE_URL"],"workers":"OPENAI_API_KEY"}',
+                     '{"version":true,"allow":["DATABASE_URL"]}'):
+            path.write_text(text)
+            with redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(set(connect_ai.check_env(self.ws, env)), {"CODEX_HOME"})
+                self.assertEqual(set(run.worker_env(self.ws, "codex", env)), {"CODEX_HOME"})
+            self.assertIn("check-env.json", err.getvalue())
+            self.assertNotIn("paid", err.getvalue())
 
     def test_unit_checks_never_inherit_keys(self):
         self.add()
@@ -333,7 +389,8 @@ class ConnectionTests(unittest.TestCase):
                                         "--unit-size", "xs", "--difficulty", "easy", "--candidate", MODEL + ":medium"]), 0)
 
         def check(*args, **kwargs):
-            self.assertNotIn("LAB_KEY", os.environ)
+            self.assertNotIn("LAB_KEY", kwargs["env"])
+            self.assertEqual(os.environ["LAB_KEY"], KEY)
             return {"verdict": "proven", "checks": [{"argv": ["check"]}]}
 
         with patch.object(unit.receipt, "run", side_effect=check), redirect_stdout(io.StringIO()):
@@ -445,6 +502,15 @@ class ConnectionTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("codex"), "Codex is not installed")
     def test_installed_codex(self):
         self.installed_trial("codex", "/v1", "/v1/responses")
+
+    def test_git_settings_stay_whole(self):
+        import connect_ai
+        def env(value):
+            return dict(PWD="/x", GH_TOKEN="hidden", GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="http.extraheader",
+                        GIT_CONFIG_VALUE_0=value)
+        plain = connect_ai.check_env(self.ws, env("X-Id: 1"))
+        self.assertEqual(plain.keys(), env("").keys() - {"GH_TOKEN"})
+        self.assertEqual(connect_ai.check_env(self.ws, env("Authorization: Basic c2VjcmV0")), {"PWD": "/x"})
 
 
 if __name__ == "__main__":

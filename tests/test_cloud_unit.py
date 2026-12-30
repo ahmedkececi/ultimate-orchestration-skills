@@ -119,6 +119,32 @@ class CloudTests(Workspace):
     def submit(self, *extra, ok=True):
         return self.cli(*SUBMIT, "--yes", *extra, ok=ok)
 
+    def test_fetch_after_reservation_expired(self):
+        self.start()
+        self.submit()
+        state = self.read(self.state)
+        state["_pending"]["u1"]["created_at"] = (datetime.now(timezone.utc) - timedelta(hours=49)).isoformat()
+        self.state.write_text(json.dumps(state))
+        self.assertIn("finish", self.cli(*FETCH))
+        self.assertIn("Already", self.cli(*FETCH, ok=False))
+
+    def test_expiry_during_fetch_keeps_the_patch_once(self):
+        self.start()
+        self.submit()
+        check = cloud_unit.check_patch
+
+        def expire(*args):
+            check(*args)
+            state = self.read(self.state)
+            state["_pending"]["u1"]["created_at"] = (datetime.now(timezone.utc) - timedelta(hours=49)).isoformat()
+            self.state.write_text(json.dumps(state))
+
+        with patch.object(cloud_unit, "check_patch", expire):
+            self.assertIn("finish", self.cli(*FETCH))
+        self.assertEqual(self.result.read_text(), "done\n")
+        self.assertIn("Already", self.cli(*FETCH, ok=False))
+        self.cli(*FINISH, "cancelled", script=unit)
+
     def test_codex_to_local_proof(self):
         self.start()
         preview = self.cli(*SUBMIT, ok=False)
@@ -188,6 +214,14 @@ class CloudTests(Workspace):
         self.submit("--again", "--branch", "origin/main")
         self.cli(*FETCH)
         self.assertEqual([json.loads(line)[0] for line in self.calls.read_text().splitlines()], [home] * 4)
+
+    def test_cloud_codex_does_not_inherit_paid_keys(self):
+        (self.root / "auth.json").write_text(json.dumps({"tokens": {"access_token": "subscription"}}))
+        with patch.dict(os.environ, OPENAI_API_KEY="paid", CODEX_HOME=str(self.root)), \
+                patch.object(subprocess, "run") as execute:
+            execute.return_value.returncode = 0
+            cloud_unit.run(self.ws, "codex", "cloud", "status", "task")
+        self.assertNotIn("OPENAI_API_KEY", execute.call_args.kwargs["env"])
 
     def test_unknown_closed_wrong_pool_and_expired(self):
         self.submit(ok=False)
@@ -311,6 +345,16 @@ class CloudTests(Workspace):
         self.assertLess(len(output), 500)
         self.assertFalse(self.result.exists())
         self.assertFalse((self.ws / "outside").exists())
+
+    def test_printed_cloud_command_unsets_the_paid_key(self):
+        self.profile.write_text(profile_text(authorized_lane("claude-opus-5-6", "medium", "claude")))
+        self.state.write_text(json.dumps({"claude": self.read(self.state)["codex"]}))
+        self.start()
+        (self.root / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": "a@b.example"}}))
+        with patch.dict(os.environ, ANTHROPIC_API_KEY="paid", CLAUDE_CONFIG_DIR=str(self.root)):
+            output = self.cli(*COMMAND, "claude")
+        self.assertIn("env -u ANTHROPIC_API_KEY", output)
+        self.assertNotIn("paid", output)
 
     def manual(self, runner, pool, model):
         effort = "medium" if pool == "claude" else "high"

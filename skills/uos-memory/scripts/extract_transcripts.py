@@ -16,7 +16,7 @@ Security & hygiene invariants:
 - Regular-file-only `.jsonl` reading: symlinks and Windows reparse points are
   skipped and counted.
 - Strips `<system-reminder>` and IDE/command XML tags, drops hook prefixes,
-  and redacts common secret patterns and 6+ digit numeric sequences.
+  and redacts common secrets and long numbers, preserving dates, commit IDs and UUIDs.
 - Per-project cursor files (`<out-dir>/state/<short>-<sha256[:12]>.json`)
   protected by cross-platform OS file locking (`fcntl.flock` on POSIX,
   `msvcrt.locking` on Windows) and atomic temp-file replacement.
@@ -54,15 +54,27 @@ import time
 import tempfile
 
 
-# Redact common API keys/tokens and long digit sequences (6+ digits).
-SECRET_RE = re.compile(
-    r"(sk-[A-Za-z0-9_-]{16,}"
-    r"|gh[pousr]_[A-Za-z0-9]{20,}"
-    r"|github_pat_[A-Za-z0-9_]{20,}"
-    r"|AIza[0-9A-Za-z_-]{30,}"
-    r"|AKIA[0-9A-Z]{16}"
-    r"|xox[abpr]-[A-Za-z0-9-]{10,}"
-    r"|\d{6,})"
+BENCHMARK_SCRIPTS = Path(__file__).resolve().parent.parent.parent / "uos-benchmarks" / "scripts"
+# A standalone Claude extractor still works when the other skills are absent.
+if (BENCHMARK_SCRIPTS / "secret_patterns.py").is_file():
+    spec = spec_from_file_location("secret_patterns", BENCHMARK_SCRIPTS / "secret_patterns.py")
+    patterns = module_from_spec(spec)
+    spec.loader.exec_module(patterns)
+    SECRET_RE = patterns.SECRET
+    redact = patterns.redact
+else:
+    SECRET_RE = re.compile(
+        r"(?i)\b(?:sk-|gsk_|hf_|sk_live_|sk_test_|ya29\.|gh[pousr]_|github_pat_|AIza|AKIA|ASIA|xox[abprs]-)[\w.-]{8,}"
+        r"|eyJ[\w-]+\.[\w-]+\.[\w-]+|(?:password|token|secret|api[_-]?key)\s*[:=][^\r\n]*|://[^/\s:@]*:[^/\s@]+@"
+        r"|-----BEGIN [\w ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [\w ]*PRIVATE KEY(?: BLOCK)?-----|\Z)")
+
+    def redact(text):
+        return SECRET_RE.sub("[REDACTED]", text)
+
+
+LONG_NUMBER = re.compile(
+    r"\b(?:[0-9a-f]{40}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+    r"|(?:19|20)\d\d(?:0[1-9]|1[012])(?:0[1-9]|[12]\d|3[01]))\b|(\d{6,})", re.I
 )
 # Tags that a client writes at the start of a record. A user's own HTML is part of the message.
 CLIENT_TAG_RE = re.compile(
@@ -118,7 +130,7 @@ def sanitize_text(text: str) -> str:
     text = text.encode("utf-8", errors="replace").decode("utf-8")
     cleaned = SYSTEM_REMINDER_RE.sub("", text)
     cleaned = TAG_RE.sub("", cleaned)
-    return SECRET_RE.sub("[REDACTED]", cleaned).strip()
+    return LONG_NUMBER.sub(lambda m: "[REDACTED]" if m[1] else m[0], redact(cleaned)).strip()
 
 
 def _real_entry(path, kind):
@@ -217,7 +229,7 @@ def list_projects(root=None):
 
 
 def load_benchmarks():
-    path = Path(__file__).resolve().parent.parent.parent / "uos-benchmarks" / "scripts" / "spend.py"
+    path = BENCHMARK_SCRIPTS / "spend.py"
     if path.is_file():
         spec = spec_from_file_location("spend", path)
         spend = module_from_spec(spec)

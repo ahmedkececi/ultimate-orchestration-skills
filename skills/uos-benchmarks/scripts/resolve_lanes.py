@@ -4,7 +4,7 @@ import argparse
 from collections import defaultdict
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
-from itertools import combinations, groupby
+from itertools import combinations
 import json
 import math
 import os
@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import accounts
 from markdown_blocks import without_examples
-from outcomes import MIN_UNITS, by_class, class_stats, load_outcomes, summarize, verdicts
+from outcomes import MIN_UNITS, by_class, class_stats, for_pool, load_outcomes, per_pool, summarize, verdicts
 from pace import WEEKLY_MOVE_PCT
 from pool_limits import read_limits
 from refresh import normalize
@@ -936,6 +936,13 @@ def _score_candidates(eligible, role, requested_cohort, warnings, norm_author=No
     candidates = [item.pop("_candidate") for item in eligible]
     cohorts = sorted(set().union(*(_role_cohorts(candidate, role) for candidate in candidates)))
     requested_key = requested_cohort.lower() if requested_cohort is not None else None
+    # Older releases omitted the suffix for a single derived cohort.
+    if requested_key and requested_key.startswith("uos-rubric-") and ":" not in requested_key and requested_key not in cohorts:
+        matches = [key for key in cohorts if key.startswith(requested_key + ":")]
+        if len(matches) == 1:
+            requested_key = matches[0]
+        elif matches:
+            warnings.append(f"Choose one cohort with --cohort: {', '.join(matches)}.")
     cohort = requested_key or (cohorts[0] if len(cohorts) == 1 else None)
     if requested_cohort is None and len(cohorts) > 1:
         warnings.append(
@@ -1070,7 +1077,7 @@ def _score_excluded(excluded, role, score_basis, score_cohort, score_meta):
 
 
 def _effective_headroom(item):
-    if item.get("quota_unknown"):
+    if item.get("quota_unknown") or item.get("stale"):
         return None
     if item.get("unit_size") is not None or item.get("projected_headroom_pct") is not None:
         return item.get("projected_headroom_pct")
@@ -1114,9 +1121,10 @@ def _learn_easy_order(eligible, floor, manager_pool, bounds):
     groups = defaultdict(list)
     for index, item in enumerate(eligible):
         key = canonical_model_id(item["model"]).lower(), item["effort"].lower()
-        if key in bounds and item["score"] is not None and item["score"] >= floor:
+        bound = for_pool(bounds, key, item["pool"])
+        if bound is not None and item["score"] is not None and item["score"] >= floor:
             group = item["protection_applies"], item["local_demotion"], _easy_group(item, manager_pool)
-            groups[group].append((index, bounds[key], item))
+            groups[group].append((index, bound, item))
     for entries in groups.values():
         ordered = sorted(entries, key=lambda entry: -entry[1])
         for (index, _, _), (old, _, item) in zip(entries, ordered):
@@ -1560,12 +1568,6 @@ def estimate_burn(
     }
 
 
-def _default_file_mode():
-    mask = os.umask(0o022)
-    os.umask(mask)
-    return 0o666 & ~mask
-
-
 def _write_json_atomic(path, payload):
     """Atomically write JSON to path, preserving mode/umask and rejecting symlinks."""
     target = Path(path)
@@ -1576,16 +1578,22 @@ def _write_json_atomic(path, payload):
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.parent.is_symlink():
         raise ValueError(f"Refusing to write provider state through symlink parent: {target.parent}")
-    mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else _default_file_mode()
+    mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else None
     contents = json.dumps(payload, indent=2, ensure_ascii=True, allow_nan=False) + "\n"
-    handle = NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent, delete=False)
-    temp = Path(handle.name)
+    if mode is None:
+        # Exclusive creation lets the OS apply the process umask without changing it.
+        temp = target.with_name(".uos-" + os.urandom(12).hex())
+        handle = temp.open("x", encoding="utf-8")
+    else:
+        handle = NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent, delete=False)
+        temp = Path(handle.name)
     try:
         with handle:  # Windows can neither replace nor delete a file that is still open.
             handle.write(contents)
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(temp, mode)
+        if mode is not None:
+            os.chmod(temp, mode)
         if target.is_symlink():
             raise ValueError(f"Refusing to overwrite symlink: {target}")
         replace_file(temp, target)
@@ -1639,13 +1647,17 @@ def _is_codex_account(pool):
     return pool.startswith("codex-") and CODEX_SEAT_ID.fullmatch(pool[len("codex-"):]) is not None
 
 
+def _window_reset_time(entry, window):
+    return entry.get(f"{window}_resets_at", entry.get("resets_at") if window == "five_hour" else None)
+
+
 def preserve_window_metadata(entry, window):
     """Keep legacy observation metadata before a writer touches shared fields."""
     entry.setdefault(f"{window}_observed_at", entry.get("observed_at"))
     entry.setdefault(f"{window}_source_time", entry.get("source_time", entry.get("observed_at")))
     entry.setdefault(f"{window}_source_stale", entry.get("source_stale", False))
     entry.setdefault(f"{window}_origin", entry.get("origin"))
-    entry.setdefault(f"{window}_resets_at", entry.get("resets_at"))
+    entry.setdefault(f"{window}_resets_at", _window_reset_time(entry, window))
 
 
 # The newest reading of these stays valid until Codex is used again, so its age counts from the last look.
@@ -1661,7 +1673,7 @@ def _quota_observation(entry, window):
     observation = {
         "pct": _optional_pct(entry, f"{window}_pct"),
         "source_time": source_time,
-        "resets_at": entry.get(f"{window}_resets_at", entry.get("resets_at")),
+        "resets_at": _window_reset_time(entry, window),
     }
     if entry.get(f"{window}_origin", entry.get("origin")) == "session_log":
         observation["read_at"] = observed_at
@@ -3227,17 +3239,20 @@ def _prefer_expiring(eligible, provider_states, reservations, now, group):
         return reset is not None and 0 < (reset - now).total_seconds() <= 48 * 3600
 
     prior = eligible[:]
-    start = 0
-    for band, rows in groupby(prior, group):
-        rows = list(rows)
-        if band is not None and len(rows) > 1:
-            ordered = sorted(enumerate(rows), key=lambda entry: not expires(entry[1]))
-            for index, (old, row) in enumerate(ordered, start):
-                if index - start < old:
-                    row["reason_codes"] = ["expires_soon"]
-                    row["reason"] = "This pool has weekly quota to use before it resets."
-                eligible[index] = row
-        start += len(rows)
+    groups = defaultdict(list)
+    for index, row in enumerate(prior):
+        band = group(row)
+        if band is not None:
+            groups[band].append((index, row))
+    for entries in groups.values():
+        if len(entries) < 2:
+            continue
+        ordered = sorted(entries, key=lambda entry: not expires(entry[1]))
+        for (index, _), (old, row) in zip(entries, ordered):
+            if index < old:
+                row.setdefault("reason_codes", ["ready"]).append("expires_soon")
+                row["reason"] = "This pool has weekly quota to use before it resets."
+            eligible[index] = row
     if eligible != prior:
         return [{field: row[field] for field in ("model", "effort", "pool", "account")} for row in prior]
     return None
@@ -3506,7 +3521,7 @@ def resolve_lanes(
                 **projection,
                 "protected": limits.get(pool) == "protect",
                 "_preferred": bool(lane and role in lane.get("preferred_roles", ())),
-                "local": outcomes.get((role, canonical_model_id(model_name).lower(), cand["effort"].lower())),
+                "local": for_pool(outcomes, (role, canonical_model_id(model_name).lower(), cand["effort"].lower()), pool),
                 "projected_headroom_pct": projected_headroom_pct,
                 "reservation_budgets": reservation_budgets,
                 "_candidate": cand,
@@ -4703,7 +4718,7 @@ def _read_pending(path):
 
 
 @serialized_write(lambda state_path, **kwargs: state_path)
-def mark_unit_finished(state_path, *, unit, finished_at=None, now=None):
+def mark_unit_finished(state_path, *, unit, finished_at=None, now=None, skip_expired=False):
     """Persist a pending worker's completion time without confirming any windows."""
     unit_id = _validate_unit_id(unit)
     path = Path(state_path)
@@ -4712,9 +4727,13 @@ def mark_unit_finished(state_path, *, unit, finished_at=None, now=None):
     raw_state, pending = _read_pending(path)
     snap = pending.get(unit_id)
     if snap is None:
+        if skip_expired and _finished_units(raw_state).get(unit_id) == "expired":
+            return None
         raise ValueError(f"No pending burn snapshot found for unit '{unit_id}' in {path}.")
     eval_now = _evaluation_time(now)
     if _expired_pending(snap, eval_now):
+        if skip_expired:
+            return None
         raise ValueError(f"Unit '{unit_id}' has expired.")
     created = _quota_time(snap.get("created_at"))
     if created is not None and eval_now < created:
@@ -5023,9 +5042,10 @@ def resolve_from_paths(
         easy_learning = routing.pop("easy_learning")
         classes = by_class(load_outcomes(ws), canonical_model_id, warnings=state_warnings)
         bounds = {
-            (model, effort): class_stats(rows)["wilson_low"]
+            (model, effort) + suffix: class_stats(group)["ranking_low"]
             for (task, model, effort, size), rows in classes.items()
-            if task == role and size == norm_unit_size and len(rows) >= MIN_UNITS
+            if task == role and size == norm_unit_size
+            for suffix, group in per_pool(rows) if len(group) >= MIN_UNITS
         } if easy_learning and difficulty == "easy" else {}
         result = resolve_lanes(
             candidates,

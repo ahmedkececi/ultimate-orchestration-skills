@@ -59,5 +59,19 @@
  },
  "editions": {
   "2026-12": "benchmark-suite.json"
+ },
+ "references": {
+  "2026-12": {
+   "frontiercode": 53.2,
+   "terminal-bench": 73.7,
+   "terminal-bench-science": 82.9,
+   "critpt": 76.5,
+   "hle-diamond": 80.2,
+   "omniscience-accuracy": 79.1,
+   "omniscience-non-hallucination": 91.5,
+   "briefcase": 1778,
+   "automationbench": 91.8,
+   "gdp-pdf": 47.6
+  }
  }
 }

@@ -21,8 +21,9 @@ The `assumed` map lists defaults for omitted fields. They are coding, m, no scor
 no prerequisites, required, priority 1 and no requested review.
 
 A normal review can use the author's family. An independent review needs another known family.
-Below-tier work needs independent verification even if a better lane runs out of quota.
-Reviews use size s and the same data restrictions. A single independent review covers both needs.
+For below-tier work with no requested review, the plan shows `recommended`. It includes an independent
+reviewer when one fits. Work can proceed without one. Explicit review requests still apply.
+Reviews use size s and the same data restrictions.
 A deadline is an ISO completion time. The planner adds benchmark seconds for serial work and review.
 A missing duration cannot confirm a deadline. Times without an offset use UTC.
 

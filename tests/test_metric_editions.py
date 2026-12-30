@@ -89,13 +89,54 @@ class MetricEditionTests(unittest.TestCase):
                 row["metric"] = "terminal-bench-4.0"
         self.assertEqual(profiles.derive(rows), [])
 
+    def test_another_cohort_keeps_existing_labels(self):
+        rows = coding_rows("abc")
+        self.assertEqual(profiles.derive(rows), profiles.derive(rows + coding_rows("xyz", "b"))[:3])
+
+    def test_legacy_rubric_selects_the_only_matching_cohort(self):
+        from test_resolve_lanes_benchmarks import observation, workspace_candidates
+        label = "uos-rubric-2026-12"
+        rows = workspace_candidates(observation("gpt-6.2-sol", 86, cohort=label + ":a"))
+        result = resolve_lanes.resolve_lanes(rows, {}, cohort=label)
+        self.assertEqual(result["score_basis"], "workspace")
+
     def test_complete_cohorts_scale_and_round_trip_separately(self):
         rows = coding_rows("abc") + coding_rows("ab", "b") + coding_rows("c", "b", 100)
         data = profiles.with_profiles(refresh.normalize({"measurements": rows}))
         scores = [row for row in data["measurements"] if row["metric"] == "coding"]
         self.assertEqual(len({row["cohort"] for row in scores}), 2)
-        self.assertCountEqual([row["value"] for row in scores if row["model"] == "a"], [50, 100])
+        # The scale belongs to the edition, so another cohort or a better model does not change it.
+        self.assertEqual([row["value"] for row in scores if row["model"] == "a"], [75.6, 75.6])
         self.assertEqual(profiles.with_profiles(refresh.normalize(data)), data)
+
+    def test_a_stronger_model_takes_no_points_from_the_others(self):
+        before = profiles.derive(coding_rows("abc", value=60))
+        after = profiles.derive(coding_rows("abc", value=60) + coding_rows("d", value=95))
+        self.assertEqual(before, [row for row in after if row["model"] != "d"])
+        best, = (row for row in after if row["model"] == "d")
+        self.assertGreater(best["value"], 100)
+        names = ("gpt-6.2-sol", "claude-opus-5-6", "gemini-4-neon")
+        data = refresh.normalize({"measurements": coding_rows(names[1:]) + coding_rows(names[:1], value=95)})
+        lanes = resolve_lanes.parse_workspace_observations(refresh.render("# New", profiles.with_profiles(data), None))
+        result = resolve_lanes.resolve_lanes(lanes, {}, role="coding")
+        self.assertEqual([(row["model"], row["score"]) for row in result["ranked"][:1]], [(names[0], best["value"])])
+
+    def test_shipped_scores_use_the_fixed_reference_of_their_edition(self):
+        for edition, suite in benchmarks.SUITES.items():
+            self.assertEqual({item["test"] for item in suite}, set(benchmarks.RUBRIC["references"][edition]))
+        text = (benchmarks.REFERENCES / "model-measurements.md").read_text(encoding="utf-8")
+        text = text[text.index("## Current raw tests"):text.index("### Superseded reference rows")]
+        (_, _, raw), (_, headers, shipped) = resolve_lanes.extract_markdown_tables(text)
+        metrics = [item["metric"] for item in benchmarks.SUITES[max(benchmarks.SUITES)]]
+        rows = [sample_measurement(model="{} {}".format(*resolve_lanes.parse_model_and_effort(row[0])), metric=metric,
+                                   unit=benchmarks.UNITS[metric], value=float(value))
+                for row in raw for metric, value in zip(metrics, row[1:])]
+        scores = {(row["model"], row["metric"]): row["value"] for row in profiles.derive(rows)}
+        for row in shipped:
+            model = "{} {}".format(*resolve_lanes.parse_model_and_effort(row[0]))
+            for column, profile in enumerate(("coding", "reasoning", "accuracy", "knowledge"), 3):
+                with self.subTest(model=model, profile=profile):  # The source rounds each test to one decimal place.
+                    self.assertAlmostEqual(float(row[column]), scores[model, profile], delta=.6)
 
     def test_wrong_units_refused_on_import_and_derivation(self):
         for metric, unit in (("Terminal-Bench-4.1", "percent"), ("automationbench-aa-v1.5", "percent"),

@@ -11,8 +11,8 @@ import re
 import shlex
 import subprocess
 import sys
-import tempfile
 import time
+from urllib.parse import urlsplit
 
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
@@ -47,16 +47,18 @@ CLIENTS = {pool: client for client, pool in cloud_unit.POOLS.items()}
 ACCOUNT_KINDS = {"quota", "rate", "login", "server", "network"}
 # Decision codes that allow a lane.
 APPROVALS = {"ready", "easy_trial", "easy_floor_off", "good_enough", "expires_soon"}
-OWN_KEYS = {"claude": ("ANTHROPIC_", "CLAUDE_"), "codex": ("OPENAI_", "CODEX_"),
-            "agy": ("GEMINI_", "GOOGLE_", "ANTIGRAVITY_")}
-KEY_NAME = re.compile(r"(?:^|_)(?:API_?KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)(?:_|$)", re.I)
+OWN_KEYS = {"claude": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_API_KEY"),
+            "codex": ("OPENAI_API_KEY", "CODEX_API_KEY"),
+            "agy": ("GEMINI_API_KEY", "GOOGLE_API_KEY", "ANTIGRAVITY_API_KEY")}
 # A report line can use a Markdown list, heading or bold text.
 BLOCKED = re.compile(r"^[ \t]*(?:(?:[-+*]|\d+[.)]|#{1,6})[ \t]+)?(?:\*\*|__)?"
                      r"STATUS(?:\*\*|__)?[ \t]*:(?:[ \t]|\*\*|__)*blocked(?:\*\*|__)?(?!\w)", re.I | re.M)
 BLOCKED_REPORT = "The worker reported that it was blocked."
 # What stands before the value in a text that a receipt hides.
 SECRET_NAME = re.compile(rf"""(?:[\w-]+["']?\s*[:=]\s*|(?:bearer|basic|{receipt.SECRET_OPTION})\s+)?""", re.I)
-ERROR_LINE = re.compile(r"error|fail|exception|traceback|assert|expected|fatal|panic", re.I)
+# The start of a brief says what it is for. Later text often says what not to fix.
+BUGFIX = re.compile(r"(?<![^\W_])(?:(?:hot|bug)?fix(?:es|ing)?|bugs?|regressions?|"
+                    r"hata(?:y[ıi]|s[ıi]|lar[ıi]?)?|düzelt[^\W_]*)(?![^\W_])", re.I)
 READ_ERRORS = (read_quota.QuotaError, codex_pool.PoolError, OSError, ValueError)
 # The worker replaces this process, so its ID survives a runner that dies.
 SHIM = """import json, os, signal, subprocess, sys
@@ -73,8 +75,6 @@ except OSError as error:
     print(json.dumps({"type": "error", "error": {"code": code}}))
     sys.exit(127)
 """
-TEE = ("import subprocess, sys; sys.exit(subprocess.call(sys.argv[2:], stdout=open(sys.argv[1], 'wb'), "
-       "stderr=subprocess.STDOUT))")
 
 
 class Stop(Exception):
@@ -100,7 +100,7 @@ def credentials(check):
         name, equals, value = arg.partition("=")
         key = name.removeprefix("--").replace("-", "_")
         if re.fullmatch(r"[\w-]+", name) and (re.fullmatch(receipt.SECRET_OPTION, "--" + key, re.I)
-                or KEY_NAME.search(key) or re.search(r"(?:access_key_id|pwd)$", key, re.I)):
+                or connect_ai.secret_name(key) or re.search(r"(?:access_key_id|pwd)$", key, re.I)):
             if equals:
                 if not name.startswith("--") and re.match(r"\S+\s", value):
                     whole.add(value)
@@ -236,12 +236,69 @@ def choose(ws, request, tried=(), *, write=True, copy=False, avoid=(), note=lamb
     raise Stop(3, f"{explicit or 'No lane'} can{'not' if explicit else ''} start now. {reasons}")
 
 
+def login_keys(client, env):
+    """Use the selected login's local evidence. An unknown login never opts into billing."""
+    home = Path(env.get("HOME") or env.get("USERPROFILE") or Path.home())
+    if client == "claude":
+        keep = {"CLAUDE_CODE_OAUTH_TOKEN"}
+        # Claude's own apps set the ordinary address too. Only another address is a route the user chose.
+        if urlsplit(env.get("ANTHROPIC_BASE_URL", "")).hostname not in (None, "api.anthropic.com"):
+            keep.update(("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"))
+        if env.get("CLAUDE_CODE_USE_BEDROCK", "").lower() in ("1", "true"):
+            keep.update(("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_BEARER_TOKEN_BEDROCK",
+                         "AWS_SHARED_CREDENTIALS_FILE", "AWS_WEB_IDENTITY_TOKEN_FILE"))
+        if env.get("CLAUDE_CODE_USE_VERTEX", "").lower() in ("1", "true"):
+            keep.update(("GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_ACCESS_TOKEN", "CLOUDSDK_AUTH_ACCESS_TOKEN"))
+        if env.get("CLAUDE_CODE_USE_FOUNDRY", "").lower() in ("1", "true"):
+            keep.update(("ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_AUTH_TOKEN"))
+        folder = Path(env.get("CLAUDE_CONFIG_DIR") or home / ".claude")
+        if env.get("ANTHROPIC_API_KEY") and not env.get("CLAUDE_CODE_OAUTH_TOKEN"):
+            with suppress(OSError, ValueError, RecursionError):
+                login = connect_ai.read((folder if env.get("CLAUDE_CONFIG_DIR") else home) / ".claude.json")
+                # Without a subscription login the key is the only login.
+                if not (folder / ".credentials.json").exists() and not login.get("oauthAccount"):
+                    keep.add("ANTHROPIC_API_KEY")
+        return keep
+    if client == "codex" and any(env.get(name) for name in OWN_KEYS[client]):
+        with suppress(OSError, ValueError, RecursionError):
+            folder = Path(env.get("CODEX_HOME") or home / ".codex")
+            login = connect_ai.read(folder / "auth.json")
+            if not login:
+                config = folder / "config.toml"
+                # A login in the system's key store leaves no file behind.
+                stored = config.exists() and "cli_auth_credentials_store" in config.read_text(encoding="utf-8-sig")
+                return set() if stored else {name for name in OWN_KEYS[client] if env.get(name)}
+            if (not login.get("tokens") and not login.get("account_id") and login.get("auth_mode") in (None, "apikey")
+                    and login.get("OPENAI_API_KEY")):
+                return {name for name in OWN_KEYS[client] if env.get(name) == login["OPENAI_API_KEY"]}
+    if client == "agy" and env.get("GEMINI_API_KEY"):
+        folder = home / ".gemini"
+        with suppress(OSError, ValueError, RecursionError, KeyError, TypeError):
+            login = connect_ai.read(folder / "settings.json")
+            if (login["security"]["auth"]["selectedType"] == "gemini-api-key"
+                    and not (folder / "oauth_creds.json").exists()):
+                return {"GEMINI_API_KEY"}
+    return set()
+
+
 def worker_env(ws, client, env):
-    """Keep only the keys of the worker's own provider."""
+    """A subscription worker needs no API key unless its login or the user selected it."""
     hidden = {env.get(card["key_env"]) for card in connect_ai.load(ws).values() if card["key_env"]} - {None, ""}
+    allowed, permitted = login_keys(client, env), connect_ai.permissions(ws)
+    allowed.update(set(OWN_KEYS[client]).intersection(permitted["workers"]))
+    # A worker runs the checks too, so it sees what they see. Paid keys need their own permission.
+    allowed.update(set(permitted["allow"]).difference(*OWN_KEYS.values()))
     # Claude Code does not start inside another session while CLAUDECODE is set.
-    return {name: value for name, value in env.items() if name != "CLAUDECODE" and value not in hidden
-            and (name.startswith(OWN_KEYS[client]) or not KEY_NAME.search(name))}
+    return connect_ai.whole_git_settings({
+        name: value for name, value in env.items() if name != "CLAUDECODE" and value not in hidden
+        and (name in allowed or not connect_ai.secret_name(name))})
+
+
+def worker_hint(client, env):
+    for name in OWN_KEYS[client]:
+        if os.getenv(name) and name not in env:
+            return f" To use the paid key {name}, run {connect_ai.allow_command('workers', name)}"
+    return ""
 
 
 @contextmanager
@@ -287,6 +344,8 @@ def launch(ws, folder, item, prompt, log, minutes, *, write=True, session=None, 
     if "connection" in lane:
         result.completed, result.message = result.exit_code == 0, "\n".join(lines)
     kind, why = runners.classify(result)
+    if kind == "login" and "connection" not in lane:
+        why += worker_hint(client, command.env)
     if "connection" in lane and kind == "failed":
         kind, why = "config", result.stderr.strip()[-300:] or why
     if BLOCKED.search(result.message or ""):
@@ -298,7 +357,13 @@ def launch(ws, folder, item, prompt, log, minutes, *, write=True, session=None, 
 def running(log):
     try:
         pid = int(log.with_suffix(".pid").read_text())
-        return codex_pool.is_pid_alive(pid) and (os.name == "nt" or os.getpgid(pid) == pid)
+        if not codex_pool.is_pid_alive(pid) or (os.name != "nt" and os.getpgid(pid) != pid):
+            return False
+        if sys.platform.startswith("linux"):
+            with suppress(OSError, UnicodeError):
+                # The process name can contain spaces and closing parentheses.
+                return not Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].lstrip().startswith("Z")
+        return True
     except (OSError, ValueError):
         return False
 
@@ -320,7 +385,7 @@ def capture(folder, owned):
 
 def difference(folder, old, new, checks):
     files = {name: change for name, change in workcopy._diff(folder, old, new).items()
-             if not name.startswith(".orchestration/")}
+             if receipt.project_file(name)}
     patch = workcopy._patch(folder, old, new, files).decode("utf-8", "replace") if files else ""
     # Keep the file names and other headers Git adds to each patch.
     return files, re.sub(r"(?ms)^(?:@@ |GIT binary patch\n).*?(?=^diff --git |\Z)",
@@ -337,15 +402,6 @@ def show_difference(files, patch):
 def clip(text, limit, *, tail=False):
     raw = text.encode("utf-8")
     return (raw[-limit:] if tail else raw[:limit]).decode("utf-8", "ignore")
-
-
-def relevant(text, limit):
-    """The end of the output and the error lines before it."""
-    if len(text.encode("utf-8")) <= limit:
-        return text
-    end = clip(text, limit * 2 // 3, tail=True)
-    errors = "\n".join(line[:300] for line in text[:-len(end)].splitlines() if ERROR_LINE.search(line))
-    return clip(errors, limit // 3 - 5, tail=True) + "\n...\n" + end
 
 
 class Run:
@@ -530,6 +586,7 @@ class Run:
             pid.unlink()
             raise Stop(2, data["error"])
         else:
+            job["before"] = [row["exit_code"] for row in data["checks"]]
             for check, row in zip(job["checks"], data["checks"]):
                 if row["exit_code"] == 0:
                     self.note(f"Passed before the work, so it proves no change: {shown(check)}")
@@ -587,24 +644,28 @@ class Run:
         """Start the worker once and record how it ended."""
         self.permit(item)
         if correction:
-            self.job["fixed"] = True
+            self.job.update(fixed=True, fixed_unit=item["id"])
             self.save()
         run = item.get("run", {})
         number = run.get("turn", 0) + 1
         state = dict(state="working", turn=number, **fields)
         if number == 1:
-            unit.record_launch(self.ws, item["id"], run=state)
+            unit.record_launch(self.ws, item["id"], run=state, author_families=sorted(self.authors()))
             self.started(item)
         else:
             self.step(item, **state)
         folder, owned = self.folder, self.job["owns"]
         before = capture(folder, owned)
+        if folder == self.ws:
+            # Persist the boundary so recovery can attribute edits to this turn too.
+            self.job["turn_start"] = dict(files=states(folder, self.present(item)[1]), at=receipt.utc_now())
+            self.save()
         result, kind, why = launch(self.ws, folder, item, prompt,
                                    self.dir / f"{item['id']}-{number}.log", self.job["timeout"],
                                    session=session, again=number > 1)
         if kind == "denied" and result.completed and result.exit_code == 0:
             changes = workcopy._diff(folder, before, capture(folder, owned))
-            if any(not name.startswith(".orchestration/") for name in changes):
+            if any(map(receipt.project_file, changes)):
                 kind = "ok"  # It worked around the refusal. The checks decide.
                 self.note("The worker asked for a tool or file that is not allowed and went on without it.")
         self.ended(result)
@@ -616,10 +677,33 @@ class Run:
         job = self.job
         if result.message:
             job["message"] = clip(self.public(result.message), 2000, tail=True)
-        # Units that were open at the same time may change their own files.
-        others = [path for other in self.units().values() if "result" not in other or other["time"] >= job["started"]
+        now, units = receipt.utc_now(), self.units()
+        turn = job.pop("turn_start", None)
+        if turn:
+            item = units[job["attempts"][-1]]
+            _, owners = unit.unit_changes(self.ws, item, units=units)
+            outside = job.setdefault("outside_edits", {})
+            concurrent = job.setdefault("concurrent", {})
+            for name, state in states(self.ws, owners).items():
+                if state == turn["files"].get(name):
+                    continue
+                other = units[owners[name]]
+                run = other.get("run", {})
+                ended = other.get("finished_at") or (run.get("ended") if run.get("state") != "working" else None)
+                launched = other.get("launched_at") or (not other.get("reservation_only") and other.get("started_at"))
+                if (launched and lanes.parse_iso_utc(launched) <= lanes.parse_iso_utc(now)
+                        and (not ended or lanes.parse_iso_utc(ended) >= lanes.parse_iso_utc(turn["at"]))):
+                    concurrent[name] = other["id"]
+                else:
+                    outside[name] = other["id"]
+            if outside:
+                # A handover must not turn an earlier outside edit into a pre-existing draft.
+                initial = units[self.uid].get("initial", {})
+                self.step(item, outside_edits={name: initial.get(name) for name in outside})
+        others = [path for other in units.values() if "result" not in other or other["time"] >= job["started"]
                   for path in other["owned"]]
-        job["lost"] = self.lost(name for name in job["outside"] if not receipt.owns(name, others))
+        job["lost"] = self.lost(name for name in job["outside"]
+                                if name in job.get("outside_edits", {}) or not receipt.owns(name, others))
         self.save()
 
     def recover(self, item):
@@ -652,6 +736,12 @@ class Run:
             self.found = found + "The worker had ended without writing a file. A new attempt starts."
             self.hand_over(item, False)
 
+    @staticmethod
+    def failed_lane(item):
+        lane = item["lane"]
+        return (item["account"] if item["run"]["kind"] in ACCOUNT_KINDS
+                else [lane["model"], lane["effort"], lane["pool"]])
+
     def decide(self, item):
         run = item["run"]
         kind, retries = run["kind"], run.get("retries", 0)
@@ -672,9 +762,7 @@ class Run:
         if wrote and self.job["no_handover"]:
             raise Stop(2, run["why"] + " Files were written and --no-handover is set.")
         if not self.resumed:
-            lane = item["lane"]
-            self.job["tried"].append(item["account"] if kind in ACCOUNT_KINDS
-                                     else [lane["model"], lane["effort"], lane["pool"]])
+            self.job["tried"].append(self.failed_lane(item))
             if kind == "quota":
                 refresh(self.ws, item["account"])
         self.hand_over(item, wrote)
@@ -712,14 +800,19 @@ class Run:
                                  start_new_session=os.name != "nt").wait()
         else:
             self.found = f"{self.found or ''} The checks had started, but their runner had ended.".strip()
+            rounds = 1 if name == "before" else 2
+            deadline = time.monotonic() + rounds * len(self.job["checks"]) * self.job["check_timeout"] + 10
             while running(pid):
+                if time.monotonic() >= deadline:
+                    raise Stop(2, f"Checks are still running. See {pid.name}. Wait for them to end, then resume.")
                 time.sleep(0.1)
         return json.loads(out.read_text(encoding="utf-8")) if out.exists() else None
 
     def measure(self, name):
         """The work of the process that run_checks starts."""
         job, item = self.job, self.last()
-        with connect_ai.without_keys(self.ws, item["lane"], job["checks"]), check_output(job["checks"]):
+        self.check_env = connect_ai.check_env(self.ws, lane=item["lane"], checks=job["checks"])
+        with check_output(job["checks"]):
             if name == "before":
                 return {"checks": self.run_all()}
             data = self.prove(item)
@@ -729,7 +822,7 @@ class Run:
             return data
 
     def run_all(self):
-        return self.clean([receipt.run_check(self.folder, shlex.split(check), self.job["check_timeout"])
+        return self.clean([receipt.run_check(self.folder, shlex.split(check), self.job["check_timeout"], self.check_env)
                            for check in self.job["checks"]])
 
     def clean(self, rows):
@@ -754,7 +847,7 @@ class Run:
             if folder == self.ws:
                 data = receipt.run(self.ws, argparse.Namespace(
                     unit=item["id"], base=item["base"], owned=item["owned"], timeout=job["check_timeout"],
-                    check=job["checks"], accept_flag=[], reason=""), unit_changes=look)
+                    check=job["checks"], accept_flag=[], reason=""), unit_changes=look, env=self.check_env)
             else:  # The receipt belongs to the project, so it is written after landing.
                 look()
                 data = {"checks": self.run_all()}
@@ -767,6 +860,8 @@ class Run:
                 break
         if unstable:
             data["unstable_files"] = unstable
+        if "before" in job:
+            data["before"] = job["before"]
         data["verdict"] = receipt.verdict(data)
         if folder == self.ws:  # A receipt alone does not see the mode and holds the output as it was.
             self.clean(data["checks"])
@@ -798,16 +893,12 @@ class Run:
         """Only what the worker needs to correct its work."""
         parts = ["A check failed after the work. Correct the cause. Do not weaken or skip the check."]
         for check, row in failed:
-            output = row["output_tail"]
-            if len(output.encode("utf-8")) > 2000 and not row["timed_out"]:  # A receipt keeps only the last 2 KB.
-                with tempfile.TemporaryDirectory() as directory:
-                    path = Path(directory, "output")
-                    argv = [sys.executable, "-I", "-B", "-c", TEE, str(path), *shlex.split(check)]
-                    receipt.run_check(self.folder, argv, self.job["check_timeout"])
-                    if path.exists():
-                        output = self.public(path.read_text(encoding="utf-8", errors="replace")) or output
+            limit = MAX_OUTPUT // len(failed)
+            errors = clip(row.get("error_lines", ""), limit // 3, tail=True)
+            prefix = errors + "\n...\n" if errors else ""
+            output = prefix + clip(row["output_tail"], max(1, limit - len(prefix.encode())), tail=True)
             reason = "time limit" if row["timed_out"] else f"exit {row['exit_code']}"
-            parts.append(f"Command: {shown(check)}\nResult: {reason}\n{relevant(output, MAX_OUTPUT // len(failed))}")
+            parts.append(f"Command: {shown(check)}\nResult: {reason}\n{output}")
         return "\n\n".join(parts)
 
     def correct(self, item):
@@ -877,25 +968,39 @@ class Run:
         code, why = self.proof(item, files)
         if code:
             return code, why
-        if job["review"] and self.review_state() in ("required", "stale"):
+        state = self.review_state()
+        if job["review"] and state in ("required", "stale", "recommended"):
             if self.folder != self.ws:
                 self.note("The review follows after landing.")
             else:
-                code, why = self.review()
-                if code:
+                code, why = self.review(recommended=state == "recommended")
+                if state == "recommended" and code == 3:
+                    self.note(why)
+                elif code:
                     return min(code, 2), why
         if self.review_state() == "failed":
             return 1, "The review failed."
         if job["accept"]:
+            if job.get("concurrent"):
+                return 2, ("Another worker ran while its files changed. Check who changed them before accepting. "
+                           "Start parallel jobs with --copy --accept.")
+            if job.get("bugfix") and receipt.proof_kind(self.checked()) != "fixed":
+                return 2, "The checks do not show a bug fix. Inspect the change before using unit.py finish."
             self.settle(item, "accepted")
             return 0, "Accepted."
         return 0, None
 
     def review_state(self):
         item = self.last()
-        return unit.review_details(self.ws, item, unit.unit_changes(self.ws, item)[0])["review_state"]
+        return unit.review_details(self.folder, item, self.present(item)[0],
+                                   mode=unit.unit_review_mode(self.ws, item))["review_state"]
 
     # Reviewing
+
+    def authors(self):
+        units = self.units()
+        return {unit.author_family(units[uid]) for uid in self.job["attempts"]
+                if uid in units and units[uid].get("result") != "cancelled"}
 
     def review_command(self, candidate):
         """Review by hand. Files corrected since the checks are checked again first."""
@@ -909,7 +1014,7 @@ class Run:
         code, why = self.review(candidate)
         return (code, why) if code else self.proof(item)
 
-    def review(self, candidate=None):
+    def review(self, candidate=None, *, recommended=False):
         """Ask an independent model for a review and store its verdicts."""
         job, item = self.job, self.last()
         reviews = job.setdefault("reviews", [])
@@ -937,10 +1042,7 @@ class Run:
             round=2 if second else 1, earlier=earlier["blockers"] if second else "", recipe=recipe.text(self.ws))
         text += "\n\nRead only. Do not change files.\n\nDifference to review\n"
         text += show_difference(files, patch) + "\n"
-        units = self.units()
-        # Everyone who wrote files is an author.
-        authors = {unit.author_family(units[uid]) for uid in job["attempts"]
-                   if uid in units and units[uid].get("result") != "cancelled"}
+        authors = self.authors()
         author = unit.author_family(item)
         request = dict(role="review", unit_size=job["unit_size"], difficulty="normal", high_stakes=True,
                        restricted_data=job["restricted_data"], author_family=author, candidate=candidate, account=None)
@@ -951,14 +1053,15 @@ class Run:
                     row, _, account, _ = choose(self.ws, request, tried, write=False, avoid=authors, note=self.note,
                                                 terminal=terminal)
             except Stop as stop:
-                return (2 if tried else 3), f"{why} {stop}" if tried else f"No independent review. {stop}"
+                code = 3 if recommended or not tried else 2
+                return code, f"{why} {stop}" if tried else f"No independent review. {stop}"
             result, kind, why, reviewer = self.ask(item, row, account, text)
             if kind == "ok":
                 return self.store_review(item, reviewer, result.message, tree)
             if kind == "blocked":
                 return 2, why
             tried.append(account_of(row) if kind in ACCOUNT_KINDS else [row["model"], row["effort"], row["pool"]])
-        return 2, why
+        return (3 if recommended else 2), why
 
     def ask(self, item, row, account, text):
         units, number = self.units(), 1
@@ -1056,6 +1159,13 @@ class Run:
             lines.append(f"FILES: {len(files)} changed" + (f": {names}" if files else "")
                          + (f" and {len(files) - 10} more" if len(files) > 10 else ""))
             lines += self.proof_lines(items[-1])
+            if items[-1].get("result") == "accepted" and items[-1].get("receipt"):
+                try:
+                    changed = unit.changed(self.ws, unit.current_receipt(self.ws, items[-1]))
+                    if changed:
+                        lines.append("CHANGED SINCE ACCEPTANCE: " + ", ".join(changed))
+                except (ValueError, OSError):
+                    lines.append("NOTE: Cannot verify the accepted receipt. Check it with unit.py show.")
         lost = self.lost(job["lost"])
         if lost:
             lines.append(f"CHANGED OUTSIDE: {len(lost)} uncommitted files. Get them back with "
@@ -1063,7 +1173,8 @@ class Run:
         steps = self.next(code, items[-1]) if items else []
         notes, room = job["notes"], 19 - len(lines) - len(steps)
         if len(notes) > room:
-            notes = notes[:room - 1] + [f"{len(notes) - room + 1} more in job.json."]
+            shown = max(room - 1, 0)
+            notes = notes[:shown] + [f"{len(notes) - shown} more in job.json."]
         lines += ["NOTE: " + note for note in notes] + ["NEXT: " + command for command in steps]
         lines.append(f"LOG: {self.dir.relative_to(self.ws).as_posix()}/")
         text = "\n".join(" ".join(line.split())[:700] for line in lines)
@@ -1072,14 +1183,21 @@ class Run:
         return code
 
     def proof_lines(self, item):
-        if item.get("run", {}).get("state") not in ("checked", "done"):
-            return ["CHECKS: not run after the work"]
-        data = self.checked()
+        lines = []
+        others = {**self.job.get("concurrent", {}), **self.job.get("outside_edits", {})}
+        data = self.checked() if item.get("run", {}).get("state") in ("checked", "done") else {}
+        others.update(data.get("other_units", {}))
+        if others:
+            lines.append("FILES OF OTHER UNITS: " + ", ".join(f"{name} ({uid})" for name, uid in others.items()))
+        if not data:
+            return lines + ["CHECKS: not run after the work"]
         failed = [row for row in data["checks"] if row["exit_code"]]
-        lines = [f"CHECKS: {len(data['checks']) - len(failed)} of {len(data['checks'])} passed"
-                 + (" after one correction" if self.job["fixed"] else "")]
+        lines.append(f"CHECKS: {len(data['checks']) - len(failed)} of {len(data['checks'])} passed"
+                     + (" after one correction" if self.job["fixed"] else ""))
+        lines.extend(receipt.proof_lines(data))
         lines += [f"CHECK FAILED: {shlex.join(row['argv'])} (exit {row['exit_code']}) "
                   + (row["output_tail"].strip().splitlines() or [""])[-1][:200] for row in failed[:3]]
+        lines += list(dict.fromkeys(receipt.check_hint(row) for row in failed if row.get("hidden")))[:3]
         if data["flags"]:
             flags = (f"{flag['id']} {flag['kind']} {flag['file']}" for flag in data["flags"][:5])
             lines.append("FLAGS: " + ", ".join(flags))
@@ -1129,8 +1247,7 @@ def new_job(ws, args):
     owns = sorted({receipt.owned_path(name) for name in args.owns})
     if not all(receipt.split_check(check) for check in args.check) or args.timeout <= 0 or args.check_timeout <= 0:
         raise ValueError("Use non-empty checks and positive time limits.")
-    if args.accept and args.copy:
-        raise ValueError("--accept cannot accept a copy. Land it first.")
+    workcopy._project(ws)
     result = subprocess.run(["git", "check-ignore", "-q", f"{RUNS}/x"], cwd=ws, stdin=subprocess.DEVNULL)
     if receipt.owns(RUNS, owns) and result.returncode != 0:
         raise ValueError("Own narrower paths or add .orchestration/ to .gitignore.")
@@ -1162,7 +1279,9 @@ def dry_run(ws, args, job, brief):
 
 def start(ws, args):
     job = new_job(ws, args)
+    automatic = os.environ.pop("UOS_AUTO_LAND", "") == "1" or args.accept
     brief = (ws / args.brief).read_text(encoding="utf-8-sig")
+    job["bugfix"] = args.bugfix if args.bugfix is not None else bool(BUGFIX.search(f"{args.unit}\n{brief[:600]}"))
     if any(field not in brief for field in brief_lint.RETURN_FIELDS):
         brief = brief.rstrip() + REPORT
     if args.dry_run:
@@ -1173,13 +1292,121 @@ def start(ws, args):
             raise Stop(2, f"{args.unit} was already started. Use uos run resume --unit {args.unit}.")
         run.job = job
         (run.dir / "brief.md").write_text(brief, encoding="utf-8")
+        if args.copy and automatic:
+            # Even after interruption, a copy must never be accepted before it lands.
+            job["auto_land"] = {"accept": args.accept}
+            job["accept"] = False
         run.save()
         return finish_run(run)
 
 
+def project_lock(ws):
+    # Serialize project checks and landing. A worker can run much longer than a JSON update.
+    return file_mutex(ws / ".orchestration/.project-work.lock", timeout_sec=float("inf"))
+
+
+def worker_slots(ws, locks, alone):
+    """Called under project_lock. Take one slot for a copy, all four for a project worker."""
+    for number in range(4):
+        timeout = float("inf") if alone or number == 3 else 0
+        try:
+            locks.enter_context(file_mutex(ws / f".orchestration/.worker-{number}.lock", timeout_sec=timeout))
+        except TimeoutError:
+            continue
+        if not alone:
+            break
+
+
+def copy_needs_project(run):
+    before = run.dir / "before.json"
+    if not before.exists():
+        return None
+    checks = json.loads(before.read_text(encoding="utf-8"))["checks"]
+    if not any(row["exit_code"] for row in checks):
+        return None
+    folder = run.job["folder"]
+    try:
+        run.job["folder"] = None
+        project = run.measure("before")["checks"]
+    finally:
+        run.job["folder"] = folder
+    if any(copy["exit_code"] and not local["exit_code"] for copy, local in zip(checks, project)):
+        return "A check failed only in the copy."
+    # A failing project check can hide a different failure in the copy.
+    rows = receipt.git(run.ws, "--no-optional-locks", "status", "--porcelain=v1", "-z",
+                       "--ignored=matching", "--untracked-files=normal", "--no-renames")
+    for row in workcopy._names(rows):
+        name = row[3:]
+        if (row.startswith("!! ") and name.endswith("/")
+                and Path(name).name in ("node_modules", ".venv", "venv", "vendor", "Pods", ".tox")
+                and not (run.folder / name).is_dir()):
+            return f"A check failed in both folders. The copy lacks the ignored dependency folder {name}."
+    return None
+
+
+def prepare_copy(run):
+    """Prepare once under the project lock, including after an interrupted reservation."""
+    job, ws = run.job, run.ws
+    if not job["copy"]:
+        return "The selected client needs the project folder."
+    if not job.get("folder"):
+        try:
+            opened = workcopy.open_copy(ws, run.uid, clean=job["owns"])
+        except (OSError, ValueError) as error:
+            return run.public(str(error))
+        # Git still reports untracked files in the project even when the snapshot contains them.
+        base = opened["base"]
+        job["auto_land"]["origin"] = opened["origin"]
+        job["auto_land"]["initial"] = {name: receipt.dirty_state(ws, base, name, status, {})
+                                       for name, status in receipt.changed_files(ws, base).items()}
+    run.prepare(run.last())
+    reason = copy_needs_project(run)
+    if reason:
+        close_copy(run, discard=True)  # Only the checks ran in it.
+        job.pop("tree")
+        (run.dir / "before.pid").unlink(missing_ok=True)
+        return reason + " Use .orchestration/copy-setup.json to prepare parallel copies."
+    return None
+
+
+def start_copy(run):
+    job, ws = run.job, run.ws
+    accept = job["auto_land"]["accept"]
+    choice = None
+    if not job["attempts"] or run.uid not in run.units():
+        # A connected client can work only in the project. Keep it usable on its own.
+        job["copy"] = False
+        choice = run.pick()
+        job["copy"] = "connection" not in choice[0]
+    with ExitStack() as worker:
+        with project_lock(ws):
+            if choice:
+                run.reserve(choice)
+            if "tree" not in job and (reason := prepare_copy(run)):
+                run.note(f"{reason} Running this job alone in the project folder.")
+                job.update(copy=False, folder=None, accept=accept)
+                run.save()
+            worker_slots(ws, worker, alone=not job["copy"])
+            if not job["copy"]:
+                return run.go()
+            if run.folder == ws:
+                return finish_landing(run, accept)
+            item = run.last()
+            if item.get("run", {}).get("state") == "done" and "result" not in item:
+                return land_copy(run, accept=accept)
+        code, why = run.go()
+    if code:
+        return code, why
+    with project_lock(ws):
+        return land_copy(run, accept=accept)
+
+
 def finish_run(run, action=None):
     try:
-        code, why = (action or run.go)()
+        if action is None and "auto_land" in run.job:
+            code, why = start_copy(run)
+        else:
+            code, why = (action or run.go)()
     except Stop as stop:
         code, why = stop.code, str(stop)
     except (*READ_ERRORS, KeyError, TypeError, subprocess.SubprocessError) as error:
@@ -1194,11 +1421,15 @@ def resume(ws, args):
     if not run.job:
         raise Stop(2, f"uos run did not start {args.unit}. Use unit.py show {args.unit}.")
     with run.lock():
-        if not run.job["attempts"]:
+        if not run.job["attempts"] and "auto_land" not in run.job:
             raise Stop(2, f"{args.unit} has not started. Use uos run start.")
-        run.job["tried"] = []
+        units = run.units()
+        # A refreshed quota can release a lane. A login or work failure follows the job.
+        run.job["tried"] = [run.failed_lane(units[uid]) for uid in run.job["attempts"]
+                            if units.get(uid, {}).get("run", {}).get("kind")
+                            not in (None, "ok", "quota", "rate", "network", "server")]
         run.job["or_other"] = run.job["or_other"] or args.or_other
-        item = run.units().get(run.job["attempts"][-1], {})
+        item = units.get(run.job["attempts"][-1], {}) if run.job["attempts"] else {}
         state = item.get("run", {})
         run.resumed = state.get("state") == "worked" and state["kind"] != "ok"
         if not item or state.get("state") == "left":
@@ -1232,27 +1463,93 @@ def undo(ws, args):
                               *(["--force"] if args.force else [])])
 
 
+def close_copy(run, discard=False):
+    try:
+        workcopy.close_copy(run.ws, run.uid)
+    except ValueError as error:
+        if discard:
+            workcopy.close_copy(run.ws, run.uid, discard_ignored=True)
+            print(f"Closed the copy without its ignored files. {error}")
+        else:
+            text = f"The copy stays open. {error}"
+            if run.job:
+                run.note(text)
+            print(text)
+
+
+def finish_landing(run, accept, discard=False):
+    """The files are already in the project. Resume here if its checks were interrupted."""
+    item = run.last()
+    if "result" in item:
+        outcome = run.go()
+    else:
+        run.check(item, fresh=item["run"]["state"] != "checking", then="done")
+        run.job["accept"] = accept
+        try:
+            outcome = run.close(run.last())
+        except ValueError:
+            # Acceptance needs something else, such as a review. The copy is no longer needed.
+            close_copy(run, discard)
+            run.job.pop("auto_land")
+            raise
+    close_copy(run, discard)
+    run.job.pop("auto_land")
+    return outcome
+
+
+def land_copy(run, *, accept=None, discard=False):
+    """Manual land leaves the final check to finish. Automatic land needs a project receipt now."""
+    item, job = run.last(), run.job
+    if job and job.get("copy") and run.folder == run.ws:
+        # Landing already succeeded. A later --discard-ignored must only close the copy.
+        close_copy(run, discard)
+        return 0, "Already landed."
+    if job and run.folder != run.ws:
+        if item.get("run", {}).get("state") != "done":
+            raise Stop(2, f"Finish the work first. Run uos run resume --unit {run.uid}.")
+        if not (run.dir / "checks.json").exists() or run.stale(item):
+            run.check(item, then="done")
+        if run.checked()["verdict"] == "failed":
+            return 1, "A check failed. Nothing landed. The copy stays open."
+        if accept is not None:
+            code, why = run.proof(item)
+            if code:
+                return code, why
+        elif run.stale(item):
+            return 2, "Files changed during the checks. Nothing landed. The copy stays open."
+    result = workcopy.land(run.ws, run.uid, item["owned"])
+    if result["status"] != "landed":
+        paths = result.get("conflicts") or result["outside_owned"]
+        reason = "Land conflict" if "conflicts" in result else "Files outside the owned paths"
+        command = "resume" if accept is not None else "land"
+        message = (f"{reason}: {', '.join(paths)}. The copy stays open. "
+                   f"Resolve the files and run uos run {command} --unit {run.uid}.")
+        return (2 if accept is not None else 1), message
+    if job:
+        if "auto_land" in job:
+            # Bind the final attempt's project receipt to the same base as the copy.
+            with state_lock(run.log):
+                unit.append_event(run.log, item["id"], "receipt", base=job["base"],
+                                  origin=job["auto_land"]["origin"], initial=job["auto_land"]["initial"])
+            if accept is None:
+                job.pop("auto_land")
+        job["folder"] = None
+        run.save()
+    if accept is not None:
+        return finish_landing(run, accept, discard)
+    close_copy(run, discard)
+    return 0, "Landed."
+
+
 def land(ws, args):
     run = Run(ws, args.unit)
-    with run.lock():
-        item = run.last()
-        code = workcopy.main(["--workspace", str(ws), "land", "--unit", args.unit, "--owned", *item["owned"]])
-        if code:
-            return code
-        try:
-            workcopy.close_copy(ws, args.unit)
-        except ValueError as error:
-            if not args.discard_ignored:
-                print(f"The copy stays open. {error}")
-            else:
-                workcopy.close_copy(ws, args.unit, discard_ignored=True)
-                print(f"Closed the copy without its ignored files. {error}")
-        if run.job:
-            run.job["folder"] = None
-            run.save()
-            for command in run.next(0, item):
+    with run.lock(), project_lock(ws):
+        code, why = land_copy(run, discard=args.discard_ignored)
+        print(why)
+        if not code and run.job:
+            for command in run.next(0, run.last()):
                 print("Next: " + command)
-        return 0
+        return code
 
 
 def combine(ws, args):
@@ -1301,13 +1598,15 @@ def main(argv=None):
     sub = subs["start"]
     unit.start_arguments(sub, automatic=True)
     sub.add_argument("--check", action="append", required=True, help="Command to run without a shell")
+    sub.add_argument("--bugfix", action=argparse.BooleanOptionalAction,
+                     help="Require a failing check before a bug fix for --accept. By default use the brief.")
     sub.add_argument("--check-timeout", metavar="SECONDS", **receipt.CHECK_TIMEOUT)
     sub.add_argument("--timeout", type=float, default=60, metavar="MIN", help="Minutes per worker turn (default 60)")
     for flag, help_text in (
         ("--copy", "Work in a separate folder."),
         ("--no-fix", "No correction round."),
         ("--no-handover", "No second lane after files were written."),
-        ("--review", "Get the independent review if one is required."),
+        ("--review", "Ask for independent review when required or recommended."),
         ("--accept", "Accept if proven, without open flags and without a due review."),
         ("--dry-run", "Show the lane and start nothing."),
     ):

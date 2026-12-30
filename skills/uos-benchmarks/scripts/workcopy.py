@@ -7,7 +7,6 @@ import json
 import math
 import os
 from pathlib import Path, PurePosixPath
-import re
 import shlex
 import shutil
 import stat
@@ -20,8 +19,11 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import connect_ai
 from catalogs import _configure_stdio, safe_output
-from receipt import commit, fingerprint, git, owned_path, owns, read_receipt, receipt_path, run_check, split_check
+from receipt import check_hint
+from receipt import (commit, fingerprint, git, owned_path, owns, project_file, read_receipt, receipt_path, run_check,
+                     split_check)
 from state_lock import state_lock
 
 
@@ -32,8 +34,9 @@ def _git_path(ws, option):
 
 def _project(ws):
     ws = Path(ws).resolve()
-    if ws != _git_path(ws, "--show-toplevel"):
-        raise ValueError("Use the Git repository root as --workspace.")
+    root = _git_path(ws, "--show-toplevel")
+    if ws != root:
+        raise ValueError(f'Run cd "{root}" and try again from the Git repository root.')
     return ws, _git_path(ws, "--git-common-dir")
 
 
@@ -70,13 +73,15 @@ def _others(ws, *flags):
     return _names(git(ws, "ls-files", "--others", "--exclude-standard", "-z", *flags))
 
 
-def _entries(rows, *, index=False):
+def _entries(rows, *, index=False, skip_submodules=False):
     entries = {}
     for row in _names(rows):
         info, name = row.split("\t", 1)
         mode, kind, oid = info.split()
         if mode == "160000":
-            raise ValueError(f"Submodules are not supported. Found {name!r}.")
+            if skip_submodules:
+                continue  # A project snapshot saves files in this repository only.
+            raise ValueError(f"Cannot copy submodule {name!r}. Run the job without --copy from the Git root.")
         if index:
             if oid != "0":
                 raise ValueError(f"Resolve the Git index conflict in {name!r} first.")
@@ -85,12 +90,12 @@ def _entries(rows, *, index=False):
     return entries
 
 
-def _tracked(ws):
-    return _entries(git(ws, "ls-files", "--stage", "-z"), index=True)
+def _tracked(ws, *, skip_submodules=False):
+    return _entries(git(ws, "ls-files", "--stage", "-z"), index=True, skip_submodules=skip_submodules)
 
 
-def _tree(ws, ref):
-    return _entries(git(ws, "ls-tree", "-r", "-z", ref))
+def _tree(ws, ref, *, skip_submodules=False):
+    return _entries(git(ws, "ls-tree", "-r", "-z", ref), skip_submodules=skip_submodules)
 
 
 def _link(info):
@@ -111,6 +116,8 @@ def _file(ws, name):
 
 
 def _git_input(ws, *args, data=b"", env=None):
+    if env is None:
+        env = connect_ai.check_env(ws)
     return subprocess.run(["git", *args], cwd=ws, input=data, capture_output=True, env=env)
 
 
@@ -124,7 +131,7 @@ def _checked(result):
 def _index(ws, tree=None):
     directory = _git_path(ws, "--absolute-git-dir")
     with tempfile.TemporaryDirectory(prefix="uos-index-", dir=directory) as directory:
-        env = dict(os.environ, GIT_INDEX_FILE=str(Path(directory) / "index"))
+        env = dict(connect_ai.check_env(ws), GIT_INDEX_FILE=str(Path(directory) / "index"))
         args = (tree,) if tree else ("--empty",)
         _checked(_git_input(ws, "read-tree", *args, env=env))
         yield env
@@ -139,10 +146,16 @@ def _index_tree(ws, env):
     return _checked(_git_input(ws, "write-tree", env=env)).decode().strip()
 
 
-def _capture(ws, owned=None, *, raw=False, exclude=()):
-    tracked = {**_tree(ws, commit(ws, "HEAD")), **_tracked(ws)}
+def _capture(ws, owned=None, *, raw=False, exclude=(), records=()):
+    others = set(_others(ws)) - set(exclude)
+    if not raw:
+        # The records of UOS can hold private check arguments. Git must not store them unless a job owns them.
+        records = [path for path in owned or records if path.split("/")[0] == ".orchestration"]
+        others = {name for name in others if project_file(name) or owns(name, records)}
+    tracked = {**_tree(ws, commit(ws, "HEAD"), skip_submodules=owned is not None),
+               **_tracked(ws, skip_submodules=owned is not None)}
     files = {}
-    for name in sorted(tracked.keys() | (set(_others(ws)) - set(exclude))):
+    for name in sorted(tracked.keys() | others):
         if owned is not None and not owns(name, owned):
             continue
         if name.endswith("/"):
@@ -256,9 +269,9 @@ def _apply(ws, before, after, files, *, save=None, raw=False):
     diff = _patch(ws, before, after, files)
     check = _git_input(ws, *args, "--check", data=diff)
     if check.returncode:
-        parts = re.split(br"(?m)(?=^diff --git )", diff)[1:]
-        conflicts = [name for name, part in zip(files, parts)
-                     if _git_input(ws, *args, "--check", data=part).returncode]
+        # A change of file type produces a delete and an add for the same path.
+        conflicts = [name for name in files
+                     if _git_input(ws, *args, "--check", data=_patch(ws, before, after, [name])).returncode]
         return conflicts or list(files)
     if save:
         ref, parent, data = save
@@ -286,7 +299,7 @@ def undo(ws, uid, *, redo=False, force=False):
                 digests = proof["fingerprints"]
                 conflicts = {name for name, digest in digests.items() if owns(name, data["owned"])
                              and fingerprint(ws, name) != digest}
-                base, present = _tree(ws, proof["base"]), _tree(ws, current)
+                base, present = _tree(ws, proof["base"], skip_submodules=True), _tree(ws, current)
                 conflicts.update(name for name in files.keys() - digests.keys()
                                  if present.get(name) != base.get(name))
             else:
@@ -361,9 +374,9 @@ def _setup(ws, path, *, remember=False):
         shutil.copy2(ws / name, target)
         copied[name] = fingerprint(path, name)
     if "run" in data:
-        result = run_check(path, _command(data["run"]), 300)
+        result = run_check(path, _command(data["run"]), 300, env=connect_ai.check_env(ws))
         if result["exit_code"]:
-            raise ValueError(f"Copy setup failed with exit {result['exit_code']}.")
+            raise ValueError(f"Copy setup failed with exit {result['exit_code']}. {check_hint(result)}".rstrip())
         if remember:
             for name in sorted(set(_others(path, "--ignored")) - copied.keys()):
                 digest = _setup_fingerprint(path, name)
@@ -380,7 +393,30 @@ def _remove(ws, path):
     git(ws, "worktree", "remove", "--force", str(path))
 
 
-def open_copy(ws, uid):
+def accepted(ws, dirty):
+    """Only the latest accepted receipt for each file can account for its contents."""
+    import unit
+
+    pending = set(dirty)
+    with state_lock(ws / unit.LOG):
+        units = unit.load_units(ws / unit.LOG)
+    for item in reversed(units.values()):
+        if item.get("result") != "accepted" or not item.get("receipt"):
+            continue
+        if not any(owns(name, item["owned"]) for name in pending):
+            continue
+        proof = unit.current_receipt(ws, item)
+        files = proof["fingerprints"]
+        for name in pending.intersection(files):
+            if proof["verdict"] != "proven" or fingerprint(ws, name) != files[name]:
+                return False
+            pending.remove(name)
+        if not pending:
+            return True
+    return False
+
+
+def open_copy(ws, uid, *, clean=None):
     ws, common = _project(ws)
     path = _copy_path(ws, common, uid)
     with state_lock(safe_output(common, path.name + "-setup")):
@@ -389,25 +425,38 @@ def open_copy(ws, uid):
             _tracked(ws)
             _tree(ws, head)
             pre = _ref(ws, "pre", uid)
-            owned = _point(ws, pre)[1]["owned"] if _exists(ws, pre) else ["."]
+            owned = clean or (_point(ws, pre)[1]["owned"] if _exists(ws, pre) else ["."])
             rows = _names(git(ws, "--no-optional-locks", "status", "--porcelain=v1", "-z",
                               "--untracked-files=all", "--no-renames"))
-            dirty = sorted(row[3:] for row in rows if owns(row[3:].rstrip("/"), owned))
+            # Be conservative on systems where a different spelling can name the same file.
+            fold = str.casefold if clean and (os.name == "nt" or sys.platform == "darwin") else str
+            roots = list(map(fold, owned))
+            dirty = sorted(row[3:] for row in rows if owns(fold(row[3:].rstrip("/")), roots))
             create = not path.exists()
+            if clean and dirty and not accepted(ws, dirty):
+                raise ValueError("There are uncommitted changes in " + ", ".join(dirty[:5]) + ".")
+            if clean and not create:
+                raise ValueError(f"A copy already exists at {path}.")
             if create:
-                _add(ws, path, head)
+                info = {"base": head}
+                if clean:
+                    info["origin"] = head
+                    info["base"] = _save(ws, None, _capture(ws), head, state="project")
+                _add(ws, path, info["base"])
             else:
                 _, info = _copy_info(ws, common, uid)
-                head = info["base"]
         if create:
             try:
-                copied = _setup(ws, path, remember=True)
-                info = safe_output(_git_path(path, "--absolute-git-dir"), "uos-copy")
-                info.write_text(json.dumps({"base": head, "copied": copied}), encoding="utf-8")
+                info["copied"] = _setup(ws, path, remember=True)
+                record = safe_output(_git_path(path, "--absolute-git-dir"), "uos-copy")
+                record.write_text(json.dumps(info), encoding="utf-8")
             except BaseException:
-                _remove(ws, path)
+                with _workspace(ws):
+                    _remove(ws, path)
                 raise
-        result = {"unit": uid, "status": "open", "path": str(path), "base": head, "uncommitted": dirty}
+        result = {"unit": uid, "status": "open", "path": str(path), "base": info["base"], "uncommitted": dirty}
+        if "origin" in info:
+            dirty, result["uncommitted"], result["origin"] = [], [], info["origin"]
         if dirty:
             result["note"] = "The copy excludes uncommitted changes."
         return result
@@ -436,7 +485,7 @@ def _merge(ws, base, current, target, files):
 def _land(ws, base, target, files):
     if not files:
         return {}, []
-    current = _capture(ws)
+    current = _capture(ws, records=files)
     merged, conflicts = _merge(ws, base, current, target, files)
     if conflicts:
         return {}, conflicts
@@ -450,7 +499,7 @@ def land(ws, uid, owned):
     owned = _owned(owned)
     with _workspace(ws) as (ws, common):
         path, info = _copy_info(ws, common, uid)
-        target = _capture(path, exclude=info["copied"])
+        target = _capture(path, exclude=info["copied"], records=owned)
         files = _diff(ws, info["base"], target)
         outside = [name for name in files if not owns(name, owned)]
         if outside:
@@ -474,7 +523,9 @@ def close_copy(ws, uid, *, discard_ignored=False):
         path, info = _copy_info(ws, common, uid)
         tracked = _tracked(path)
         ignored = set(_others(path, "--ignored")) | {
-            name for name in info["copied"].keys() - tracked.keys() if _file(path, name) is not None}
+            name for name in info["copied"].keys() - tracked.keys() if _file(path, name) is not None} | {
+            name for name in _others(path) if not project_file(name)  # _capture leaves these out.
+            and _setup_fingerprint(path, name) != _setup_fingerprint(ws, name)}
         ignored = [name for name in ignored if not _discardable(path, name, info["copied"])]
         if ignored and not discard_ignored:
             shown = ", ".join(sorted(ignored)[:10]) + (f" and {len(ignored) - 10} more" if len(ignored) > 10 else "")
@@ -487,7 +538,10 @@ def close_copy(ws, uid, *, discard_ignored=False):
             index = _index_tree(path, env)
         result = {"unit": uid, "status": "closed", "path": str(path)}
         if head != info["base"] or _tree(ws, head) != _tree(ws, index) or index != target:
-            parent = head if _tree(ws, head) == _tree(ws, index) else _save(ws, None, index, head, state="index")
+            # The backup must not pin the temporary project snapshot after the worktree goes away.
+            parent = info.get("origin", head) if head == info["base"] else head
+            if _tree(ws, head) != _tree(ws, index):
+                parent = _save(ws, None, index, parent, state="index")
             ref = _ref(ws, "copy", uid)
             result.update(ref=ref, commit=_save(ws, ref, target, parent, state="copy"))
         _remove(ws, path)
@@ -501,6 +555,11 @@ def combine(ws, uids, checks, timeout):
         raise ValueError("Use distinct units and a positive timeout.")
     ws, common = _project(ws)
     root = _copy_path(ws, common, "combine").parent
+
+    def remove():
+        with _workspace(ws):
+            _remove(ws, path)
+
     with tempfile.TemporaryDirectory(prefix=".uos-combine-", dir=root) as directory, ExitStack() as cleanup:
         path = Path(directory) / "copy"
         with _workspace(ws) as (ws, common):
@@ -509,7 +568,7 @@ def combine(ws, uids, checks, timeout):
             head = commit(ws, "HEAD")
             _tree(ws, head)
             _add(ws, path, head)
-            cleanup.callback(_remove, ws, path)
+            cleanup.callback(remove)
             applied = {}
             for uid, (source, info) in zip(uids, sources):
                 target = _capture(source, exclude=info["copied"])
@@ -522,7 +581,8 @@ def combine(ws, uids, checks, timeout):
                         for name in conflicts}}
                 applied[uid] = files
         _setup(ws, path)
-        results = [run_check(path, argv, timeout) for argv in checks]
+        env = connect_ai.check_env(ws)
+        results = [run_check(path, argv, timeout, env=env) for argv in checks]
         return {"status": "failed" if any(item["exit_code"] for item in results) else "passed",
                 "units": uids, "checks": results}
 
@@ -596,6 +656,8 @@ def main(argv=None):
                 print(f"{label} {name!r}" + (f" {detail}" if detail else ""))
         for check in result.get("checks", ()):
             print(f"Exit {check['exit_code']} {shlex.join(check['argv'])}")
+            if check.get("hidden"):
+                print(check_hint(check))
             if check["output_tail"]:
                 print(check["output_tail"])
     return int(result["status"] in ("failed", "refused", "conflict"))

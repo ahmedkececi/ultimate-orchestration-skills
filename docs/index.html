@@ -293,7 +293,7 @@
   <main id="main">
     <section class="hero wrap">
       <div class="intro">
-        <div class="eyebrow"><i></i><span data-i18n="version">Chat skills + Python · UOS 4.8.0</span></div>
+        <div class="eyebrow"><i></i><span data-i18n="version">Chat skills + Python · UOS 4.8.1</span></div>
         <h1><span data-i18n="title">Out of quota</span> <em data-i18n="accent">mid-fix?</em></h1>
         <p class="lead" data-i18n="lead">Another model can pick up the same files and finish the job.</p>
         <p data-i18n="summary">Let your Claude Code, Codex or Antigravity chat manage the work. UOS checks quota, picks a model you allow and tests the fix.</p>
@@ -557,7 +557,7 @@
       <a href="https://github.com/ahmedkececi/ultimate-orchestration-skills/blob/main/README.md" lang="en">English</a>
       <a href="https://github.com/ahmedkececi/ultimate-orchestration-skills/blob/main/README.tr.md" lang="tr">Türkçe</a>
       <a data-file="LICENSE">MIT</a>
-      <a data-file="CHANGELOG.md"><span data-i18n="release">Release notes</span> <span class="version-pill">v4.8.0</span></a>
+      <a data-file="CHANGELOG.md"><span data-i18n="release">Release notes</span> <span class="version-pill">v4.8.1</span></a>
     </div>
   </footer>
   <script>
@@ -568,7 +568,7 @@
       const PRESETS = {
         astra: {
           id: "astra", name: "Astra", dir: "uos-astra", client: "Codex", command: "$uos-astra",
-          measuredUpfrontPct: 87.2, skillBytes: 8983, refBytes: 61035,
+          measuredUpfrontPct: 87.3, skillBytes: 8978, refBytes: 61453,
           lanes: [
             {model: "claude-opus-5-6", effort: "medium", pool: "claude", runner: "claude -p", roles: ["coding"], restricted_data: true},
             {model: "claude-opus-5-6", effort: "high", pool: "claude", runner: "claude -p", roles: ["coding", "reasoning", "review"], restricted_data: true},
@@ -582,7 +582,7 @@
         },
         sol: {
           id: "sol", name: "Sol", dir: "uos-sol", client: "Codex", command: "$uos-sol",
-          measuredUpfrontPct: 87.2, skillBytes: 8953, refBytes: 60948,
+          measuredUpfrontPct: 87.3, skillBytes: 8945, refBytes: 61366,
           lanes: [
             {model: "claude-opus-5-6", effort: "medium", pool: "claude", runner: "claude -p", roles: ["coding"], restricted_data: true},
             {model: "claude-opus-5-6", effort: "high", pool: "claude", runner: "claude -p", roles: ["coding", "reasoning", "review"], restricted_data: true},
@@ -596,7 +596,7 @@
         },
         opus: {
           id: "opus", name: "Opus", dir: "uos-opus", client: "Claude Code", command: "/uos-opus",
-          measuredUpfrontPct: 87.9, skillBytes: 8338, refBytes: 60389,
+          measuredUpfrontPct: 88.0, skillBytes: 8312, refBytes: 60836,
           lanes: [
             {model: "gpt-6.2-sol", effort: "high", pool: "codex", runner: "codex exec", roles: ["coding", "review"], restricted_data: false},
             {model: "gpt-6.2-sol", effort: "xhigh", pool: "codex", runner: "codex exec", roles: ["reasoning"], restricted_data: false},
@@ -609,7 +609,7 @@
         },
         fable: {
           id: "fable", name: "Fable", dir: "uos-fable", client: "Claude Code", command: "/uos-fable",
-          measuredUpfrontPct: 87.5, skillBytes: 8763, refBytes: 61237,
+          measuredUpfrontPct: 87.6, skillBytes: 8737, refBytes: 61684,
           lanes: [
             {model: "gpt-6.2-sol", effort: "high", pool: "codex", runner: "codex exec", roles: ["coding", "review"], restricted_data: false},
             {model: "gpt-6.2-sol", effort: "xhigh", pool: "codex", runner: "codex exec", roles: ["reasoning"], restricted_data: false},
@@ -622,7 +622,7 @@
         },
         neon: {
           id: "neon", name: "Neon", dir: "uos-neon", client: "Antigravity", command: "/uos-neon",
-          measuredUpfrontPct: 87.4, skillBytes: 9043, refBytes: 62975,
+          measuredUpfrontPct: 87.5, skillBytes: 9035, refBytes: 63438,
           lanes: [
             {model: "gpt-6.2-sol", effort: "high", pool: "codex", runner: "codex exec", roles: ["coding", "review"], restricted_data: false},
             {model: "gpt-6.2-sol", effort: "xhigh", pool: "codex", runner: "codex exec", roles: ["reasoning"], restricted_data: false},
@@ -954,7 +954,7 @@
           footerLeft: "Bundled scores · Dec 26, 2026 · Artificial Analysis",
           dark: "Use dark theme",
           light: "Use light theme",
-          version: "Chat skills + Python · UOS 4.8.0",
+          version: "Chat skills + Python · UOS 4.8.1",
           equation: "Estimate = current use + provider baseline × model weight × task size × 1.4 safety margin. The line marks 90%.",
           installNote: "The Claude plugin includes hooks that check actions as you work. For Codex or Antigravity, inspect the installer first. Run it in the project folder with sh (Git Bash on Windows). It verifies the release archive and leaves hooks off.",
           guide: "More options, including npx ↗",
@@ -1202,7 +1202,7 @@
           footerLeft: "Paketle gelen puanlar · 26 Aralık 2026 · Artificial Analysis",
           dark: "Koyu temaya geç",
           light: "Açık temaya geç",
-          version: "Sohbet becerileri + Python · UOS 4.8.0",
+          version: "Sohbet becerileri + Python · UOS 4.8.1",
           equation: "Tahmin = mevcut kullanım + sağlayıcının temel değeri × model ağırlığı × iş büyüklüğü × 1,4 güvenlik payı. Çizgi %90 sınırını gösterir.",
           installNote: "Claude eklentisi çalışırken işlemleri denetleyen kancalarla gelir. Codex veya Antigravity kullanıyorsan önce betiği incele. Proje klasöründe sh ile çalıştır. Windows’ta Git Bash kullan. Betik sürüm arşivini doğrular ve kancaları kapalı bırakır.",
           guide: "npx ve diğer seçenekler ↗",

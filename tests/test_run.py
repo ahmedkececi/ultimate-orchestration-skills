@@ -183,6 +183,9 @@ class RunTests(unittest.TestCase):
     # Success
 
     def test_success_is_proven_finished_and_not_accepted(self):
+        folder = Path(os.environ["CODEX_HOME"])
+        folder.mkdir(exist_ok=True)
+        (folder / "auth.json").write_text(json.dumps({"tokens": {"access_token": "subscription"}}))
         self.plan(writes("good", say="All done"))
         with patch.dict(os.environ, OPENAI_API_KEY="own", ANTHROPIC_API_KEY="other", GH_TOKEN="other", CLAUDECODE="1"):
             text = self.start("--candidate", CODEX)
@@ -196,7 +199,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(item["run"]["state"], "done")
         call, = self.calls()
         self.assertIn(BRIEF.rstrip(), call["text"])
-        self.assertIn("OPENAI_API_KEY", call["env"])
+        self.assertNotIn("OPENAI_API_KEY", call["env"])
         self.assertFalse({"ANTHROPIC_API_KEY", "GH_TOKEN", "CLAUDECODE"} & call["env"].keys())
         folder = self.ws / ".orchestration/runs/u1"
         self.assertIn("+good", (folder / "patch.diff").read_text())
@@ -214,6 +217,67 @@ class RunTests(unittest.TestCase):
         self.plan(writes("good"))
         self.start()
         self.assertIn("u1", orchestration_hook._open_units(self.log))
+
+    def test_worker_key_requires_a_matching_key_only_login(self):
+        folder = self.root / "seat"
+        folder.mkdir()
+        env = dict(CODEX_HOME=str(folder), OPENAI_API_KEY="my-key", CODEX_API_KEY="other-key")
+        for login, keep in (({"OPENAI_API_KEY": "my-key"}, True), ({"OPENAI_API_KEY": "other"}, False),
+                            ({"OPENAI_API_KEY": "my-key", "tokens": {"access_token": "subscription"}}, False)):
+            (folder / "auth.json").write_text(json.dumps(login))
+            worker = run.worker_env(self.ws, "codex", env)
+            self.assertEqual("OPENAI_API_KEY" in worker, keep)
+            self.assertNotIn("CODEX_API_KEY", worker)
+            self.assertEqual(worker["CODEX_HOME"], str(folder))
+
+    def test_a_key_stays_when_it_is_the_only_login(self):
+        folder = self.root / "seat"
+        folder.mkdir()
+        env = dict(CODEX_HOME=str(folder), CODEX_API_KEY="my-key")
+        self.assertEqual(run.worker_env(self.ws, "codex", env), env)
+        (folder / "config.toml").write_text('cli_auth_credentials_store = "keyring"\n')
+        self.assertNotIn("CODEX_API_KEY", run.worker_env(self.ws, "codex", env))
+        claude = dict(CLAUDE_CONFIG_DIR=str(folder), ANTHROPIC_API_KEY="my-key")
+        self.assertEqual(run.worker_env(self.ws, "claude", claude), claude)
+        (folder / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": "a@b.example"}}))
+        self.assertNotIn("ANTHROPIC_API_KEY", run.worker_env(self.ws, "claude", claude))
+
+    def test_a_setting_allowed_for_checks_reaches_the_worker(self):
+        env = dict(CLAUDE_CODE_OAUTH_TOKEN="login", DATABASE_URL="postgres://local", ANTHROPIC_API_KEY="paid")
+        self.assertNotIn("DATABASE_URL", run.worker_env(self.ws, "claude", env))
+        self.write(".orchestration/check-env.json", '{"version":1,"allow":["DATABASE_URL","ANTHROPIC_API_KEY"]}')
+        worker = run.worker_env(self.ws, "claude", env)
+        self.assertIn("DATABASE_URL", worker)
+        self.assertNotIn("ANTHROPIC_API_KEY", worker)
+
+    def test_worker_keeps_subscription_and_explicit_cloud_routes(self):
+        login = dict(CLAUDE_CODE_OAUTH_TOKEN="oauth", CLAUDE_CONFIG_DIR=str(self.root),
+                     ANTHROPIC_BASE_URL="https://api.anthropic.com")
+        env = dict(login, ANTHROPIC_API_KEY="paid", ANTHROPIC_AUTH_TOKEN="paid-token", AWS_SECRET_ACCESS_KEY="aws")
+        self.assertEqual(run.worker_env(self.ws, "claude", env), login)
+        for route, key in (({"CLAUDE_CODE_USE_BEDROCK": "1"}, "AWS_SECRET_ACCESS_KEY"),
+                           ({"CLAUDE_CODE_USE_VERTEX": "1", "GOOGLE_APPLICATION_CREDENTIALS": "file"},
+                            "GOOGLE_APPLICATION_CREDENTIALS"),
+                           ({"CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_API_KEY": "f"}, "ANTHROPIC_FOUNDRY_API_KEY"),
+                           ({"ANTHROPIC_BASE_URL": "https://gateway.example"}, "ANTHROPIC_AUTH_TOKEN")):
+            self.assertIn(key, run.worker_env(self.ws, "claude", {**env, **route}))
+        gemini = dict(GEMINI_DAEMON_DIR=str(self.root), GEMINI_MODEL="example")
+        self.assertEqual(run.worker_env(self.ws, "agy", dict(gemini, GEMINI_API_KEY="paid")), gemini)
+        (self.root / ".claude.json").write_text(json.dumps({"primaryApiKey": "paid"}))
+        claude = dict(CLAUDE_CONFIG_DIR=str(self.root), ANTHROPIC_API_KEY="paid")
+        self.assertEqual(run.worker_env(self.ws, "claude", claude), claude)
+        (self.root / ".credentials.json").write_text("{}")
+        self.assertNotIn("ANTHROPIC_API_KEY", run.worker_env(self.ws, "claude", claude))
+
+    def test_failed_check_identifies_only_the_missing_setting(self):
+        self.write("check.py", "import os, sys\nprint('Missing GH_TOKEN')\nsys.exit('GH_TOKEN' not in os.environ)\n")
+        self.commit()
+        self.plan(writes("good"))
+        with patch.dict(os.environ, GH_TOKEN="test-token", AWS_SECRET_ACCESS_KEY="private"):
+            text = self.start("--no-fix", code=1)
+        self.assertIn("checks allow GH_TOKEN", text)
+        self.assertNotIn("AWS_SECRET_ACCESS_KEY", text)
+        self.assertNotIn("test-token", text)
 
     def test_accept_and_dry_run(self):
         self.plan(writes("good"))
@@ -237,6 +301,60 @@ class RunTests(unittest.TestCase):
         self.assertEqual(text.count("Passed before the work"), 1)
         self.assertIn("CHECKS: 2 of 2 passed", text)
 
+    def test_bugfix_needs_a_failing_baseline(self):
+        self.write("brief.md", "Hatayı düzelt. " + BRIEF)
+        self.plan(writes("still wrong"))
+        text = self.cli(*self.arguments("--accept", check=ALWAYS), code=2)
+        self.assertIn("PROOF: kept", text)
+        self.assertIn("bug fix", text)
+        self.assertNotIn("result", self.units()["u1"])
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(unit.main(["--workspace", str(self.ws), "finish", "--unit", "u1",
+                                        "--result", "accepted"]), 0)
+
+    def test_fixed_baseline_survives_handover(self):
+        self.plan(writes("half", error=QUOTA), writes("good"))
+        self.assertIn("PROOF: fixed", self.start("--accept", "--check", ALWAYS))
+        self.assertEqual(self.job()["before"], [1, 0])
+        data = run.receipt.read_receipt(run.receipt.receipt_path(self.ws, "u1-2"), "u1-2")
+        self.assertEqual(data["before"], [1, 0])
+
+    def test_kept_work_can_be_accepted(self):
+        self.write("brief.md", "Refactor the prefix and debug view. " + BRIEF)
+        self.plan(writes("good"))
+        text = self.cli(*self.arguments("--accept", check=ALWAYS))
+        self.assertIn("PROOF: kept", text)
+        self.assertIn("STATUS: accepted", text)
+
+    def test_bugfix_words_in_unit_names(self):
+        for name in ("fix_login", "login-fix", "bug_1", "hotfix2-fix", "giriş_hatası"):
+            self.assertTrue(run.BUGFIX.search(name), name)
+        for name in ("prefix_list", "fixture", "debugger", "hatay_page2"):
+            self.assertFalse(run.BUGFIX.search(name), name)
+
+    def test_explicit_bugfix_overrides_the_brief(self):
+        self.plan(writes("good"))
+        self.assertIn("PROOF: kept", self.cli(*self.arguments("--bugfix", "--accept", check=ALWAYS), code=2))
+
+    def test_explicit_non_bugfix_overrides_the_brief(self):
+        self.write("brief.md", "Document the regression. " + BRIEF)
+        self.plan(writes("good"))
+        self.assertIn("STATUS: accepted", self.cli(*self.arguments("--no-bugfix", "--accept", check=ALWAYS)))
+
+    def test_missing_program_before_work_is_no_proof(self):
+        self.plan(dict(write={"src/test-check": "#!/bin/sh\nexit 0\n"}, mode=0o755))
+        text = self.cli(*self.arguments("--bugfix", "--accept", check="./src/test-check"), code=2)
+        self.assertNotIn("PROOF: fixed", text)
+        self.assertEqual(self.job()["before"], [127])
+
+    def test_accepted_resume_names_later_edits(self):
+        self.plan(writes("good"))
+        self.start("--accept")
+        self.write("src/out.txt", "other")
+        text = self.cli("resume", "--unit", "u1")
+        self.assertIn("STATUS: accepted", text)
+        self.assertIn("CHANGED SINCE ACCEPTANCE: src/out.txt", text)
+
     def test_a_worker_that_changes_nothing_is_not_proven(self):
         self.plan({})
         self.assertIn("changed no files", self.cli(*self.arguments(check=ALWAYS), code=2))
@@ -244,6 +362,53 @@ class RunTests(unittest.TestCase):
     def test_files_outside_the_owned_paths_need_a_person(self):
         self.plan(dict(write={"src/out.txt": "good", "elsewhere": "x"}))
         self.assertIn("OUTSIDE OWNED PATHS: elsewhere", self.start(code=2))
+
+    def reserve_other(self):
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(unit.main(["--workspace", str(self.ws), "start", "--unit", "b", "--role", "coding",
+                                        "--unit-size", "s", "--owns", "other"]), 0)
+        self.plan(dict(write={"src/out.txt": "good", "other/b.txt": "changed"}))
+
+    def test_reserved_owner_cannot_explain_an_outside_edit(self):
+        self.reserve_other()
+        text = self.start(code=2)
+        self.assertIn("FILES OF OTHER UNITS: other/b.txt (b)", text)
+        self.assertIn("OUTSIDE OWNED PATHS: other/b.txt", text)
+        self.assertEqual(run.Run(self.ws, "u1").checked()["verdict"], "needs-review")
+
+    def test_accepting_the_owner_settles_an_outside_edit(self):
+        self.reserve_other()
+        self.start("--accept", code=2)
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(unit.main(["--workspace", str(self.ws), "finish", "--unit", "b", "--result", "accepted",
+                                        "--check", ALWAYS]), 0)
+            self.assertEqual(unit.main(["--workspace", str(self.ws), "finish", "--unit", "u1", "--result", "accepted",
+                                        "--check", ALWAYS]), 0)
+
+    def test_finished_worker_cannot_explain_an_outside_edit(self):
+        self.reserve_other()
+        unit.record_launch(self.ws, "b")
+        unit.append_event(self.log, "b", "finished")
+        (self.ws / "other").mkdir()
+        self.write("other/b.txt", "old")
+        self.assertIn("OUTSIDE OWNED PATHS: other/b.txt", self.start("--accept", code=2))
+
+    def test_concurrent_owner_prevents_auto_accept(self):
+        self.reserve_other()
+        unit.record_launch(self.ws, "b")
+        text = self.start("--accept", code=2)
+        self.assertIn("FILES OF OTHER UNITS: other/b.txt (b)", text)
+        self.assertNotIn("OUTSIDE OWNED PATHS", text)
+        self.assertNotIn("result", self.units()["u1"])
+
+    def test_unchanged_sibling_is_reported_without_blocking(self):
+        self.reserve_other()
+        (self.ws / "other").mkdir()
+        self.write("other/b.txt", "previous")
+        self.plan(writes("good"))
+        text = self.start("--accept")
+        self.assertIn("FILES OF OTHER UNITS: other/b.txt (b)", text)
+        self.assertIn("STATUS: accepted", text)
 
     def test_files_changed_after_the_checks_are_not_proven(self):
         self.plan(writes("good"))
@@ -397,6 +562,15 @@ class RunTests(unittest.TestCase):
 
     # Correction
 
+    def test_long_failure_runs_only_once(self):
+        self.write("check.py", "from pathlib import Path\nwith Path('.orchestration/count').open('a') as f:\n"
+                               "    f.write('x')\nprint('Error: first cause')\nprint('x' * 220000)\n"
+                               + (self.ws / "check.py").read_text())
+        self.plan(writes("bad"), writes("good"))
+        self.start()
+        self.assertEqual((self.ws / ".orchestration/count").read_text(), "xxx")
+        self.assertIn("Error: first cause", self.calls()[1]["text"])
+
     def test_one_correction_in_the_same_session(self):
         self.write("check.py", (self.ws / "check.py").read_text().replace(
             "print('Error", "print('ValueError: early cause')\nprint('x' * 5000)\nprint('Error"))
@@ -468,6 +642,12 @@ class RunTests(unittest.TestCase):
         self.assertFalse((self.ws / "src/out.txt").exists())
         self.assertEqual((self.ws / "src/a.txt").read_text(), "old\n")
         self.assertEqual((self.ws / "src/mine.txt").read_text(), "mine")
+
+    def test_handover_keeps_both_author_families(self):
+        self.plan(writes("half", error=QUOTA), writes("good"))
+        self.start("--candidate", CLAUDE, "--or-other", "--high-stakes")
+        unit.record_review(self.ws, "u1-2", by=CLAUDE, scope="pass", quality="pass")
+        self.assertEqual(run.Run(self.ws, "u1").review_state(), "same-family")
 
     def test_quality_statistics_name_only_the_model_that_finished(self):
         self.plan(dict(writes("half"), error=QUOTA), writes("good"))
@@ -600,6 +780,42 @@ class RunTests(unittest.TestCase):
         for line in ("**STATUS: blocked**", "STATUS: **blocked**", "- STATUS: blocked", "## STATUS: blocked"):
             with self.subTest(line=line):
                 self.assertIsNotNone(run.BLOCKED.search(line))
+
+    def test_resume_keeps_login_and_work_failures(self):
+        self.plan({"error": {"code": "authentication_error"}}, writes("good"))
+        self.start("--candidate", CODEX, code=3)
+        self.cli("resume", "--unit", "u1", "--or-other")
+        self.assertEqual([call["client"] for call in self.calls()], ["codex", "claude"])
+
+    def test_resume_remembers_the_failed_lane(self):
+        self.plan({"error": {"code": "context_length_exceeded"}}, writes("good"))
+        self.start("--candidate", CODEX, code=3)
+        self.cli("resume", "--unit", "u1", "--or-other")
+        self.assertEqual([call["client"] for call in self.calls()], ["codex", "claude"])
+
+    def test_resume_can_retry_quota(self):
+        self.plan({"error": QUOTA}, writes("good"))
+        self.start("--candidate", CODEX, code=3)
+        self.assertIn("PROOF: fixed", self.cli("resume", "--unit", "u1"))
+        self.assertEqual([call["client"] for call in self.calls()], ["codex", "codex"])
+
+    def test_resume_checks_have_a_deadline(self):
+        job = run.Run(self.ws, "u1")
+        job.job = dict(checks=[ALWAYS], check_timeout=1)
+        with patch.object(run, "running", side_effect=[True, True, False]), \
+                patch.object(run.time, "monotonic", side_effect=[0, 1000]), patch.object(run.time, "sleep"), \
+                self.assertRaises(run.Stop) as stopped:
+            job.run_checks("checks", fresh=False)
+        self.assertEqual(stopped.exception.code, 2)
+
+    def test_zombie_does_not_hold_up_recovery(self):
+        log = self.ws / "worker.log"
+        log.with_suffix(".pid").write_text("42")
+        read = Path.read_text
+        with patch.object(sys, "platform", "linux"), patch.object(codex_pool, "is_pid_alive", return_value=True), \
+                patch.object(os, "getpgid", return_value=42), \
+                patch.object(Path, "read_text", lambda p: "42 (worker) Z 1 42" if p.name == "stat" else read(p)):
+            self.assertFalse(run.running(log))
 
     def test_unknown_failure_stops_until_resumed(self):
         self.plan({"error": {"message": "Strange"}}, writes("good"))
@@ -768,6 +984,20 @@ class RunTests(unittest.TestCase):
         self.plan(writes("good"), *steps)
         return self.start("--high-stakes", "--review", "--candidate", CODEX, *extra, code=code)
 
+    def test_recommended_review_uses_a_reviewer_when_available(self):
+        self.plan(writes("good"), {"say": PASS})
+        text = self.start("--candidate", CODEX, "--review", "--accept")
+        self.assertEqual(self.units()["u1"]["lane"]["verification"], "one step higher")
+        self.assertIn("REVIEW: passed by " + CLAUDE, text)
+
+    def test_recommended_review_can_run_with_one_family(self):
+        self.lanes(CODEX)
+        self.plan(dict(write={"src/out.txt": "good", "src/package.json": "{}"}))
+        text = self.start("--review", "--accept")
+        self.assertIn("REVIEW: recommended", text)
+        self.assertIn("No independent review", text)
+        self.assertIn("STATUS: accepted", text)
+
     def test_review_pass_unlocks_acceptance(self):
         text = self.review_start({"say": PASS}, extra=("--accept",))
         self.assertIn("STATUS: accepted", text)
@@ -861,6 +1091,234 @@ class RunTests(unittest.TestCase):
 
     # Copies and logins
 
+    def test_review_uses_unlanded_copy(self):
+        self.plan(dict(write={"src/out.txt": "good", "src/login.py": "new"}))
+        text = self.start("--copy", "--review")
+        self.assertIn("REVIEW: required", text)
+        self.assertIn("after landing", text)
+        self.assertFalse((self.ws / "src/login.py").exists())
+
+    def test_land_rechecks_an_edited_copy_before_applying_anything(self):
+        self.plan(writes("good"))
+        self.start("--copy")
+        copy = Path(self.calls()[0]["cwd"])
+        (copy / "src/out.txt").write_text("bad")
+        self.assertIn("failed", self.cli("land", "--unit", "u1", code=1))
+        self.assertFalse((self.ws / "src/out.txt").exists())
+        self.assertTrue(copy.exists())
+        (copy / "src/out.txt").write_text("good")
+        self.cli("land", "--unit", "u1")
+        self.assertEqual((self.ws / "src/out.txt").read_text(), "good")
+
+    def test_copy_accept_checks_combined_project_and_removes_copy(self):
+        self.write(".gitignore", ".orchestration/\ntarget/\n")
+        (self.ws / "target").mkdir()
+        self.plan(writes("good"))
+        self.assertIn("STATUS: accepted", self.start("--copy", "--accept"))
+        copy = Path(self.calls()[0]["cwd"])
+        self.assertNotEqual(copy, self.ws)
+        self.assertFalse(copy.exists())
+        self.assertEqual(self.units()["u1"]["result"], "accepted")
+        self.assertEqual((self.ws / "src/out.txt").read_text(), "good")
+        self.assertTrue(run.receipt.receipt_path(self.ws, "u1").exists())
+
+    def test_dependent_copy_uses_last_accepted_files(self):
+        self.plan(dict(write={"src/a.txt": "first", "src/out.txt": "good"}), dict(write={"src/a.txt": "second"}))
+        self.start("--copy", "--accept")
+        self.write("helper.py", "from pathlib import Path\nassert Path('src/out.txt').read_text() == 'good'\n")
+        check = shlex.join([sys.executable, "-B", "helper.py"])
+        text = self.start("--unit", "u2", "--copy", "--accept", "--check", check)
+        self.assertNotEqual(Path(self.calls()[1]["cwd"]), self.ws, text)
+        self.assertNotIn("excludes uncommitted", text)
+        job = run.Run(self.ws, "u2").job
+        proof = unit.current_receipt(self.ws, self.units()["u2"])
+        self.assertEqual(proof["base"], job["base"])
+        self.assertEqual(run.receipt.git(self.ws, "show", job["base"] + ":src/out.txt"), b"good")
+        self.assertEqual(run.receipt.git(self.ws, "show", job["base"] + ":src/a.txt"), b"first")
+        self.assertEqual(set(proof["fingerprints"]), {"src/a.txt"})
+
+    def test_only_the_changed_files_of_a_later_job_keep_an_acceptance(self):
+        import work_queue
+        self.plan(writes("good"), dict(write={"src/b.txt": "b"}), writes("good again"))
+        self.start("--accept")
+        check = shlex.join([sys.executable, "-B", "-c", "from pathlib import Path; assert Path('src/b.txt').is_file()"])
+        self.start("--unit", "u2", "--accept", "--check", check)
+        self.write("src/out.txt", "edited by the user")
+        self.assertEqual(work_queue.unit_rows(self.ws)["u1"]["status"], "stale")
+        check = shlex.join([sys.executable, "-B", "-c",
+                            "from pathlib import Path; assert Path('src/out.txt').read_text() == 'good again'"])
+        self.cli(*self.arguments("--unit", "u3", "--accept", check=check))
+        self.assertEqual(work_queue.unit_rows(self.ws)["u1"]["status"], "accepted")
+
+    def test_copy_accept_refuses_a_bad_combined_result(self):
+        self.write("src/a.txt", "one\ntwo\nthree\nfour\nfive\n")
+        self.write("check.py", "from pathlib import Path\nassert Path('src/a.txt').read_text().endswith('five\\n')\n")
+        self.commit()
+        self.plan(dict(write={"src/a.txt": "changed\ntwo\nthree\nfour\nfive\n"}))
+        land = run.workcopy.land
+
+        def concurrent_edit(*args, **kwargs):
+            self.write("src/a.txt", "one\ntwo\nthree\nfour\nnew\n")
+            return land(*args, **kwargs)
+
+        with patch.object(run.workcopy, "land", side_effect=concurrent_edit):
+            self.assertIn("failed", self.start("--copy", "--accept", code=1))
+        self.assertEqual((self.ws / "src/a.txt").read_text(), "changed\ntwo\nthree\nfour\nnew\n")
+        self.assertNotIn("result", self.units()["u1"])
+        self.assertEqual(run.Run(self.ws, "u1").checked()["verdict"], "failed")
+
+    def test_finish_checks_the_merged_files_after_manual_land(self):
+        self.plan(writes("good"))
+        self.start("--copy")
+        self.write("src/a.txt", "later")
+        self.cli("land", "--unit", "u1")
+        check = shlex.join([sys.executable, "-B", "-c",
+                            "from pathlib import Path; assert Path('src/a.txt').read_text().strip() == 'old'"])
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            code = unit.main(["--workspace", str(self.ws), "finish", "--unit", "u1", "--result", "accepted",
+                              "--check", check])
+        self.assertNotEqual(code, 0)
+        self.assertNotIn("result", self.units()["u1"])
+        self.assertEqual(run.receipt.read_receipt(run.receipt.receipt_path(self.ws, "u1"), "u1")["verdict"], "failed")
+
+    def test_dirty_job_and_missing_copy_dependencies_use_the_project(self):
+        self.write(".orchestration/local", "installed")
+        self.plan(writes("good"), writes("good"))
+        check = shlex.join([sys.executable, "-B", "-c",
+                            "from pathlib import Path; assert Path('.orchestration/local').is_file()"])
+        text = self.start("--copy", "--accept", "--check", check)
+        self.assertIn("alone", text)
+        self.write("src/out.txt", "my draft")
+        text = self.start("--unit", "u2", "--copy", "--accept")
+        self.assertIn("uncommitted", text)
+        self.assertEqual([Path(c["cwd"]) for c in self.calls()], [self.ws, self.ws])
+
+    def test_failed_baseline_with_missing_ignored_dependency_runs_alone(self):
+        self.write(".gitignore", ".orchestration/\n.venv/\n")
+        (self.ws / ".venv").mkdir()
+        self.plan(writes("good"))
+        check = shlex.join([sys.executable, "-B", "-c", "from pathlib import Path; "
+                            "assert Path('.venv').is_dir(); assert Path('src/out.txt').read_text() == 'good'"])
+        text = self.cli(*self.arguments("--copy", "--accept", "--no-fix", check=check))
+        self.assertEqual(Path(self.calls()[0]["cwd"]), self.ws)
+        self.assertIn(".venv", text)
+        self.assertIn(".orchestration/copy-setup.json", text)
+
+    def test_unavailable_copy_takes_all_worker_slots(self):
+        self.plan(writes("good"))
+        launch = run.launch
+
+        def alone(*args, **kwargs):
+            for number in range(4):
+                with self.assertRaises(TimeoutError):
+                    with run.file_mutex(self.ws / f".orchestration/.worker-{number}.lock", timeout_sec=0):
+                        pass
+            return launch(*args, **kwargs)
+
+        with patch.object(run.workcopy, "_add", side_effect=OSError("cannot create")), patch.object(run, "launch", alone):
+            text = self.start("--copy", "--accept")
+        self.assertIn("cannot create", text)
+        self.assertEqual(Path(self.calls()[0]["cwd"]), self.ws)
+
+    def test_copy_conflict_keeps_both_versions_and_the_job(self):
+        self.plan(writes("good"))
+        land = run.workcopy.land
+
+        def concurrent_edit(*args, **kwargs):
+            self.write("src/out.txt", "mine")
+            return land(*args, **kwargs)
+
+        with patch.object(run.workcopy, "land", side_effect=concurrent_edit):
+            text = self.start("--copy", "--accept", code=2)
+        self.assertIn("conflict", text.lower())
+        self.assertIn("land --unit u1", text)
+        self.assertEqual((Path(self.job()["folder"]) / "src/out.txt").read_text(), "good")
+        self.assertEqual((self.ws / "src/out.txt").read_text(), "mine")
+        self.assertNotIn("result", self.units()["u1"])
+        copy = Path(self.job()["folder"])
+        (self.ws / "src/out.txt").unlink()
+        (copy / "src/resolved").write_text("resolved")
+        self.assertIn("STATUS: accepted", self.cli("resume", "--unit", "u1"))
+        self.assertEqual((self.ws / "src/resolved").read_text(), "resolved")
+        self.assertFalse(copy.exists())
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_resume_auto_copy_after_quota(self):
+        self.lanes(CODEX, codex={"five_hour_pct": 99})
+        self.plan({"error": QUOTA}, writes("good"))
+        self.start("--copy", "--accept", "--candidate", CODEX, code=3)
+        self.assertFalse(self.calls())
+        self.lanes(CODEX)
+        self.cli("resume", "--unit", "u1", code=3)
+        copy = Path(self.job()["folder"])
+        with patch.object(run, "worker_slots", wraps=run.worker_slots) as slots:
+            text = self.cli("resume", "--unit", "u1")
+        self.assertIn("STATUS: accepted", text)
+        slots.assert_called_once()
+        self.assertEqual(Path(self.calls()[1]["cwd"]), copy)
+        self.assertFalse(copy.exists())
+        self.assertEqual(unit.current_receipt(self.ws, self.units()["u1-2"])["verdict"], "proven")
+
+    def test_resumed_copy_can_land_after_another_copy(self):
+        (self.ws / "lib").mkdir()
+        self.write("lib/b.txt", "old")
+        self.commit()
+        self.plan({"error": QUOTA}, dict(write={"lib/b.txt": "new"}), writes("good"))
+        self.lanes(CODEX)
+        self.start("--copy", "--accept", "--candidate", CODEX, code=3)
+        self.write("notes.txt", "mine")  # The second snapshot differs, even within the same second.
+        self.lanes(CODEX, CLAUDE)
+        check = shlex.join([sys.executable, "-B", "-c",
+                            "from pathlib import Path; assert Path('lib/b.txt').read_text() == 'new'"])
+        with patch.object(run.unit, "overlap", return_value=False):  # The clocks of these short jobs are too coarse.
+            text = self.cli("start", "--unit", "u2", "--role", "coding", "--unit-size", "s", "--brief", "brief.md",
+                            "--owns", "lib", "--check", check, "--copy", "--accept", "--candidate", CLAUDE)
+            self.assertIn("STATUS: accepted", text)
+            (self.ws / "notes.txt").unlink()
+            text = self.cli("resume", "--unit", "u1")
+        self.assertIn("STATUS: accepted", text)
+        items = self.units()
+        self.assertNotEqual(items["u1-2"]["base"], items["u2"]["base"])
+        self.assertEqual(items["u1-2"]["origin"], items["u2"]["origin"])
+
+    def test_resume_relay_copy_after_interruption_lands_without_accept(self):
+        check = run.Run.check
+
+        def stop_in_project(runner, *args, **kwargs):
+            if runner.folder == self.ws:
+                raise KeyboardInterrupt
+            return check(runner, *args, **kwargs)
+
+        self.plan(writes("good"))
+        with patch.dict(os.environ, UOS_AUTO_LAND="1"):
+            self.interrupt("turn", unittest.mock.Mock(side_effect=KeyboardInterrupt), *self.arguments("--copy"))
+        self.interrupt("check", stop_in_project, "resume", "--unit", "u1")
+        with patch.object(run.workcopy, "land") as land:
+            text = self.cli("resume", "--unit", "u1")
+        land.assert_not_called()
+        self.assertNotIn("land --unit", text)
+        self.assertNotIn("result", self.units()["u1"])
+        self.assertEqual(unit.current_receipt(self.ws, self.units()["u1"])["verdict"], "proven")
+        self.assertEqual((self.ws / "src/out.txt").read_text(), "good")
+
+    def test_parallel_start_without_accept_lands_and_waits(self):
+        self.plan(writes("good"))
+        with patch.dict(os.environ, UOS_AUTO_LAND="1"):
+            text = self.start("--copy")
+        self.assertNotIn("land --unit", text)
+        self.assertIn("finish --unit u1", text)
+        self.assertNotIn("result", self.units()["u1"])
+        self.assertFalse(Path(self.calls()[0]["cwd"]).exists())
+        self.assertEqual((self.ws / "src/out.txt").read_text(), "good")
+
+    def test_submodules_allow_serial_work_in_the_project(self):
+        base = run.receipt.commit(self.ws, "HEAD")
+        run.receipt.git(self.ws, "update-index", "--add", "--cacheinfo", "160000", base, "vendor")
+        self.plan(writes("good"))
+        self.assertIn("alone", self.start("--copy", "--accept"))
+        self.assertEqual(Path(self.calls()[0]["cwd"]), self.ws)
+        self.assertEqual(self.units()["u1"]["result"], "accepted")
+
     def test_copy_lands_and_names_discarded_files(self):
         self.plan(dict(write={"src/out.txt": "good", ".orchestration/cache": "x"}))
         text = self.start("--copy")
@@ -932,6 +1390,8 @@ class RunTests(unittest.TestCase):
         with patch.dict(os.environ, LAB_KEY="lab-secret-value", OPENAI_API_KEY="other"):
             text = self.start("--candidate", "lab-model:high", "--difficulty", "easy")
         self.assertIn("passed after one correction", text)
+        self.assertEqual(self.pauses, [])
+        self.assertEqual(self.units()["u1"]["run"]["turn"], 2)
         first, second = self.calls()
         self.assertNotIn("OPENAI_API_KEY", first["env"])
         self.assertEqual(second["env"]["ANTHROPIC_BASE_URL"], card["base_url"])

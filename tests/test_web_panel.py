@@ -171,6 +171,14 @@ class WebPanelTests(unittest.TestCase):
                     self.assertIn(rule, policy)
                 self.assertNotIn("unsafe", policy)
 
+    def test_reload_page_contains_no_token_and_cannot_read_data(self):
+        self.serve()
+        for path in (self.path, "/panel/", self.path):
+            status, _, body = self.request(path)
+            self.assertEqual(status, 200)
+            self.assertNotIn(self.path, body)
+        self.assertEqual(self.request("/panel/data")[0], 404)
+
     def test_host_methods_and_traversal(self):
         self.serve()
         local = "127.0.0.1:" + str(self.server.server_port)

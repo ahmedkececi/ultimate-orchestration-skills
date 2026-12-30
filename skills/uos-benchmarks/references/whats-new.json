@@ -1,4 +1,14 @@
 {
+  "4.8.1": {
+    "automatic": [
+      "The hook around each tool call takes about half as long.",
+      "A result says \"Fixed\" or \"Kept\". A bug fix whose check already passed before the work is no longer accepted by itself.",
+      "Login, payment, database and publishing files always need an independent review before the work is accepted.",
+      "Checks no longer see keys from your environment. If one is needed, UOS names it and you allow it once.",
+      "Jobs that run at the same time get their own copy of the project."
+    ],
+    "optional": []
+  },
   "4.8.0": {
     "automatic": [
       "The browser and the terminal panel have two new pages: Managers and Chat.",

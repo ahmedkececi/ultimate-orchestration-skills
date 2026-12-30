@@ -9,20 +9,24 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import socket
 import subprocess
 import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 import threading
 import time
+import uuid
 
 sys.path.insert(0, str(Path(__file__).absolute().parent))
 
 import antigravity_link
+import auto_update
 import awake
 import cloud_unit
 import codex_pool
 import connect_ai
+import live_quota
 import logins
 import manager_lock
 import notify
@@ -36,7 +40,6 @@ import runners
 import shared_quota
 import unit
 import work_queue
-from auto_update import DETACHED
 from catalogs import _configure_stdio, safe_output
 from plan import unique_keys
 from state_lock import file_mutex, state_lock
@@ -44,7 +47,7 @@ from uos import command_language
 
 
 CONTROLS = store.CONTROLS
-FIELDS = {"start": "unit role size brief owns checks", "resume": "unit", "review": "unit",
+FIELDS = {"start": "unit role size brief owns checks restricted_data? high_stakes? review?", "resume": "unit", "review": "unit",
           "accept": "unit", "reject": "unit why", "check": "command", "commit": "paths message",
           "push": "", "release": "version notes"}
 MODE_RULES = {
@@ -81,6 +84,8 @@ Rows in already_handled are past conversation for context only. Never act on the
 Request up to ten actions. Each action is an object with "do" and the fields listed below.
 Use nonempty strings, except owns, paths and checks are lists of strings. Use project-relative paths.
 start takes the actual brief, role coding/reasoning/accuracy/knowledge/review and size xs/s/m/l/xl.
+Fields marked ? are optional booleans. Omit the ? in JSON. Set restricted_data and high_stakes when
+the work requires them. review defaults to true.
 Use direct test commands like python3 -B -m unittest, pytest, npm test or git diff --check.
 Three jobs can run at once. Judge their reports before accepting. Commit only proven accepted files.
 Send work back only for a fault that matters in real use of this project, at most twice for one task.
@@ -123,13 +128,16 @@ def parse_reply(text, *, autonomous=False):
 
 
 def project_path(ws, name):
+    from secret_patterns import secret_path
+
     path = receipt.owned_path(name)
     if path == "." or path.startswith("-") or ":" in path or not path.isprintable():
         raise ValueError("Use a specific project path.")
+    if secret_path(path) or any(part in (".git", ".orchestration") or part.startswith(".env")
+                                for part in Path(path.lower()).parts):
+        raise ValueError("Private and internal files are off limits.")
     parent = ws
     for part in Path(path).parts:
-        if part.lower() in (".git", ".orchestration", ".ssh", ".aws") or part.lower().startswith(".env"):
-            raise ValueError("Private and internal files are off limits.")
         parent = safe_output(parent, part)
     parent.resolve().relative_to(ws)
     return path
@@ -139,25 +147,80 @@ def check_command(ws, text):
     # A manager must not be able to turn a check (including run.py --check) into
     # an arbitrary shell, interpreter, Git write or publication command.
     argv = receipt.split_check(text)
-    if argv in (["git", "diff", "--check"], ["npm", "test"], ["npm", "run", "test"],
-                ["make", "test"], ["make", "check"], ["cargo", "test"], ["go", "test", "./..."]):
+    if argv == ["git", "diff", "--check"]:
         return argv
     args = argv[:]
-    if args[0] in ("python", "python3"):
-        args.pop(0)
-        while args and args[0] in ("-B", "-I"):
+    tool = args.pop(0)
+    flags = ()
+    if tool in ("npm", "pnpm", "yarn", "bun") and not (tool == "pnpm" and args[:1] == ["exec"]):
+        if args[:1] == ["run"]:
             args.pop(0)
-        if args[:1] != ["-m"]:
-            raise ValueError("Use python -m unittest or python -m pytest.")
+        elif tool == "npm" and args[:1] != ["test"]:
+            raise ValueError("Use npm test or npm run with a check script.")
+        if not args or not re.fullmatch(r"(?:test|lint|check|type-?check|build)(?:[:.-][\w-]+)*", args[0]) or re.search(
+                r"publish|deploy|release", args[0], re.I):
+            raise ValueError("Use a test, lint, type check or build script.")
         args.pop(0)
-    elif args[0] != "pytest":
-        raise ValueError("Use a supported test command or git diff --check.")
-    if not args or args[0] not in ("unittest", "pytest", "py_compile"):
-        raise ValueError("Use unittest, pytest or py_compile.")
-    for arg in args[1:]:
-        if arg in ("-v", "-q", "-x", "-s", "-p", "-f", "-b") and not (args[0] == "pytest" and arg == "-p"):
+    elif tool in ("npx", "pnpm"):
+        if tool == "pnpm":
+            args.pop(0)  # exec
+        command = args.pop(0) if args else ""
+        if command == "playwright" and args[:1] == ["test"]:
+            args.pop(0)
+        elif command == "biome" and args[:1] in (["check"], ["lint"]):
+            args.pop(0)
+        elif command == "vitest" and args[:1] == ["run"]:
+            args.pop(0)
+        elif command == "tsc":
+            flags = ("--noEmit",)
+        elif command not in ("jest", "vitest", "eslint"):
+            raise ValueError("Use a supported JavaScript check.")
+    elif tool in ("python", "python3", "pytest", "ruff", "mypy", "uv", "poetry"):
+        if tool in ("uv", "poetry"):
+            if args[:1] != ["run"] or args[1:2] not in (["pytest"], ["ruff"], ["mypy"]):
+                raise ValueError("Use run with pytest, ruff or mypy.")
+            tool, args = args[1], args[2:]
+        if tool in ("python", "python3"):
+            while args and args[0] in ("-B", "-I"):
+                args.pop(0)
+            if args[:2] == ["manage.py", "test"]:
+                project_path(ws, "manage.py")
+                tool, args = "manage.py", args[2:]
+            elif args[:1] == ["-m"] and args[1:2] in (["unittest"], ["pytest"], ["py_compile"]):
+                tool, args = args[1], args[2:]
+            else:
+                raise ValueError("Use python -m unittest or python -m pytest.")
+        if tool == "ruff":
+            if args[:1] != ["check"]:
+                raise ValueError("Use ruff check.")
+            args.pop(0)
+        if tool == "pytest":
+            flags = ("-v", "-q", "-x", "-s", "-f", "-b", "-k")
+        elif tool in ("unittest", "py_compile"):
+            flags = ("-v", "-q", "-x", "-s", "-p", "-f", "-b")
+    elif tool in ("make", "./gradlew", "gradlew.bat", "gradle", "mvn", "rake"):
+        tasks = {"make": ("test", "check", "lint", "build"), "rake": ("test",)}
+        if len(args) != 1 or args[0] not in tasks.get(tool, ("test", "check", "build")):
+            raise ValueError("Use a single check target.")
+        if "gradlew" in tool:
+            project_path(ws, tool.removeprefix("./"))
+        return argv
+    elif (tool == "bundle" and args[:2] == ["exec", "rspec"]) or (tool == "php" and args[:2] == ["artisan", "test"]):
+        if tool == "php":
+            project_path(ws, "artisan")
+        args = args[2:]
+    else:
+        commands = {"cargo": ("test", "check", "clippy", "build"), "go": ("test", "vet", "build"),
+                    "dotnet": ("test", "build"), "swift": ("test", "build"), "flutter": ("test",),
+                    "deno": ("test",), "composer": ("test",), "node": ("--test",)}
+        if not args or args.pop(0) not in commands.get(tool, ()):
+            raise ValueError("Use a supported test command or git diff --check.")
+        if tool == "cargo":
+            flags = ("--workspace",)
+    for arg in args:
+        if arg in flags or arg == ".":
             continue
-        if not re.fullmatch(r"[\w./*-]+", arg):
+        if not re.fullmatch(r"[\w./*-]+", arg) or arg in ("publish", "deploy", "release"):
             raise ValueError("Use a simple test target.")
         project_path(ws, arg)
     return argv
@@ -167,9 +230,15 @@ def validate(ws, action):
     name = action.get("do") if isinstance(action, dict) else None
     if not isinstance(name, str) or name not in FIELDS:
         raise ValueError("Unknown action. Choose one of " + ", ".join(FIELDS))
-    if action.keys() != {"do", *FIELDS[name].split()}:
-        raise ValueError(f"{name} requires exactly these fields: {FIELDS[name]}")
+    fields = FIELDS[name].split()
+    optional = {key[:-1] for key in fields if key.endswith("?")}
+    if action.keys() - optional != {"do", *(key for key in fields if not key.endswith("?"))}:
+        raise ValueError(f"Check the fields of {name}: {FIELDS[name]}")
     for key, value in action.items():
+        if key in optional:
+            if type(value) is not bool:
+                raise ValueError(f"Use true or false for {key}.")
+            continue
         values = value if key in ("owns", "checks", "paths") else [value]
         if not isinstance(values, list) or not values or not all(
                 isinstance(v, str) and v.strip() and "\0" not in v for v in values):
@@ -188,10 +257,13 @@ def validate(ws, action):
 
 def subscription_env(ws, env, *, connected=True):
     """No manager and no worker of the relay may spend money that the user did not connect to UOS.
-    Checks and Git hooks get no key at all, because the manager reads what they print."""
-    cards = {card["key_env"] for card in connect_ai.load(ws).values() if card["key_env"]}
+    Checks and Git hooks also use the project's check permissions."""
+    if not connected:
+        env = connect_ai.check_env(ws, env)
+    fold = str.upper if os.name == "nt" else str  # Windows names ignore case.
+    cards = {fold(card["key_env"]) for card in connect_ai.load(ws).values() if card["key_env"]}
     return {name: value for name, value in env.items()
-            if (connected if name in cards else not PAID.fullmatch(name.upper()))}
+            if (connected if fold(name) in cards else not PAID.fullmatch(name.upper()))}
 
 
 def units(ws):
@@ -540,7 +612,7 @@ def start_watch(ws, lang=None):
         if lang:
             args.extend(["--lang", lang])
         subprocess.Popen([*args, "_watch"], cwd=ws, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, **DETACHED)
+                         stderr=subprocess.DEVNULL, **auto_update.DETACHED)
 
 
 class Watcher:
@@ -629,15 +701,20 @@ class Watcher:
         if uid in jobs or len(jobs.keys() | active) >= 3:
             raise ValueError("Wait for the running jobs. At most three can run together.")
         argv = [sys.executable, "-I", "-B", run.__file__, name, "--unit", uid]
+        env = subscription_env(self.ws, os.environ)
         with NamedTemporaryFile(dir=self.home, delete=False) as log:
             if name == "start":
                 with NamedTemporaryFile(dir=self.home, mode="w", encoding="utf-8", delete=False) as brief:
                     brief.write(action["brief"])
-                argv += ["--role", action["role"], "--unit-size", action["size"], "--review",
+                argv += ["--role", action["role"], "--unit-size", action["size"], "--copy",
                          "--brief", brief.name, "--owns", *[project_path(self.ws, p) for p in action["owns"]]]
+                env["UOS_AUTO_LAND"] = "1"
+                for key in ("restricted_data", "high_stakes", "review"):
+                    if action.get(key, key == "review"):
+                        argv.append("--" + key.replace("_", "-"))
                 argv.extend("--check=" + check for check in action["checks"])
             child = subprocess.Popen(argv, cwd=self.ws, stdin=subprocess.DEVNULL, stdout=log,
-                                     stderr=subprocess.STDOUT, env=subscription_env(self.ws, os.environ), **work_queue.GROUP)
+                                     stderr=subprocess.STDOUT, env=env, **work_queue.GROUP)
         self.children[uid] = child
         jobs[uid] = dict(pid=child.pid, log=Path(log.name).name, do=name)
         if name == "start":
@@ -753,7 +830,8 @@ class Watcher:
         if name == "check":
             report = receipt.run_check(self.ws, check_command(self.ws, action["command"]), 300,
                                        env=subscription_env(self.ws, os.environ, connected=False))
-            return report["exit_code"] == 0, report["output_tail"]
+            hint = receipt.check_hint(report, tr=self.say(False, True))
+            return report["exit_code"] == 0, (hint + "\n" if hint else "") + report["output_tail"]
         if name == "commit":
             return True, commit(self.ws, action["paths"], action["message"], approved)
         import relay_publish
@@ -1028,12 +1106,16 @@ class Watcher:
                     turn.update(wait="uncertain")
                 turn.update(background=None, dispatch=None, child=None)
                 store.write_file(path, turn)
-            if store.waiting(turn) and not turn.get("queue_sent"):  # Crashed while the app took it.
-                turn["sent"].pop()
+            if turn.get("wait") != "uncertain" and store.waiting(turn) and not turn.get("queue_sent"):
+                if turn["client"] != "codex":  # Crashed while the app took it. A late one in Codex stays known to its hook.
+                    turn["sent"].pop()
                 turn.pop("queued", None)
                 turn.update(wait="uncertain")
                 store.write_file(path, turn)
-            if turn.get("wait") == "uncertain" or time.monotonic() < self.next_send:
+            # A v4.8.0 hook advances delivered but does not clear the call timer.
+            knocked = turn.get("knocks") and turn["knocks"][0] > turn.get("delivered", 0)
+            if (turn.get("wait") == "uncertain" or time.monotonic() < self.next_send
+                    or knocked and not due(turn.get("knocked"))):
                 return
             rows = store.inbox(self.ws, turn)
             if not rows:
@@ -1048,9 +1130,10 @@ class Watcher:
             if client == "antigravity" and (alive is not False or turn.get("desktop")):
                 opened = self.antigravity_open() if turn.get("desktop") else None
                 if opened:
-                    letter = self.letter(rows)
-                    self.sending(turn, letter, rows)
+                    letter = self.knock(turn, rows)
                     store.write_file(path, turn)
+                    if not letter:
+                        return
                 elif alive is not False:
                     if turn.pop("listening", None):  # The chat has ten seconds to wake up.
                         antigravity_link.listener(self.ws, wake=True)
@@ -1090,12 +1173,24 @@ class Watcher:
                     store.write_file(path, current)
             self.next_send = time.monotonic() + 30
 
-    def letter(self, rows):
-        """The app shows this text as the user's own message. Leave rows out if it does not fit in an argument."""
-        text = store.panel_text(self.ws, rows, plain=True)
-        while len(text) > antigravity_link.LIMIT and len(rows) > 1:
-            rows.pop()
-            text = store.panel_text(self.ws, rows, plain=True)
+    def knock(self, turn, rows):
+        """Other programs can read the command line, so only call the chat. Its hook then takes the waiting messages.
+
+        A call holds no message, so a lost one is repeated. After three the panel says that the chat does not answer.
+        """
+        through, tries = rows[-1]["id"], turn.get("knocks") or (0, 0)
+        tries = tries[1] + 1 if tries[0] == through else 1
+        if tries > 3:
+            turn.update(wait="antigravity")
+            self.next_send = time.monotonic() + 10
+            return None
+        text = "UOS panelinden yeni mesaj" if store.settings(self.ws)["lang"] == "tr" else "New message from the UOS panel"
+        text = f"{text} ({os.urandom(3).hex()})"
+        key = store.digest(text)
+        turn.update(calls=[*turn.get("calls", ())[-7:], key], knocks=[through, tries], knocked=after(60),
+                    wait=None)
+        if not turn.get("knock"):  # v4.8.0 recognizes its own prompt via sent. The call carries zero rows.
+            turn.update(sent=[*turn.get("sent", ())[-7:], [key, 0]])
         return text
 
     def sending(self, turn, text, rows):
@@ -1104,21 +1199,17 @@ class Watcher:
 
     def send_antigravity(self, path, turn, text):
         try:
-            taken = antigravity_link.send(turn["session"], text)
+            if antigravity_link.send(turn["session"], text) is not False:
+                return
         except OSError:
-            taken = False
+            pass
         with store._locked(self.ws):
             current = store.interactive(self.ws)
-            sent = turn["sent"][-1]
-            if sent not in current.get("sent", ()):
-                return  # The chat's own hook was faster.
-            if taken:
-                store.delivered(current, sent[1])
-            else:
-                current["sent"].remove(sent)
-                current.update(wait="uncertain" if taken is None else "antigravity")
+            if current.get("knocked") == turn["knocked"]:
+                current.pop("knocked")
+                current.update(knocks=None, wait="antigravity")
                 self.next_send = time.monotonic() + 10
-            store.write_file(path, current)
+                store.write_file(path, current)
 
     def queue_codex(self, path, turn, spec):
         with store._locked(self.ws):
@@ -1127,25 +1218,28 @@ class Watcher:
             if (current.get("open") or not rows
                     or any(current.get(k) != turn.get(k) for k in ("client", "home", "session"))):
                 return
-            text = self.letter(rows)
+            text = store.panel_text(self.ws, rows, plain=True)
             self.sending(current, text, rows)
             current.update(queued=True, queue_sent=False)
             sent = current["sent"][-1]
             store.write_file(path, current)
         spec.env.pop("UOS_RELAY_TURN", None)
         try:
-            done = not subprocess.run([spec.argv[0], "queue", "--thread", spec.session, f"--message={text}"],
-                                      cwd=self.ws, env=spec.env, stdin=subprocess.DEVNULL, capture_output=True,
-                                      timeout=10, **DETACHED).returncode
-        except (OSError, subprocess.SubprocessError):
-            done = False
+            live_quota.codex_request(spec.env["CODEX_HOME"], "thread/queue/add", {
+                "threadId": spec.session, "clientUserMessageId": str(uuid.uuid4()),
+                "input": [{"type": "text", "text": text}]}, experimental=True, env=spec.env)
+            done, wait = True, None
+        except live_quota.Unanswered:
+            done, wait = False, "uncertain"  # Codex may still open it, so its hook has to know it.
+        except live_quota.NO_ANSWER:
+            done, wait = False, "client"
         with store._locked(self.ws):
             current = store.interactive(self.ws)
             if sent in current.get("sent", ()):
-                if not done:
+                if wait == "client":
                     current["sent"].remove(sent)
                 if current.get("queued"):
-                    current.update(queued=done, queue_sent=done, probe=after(30), wait=None if done else "client")
+                    current.update(queued=done, queue_sent=done, probe=after(30), wait=wait)
                 store.write_file(path, current)
         if done:
             wake_codex(turn.get("pid"), spec.session)
@@ -1335,7 +1429,7 @@ class Watcher:
         model = f"{wanted['model']}-{wanted['effort']}" if client == "agy" else wanted["model"]
         spec = runners.command(client, model, wanted["effort"], self.prompt(rows, session), self.ws, write=False,
                                look=True, session=session, env=env, fast=choice["fast"] and not self.data.get("warned"))
-        spec.env = subscription_env(self.ws, run.worker_env(self.ws, client, spec.env))
+        spec.env = run.worker_env(self.ws, client, subscription_env(self.ws, spec.env))
         if spec.argv[0] == "agy":
             spec.argv[0] = read_quota.find_agy() or "agy"
         spec.argv[0] = codex_pool._resolve_codex_bin(spec.argv[0])
@@ -1634,11 +1728,134 @@ class Watcher:
             self.turn(rows, through)
 
 
+def hook_warning(ws, current):
+    """Look for the interactive manager's prompt and stop hooks without running the client."""
+    from auto_update import _hook_events
+
+    if not store.settings(ws)["enabled"]:
+        return
+    turn = store.interactive(ws)
+    manager = turn.get("manager") or current["manager"] or current["first"] or {}
+    pool = manager.get("pool", "").partition(":")[0]
+    if not pool:
+        with suppress(OSError, ValueError, manager_lock.LockError):
+            lock = manager_lock.get_status(ws)["lock"]
+            if lock:
+                pool = lanes.normalize_pool(lanes.infer_provider_from_model(lock["holder"]))
+        if pool in ("", "unknown"):
+            with suppress(OSError, ValueError):
+                text = safe_output(ws, lanes.WORKSPACE_PROFILE).read_text(encoding="utf-8-sig")
+                pool = lanes.parse_routing(text)["manager_pool"]
+    if not pool or pool == "unknown":
+        pool = "codex" if os.getenv("CODEX_THREAD_ID") else "claude" if os.getenv("CLAUDECODE") else None
+    client = turn.get("client") or {"gemini": "antigravity"}.get(pool, pool)
+    hint = ("", "")
+    if client == "claude":
+        home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+        paths = [ws / ".claude/settings.json", ws / ".claude/settings.local.json", home / "settings.json"]
+        install = "/plugin install ultimate-orchestration-skills --marketplace ahmedkececi/ultimate-orchestration-skills"
+    elif client in ("codex", "antigravity"):
+        folder = ".codex" if client == "codex" else ".agents"
+        target = folder + "/hooks.json"
+        paths = [ws / target]
+        source = Path(__file__).resolve().parents[3] / "examples/hooks" / (client + "-hooks.json")
+        if not source.is_file():
+            source = Path("UOS/examples/hooks") / source.name
+            hint = (" Use your UOS source folder for UOS.", " UOS yerine UOS kaynak klasörünü yaz.")
+        install = (f'New-Item -Force -ItemType Directory {folder} | Out-Null; '
+                   f'if (!(Test-Path {target})) {{ Copy-Item "{source}" {target} }}' if os.name == "nt" else
+                   f'mkdir -p {folder} && cp -n "{source}" {target}')
+        if client == "codex":
+            hint = (hint[0] + " Review with /hooks.", hint[1] + " /hooks ile incele.")
+    else:
+        return
+    events = set()
+    for path in paths:
+        with suppress(OSError, ValueError, TypeError, AttributeError):
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            if client == "claude" and any(name.startswith("ultimate-orchestration-skills@") and enabled
+                                          for name, enabled in data.get("enabledPlugins", {}).items()):
+                return
+            events.update(event for event, _ in _hook_events(data, client))
+    prompt = "PreInvocation" if client == "antigravity" else "UserPromptSubmit"
+    if not {prompt, "Stop"} <= events:
+        return (f"UOS hooks missing for {client}. The relay may miss this chat. Merge any existing hooks.{hint[0]}\n{install}",
+                f"{client} için UOS kancaları eksik. Devir bu sohbeti göremeyebilir. "
+                f"Varsa mevcut kancalarla birleştir.{hint[1]}\n{install}")
+
+
+def owns_watch(ws, pid):
+    """The recorded PID must be the only process with this project's locked watcher file open."""
+    if pid in (1, os.getpid()):
+        return False
+    lock = store.folder(ws) / store.WATCH_LOCK
+    try:
+        with file_mutex(lock, timeout_sec=0):
+            return False
+    except TimeoutError:
+        pass
+    if sys.platform == "darwin":
+        found = subprocess.run(["/usr/sbin/lsof", "-nPt", str(lock)], capture_output=True, timeout=2)
+        return found.returncode == 0 and found.stdout.split() == [str(pid).encode()]
+    if sys.platform.startswith("linux"):
+        info = lock.stat()
+        key = f"{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino}"
+        return any(line.split()[1:6] == ["FLOCK", "ADVISORY", "WRITE", str(pid), key]
+                   for line in Path("/proc/locks").read_text().splitlines())
+    if os.name == "nt":
+        import ctypes as ct
+        import msvcrt
+
+        # FileProcessIdsUsingFileInformation lists our query handle too.
+        query = ct.windll.ntdll.NtQueryInformationFile
+        status, data = (ct.c_size_t * 2)(), (ct.c_size_t * 3)()
+        with lock.open("rb") as stream:
+            handle = ct.c_void_p(msvcrt.get_osfhandle(stream.fileno()))
+            return (query(handle, status, data, ct.sizeof(data), 47) == 0 and data[0] == 2
+                    and set(data[1:]) == {os.getpid(), pid})
+    return False
+
+
+def replace_older(ws):
+    """Return None while the previous watcher still has work to finish."""
+    with store._locked(ws):  # It cannot be in the middle of a write now.
+        current, turn = store.state(ws), store.interactive(ws)
+        pid = current["pid"]
+        if not auto_update.newer(auto_update.version_of(), store.watch_version(ws, pid)):
+            return False
+        beat = lanes._quota_time(current["beat"])
+        if (current["phase"] != "watching" or current["approval"] or turn.get("background") or store.waiting(turn)
+                or not pid or not beat or datetime.now(timezone.utc) - beat >= timedelta(minutes=1)):
+            return None
+        if not owns_watch(ws, pid):
+            return False
+        os.kill(pid, signal.SIGTERM)
+    return True
+
+
+def take_watch(ws, stack):
+    """One watcher per project. Only one replacement waits for outstanding work."""
+    home = store.folder(ws)
+    with suppress(TimeoutError), file_mutex(home / ".replace.lock", timeout_sec=0):
+        while True:
+            try:
+                stack.enter_context(file_mutex(home / store.WATCH_LOCK, timeout_sec=0))
+                break
+            except TimeoutError:
+                if not store.settings(ws)["enabled"] or replace_older(ws) is False:
+                    return False
+                time.sleep(1)
+        with store._locked(ws):
+            store._record(ws, "state", dict(store.state(ws), pid=os.getpid(), beat=receipt.utc_now()))
+            store.write_file(store._path(ws, "watch.json"), dict(pid=os.getpid(), version=auto_update.version_of()))
+            store.publish_waiting(ws)
+        return True
+    return False
+
+
 def watch(ws, lang):
     with ExitStack() as stack:
-        try:
-            stack.enter_context(file_mutex(store.folder(ws) / store.WATCH_LOCK, timeout_sec=0))
-        except TimeoutError:
+        if not take_watch(ws, stack):
             return
         watcher, hold = None, awake.Awake()
         stack.callback(hold, False)
@@ -1652,7 +1869,11 @@ def watch(ws, lang):
                 # A successful tick starts a fresh five-minute retry budget.
                 for pause in (5, 10, 20, 40, 60, 75, 90, 0):
                     try:
-                        watcher = watcher or Watcher(ws, lang)
+                        if watcher is None:
+                            watcher = Watcher(ws, lang)
+                            warning = hook_warning(ws, watcher.state)
+                            if warning:
+                                watcher.notice(*warning)
                         if not watcher.tick():
                             return
                         break
@@ -1744,6 +1965,9 @@ def main(argv=None):
                 print(current["reason"][tr])
             if current["until"]:
                 print(current["until"])
+            warning = hook_warning(ws, current)
+            if warning:
+                print(warning[tr])
             return 0
         if cmd == "order":
             for row in store.candidates(ws):

@@ -97,6 +97,16 @@ class WorkcopyTests(unittest.TestCase):
         self.assertEqual(index, (self.ws / ".git/index").read_bytes())
         self.assertEqual(self.git("rev-parse", "HEAD").decode().strip(), self.base)
 
+    def test_setup_and_combine_use_the_projects_allowed_settings(self):
+        check = [sys.executable, "-B", "-c", "import os; assert 'GH_TOKEN' not in os.environ "
+                 "and os.getenv('DATABASE_URL') == 'test-db'"]
+        self.write(".orchestration/check-env.json", '{"version":1,"allow":["DATABASE_URL"]}')
+        self.write(".orchestration/copy-setup.json", json.dumps({"run": check}))
+        with patch.dict(os.environ, GH_TOKEN="private", DATABASE_URL="test-db"):
+            self.open()
+            result = self.workcopy.combine(self.ws, ["U-1"], [check], 10)
+        self.assertEqual(result["status"], "passed")
+
     def test_undo_checks_receipt_and_redo_checks_for_new_edits(self):
         self.workcopy.snapshot(self.ws, "U-1", ["src"])
         path = self.write("src/ç file", "worker\n")
@@ -157,6 +167,51 @@ class WorkcopyTests(unittest.TestCase):
         result = self.workcopy.open_copy(self.ws, "U-1")
         self.assertEqual(result["uncommitted"], [".orchestration/owned note", "src/ç file"])
         self.assertEqual((self.ws / ".git/index").read_bytes(), index)
+
+    def test_automatic_copy_uses_a_temporary_project_snapshot(self):
+        other = self.write("other", "staged")
+        self.git("add", "other")
+        other.write_bytes(b"working")
+        self.write("helper", "new")
+        self.write(".env", "private")
+        self.write(".orchestration/runs/U-1/job.json", "private check")
+        index = (self.ws / ".git/index").read_bytes()
+        opened = self.workcopy.open_copy(self.ws, "U-1", clean=["src"])
+        copy, base = Path(opened["path"]), opened["base"]
+        self.assertEqual(self.git("rev-parse", "HEAD", ws=copy).decode().strip(), base)
+        self.assertEqual((copy / "other").read_bytes(), b"working")
+        self.assertEqual((copy / "helper").read_bytes(), b"new")
+        self.assertFalse((copy / ".env").exists())
+        self.assertNotIn(b".orchestration", self.git("ls-tree", "-r", "--name-only", base))
+        self.write("src/new", "work", copy)
+        self.assertEqual(self.workcopy.land(self.ws, "U-1", ["src"])["files"], {"src/new": "A"})
+        record = self.git("hash-object", ".orchestration/runs/U-1/job.json").decode().strip()
+        with self.assertRaises(subprocess.CalledProcessError):  # Landing did not store it either.
+            self.git("cat-file", "-e", record)
+        self.workcopy.close_copy(self.ws, "U-1")
+        self.assertNotIn(base, self.git("rev-list", "--all").decode().splitlines())
+        self.assertEqual(self.git("rev-parse", "HEAD").decode().strip(), self.base)
+        self.assertFalse(self.git("for-each-ref", "refs/stash"))
+        self.assertEqual((self.ws / ".git/index").read_bytes(), index)
+
+    def test_owned_local_skill_lands_and_can_close(self):
+        name = ".orchestration/skill-local/x.md"
+        copy = self.open()
+        self.write(name, "from copy", copy)
+        with self.assertRaisesRegex(ValueError, "skill-local/x.md"):
+            self.workcopy.close_copy(self.ws, "U-1")
+        self.assertEqual(self.workcopy.land(self.ws, "U-1", [name])["files"], {name: "A"})
+        self.workcopy.close_copy(self.ws, "U-1")
+        self.assertEqual((self.ws / name).read_text(), "from copy")
+
+    def test_conflicting_local_skill_keeps_the_copy_open(self):
+        name = ".orchestration/skill-local/x.md"
+        local = self.write(name, "from copy", self.open())
+        project = self.write(name, "from project")
+        self.assertEqual(self.workcopy.land(self.ws, "U-1", [name])["conflicts"], [name])
+        with self.assertRaisesRegex(ValueError, "skill-local/x.md"):
+            self.workcopy.close_copy(self.ws, "U-1")
+        self.assertEqual((local.read_text(), project.read_text()), ("from copy", "from project"))
 
     def test_setup_failure_cleans_copy_and_refuses_unignored_source(self):
         config = self.write(".orchestration/copy-setup.json", json.dumps({"copy": ["other"]}))
@@ -389,11 +444,43 @@ class WorkcopyTests(unittest.TestCase):
         self.assertEqual(secret.read_text(), "keep")
         self.assertTrue(link.is_symlink())
 
-    def test_refuses_submodules(self):
+    def test_combine_removes_the_worktree_under_the_lock(self):
+        self.open()
+        remove = self.workcopy._remove
+
+        def locked(ws, path):
+            from state_lock import file_mutex
+            with self.assertRaises(TimeoutError):
+                with file_mutex(ws / ".git/.uos-workcopy.lock", timeout_sec=0):
+                    pass
+            remove(ws, path)
+
+        with patch.object(self.workcopy, "_remove", side_effect=locked) as cleanup:
+            self.workcopy.combine(self.ws, ["U-1"], [], 10)
+        cleanup.assert_called_once()
+
+    def test_type_change_does_not_shift_conflict_names(self):
+        self.git("config", "core.symlinks", "true")
+        link = self.ws / "src/a"
+        link.symlink_to("delete")
+        before = self.workcopy._capture(self.ws)
+        link.unlink()
+        self.write("src/a", "regular")
+        self.write("src/delete", "new")
+        after = self.workcopy._capture(self.ws)
+        link.unlink()
+        link.symlink_to("other")
+        self.write("src/delete", "restore me\n")
+        files = self.workcopy._diff(self.ws, before, after)
+        self.assertEqual(self.workcopy._apply(self.ws, before, after, files), ["src/a"])
+        self.assertTrue(link.is_symlink())
+
+    def test_copy_errors_say_where_to_run(self):
+        with self.assertRaisesRegex(ValueError, "cd .*project"):
+            self.open(ws=self.ws / "src")
         self.git("update-index", "--add", "--cacheinfo", "160000", self.base, "vendor")
-        with self.assertRaisesRegex(ValueError, "[Ss]ubmodule"):
-            self.workcopy.snapshot(self.ws, "U-1", ["src"])
-        with self.assertRaisesRegex(ValueError, "[Ss]ubmodule"):
+        self.assertEqual(self.workcopy.snapshot(self.ws, "U-1", ["src"])["status"], "saved")
+        with self.assertRaisesRegex(ValueError, "without --copy"):
             self.open()
 
     def test_cli_snapshot_open_land_close_undo_and_redo(self):

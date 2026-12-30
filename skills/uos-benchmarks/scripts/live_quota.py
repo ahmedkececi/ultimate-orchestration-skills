@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import queue
+import re
 import sqlite3
 import subprocess
 import sys
@@ -15,6 +16,7 @@ import threading
 import time
 from contextlib import ExitStack, suppress
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -36,6 +38,8 @@ REFUSED = {"codex": 30, "gemini": 40, "claude": 120}  # The first pause after a 
 # up to BURST, one every REFILL seconds. The last SPARE ones are only for a nearly used up quota.
 BURST, REFILL, SPARE = 6, 120, 2
 TIMEOUT = 12
+NO_ANSWER = (OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError, queue.Empty,
+             subprocess.SubprocessError)
 
 
 def _path(login):
@@ -80,11 +84,36 @@ def switched(project, login):
     return _changed("login|" + folder, login) or moved
 
 
+@lru_cache(maxsize=32)
+def _prune(folder, day, current):
+    """Check at most daily for old, unclaimed cache entries. Leave mutex sidecars in place."""
+    cutoff = (day - 30) * 86400
+    with suppress(OSError):
+        if folder.is_symlink():
+            return
+        old = [p for p in folder.glob("*.json") if re.fullmatch(r"[0-9a-f]{16}", p.stem)
+               and not p.is_symlink() and p.stat().st_mtime < cutoff]
+        if not old:
+            return
+        import logins
+
+        active = {current, *(logins.name_of(row) for row in logins.find())}
+        keep = {_path(prefix + login) for login in active for prefix in ("", "reading|", "limits|")}
+        keep.update(_path("login|" + login.rpartition("|")[0]) for login in active)
+        for path in old:
+            if path in keep:
+                continue
+            with suppress(OSError), file_mutex(path.with_suffix(".lock"), timeout_sec=0):
+                if path.stat().st_mtime < cutoff:
+                    path.unlink()
+
+
 def due(login, project=None):
     """Whether this account may be asked now. If so, the question counts from now on."""
     try:
         path = _path(login)
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _prune(path.parent, int(time.time() // 86400), login)
         with file_mutex(path.with_suffix(".lock"), timeout_sec=0 if login.startswith("gemini|") else 2):
             return _due(login, project is not None and switched(project, login))
     except TimeoutError:
@@ -115,15 +144,20 @@ def _due(login, force=False):
     return True
 
 
-def note(login, value):
-    """Remember how the question went. `value` holds the new percentages, or None when no new reading came."""
-    provider, data = login.partition("|")[0], _read(login)
-    if value is None:
-        first = REFUSED[provider]
-        data.update(wait=min(4 * first, max(first, 2 * _number(data, "wait", 0))), saved=0)
-    else:
-        data.update(wait=0, top=max((pct for pct in value if pct is not None), default=0))
-    _write(login, data)
+def note(login, value, *, tried=None):
+    """Remember how the question went without waiting for another panel."""
+    with suppress(OSError):
+        _path(login).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with suppress(OSError), file_mutex(_path(login).with_suffix(".lock"), timeout_sec=0):
+        provider, data = login.partition("|")[0], _read(login)
+        if value is None:
+            first = REFUSED[provider]
+            data.update(wait=min(4 * first, max(first, 2 * _number(data, "wait", 0))), saved=0)
+        else:
+            data.update(wait=0, top=max((pct for pct in value if pct is not None), default=0))
+        if tried is not None:
+            data["tried"] = tried
+        _write(login, data)
 
 
 # --- Use on this computer ----------------------------------------------------------------------------------------------
@@ -259,8 +293,11 @@ def publish(login, reading):
     with suppress(OSError):
         path = _path("reading|" + login)
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with file_mutex(path.with_suffix(".lock"), timeout_sec=2):
+        stream = reading.get("origin") == "stream"
+        with file_mutex(path.with_suffix(".lock"), timeout_sec=0 if stream else 2):
             known = _read("reading|" + login)
+            if stream:
+                reading = {**reading, "plan": known.get("plan"), "extra_windows": known.get("extra_windows") or {}}
             old = lanes._quota_time(known.get("source_time"))
             if at and old and at < old <= datetime.now(timezone.utc):
                 return known
@@ -301,11 +338,12 @@ def paced(login, read, local=None, current=None, project=None):
         return publish(login, reading) if not current or current() == login else None
     except read_quota.QuotaError as error:
         if error.kind == "network_error":
-            data = _read(login)
-            # A timeout can still cost a question. Only a quick failure gives it back.
-            if login.startswith("claude|") and time.monotonic() - started < 2:
-                data["saved"] = min(BURST, _number(data, "saved", 0) + 1)
-            _write(login, {**data, "tried": time.time(), "wait": OFFLINE})
+            with suppress(OSError), file_mutex(_path(login).with_suffix(".lock"), timeout_sec=0):
+                data = _read(login)
+                # A timeout can still cost a question. Only a quick failure gives it back.
+                if login.startswith("claude|") and time.monotonic() - started < 2:
+                    data["saved"] = min(BURST, _number(data, "saved", 0) + 1)
+                _write(login, {**data, "tried": time.time(), "wait": OFFLINE})
             login = None
         raise
     finally:
@@ -343,12 +381,10 @@ def _claude_said(windows, login, current):
     found = read_quota._parse_claude_utilization(windows, now)
     if not found or found["five_hour_pct"] is None or found["weekly_pct"] is None or current() != login:
         return
-    before, stamp = _read("reading|" + login), lanes.format_iso_precise(now)
-    publish(login, {**found, "source": "claude", "origin": "stream", "provider": "claude", "plan": before.get("plan"),
-                    "extra_windows": before.get("extra_windows") or {}, "source_time": stamp, "observed_at": stamp,
-                    "age_minutes": 0.0, "stale": False})
-    note(login, [found["five_hour_pct"], found["weekly_pct"]])
-    _write(login, {**_read(login), "tried": time.time()})
+    stamp = lanes.format_iso_precise(now)
+    publish(login, {**found, "source": "claude", "origin": "stream", "provider": "claude",
+                    "source_time": stamp, "observed_at": stamp, "age_minutes": 0.0, "stale": False})
+    note(login, [found["five_hour_pct"], found["weekly_pct"]], tried=time.time())
 
 
 def login_name(provider, home=None):
@@ -357,7 +393,17 @@ def login_name(provider, home=None):
         return codex_login(home)
     if provider == "gemini":
         daemon = os.environ.get("GEMINI_DAEMON_DIR", "")
-        return f"gemini|{home or ''}|{daemon}{_google_sign_in(home)}"
+        prefix = f"gemini|{home or ''}|{daemon}"
+        login = prefix + _google_sign_in(home)
+        previous = prefix + _legacy_google_sign_in(home)
+        if previous != login:
+            for key in ("", "reading|"):
+                path = _path(key + login)
+                if not path.exists() and _path(key + previous).is_file():
+                    with suppress(OSError), file_mutex(path.with_suffix(".lock"), timeout_sec=0):
+                        if not path.exists() and (saved := _read(key + previous)):
+                            _write(key + login, saved)
+        return login
     folder = home or os.environ.get("CLAUDE_CONFIG_DIR")
     try:
         data = json.loads((Path(folder or Path.home()) / ".claude.json").read_text(encoding="utf-8-sig"))
@@ -370,7 +416,18 @@ def login_name(provider, home=None):
 # --- Gemini ----------------------------------------------------------------------------------------------------------
 
 def _google_sign_in(home):
-    """Keep sign-ins in one folder apart without storing credentials."""
+    """Use the active account when available, otherwise the login folder is the identity."""
+    root = Path(home or Path.home()) / ".gemini"
+    for folder in (root, root / "antigravity-cli", root / "antigravity"):
+        with suppress(OSError, ValueError, LookupError, TypeError, RecursionError):
+            account = json.loads((folder / "google_accounts.json").read_text(encoding="utf-8-sig"))["active"]
+            if isinstance(account, str) and account.strip():
+                return shared_quota._digest(account.strip().casefold())
+    return ""
+
+
+def _legacy_google_sign_in(home):
+    """Recognize v4.8.0 notes while the old file metadata is still available."""
     root = Path(home or Path.home()) / ".gemini"
     marks = []
     for folder in (root, root / "antigravity-cli", root / "antigravity"):
@@ -555,7 +612,8 @@ class Gemini(threading.Thread):
                 except (OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError, OverflowError,
                         queue.Empty, subprocess.SubprocessError):
                     if self.current():
-                        _write(self.login, {**_read(self.login), "retry_acp": time.time() + 600})
+                        with suppress(OSError), file_mutex(_path(self.login).with_suffix(".lock"), timeout_sec=0):
+                            _write(self.login, {**_read(self.login), "retry_acp": time.time() + 600})
                         self.failed = True
                     return
 
@@ -584,10 +642,15 @@ def _signed_in(home):
         return False
 
 
-def _ask(home):
-    """Codex answers `account/rateLimits/read` from the account page. It opens no session."""
+class Unanswered(ValueError):
+    """Codex got the request, but nobody can tell what it did with it."""
+
+
+def codex_request(home, method, params, *, experimental=False, env=None):
+    """Ask Codex over a pipe, so other programs cannot read the request in the list of processes."""
     process = subprocess.Popen(
-        [codex_pool._resolve_codex_bin("codex"), "app-server"], cwd=Path.home(), env={**os.environ, "CODEX_HOME": str(home)},
+        [codex_pool._resolve_codex_bin("codex"), "app-server"], cwd=Path.home(),
+        env={**(os.environ if env is None else env), "CODEX_HOME": str(home)},
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
         **({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}))
     lines = queue.Queue()
@@ -604,9 +667,10 @@ def _ask(home):
 
     listener = threading.Thread(target=listen, daemon=True)
     listener.start()
-    deadline = time.monotonic() + TIMEOUT
+    deadline, asked = time.monotonic() + TIMEOUT, False
     try:
-        send({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "uos", "version": "1"}}})
+        send({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "uos", "version": "1"},
+                                                          "capabilities": {"experimentalApi": experimental}}})
         while True:
             line = lines.get(timeout=max(0, deadline - time.monotonic()))
             if line is None:
@@ -614,9 +678,14 @@ def _ask(home):
             answer = json.loads(line)
             if answer.get("id") == 1:
                 send({"method": "initialized"})
-                send({"id": 2, "method": "account/rateLimits/read", "params": {"excludeResetCreditDetails": True}})
+                send({"id": 2, "method": method, "params": params})
+                asked = True
             elif answer.get("id") == 2:
-                return answer["result"]
+                return answer["result"]  # A refusal has none.
+    except (OSError, ValueError, queue.Empty) as exc:
+        if asked:
+            raise Unanswered("Codex gave no answer.") from exc
+        raise
     finally:
         with suppress(OSError):
             process.stdin.close()  # The server ends by itself.
@@ -634,7 +703,7 @@ def ask_codex(home):
     if not account or not _signed_in(home):
         return False
     try:
-        answer = _ask(home)
+        answer = codex_request(home, "account/rateLimits/read", {"excludeResetCreditDetails": True})  # Opens no session.
         found = answer["rateLimits"]
         if found.get("limitId") not in (None, "codex"):
             return False
@@ -649,8 +718,7 @@ def ask_codex(home):
             return False
         if answer.get("ordinaryUsageAllowed") is False:
             max(rows, key=lambda row: row["used_percent"])["used_percent"] = 100
-    except (OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError, queue.Empty,
-            subprocess.SubprocessError):
+    except NO_ANSWER:
         return False
     if account != read_quota._auth_json_account_id(home):
         return False  # Someone signed in with another account meanwhile.

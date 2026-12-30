@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
 from decimal import Decimal
 import io
 import json
@@ -105,6 +106,49 @@ class BudgetTests(unittest.TestCase):
         for pool in ("lab", "second"):
             self.add("--limit", "tokens", "--total-tokens", "20000", "--budget", "team", pool=pool)
         self.assertEqual(self.cli("budget"), "Local-1 (lab), Local-2 (second) · team · 0 / 20000 tokens · 0% · total")
+
+    def test_missing_budget_blocks_only_its_pool_and_can_be_set_again(self):
+        self.add("--limit", "tokens", "--total-tokens", "20000")
+        card = connect_ai.load(self.ws)["lab"]
+        path = connect_ai.budget_path(self.ws, card)
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, "budget"):
+            connect_ai.charge(self.ws, "lab", card, "2026-12")
+        self.add("--limit", "tokens", "--total-tokens", "30000", pool="other")
+        other = connect_ai.load(self.ws)["other"]
+        connect_ai.charge(self.ws, "other", other, "2026-12")
+        states = {}
+        connect_ai.prepare(self.ws, connect_ai.load(self.ws), [], states, {}, None, datetime.now(timezone.utc))
+        self.assertTrue(states["lab"]["excluded"])
+        self.assertFalse(states["other"]["excluded"])
+        self.assertIn("40000", self.cli("budget", "--pool", "lab", "--set", "40000"))
+        self.assertEqual(connect_ai.budgets(self.ws, "other")[0]["spent"], 12000)
+
+    def test_set_recreates_a_deleted_budget_file(self):
+        self.add("--limit", "tokens", "--total-tokens", "20000")
+        connect_ai.budget_path(self.ws, connect_ai.load(self.ws)["lab"]).unlink()
+        self.assertIn("50000", self.cli("budget", "--pool", "lab", "--set", "50000"))
+
+    def test_damaged_budget_does_not_stop_subscription_routing(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        self.addCleanup(sys.path.pop, 0)
+        from test_resolve_lanes import authorized_lane, fresh_state, profile_text, resolve_lanes
+
+        self.add("--limit", "tokens", "--total-tokens", "20000")
+        cards = connect_ai.load(self.ws)
+        path = connect_ai.budget_path(self.ws, cards["lab"])
+        lane = authorized_lane("gpt-6.2-sol", "high", "codex", roles=["coding"])
+        (self.ws / resolve_lanes.WORKSPACE_PROFILE).write_text(profile_text(lane))
+        state = fresh_state(datetime.now(timezone.utc).isoformat())
+        (self.ws / resolve_lanes.WORKSPACE_STATE).write_text(json.dumps({"codex": state}))
+        for text in ("{", '{"limits":{"lab":null}}', '{"limits":[]}'):
+            path.write_text(text)
+            report = resolve_lanes.resolve_from_paths(workspace=self.ws, candidate="gpt-6.2-sol:high", unit_size="s")
+            self.assertTrue(report["decision"]["can_start"])
+            with self.assertRaises(ValueError):
+                connect_ai.charge(self.ws, "lab", cards["lab"], "2026-12")
+            self.cli("budget", "--pool", "lab", "--set", "20000", ok=False)
+            self.assertEqual(path.read_text(), text)
 
     def test_cache_prices_and_per_model_override(self):
         self.add("--limit", "money", "--total-usd", "50", "--input-usd", "30", "--output-usd", "15",

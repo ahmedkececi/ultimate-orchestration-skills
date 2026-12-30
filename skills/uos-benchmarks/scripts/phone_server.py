@@ -180,7 +180,7 @@ class Handler(web_panel.Handler):
     def read_json(self, most):
         fields = super().read_json(most)
         # A slow upload may outlast revocation.
-        if fields is not None and self.key and not link.device_of(self.key):
+        if fields is not None and self.key and not link.device_of(self.key, login=self.login):
             self.key = None
             return self.reply(401)
         return fields
@@ -196,9 +196,13 @@ class Handler(web_panel.Handler):
                 return self.reply(403)
             if post and self.headers.get_all("Origin") != ["https://" + host]:
                 return self.reply(403)
+            logins = self.headers.get_all("Tailscale-User-Login", [])
+            if len(logins) > 1:
+                return self.reply(403)
+            self.login = logins[0].strip() if logins else ""
             keys = [v.strip() for line in self.headers.get_all("Cookie", []) for item in line.split(";")
                     for k, _, v in [item.strip().partition("=")] if k == COOKIE]
-            device = link.device_of(keys[0]) if len(keys) == 1 else None
+            device = link.device_of(keys[0], login=self.login) if len(keys) == 1 else None
             if device:
                 self.key = keys[0]
             if not post and path in self.server.assets:
@@ -224,7 +228,10 @@ class Handler(web_panel.Handler):
             return
         if fields.keys() != {"secret", "name"}:
             return self.reply(400)
-        self.key = link.pair_finish(fields["secret"], fields["name"])
+        # The last hop added by Serve identifies the phone even on a shared login.
+        sender = self.headers.get_all("X-Forwarded-For", [""])[-1].rsplit(",", 1)[-1].strip()
+        self.key = link.pair_finish(fields["secret"], fields["name"], login=self.login,
+                                    sender=sender or self.login or self.client_address[0])
         if not self.key:
             return self.json(error(PhoneError("Get a new QR or code on the computer.")), 403)
         self.json({})
@@ -266,17 +273,23 @@ class Handler(web_panel.Handler):
             if ws not in self.server.readers:
                 self.server.readers[ws] = web_panel.Reader(ws, False)
             reader = self.server.readers[ws]
-        if post:
-            return self.panel_action(reader, route[2] == "relay")
-        if route[3]:
-            return self.send_history(reader, route[3])
-        if "X-UOS-Chat" in self.headers:
-            return self.wait_chat(reader)
-        state = reader.read()
-        if not state:
-            return self.json(state, 503)
-        state = dict(state, projects={k: path.name for k, path in choices.items()})
-        self.send_state(state, web_panel.parts(state))
+            reader.users += 1
+        try:
+            if post:
+                return self.panel_action(reader, route[2] == "relay")
+            if route[3]:
+                return self.send_history(reader, route[3])
+            if "X-UOS-Chat" in self.headers:
+                return self.wait_chat(reader)
+            state = reader.read()
+            if not state:
+                return self.json(state, 503)
+            state = dict(state, projects={k: path.name for k, path in choices.items()})
+            self.send_state(state, web_panel.parts(state))
+        finally:
+            with self.server.lock:
+                reader.users -= 1
+                reader.last_used = time.monotonic()
 
 
 class Server(ThreadingHTTPServer):
@@ -294,6 +307,14 @@ class Server(ThreadingHTTPServer):
         for icon in ICONS:
             self.assets[icon["src"]] = ((HERE / icon["src"][1:]).read_bytes(), "image/png")
         super().__init__(("127.0.0.1", port), Handler)
+
+    def expire_readers(self):
+        cutoff = time.monotonic() - 300
+        with self.lock:
+            idle = [ws for ws, reader in self.readers.items() if not reader.users and reader.last_used < cutoff]
+            retired = [self.readers.pop(ws) for ws in idle]
+        for reader in retired:
+            reader.screen.stop()
 
 
 def run():
@@ -323,6 +344,7 @@ def run():
         while True:
             server.changed.wait(2)
             server.changed.clear()
+            server.expire_readers()
             with link.store() as data:
                 if active(data):
                     continue

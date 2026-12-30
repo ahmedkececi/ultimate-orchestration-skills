@@ -323,6 +323,7 @@ def runs(skills):
     """Start the scripts every session needs. Uses an empty project, so nothing is written."""
     scripts = skills / "uos-benchmarks" / "scripts"
     env = {**os.environ, "ORCHESTRATION_NO_UPDATE_CHECK": "1", "ORCHESTRATION_NO_AUTO_UPDATE": "1"}
+    env["ORCHESTRATION_UPDATE_SMOKE"] = "1"
     with tempfile.TemporaryDirectory() as folder:
         for script, args in (("orchestration_hook.py", ["--client", "claude", "--event", "session-start"]),
                              ("resolve_lanes.py", ["--help"]), ("session_audit.py", ["--help"])):
@@ -408,6 +409,19 @@ def _installer(folder, *args):
                             cwd=folder, **QUIET, **DETACHED)
 
 
+def _remove_new(target, source):
+    """Undo only the new release's files, keeping any local additions or edits."""
+    if target.is_symlink():
+        return
+    if source.is_dir():
+        for child in source.iterdir():
+            _remove_new(target / child.name, child)
+        with suppress(OSError):
+            target.rmdir()
+    elif target.is_file() and target.read_bytes() == source.read_bytes():
+        target.unlink()
+
+
 def apply(skills=SKILLS, signers=SIGNERS, wait=5.0):
     """Install the staged release. Return the new version, or None when it has to wait."""
     folder = home(skills)
@@ -434,6 +448,7 @@ def apply(skills=SKILLS, signers=SIGNERS, wait=5.0):
             state = load_state(skills)
             if state.get("off") or busy(state):
                 return None
+            existing = [name for name in names if (skills / name).exists() or (skills / name).is_symlink()]
             child = _installer(folder, "--source", (folder / "staged").as_posix(), "--dir", skills.as_posix(),
                                "--skills", " ".join(names), "--ref", f"v{version}")
         try:
@@ -449,7 +464,10 @@ def apply(skills=SKILLS, signers=SIGNERS, wait=5.0):
             shutil.rmtree(folder / "staged", ignore_errors=True)
             return version
         if version_of(skills) != old:
-            _installer(folder, "--rollback", "--dir", skills.as_posix(), "--skills", " ".join(before)).wait()
+            rollback = _installer(folder, "--rollback", "--dir", skills.as_posix(), "--skills", " ".join(existing))
+            if rollback.wait() == 0:
+                for name in set(names) - set(existing):
+                    _remove_new(skills / name, folder / "staged" / "skills" / name)
         with _change_state(skills) as state:
             state["failed"] = [*state.get("failed", []), version][-10:]
             state.pop("staged", None)

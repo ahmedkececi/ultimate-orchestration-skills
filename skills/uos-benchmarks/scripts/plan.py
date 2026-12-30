@@ -160,7 +160,7 @@ class Choice:
     lane: dict
     review: str
     reviewer: object
-    extra: bool
+    extra: int
     used: tuple
     seconds: float
 
@@ -233,7 +233,7 @@ class Snapshot:
         blocked = None
         for row in ready:
             below = row["tier"] != "equivalent" or key(row) in self.below[role, restricted]
-            review = "independent" if below else u["review"]
+            review = "recommended" if below and u["review"] == "none" else u["review"]
             work = add_burn(used, row, self.connections)
             reviewers = [None]
             if review != "none":
@@ -241,6 +241,8 @@ class Snapshot:
                 checks = self.routes(work, "review", "s", restricted, family)
                 reviewers = [x for x in checks["ranked"] if r.dispatch_ok(x)
                              and (review == "normal" or (family != "unknown" and x["cross_family"]))]
+                if review == "recommended":
+                    reviewers.append(None)
             if lanes is not None:
                 lanes.append(dict(lane=name(row), pool=row["pool"], score=row["score"], review=review,
                                   review_lanes=[name(x) for x in reviewers if x]))
@@ -253,7 +255,9 @@ class Snapshot:
                 if "deadline" in u and elapsed + seconds > (u["deadline"] - self.now).total_seconds():
                     blocked = ("impossible", "Cannot confirm completion by the deadline.")
                     continue
-                options.append(Choice(row, review, reviewer, below and u["review"] == "none", total, seconds))
+                # Prefer a reviewer when one fits, but keep the work possible without one.
+                extra = (1 if reviewer else 2) if review == "recommended" else 0
+                options.append(Choice(row, review, reviewer, extra, total, seconds))
         return options, blocked
 
 

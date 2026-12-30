@@ -98,6 +98,7 @@ Back up settings and your work. Leave account files alone. Review the following 
 - **Your data.** `.orchestration/` holds your profile, tasks, checkpoints, ledger, quota, locks, `units.jsonl`, `lane-outcomes.json` and `receipts/`. The startup hook can add `update-check.json` and `.update-check.json.lock`. Keep it or make a private backup before removing it. Check tracked files and any UOS lines you added to project rules before removing anything.
 - **Optional shared quota.** Only if no project needs it, remove `~/.config/uos/shared-quota.json`, its `.shared-quota.json.lock` and any `shared-quota.json.*.disabled` archives. `XDG_CONFIG_HOME` replaces `~/.config`. `ORCHESTRATION_SHARED_QUOTA` overrides the whole file path. `shared_quota.py disable` only archives the file.
 - **Optional synced folders, schedule and long output.** Run `shared_quota.py unlink` and `team_work.py leave` first. They remove this computer’s file from the synced folder. Delete any schedule you made for `session_audit.py`. Remove `~/.uos-long-output` if you used it.
+- **Compiled files.** Remove `~/.cache/uos/`. The hook makes it again if it is still installed.
 
 Remove empty folders only if UOS created them. Repeat the listing. Inspect remaining shared files for UOS entries. Restart the client and check its skill, plugin and hook lists. Only what you chose to keep should remain.
 
@@ -197,5 +198,6 @@ Ayarlarını ve çalışmalarını yedekle. Hesap dosyalarına dokunma. Bir şey
 - **Sana ait veriler.** `.orchestration/` profilini, görevlerini, kontrol noktalarını, kayıt defterini, kotayı, kilitleri, `units.jsonl` ve `lane-outcomes.json` dosyalarını ve `receipts/` klasörünü tutar. Başlangıç kancası `update-check.json` ve `.update-check.json.lock` dosyalarını ekleyebilir. Klasörü sakla veya kaldırmadan önce özel bir yere yedekle. Önce Git’in izlediği dosyaları ve proje kurallarına eklediğin UOS satırlarını incele.
 - **İsteğe bağlı ortak kota.** Hiçbir proje kullanmıyorsa `~/.config/uos/shared-quota.json` dosyasını, yanındaki `.shared-quota.json.lock` kilidini ve `shared-quota.json.*.disabled` arşivlerini kaldır. `XDG_CONFIG_HOME`, `~/.config` yerine geçer. `ORCHESTRATION_SHARED_QUOTA` tüm dosya yolunu değiştirir. `shared_quota.py disable` dosyayı yalnızca arşivler.
 - **İsteğe bağlı eşitlenen klasörler, zamanlama ve uzun çıktı.** Önce `shared_quota.py unlink` ve `team_work.py leave` çalıştır. İkisi de bu bilgisayarın dosyasını eşitlenen klasörden kaldırır. `session_audit.py` için kurduğun zamanlamayı sil. Kullandıysan `~/.uos-long-output` klasörünü kaldır.
+- **Derlenmiş dosyalar.** `~/.cache/uos/` klasörünü kaldır. Kanca hâlâ kuruluysa klasörü yeniden oluşturur.
 
 Boş klasörleri yalnızca UOS oluşturduysa kaldır. Listeyi yeniden al. Kalan ortak dosyalarda UOS kaydı ara. İstemciyi yeniden başlat. Skill, eklenti ve kanca listelerini kontrol et. Yalnızca saklamayı seçtiklerin kalmalı.

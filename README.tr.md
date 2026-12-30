@@ -206,7 +206,7 @@ Bu komutları **projenin terminalinde** çalıştır. Her işin (*unit*) bir ad�
 
 **Daha uzun çalışma (tahmin).** Eşit büyüklükte üç abonelik, tek aboneliğin beş saatlik kotasının en çok **2,7 katını** verir. Hesap: 3 abonelik × UOS’un başka hesaba geçtiği %90 sınırı. Üçünün de işi yapabildiği varsayılır.
 
-**Başlangıç skill dosyası** tek başına okunursa beş koordinatörde ilk yüklenen metnin boyutu **%87,2–87,9 azalır**. 2026-12-29 tarihinde her `SKILL.md` dosyasının UTF-8 bayt sayısı, aynı dosya ile `references/*.md` dosyalarının toplamıyla karşılaştırıldı. [Ölçümü tekrarla](tests/test_matrix.py).
+**Başlangıç skill dosyası** tek başına okunursa beş koordinatörde ilk yüklenen metnin boyutu **%87,3–88,0 azalır**. 2026-12-30 tarihinde her `SKILL.md` dosyasının UTF-8 bayt sayısı, aynı dosya ile `references/*.md` dosyalarının toplamıyla karşılaştırıldı. [Ölçümü tekrarla](tests/test_matrix.py).
 
 Bu bir dosya boyutu ölçümü. Token kullanımı sohbette okunanlara, abonelik kotası ise plana ve modele bağlıdır. Demodaki kota rakamları örnek başlangıç tahminleridir.
 

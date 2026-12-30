@@ -6,9 +6,12 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -37,6 +40,149 @@ def run_hook(client, event, payload=None, *, workspace=None, env_extra=None):
         env.update(env_extra)
     stdin_text = "" if payload is None else json.dumps(payload)
     return subprocess.run(cmd, input=stdin_text, capture_output=True, text=True, encoding="utf-8", env=env)
+
+
+class CompiledFilesTests(unittest.TestCase):
+    """The hook starts faster with compiled files, but only from a folder that nobody else can change."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.home = Path(self._tmp.name).resolve()
+        self.cache = self.home / ".cache/uos/python"
+        self.skill = self.home / "skill"  # Other tests may compile files in the repository.
+        shutil.copytree(SCRIPTS_DIR.parent, self.skill, ignore=shutil.ignore_patterns("__pycache__"))
+        script = mock.patch.object(sys.modules[__name__], "HOOK_SCRIPT", self.skill / "scripts" / HOOK_SCRIPT.name)
+        script.start()
+        self.addCleanup(script.stop)
+
+    def hook(self, event, command="git push origin main"):
+        return run_hook("claude", event, {"tool_name": "Bash", "tool_input": {"command": command}}, workspace=self.home,
+                        env_extra={"HOME": str(self.home), "USERPROFILE": str(self.home)})
+
+    def compiled(self, name="hook_events"):
+        return list(self.cache.glob(f"{name}-*.code"))
+
+    def test_a_tool_call_uses_the_folder_that_another_event_made(self):
+        self.assertEqual(self.hook("pre-tool-use").returncode, 2)
+        self.assertFalse(self.cache.exists())
+        self.assertEqual(self.hook("user-prompt-submit").returncode, 0)
+        file, = self.compiled()
+        before = file.stat()
+        self.assertEqual(self.hook("pre-tool-use").returncode, 2)
+        self.assertEqual(file.stat().st_mtime_ns, before.st_mtime_ns)
+        self.assertFalse(list(self.skill.rglob("*.pyc")))
+
+    def test_damaged_or_older_code_does_not_switch_the_guard_off(self):
+        self.hook("user-prompt-submit")
+        self.hook("pre-tool-use")
+        for name in ("hook_events", "action_gate"):
+            file, = self.compiled(name)
+            good = file.read_bytes()
+            for bad in (b"", good[:60], good.replace(b"push", b"pull")):
+                with self.subTest(name=name, size=len(bad)):
+                    file.write_bytes(bad)
+                    result = self.hook("pre-tool-use")
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertGreater(file.stat().st_size, len(good) * 0.9)
+                    time_ns = file.stat().st_mtime_ns
+                    self.assertEqual(self.hook("pre-tool-use").returncode, 2)
+                    self.assertEqual(file.stat().st_mtime_ns, time_ns)  # Whole again, so it is not written again.
+        # An update can keep the size and the time of a file.
+        source = self.skill / "scripts/hook_events.py"
+        before, text = source.stat(), source.read_bytes()
+        call = b"    _configure_stdio()"
+        source.write_bytes(text.replace(call, b"    return 7".ljust(len(call))))
+        self.assertEqual(source.stat().st_size, before.st_size)
+        os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.assertEqual(self.hook("pre-tool-use").returncode, 7)
+
+    def test_old_files_go_at_session_start(self):
+        self.hook("user-prompt-submit")
+        old, new, other = (self.cache / name for name in ("old-1.code", "new-1.code", "note.txt"))
+        for path in (old, new, other):
+            path.touch()
+        os.utime(old, (1, 1))
+        os.utime(other, (1, 1))
+        self.hook("pre-tool-use")
+        self.assertTrue(old.exists())
+        self.hook("session-start")
+        self.assertEqual([path.exists() for path in (old, new, other)], [False, True, True])
+
+    @unittest.skipIf(os.name == "nt", "Windows gives each user a private home folder")
+    def test_a_folder_that_others_can_change_is_not_used(self):
+        self.cache.mkdir(parents=True)
+        elsewhere = self.home / "elsewhere"
+        (elsewhere / "python").mkdir(parents=True)
+        (elsewhere / "python/old-1.code").touch()
+        os.utime(elsewhere / "python/old-1.code", (1, 1))
+        for path in (self.cache, self.cache.parent, self.cache.parent.parent):
+            with self.subTest(path=path.name):
+                path.chmod(0o777)
+                self.assertEqual(self.hook("user-prompt-submit").returncode, 0)
+                self.assertEqual(list(self.cache.iterdir()), [])
+                path.chmod(0o700)
+        shutil.rmtree(self.cache.parent)
+        self.cache.parent.symlink_to(elsewhere)
+        self.assertEqual(self.hook("session-start").returncode, 0)
+        self.assertEqual([path.name for path in (elsewhere / "python").iterdir()], ["old-1.code"])
+        self.assertEqual(self.hook("pre-tool-use").returncode, 2)
+
+    @unittest.skipIf(os.name == "nt", "Windows gives each user a private home folder")
+    def test_a_file_that_others_can_change_is_not_used(self):
+        self.hook("user-prompt-submit")
+        file, = self.compiled()
+        file.write_bytes(b"other")
+        file.chmod(0o666)
+        self.assertEqual(self.hook("pre-tool-use").returncode, 2)
+        self.assertEqual(stat.S_IMODE(file.stat().st_mode), 0o600)
+        other = file.rename(self.home / "elsewhere.code")
+        file.symlink_to(other)
+        self.assertEqual(self.hook("pre-tool-use").returncode, 2)
+        self.assertFalse(file.is_symlink())
+        self.assertTrue(other.is_file())
+
+    def test_an_update_during_the_wait_keeps_the_checks(self):
+        env = {**os.environ, "HOME": str(self.home), "USERPROFILE": str(self.home)}
+        with subprocess.Popen([sys.executable, "-I", "-B", str(HOOK_SCRIPT), "--client", "claude", "--event", "pre-tool-use"],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as hook:
+            time.sleep(2)
+            for path in (self.skill / "scripts").glob("*.py"):
+                path.write_text("raise ImportError", encoding="utf-8")
+            _, error = hook.communicate(json.dumps({"tool_name": "Bash", "cwd": str(self.home), "tool_input": {
+                "command": "git push origin main"}}).encode())
+        self.assertEqual(hook.returncode, 2)
+        self.assertIn(b"git push", error)
+
+    def test_missing_or_invalid_hook_events_denies_each_client(self):
+        source = self.skill / "scripts/hook_events.py"
+        source.unlink()
+        for damage in (None, "def broken("):
+            if damage:
+                source.write_text(damage, encoding="utf-8")
+            self.check_denials()
+
+    def test_missing_guard_dependency_denies_each_client(self):
+        (self.skill / "scripts/action_gate.py").write_text("raise ImportError", encoding="utf-8")
+        self.check_denials()
+
+    def check_denials(self):
+        for client in ("claude", "codex", "antigravity"):
+            with self.subTest(client=client):
+                result = run_hook(client, "pre-tool-use", workspace=self.home)
+                if client == "antigravity":
+                    self.assertEqual(result.returncode, 0)
+                    self.assertEqual(json.loads(result.stdout)["decision"], "deny")
+                else:
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn("could not check", result.stderr)
+
+    def test_agents_cannot_change_the_compiled_files(self):
+        for command in ("cp x.code ~/.cache/uos/python/x.code", "echo x > ~/.cache/uos/python/a.code",
+                        "rm -rf ~/.cache/uos/python"):
+            with self.subTest(command=command):
+                self.assertEqual(self.hook("pre-tool-use", command).returncode, 2)
+        self.assertEqual(self.hook("pre-tool-use", "ls ~/.cache/uos/python").returncode, 0)
 
 
 class PreToolUseHookTests(unittest.TestCase):
@@ -209,7 +355,7 @@ class PreToolUseHookTests(unittest.TestCase):
         self.assertIn("LANE:", r_codex_bad.stderr)
 
         # Enabled: allows with valid LANE: quota 5h 20% and ŞERİT:
-        agent_ok = {"tool_name": "Agent", "tool_input": {"prompt": "LANE: quota 5h 20%\nImplement feature X"}}
+        agent_ok = {"tool_name": "Agent", "tool_input": {"prompt": "LANE: claude 5h 20%\nImplement feature X"}}
         self.assertEqual(run_hook("claude", "pre-tool-use", agent_ok, env_extra=gate_env).returncode, 0)
 
         agent_tr_ok = {"tool_name": "Agent", "tool_input": {"prompt": "ŞERİT: codex 5h 20%\nGörev X"}}
@@ -217,7 +363,7 @@ class PreToolUseHookTests(unittest.TestCase):
 
         codex_ok = {
             "tool_name": "Bash",
-            "tool_input": {"command": 'codex exec "LANE: quota 5h 20%\nImplement feature X"'},
+            "tool_input": {"command": 'codex exec "LANE: codex 5h 20%\nImplement feature X"'},
         }
         self.assertEqual(run_hook("claude", "pre-tool-use", codex_ok, env_extra=gate_env).returncode, 0)
 
@@ -245,6 +391,89 @@ class ShellGuardTests(unittest.TestCase):
         for command in commands:
             with self.subTest(command=command):
                 self.assertEqual(self.action(command, **kwargs), expected)
+
+    def test_push_preview_and_empty_redirection(self):
+        root = Path(self._tmp.name)
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        (root / "notes").write_text("keep this")
+        (root / "scratch").write_text("temporary")
+        subprocess.run(["git", "add", "notes"], cwd=root, check=True)
+        self.check("ask", (": > notes", ">notes", f'>"{root / "notes"}"',
+                           "git push -- --dry-run", "git push -o --dry-run origin main"))
+        self.check("allow", ("git push --dry-run", "git -C sub push origin main --dry-run", "git push -n",
+                             "git push --help", "> new", "> scratch", ": >> notes", ": > /dev/null", "echo hi > notes"))
+
+    def test_folder_named_by_codex_counts_like_the_project(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name).resolve()
+            for folder in ("node_modules", "sub"):
+                (root / folder).mkdir()
+            (root / "sub/b.txt").write_text("b", encoding="utf-8")
+            for folder, command, expected in ((root, "rm -rf node_modules", "allow"), (root / "sub", "rm b.txt", "ask"),
+                                              ("sub", "rm b.txt", "ask"), (root, "rm b.txt", "allow")):
+                with self.subTest(folder=folder, command=command):
+                    data = {"tool_name": "shell", "tool_input": {"command": command, "workdir": str(folder)}}
+                    self.assertEqual(orchestration_hook.evaluate_pre_tool_use(data, root, root=root)[0], expected)
+
+    def test_interpreter_flags_stop_at_the_program(self):
+        self.check("deny", (
+            "python3 report.py -c secrets/config.json", "python3 -m tool -c secrets/config.json",
+            """node -r ./x -e 'require("fs").readFileSync(".env")'""",
+            """perl -e'open(F, ".env")'""",
+        ))
+
+    def test_standalone_flags_do_not_hide_script_arguments(self):
+        for script in ("node --no-warnings report.js", "ruby -w report.rb", "perl -w report.pl"):
+            self.check("deny", (f"{script} {flag} secrets/config.json" for flag in ("-p", "--path")))
+            self.check("allow", (f"{script} -p public/config.json",))
+
+    def test_inline_file_names_and_shell_depth(self):
+        self.check("deny", (
+            "python3 -c \"print(open('.env').read())\"", """python -c 'Path("app/.env.local").read_text()'""",
+            """node -e 'require("fs").readFileSync("server.pem","utf8")'""",
+            """perl -e 'open F, ".env"; print <F>'""", """ruby -e 'puts File.read(".env")'""",
+            """cd secrets && python3 -c 'open("file")'""", """perl -e 'open(my $fh, "<", ".env"); print <$fh>'""",
+            """python3 -Bc 'open(".env")'""", """python3 -c'open(".env")'""", """perl -ne 'open(F, ".env")' x""",
+        ))
+        self.check("allow", (
+            """python3 -c 'print(".env")'""", """node -e 'console.log(".env")'""",
+            """ruby -e 'puts File.read(".env.example")'""", """python3 -c 'open("examples/.env.example")'""",
+            "git status", "npm test", "npx vitest", "npm run build", 'python3 -c "print(1)"',
+            "rm -rf node_modules", "cat README.md", "grep -r token src",
+        ))
+        for text in ("cat .env", "git push", "true"):
+            for _ in range(orchestration_hook.MAX_SHELL_NESTING + 1):
+                text = "sh -c " + shlex.quote(text)
+            self.assertEqual(self.action(text), "ask")
+
+    def test_active_guards_require_approval(self):
+        for name in (HOOK_SCRIPT, SCRIPTS_DIR / "action_gate.py", ".orchestration/action-gate.json",
+                     ".orchestration/review-mode.json", ".git/hooks/pre-commit", ".claude/settings.custom.json",
+                     ".claude/settings.json", ".codex/hooks.json", ".codex/config.toml", ".agents/hooks.json"):
+            path = str(name)
+            with self.subTest(path=path):
+                self.assertEqual(self.action(path, "Edit", "file_path"), "ask")
+                self.assertEqual(self.action("*** Update File: " + path, "apply_patch", "input"), "ask")
+                self.check("ask", (f'echo x > "{path}"', f'cp src "{path}"'))
+                self.check("allow", (f'cat "{path}"',))
+        self.check("ask", ("cd .git && tee hooks/pre-push", r"Set-Content .\.CODEX\config.toml x",
+                           f'cd "{SCRIPTS_DIR}" && tee action_gate.py',
+                           """python -c 'open(".orchestration/review-mode.json", "w")'"""))
+        settings = ".claude/settings.json"
+        self.check("ask", (
+            f'python3 writer.py "{HOOK_SCRIPT}"', f'node -r x writer.js "{HOOK_SCRIPT}"',
+            f"python3 - {settings} <<'PY'\nfrom pathlib import Path\nimport sys\nPath(sys.argv[1]).write_text('{{}}')\nPY",
+            f"python3 -I - {settings} < writer.py", f"python3 -mwriter {settings}", f"perl -X writer.pl {settings}",
+            f"python3 -Bc 'import sys; open(sys.argv[1], \"w\")' {settings}", f"python3 -W ignore writer.py {settings}",
+            f"python3 -Bc 'open(\"{settings}\", \"w\")'", f"python3 -c'open(\"{settings}\", \"w\")'",
+            f"perl -pi -e 's/a/b/' {settings}", f"ruby -ne 'File.write(\"{settings}\", $_)' x",
+        ))
+        self.check("allow", ("python3 -I -B scripts/auto_update.py", "./install.sh", "uos update",
+                             f'python3 -I -B "{HOOK_SCRIPT}" --help >/dev/null', f'python3 -W ignore "{HOOK_SCRIPT}"'))
+        for name in ("skills/uos-benchmarks/scripts/action_gate.py", "orchestration_hook.py",
+                     ".orchestration/orchestration-checkpoint.md", ".orchestration/project-profile.md"):
+            self.assertEqual(self.action(name, "Write", "file_path"), "allow")
+            self.assertEqual(self.action("echo x > " + name), "allow")
 
     def test_push_is_found_in_every_command_position(self):
         self.check("ask", (
@@ -515,10 +744,11 @@ class ShellGuardTests(unittest.TestCase):
         self.check("deny", ("cat .env", "cat .env.key", "cat secrets/client.pem", "cat data/pii/.netrc"))
 
     def test_settings_writes_are_found_and_reads_are_not(self):
-        self.check("deny", (
+        self.check("deny", ("rm .claude/hooks/x.py",))
+        self.check("ask", (
             "cd .claude && echo x > settings.json", "echo x>.claude/settings.json", "echo x &> .claude/settings.json",
             "echo x >| .claude/settings.json", "cat <<EOF > .claude/settings.json\n{}\nEOF", "tee .claude/settings.json",
-            "cp x .claude/settings.json", "rm .claude/hooks/x.py", "sed -i '' s/a/b/ .claude/settings.json",
+            "cp x .claude/settings.json", "sed -i '' s/a/b/ .claude/settings.json",
             "bash -c 'echo > .claude/settings.json'", "python3 - <<'E'\nopen('.claude/settings.json','w')\nE",
             "git checkout .codex/hooks.json", "echo x\nrm .claude/settings.json",
         ))

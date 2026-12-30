@@ -2,7 +2,8 @@
 
 Run from the project root. Set `S` to the installed `uos-benchmarks/scripts` directory.
 Use a pool name per connection and a trusted server and workspace. Keep keys in environment variables.
-Never put a key value in a command, prompt, profile or file.
+Never put a key value in a command, prompt, profile or file. UOS recognises common key prefixes and
+the configured key value in addresses and model IDs. It can miss other keys.
 
 Claude uses `/v1/messages` and Codex streams `/v1/responses`. Chat Completions needs a gateway.
 
@@ -24,6 +25,8 @@ Use `--runner codex` with a Responses base such as `https://gateway.example/v1`.
 - `--budget NAME` shares a budget across projects on this machine. It defaults to the pool name.
   Use `budget` to check usage and `budget --pool lab --set 75` to raise it without a trial.
   The shared budget keeps its amount. Old cards keep their project ledger.
+  A missing or unreadable budget blocks only pools that use it. Restore `api-budgets.json` if possible.
+  If it was deleted, use `budget --pool lab --set 25` with the amount left. This cannot recover lost spending records.
   Each start reserves a size-based estimate until usage arrives. Set the real cap at the provider.
   Claude money workers get a cap at the 95% line. A running Codex job can pass the budget.
 - For `--limit percent`, enter current percentages before the trial and around each unit.
@@ -56,7 +59,8 @@ on the card and `"restricted_data":true` in the profile. Keep private files out 
 
 Proje kökünde çalışın. `S` değişkenini kurulu `uos-benchmarks/scripts` dizinine ayarlayın.
 Her bağlantıya havuz adı verin. Güvendiğiniz sunucuyu ve çalışma alanını kullanın. Anahtarı ortamda saklayın.
-Anahtar değerini komuta, isteme, profile veya dosyaya yazmayın.
+Anahtar değerini komuta, isteme, profile veya dosyaya yazmayın. UOS adreslerde ve model kimliklerinde
+yaygın anahtar ön eklerini ve ayarlanan anahtarın değerini tanır. Diğer anahtarları gözden kaçırabilir.
 
 Claude `/v1/messages`, Codex akışlı `/v1/responses` kullanır. Chat Completions için ağ geçidi gerekir.
 
@@ -78,6 +82,8 @@ HTTP, `--key-env none` ve `--limit local` yalnızca yerel geri döngü adresleri
 - `--budget NAME` aynı bilgisayardaki projelerin bütçesini birleştirir. Varsayılan ad havuz adıdır.
   `budget` kullanımı gösterir. `budget --pool lab --set 75` sınırı denemesiz yükseltir.
   Ortak bütçe tutarını korur. Eski kartlar proje kaydını kullanır.
+  Eksik veya okunamayan bütçe yalnızca onu kullanan havuzları durdurur. Mümkünse `api-budgets.json` dosyasını geri yükleyin.
+  Dosya silindiyse kalan tutarla `budget --pool lab --set 25` komutunu kullanın. Bu işlem kayıp harcama kayıtlarını geri getirmez.
   Kullanım bildirilene kadar iş boyutuna göre tahmini pay ayrılır. Asıl sınırı sağlayıcıda ayarlayın.
   Para bütçeli Claude işi %95 sınırını alır. Çalışan Codex işi bütçeyi aşabilir.
 - `--limit percent` için denemeden önce ve her işin başında ve sonunda güncel yüzdeleri girin.

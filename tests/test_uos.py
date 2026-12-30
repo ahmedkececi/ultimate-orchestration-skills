@@ -110,6 +110,17 @@ class CommandTests(unittest.TestCase):
         with patch.dict(os.environ, {"SSH_CONNECTION": "x"}), patch.object(uos, "WINDOWS", False):
             self.assertFalse(uos.window(["true"], self.root))
 
+    def test_bare_queue_and_plan_give_local_examples(self):
+        for lang, usage in (("en", "Usage"), ("tr", "Kullanım")):
+            for command, example in (("queue", "list"), ("plan", "--units units.json")):
+                with self.subTest(lang=lang, command=command):
+                    done = subprocess.run([sys.executable, "-I", "-B", uos.__file__, "--lang", lang, command],
+                                          cwd=self.root, capture_output=True, encoding="utf-8", timeout=5)
+                    self.assertEqual(done.returncode, 2)
+                    self.assertIn(usage, done.stderr)
+                    self.assertIn(f"uos {command} {example}", done.stderr)
+                    self.assertNotIn(".py", done.stderr)
+
     def test_subcommands_use_the_project_and_pass_through_arguments_and_exit_code(self):
         project = self.root / "shop"
         project.mkdir()

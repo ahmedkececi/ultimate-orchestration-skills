@@ -48,7 +48,9 @@ BEAT = 180  # Seconds. An older sign of life means that the watcher does not run
 SOON = 45  # The same when the user has just written something. The watcher writes every 15 seconds, except in a long step.
 HISTORY = r"history\?before=([1-9][0-9]{0,15})"
 
+WAITING = "Asked for, waiting for the manager."
 RELAY_WORDS = {
+    WAITING: todo.WORDS[WAITING],
     "Turned on. Another AI goes on when your quota ends.": "Açıldı. Kotan bitince başka bir yapay zekâ devam edecek.",
     "Turned off. No other AI takes over now.": "Kapatıldı. Artık başka bir yapay zekâ devralmaz.",
     "Saved.": "Kaydedildi.",
@@ -418,6 +420,7 @@ class Reader:
         self.relay = DemoRelay() if demo else relay_state
         self.relay_lock = threading.Lock()
         self.read_lock = threading.Lock()
+        self.users, self.last_used = 0, time.monotonic()
         self.last, self.due, self.pause, self.took = None, 0.0, LIVE, 0.0
         self.branch_read = float("-inf"), ""
         self.starter, self.started, self.starts = None, 0.0, 0
@@ -483,7 +486,7 @@ class Reader:
                 raise todo.TodoError("Item {0} is closed.", number)
             if action in ("start", "open"):
                 row.update(state="in_progress", asked=True)
-                return "Asked for, waiting for the manager.",
+                return WAITING,
             row.update(state="done" if action == "done" else "parked", asked=False, closed=datetime.now().isoformat())
             return "Updated item {0}.", number
 
@@ -644,7 +647,9 @@ class Reader:
         if now:
             fields["now"] = True
         phase = relay.state(ws)["phase"]
-        relay.post(ws, "user", "message", text, place="panel", **fields)
+        row = relay.post(ws, "user", "message", text, place="panel", **fields)
+        if row and row["place"] == "waiting":
+            return WAITING
         if phase == "stopped":
             return "Sent. The manager goes on."
         if phase != "running":
@@ -822,7 +827,7 @@ class Handler(BaseHTTPRequestHandler):
             server.changed.set()  # Someone looks again.
         server.used = time.monotonic()
         path = self.requestline.split()[1]  # BaseHTTPRequestHandler collapses leading slashes.
-        if path == server.path:
+        if path in (server.path, "/panel/"):
             nonce = secrets.token_urlsafe(24)
             self.reply(200, server.page.replace(b"NONCE", nonce.encode()), "text/html", nonce)
         elif path == server.path + "data":

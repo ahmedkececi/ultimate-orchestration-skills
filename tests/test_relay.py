@@ -139,6 +139,18 @@ class RelayTests(unittest.TestCase):
         self.watcher.tick()
         return store.state(self.ws)
 
+    def test_worker_paths_exclude_publish_secrets(self):
+        import relay_publish
+
+        for path in ("secrets", r"src\Secrets\test", "server.PEM", "app.key", "id.p12", "id.pfx",
+                     "service-account-prod.json", ".npmrc", ".pypirc", ".netrc", ".git-credentials"):
+            with self.subTest(path=path):
+                self.assertTrue(relay_publish._secret_path(path))
+                with self.assertRaises(ValueError):
+                    relay.project_path(self.ws, path)
+        for path in ("src/secrets.py", "docs/server.pem.example", "README.md"):
+            self.assertEqual(relay.project_path(self.ws, path), path)
+
     def test_three_pools_quota_mid_turn_back_and_panel(self):
         self.steps(reply(say="Getting started."), "quota", "quota", DONE, DONE)
         self.post("start here", place="chat")
@@ -601,6 +613,27 @@ class RelayTests(unittest.TestCase):
                 command=("python" if os.name == "nt" else "python3") + " -B -m unittest test_key"))
         self.assertTrue(ok, text)
 
+    def test_checks_and_commit_hooks_hide_credentials_but_keep_system_settings(self):
+        keep = dict.fromkeys(("PATH HOME LANG TMPDIR CI XDG_CONFIG_HOME NODE_OPTIONS PYTHONPATH TERM_SESSION_ID SSH_AUTH_SOCK "
+                             "KEYBOARD_LAYOUT DESKTOP_KEYBOARD_ID SystemRoot COMSPEC PATHEXT SESSIONNAME APPDATA").split(), "ok")
+        keep["HTTPS_PROXY"] = "http://proxy.example"
+        hidden = dict.fromkeys(("GH_TOKEN AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN NPM_TOKEN "
+                               "STRIPE_SECRET_KEY SUPABASE_SERVICE_ROLE_KEY DATABASE_URL CREDENTIALS "
+                               "APP_PASSWORD db_passwd PWD_TEST PAT SENTRY_DSN PRIVATE_DATA COOKIE SESSION WEBHOOK").split(), "x")
+        hidden.update(HTTP_PROXY="http://user:" + "x@proxy.example", DATA="sk-" + "x" * 40)
+        self.assertEqual(relay.subscription_env(self.ws, {**keep, **hidden}, connected=False), keep)
+
+    def test_relay_manager_does_not_keep_keys_for_disabled_cloud_routes(self):
+        self.pools[:] = [self.pools[1]]  # Claude
+        self.steps(DONE)
+        with patch.dict(os.environ, CLAUDE_CODE_USE_BEDROCK="1", AWS_SECRET_ACCESS_KEY="private",
+                        CLAUDE_CODE_USE_VERTEX="1", GOOGLE_APPLICATION_CREDENTIALS="file"), \
+                patch.object(runners, "run", wraps=runners.run) as launch:
+            self.tick("handover")
+        child = launch.call_args.args[0]
+        self.assertEqual(child.client, "claude")
+        self.assertFalse({"AWS_SECRET_ACCESS_KEY", "GOOGLE_APPLICATION_CREDENTIALS"} & child.env.keys())
+
     def test_another_setting_keeps_the_level_a_manager_chose(self):
         store.set_adapt(self.ws, True)
         self.steps(dict(reply(), effort="xhigh"), *[reply(status="waiting")] * 3)
@@ -922,11 +955,11 @@ class RelayTests(unittest.TestCase):
         self.desktop("codex", pid=os.getpid())
         self.watcher.next_check = time.monotonic() + 15
         self.post("go", place="panel")
-        with patch.object(subprocess, "run", return_value=Mock(returncode=0)) as queue:
+        with patch.object(relay.live_quota, "codex_request") as queue:
             self.tick()
             self.tick()
         queue.assert_called_once()
-        self.assertEqual(queue.call_args.args[0][-1], "--message=go")
+        self.assertEqual(queue.call_args.args[2]["input"][0]["text"], "go")
 
     def test_unchanged_transcript_needs_no_lock_and_a_handover_stops_live_reads(self):
         path = self.ws / "chat.jsonl"
@@ -972,13 +1005,14 @@ class RelayTests(unittest.TestCase):
             self.desktop("codex", pid=os.getpid(), delivered=store.interactive(self.ws).get("delivered", 0))
             self.tick()
             row = self.post(f"- from the phone {early}", place="panel")
-            with patch.object(subprocess, "run", return_value=Mock(returncode=0)) as queue:
+            with patch.object(relay.live_quota, "codex_request") as queue, patch.object(subprocess, "run") as command:
                 self.tick()
                 self.tick()
             queue.assert_called_once()
-            command, = queue.call_args.args
-            self.assertEqual(command[1:], ["queue", "--thread", "desk", "--message=" + row["text"]])
-            self.assertEqual(queue.call_args.kwargs["env"]["CODEX_HOME"], str(self.home / "my account"))
+            command.assert_not_called()  # Other programs can read a command line.
+            home, method, params = queue.call_args.args
+            self.assertEqual((home, method, params["threadId"], params["input"]), (
+                str(self.home / "my account"), "thread/queue/add", "desk", [dict(type="text", text=row["text"])]))
             self.assertEqual(store.delivery(self.ws)["wait"], "queue")
             if early:  # The user wrote in the app first, so that turn takes both messages.
                 hook("user-prompt-submit", "typed at the desk")
@@ -1026,7 +1060,7 @@ class RelayTests(unittest.TestCase):
             time.sleep(0.1)
         self.fail("The helper did not start.")
 
-    def test_open_antigravity_takes_the_message_as_the_users_own(self):
+    def test_open_antigravity_before_the_hook_update_gets_only_a_call(self):
         child, sent = self.antigravity()
         config = json.loads((self.home / ".gemini/config/config.json").read_text(encoding="utf-8"))
         self.assertEqual(config, dict(plugins=dict(mine=dict(enabled=False)), sidecars={"uos-panel": dict(enabled=True)}))
@@ -1035,19 +1069,24 @@ class RelayTests(unittest.TestCase):
             text = "- Türkçe \"alıntı\"\nikinci satır"
             row = self.post(text, place="panel")
             self.tick()
-            self.assertEqual(json.loads(sent.read_text(encoding="utf-8")),
-                             ["agentapi", "send-message", "--as-user", "desk", " " + text])
-            self.assertEqual(store.delivery(self.ws)["delivered"], row["id"])
+            argv = json.loads(sent.read_text(encoding="utf-8"))
+            self.assertEqual(argv[:-1], ["agentapi", "send-message", "--as-user", "desk"])
+            self.assertNotIn(text, argv[-1])
+            self.assertEqual(store.delivery(self.ws)["delivered"], 0)
+            self.assertIn([store.digest(argv[-1]), 0], store.interactive(self.ws)["sent"])
             hook = relay.orchestration_hook._relay_event
-            data = dict(conversationId="desk", interactive=True, lastUserInput=" " + text, modelName="gemini-4-neon-low")
-            hook("antigravity", "user-prompt-submit", data, self.ws)
+            data = dict(conversationId="desk", interactive=True, lastUserInput=argv[-1], modelName="gemini-4-neon-low")
+            send = Mock()
+            hook("antigravity", "user-prompt-submit", data, self.ws, send=send)
+            self.assertIn(text, send.call_args.args[0])
+            self.assertEqual(store.delivery(self.ws)["delivered"], row["id"])
             self.assertEqual(store.chat(self.ws), [row])
             turn = store.interactive(self.ws)
             self.assertTrue(turn["open"])
             self.assertEqual(turn["model"], "gemini-4-neon-low")
             shown = store.delivery(self.ws)
             self.assertEqual((shown["model"], shown["effort"]), ("gemini-4-neon", "low"))
-            hook("antigravity", "user-prompt-submit", data, self.ws)  # Typed by the user this time.
+            hook("antigravity", "user-prompt-submit", dict(data, lastUserInput=text), self.ws)
             self.assertEqual([r["place"] for r in store.chat(self.ws)], ["panel", "chat"])
 
             self.desktop("antigravity", home=str(self.home), session="gone")
@@ -1060,6 +1099,150 @@ class RelayTests(unittest.TestCase):
         with patch.object(runners, "run", return_value=runners.Result(errors=[dict(code="launch_config")])) as launch:
             self.tick()
         self.assertIn("--app_data_dir=antigravity", launch.call_args.args[0].argv)
+
+    def test_antigravity_gets_a_call_and_its_hook_brings_the_message(self):
+        _, sent = self.antigravity()
+        self.desktop("antigravity", home=str(Path.home().resolve()), knock=True)
+        row = self.post("my secret plan", place="panel")
+        self.tick()
+        self.tick()  # The hook has not come yet, so nothing is sent twice.
+        call = json.loads(sent.read_text(encoding="utf-8"))
+        self.assertNotIn("secret", " ".join(call))
+        self.assertEqual(store.delivery(self.ws)["delivered"], 0)
+        with patch.object(relay.orchestration_hook, "_agy_woken", return_value=False):
+            self.assertEqual(self.desk_hook("antigravity", "user-prompt-submit", "typed first", invocationNum=0), (None, []))
+            answer, texts = self.desk_hook("antigravity", "user-prompt-submit", call[-1], invocationNum=0)
+        self.assertIsNone(answer)
+        self.assertEqual([text.count("my secret plan") for text in texts], [1])
+        self.assertEqual(store.delivery(self.ws)["delivered"], row["id"])
+        self.assertEqual([r["text"] for r in store.chat(self.ws)], ["my secret plan", "typed first"])
+
+        self.desk_hook("antigravity", "stop")
+        self.post("again", place="panel")
+        self.watcher.next_send = 0
+        self.tick()
+        turn = store.interactive(self.ws)
+        self.assertTrue(turn["knocked"])
+        for _ in range(4):  # No hook answers. A call holds no message, so it is repeated twice.
+            store.write_file(store._path(self.ws, "interactive.json"), dict(turn, knocked=relay.after(-1)))
+            self.watcher.next_send = 0
+            self.tick()
+            turn = store.interactive(self.ws)
+        self.assertEqual(store.delivery(self.ws)["wait"], "antigravity")
+        self.assertEqual(len(sent.read_text(encoding="utf-8").splitlines()), 4)
+        self.assertEqual(len(self.desk_hook("antigravity", "user-prompt-submit", "later step", invocationNum=1)[1]), 1)
+        call = json.loads(sent.read_text(encoding="utf-8").splitlines()[-1])[-1]
+        with patch.object(relay.orchestration_hook, "_agy_woken", return_value=False):  # The call comes after all.
+            warning, texts = self.desk_hook("antigravity", "user-prompt-submit", call, invocationNum=0)
+        self.assertEqual((texts, warning), ([], relay.orchestration_hook.ALREADY))
+        self.assertEqual([r["text"] for r in store.chat(self.ws)], ["my secret plan", "typed first", "again"])
+
+    def test_codex_message_without_an_answer_is_not_sent_twice(self):
+        path = self.home / "rollout.jsonl"
+        path.write_text('{"type":"response_item","payload":{"role":"user","content":'
+                        '[{"type":"input_text","text":"Create task x"}]}}\n')
+        self.desktop("codex", pid=os.getpid(), transcript=str(path), offset=0)
+        row = self.post("Create task x", place="panel")
+        with patch.object(relay.live_quota, "codex_request", side_effect=relay.live_quota.Unanswered("gone")) as queue:
+            for _ in range(3):
+                self.watcher.next_send = 0
+                self.tick()
+        queue.assert_called_once()
+        self.desk_hook("codex", "stop")  # The same words from a previous turn do not confirm this request.
+        self.assertEqual(store.delivery(self.ws)["delivered"], 0)
+        self.assertEqual(store.delivery(self.ws)["wait"], "uncertain")
+        self.assertEqual(self.desk_hook("codex", "user-prompt-submit", "Create task x"), (None, []))
+        self.assertEqual(store.delivery(self.ws)["delivered"], row["id"])
+
+    def test_codex_read_a_message_although_its_prompt_hook_never_ran(self):
+        self.missed_submit(first="one", second="two")
+
+    def test_codex_tool_does_not_repeat_a_transcript_confirmed_message(self):
+        self.missed_submit()
+
+    def missed_submit(self, first=None, second=None):
+        path = self.home / "rollout.jsonl"
+        path.touch()
+        self.desktop("codex", pid=os.getpid(), transcript=str(path), offset=0)
+        with patch.object(relay.orchestration_hook, "_relay_client_command", return_value=os.getpid()):
+            self.desk_hook("codex", "user-prompt-submit", "previous", turn_id=first)
+        self.desk_hook("codex", "stop", turn_id=first)
+        row = self.post("Move the last row up", place="panel")
+        with patch.object(relay.live_quota, "codex_request"):
+            self.tick()
+
+        def said(role, kind, text):
+            with path.open("a", encoding="utf-8") as stream:
+                print(json.dumps(dict(type="response_item", payload=dict(
+                    role=role, content=[dict(type=kind, text=text)]))), file=stream)
+
+        said("user", "input_text", row["text"])
+        if not second:
+            self.assertEqual(self.desk_hook("codex", "pre-tool-use")[1], [])
+        said("assistant", "output_text", "Moved up.")
+        for _ in range(2):
+            self.desk_hook("codex", "stop", turn_id=second, last_assistant_message="Moved up.")
+        self.assertEqual([r["text"] for r in store.chat(self.ws, after=row["id"])], ["Moved up."])
+        self.assertEqual(store.delivery(self.ws)["delivered"], row["id"])
+        self.assertEqual(store.state(self.ws)["read"], row["id"])
+        self.post("Then show it", place="panel")
+        _, texts = self.desk_hook("codex", "user-prompt-submit", "typed")
+        self.assertEqual(len(texts), 1)
+        self.assertIn("Then show it", texts[0])
+        self.assertNotIn(row["text"], texts[0])
+
+    def test_panel_waits_for_the_old_watcher_before_publishing(self):
+        import web_panel
+
+        reader = web_panel.Reader.__new__(web_panel.Reader)
+        reader.workspace, reader.relay = self.ws, store
+        store.save_state(self.ws, phase="watching", pid=os.getpid(), beat=store.utc_now())
+        prior = self.post("prior", place="panel")
+        self.desktop("codex", sent=[[store.digest("prior"), prior["id"]]], queued=True, queue_sent=True)
+
+        def finish(_):
+            self.assertEqual(self.desk_hook("codex", "user-prompt-submit", "prior")[1], [])
+            self.desk_hook("codex", "stop")
+            old.close()  # Another post arrives before the new watcher takes the lock.
+            self.assertIn("waiting", reader.relay_message("say", "Next"))
+            self.assertEqual(store.inbox(self.ws, {}), [])
+
+        with ExitStack() as old, ExitStack() as new, patch.object(relay, "start_watch") as start:
+            old.enter_context(relay.file_mutex(store.folder(self.ws) / store.WATCH_LOCK))
+            self.assertIn("waiting", reader.relay_message("say", "Private release plan"))
+            start.assert_called_once_with(self.ws)
+            with patch.object(relay, "time") as clock:
+                clock.sleep.side_effect = finish
+                self.assertTrue(relay.take_watch(self.ws, new))
+            self.assertEqual([row["text"] for row in store.inbox(self.ws, {})], ["Private release plan", "Next"])
+
+    def test_a_reused_watcher_pid_does_not_own_the_project_lock(self):
+        child = subprocess.Popen([sys.executable, "-I", "-B", "-c", "import time; time.sleep(30)"])
+        self.addCleanup(child.wait, 5)
+        self.addCleanup(child.kill)
+        with relay.file_mutex(store.folder(self.ws) / store.WATCH_LOCK):
+            store.save_state(self.ws, phase="watching", pid=child.pid, beat=store.utc_now())
+            store.write_file(store._path(self.ws, "watch.json"), dict(pid=os.getpid(), version="4.8.1"))
+            self.assertFalse(relay.replace_older(self.ws))
+            self.assertIsNone(child.poll())
+
+    def test_a_new_version_replaces_a_waiting_watcher(self):
+        code = ("import os, sys, time\nsys.path.insert(0, sys.argv[1])\nimport relay_state as s\n"
+                "from state_lock import file_mutex\nwith file_mutex(s.folder(sys.argv[2]) / s.WATCH_LOCK, timeout_sec=5):\n"
+                "    s.save_state(sys.argv[2], pid=os.getpid(), beat=s.utc_now())\n    print(1, flush=True)\n    time.sleep(60)")
+        with subprocess.Popen([sys.executable, "-B", "-c", code, str(Path(relay.__file__).parent), str(self.ws)],
+                              stdout=subprocess.PIPE) as old:
+            self.addCleanup(old.kill)
+            old.stdout.readline()
+            for changes in (dict(phase="running"), dict(phase="watching", beat=relay.after(-90))):
+                store.save_state(self.ws, **changes)
+                self.assertFalse(relay.replace_older(self.ws))  # It works, or its PID may belong to another program.
+            store.save_state(self.ws, beat=store.utc_now())
+            with relay.ExitStack() as stack:
+                self.assertTrue(relay.take_watch(self.ws, stack))
+                store.save_state(self.ws, pid=os.getpid(), beat=store.utc_now())
+                self.assertFalse(relay.replace_older(self.ws))  # The same version stays.
+            old.wait(10)
 
     def test_antigravity_helper_stays_off_and_a_message_can_be_taken_back(self):
         link = relay.antigravity_link
@@ -1169,13 +1352,12 @@ class RelayTests(unittest.TestCase):
         def busy(spec, on_start, **kwargs):
             self.assertTrue(on_start(12345))
             return runners.Result(errors=[dict(code=-32600)])
-        with patch.object(runners, "run", side_effect=busy) as launch, patch.object(
-                subprocess, "run", return_value=Mock(returncode=0)) as queue:
+        with patch.object(runners, "run", side_effect=busy) as launch, \
+                patch.object(relay.live_quota, "codex_request") as queue:
             self.tick()
             self.tick()
         launch.assert_called_once()
         queue.assert_called_once()
-        self.assertEqual(queue.call_args.args[0][1], "queue")
         self.assertEqual(store.delivery(self.ws)["wait"], "queue")
 
     def test_background_request_reaches_a_separate_hook_and_chat_continues(self):
@@ -1265,16 +1447,16 @@ sys.exit(hook.main(["--client", sys.argv[2], "--event", "permission-request"]))
         sent, home = [], str(self.home / "my account")
         name = "lastUserInput" if client == "antigravity" else "prompt"
         with patch.dict(os.environ, CODEX_HOME=home, CLAUDE_CONFIG_DIR=home):
-            answer = relay.orchestration_hook._relay_event(
+            answer, warning = relay.orchestration_hook._relay_event(
                 client, event, {"session_id": "desk", "conversationId": "desk", "interactive": True, name: text, **fields},
-                self.ws, send=lambda text, warning: sent.append(text))[0]
-        return answer, sent
+                self.ws, send=lambda text, warning: sent.append(text))
+        return answer or warning, sent
 
     def test_messages_that_overtake_each_other_arrive_once(self):
         already = relay.orchestration_hook.ALREADY
         self.desktop("codex", pid=os.getpid())
         first = self.post("first", place="panel")["text"]
-        with patch.object(subprocess, "run", return_value=Mock(returncode=0)) as queue, \
+        with patch.object(relay.live_quota, "codex_request") as queue, \
                 patch.object(relay.orchestration_hook, "_relay_client_command", return_value=os.getpid()):
             self.tick()
             _, sent = self.desk_hook("codex", "user-prompt-submit", "typed at the desk")
@@ -1283,8 +1465,7 @@ sys.exit(hook.main(["--client", sys.argv[2], "--event", "permission-request"]))
             second = self.post("second", place="panel")
             self.watcher.next_send = 0
             self.tick()
-        self.assertEqual([call.args[0][-1] for call in queue.call_args_list if "queue" in call.args[0]],
-                         ["--message=first", "--message=second"])
+        self.assertEqual([call.args[2]["input"][0]["text"] for call in queue.call_args_list], ["first", "second"])
         self.assertEqual(self.wake.call_args.args, (os.getpid(), "desk"))
         rows = len(store.chat(self.ws))
         self.assertEqual(self.desk_hook("codex", "user-prompt-submit", first), (already, []))
@@ -1296,13 +1477,17 @@ sys.exit(hook.main(["--client", sys.argv[2], "--event", "permission-request"]))
         self.desktop("antigravity", home=str(Path.home().resolve()), delivered=second["id"])
         self.post("from the phone", place="panel")
 
+        calls = []
+
         def send(session, text, wait=15):  # The user writes in the app while the helper is sending.
+            calls.append(text)
             self.assertEqual(self.desk_hook("antigravity", "user-prompt-submit", "typed", invocationNum=0), (None, []))
             return True
         with patch.multiple(relay.antigravity_link, install=Mock(), send=send), \
                 patch.object(relay.Watcher, "antigravity_open", return_value=True):
             self.tick()
-        self.assertEqual(self.desk_hook("antigravity", "user-prompt-submit", "from the phone", invocationNum=0), (None, []))
+        _, texts = self.desk_hook("antigravity", "user-prompt-submit", calls[0], invocationNum=0)
+        self.assertIn("from the phone", texts[0])
         self.assertEqual([r["text"] for r in store.chat(self.ws)][-2:], ["from the phone", "typed"])
 
     def test_only_the_mac_app_of_codex_gets_the_wake_link(self):
@@ -1323,15 +1508,16 @@ sys.exit(hook.main(["--client", sys.argv[2], "--event", "permission-request"]))
         self.desktop("codex", pid=os.getpid())
         self.post("continue", place="panel")
 
-        def run(argv, **kwargs):  # The user writes in the app while the queue command fails.
-            if "--message=continue" in argv:
-                self.desk_hook("codex", "user-prompt-submit", "typed")
-                self.desk_hook("codex", "stop")
-                return Mock(returncode=1)
-            return Mock(returncode=0)
-        with patch.object(subprocess, "run", side_effect=run), \
+        def refuse(home, method, params, **kwargs):  # The user writes while the app refuses the queue request.
+            self.assertEqual(params["input"][0]["text"], "continue")
+            self.desk_hook("codex", "user-prompt-submit", "typed")
+            self.desk_hook("codex", "stop")
+            raise ValueError("refused")
+
+        with patch.object(relay.live_quota, "codex_request", side_effect=refuse) as queue, \
                 patch.object(relay.orchestration_hook, "_relay_client_command", return_value=os.getpid()):
             self.tick()
+            queue.assert_called_once()
             self.assertIsNone(self.desk_hook("codex", "user-prompt-submit", "continue")[0])
         turn = dict(delivered=3)
         store.delivered(turn, 1)
@@ -1534,12 +1720,66 @@ sys.exit(hook.main(["--client", sys.argv[2], "--event", "permission-request"]))
             with self.assertRaises(ValueError):
                 relay.validate(self.ws, dict(START, owns=["link/new"]))
 
+    def test_common_checks_accept_only_simple_targets(self):
+        commands = ("npm test", "npm run build", "npm run lint:ci", "npm run typecheck", "pnpm test",
+                    "yarn lint", "bun run test:unit", "npx vitest run", "pnpm exec jest tests",
+                    "npx tsc --noEmit", "npx playwright test", "pnpm exec eslint .", "npx biome check .",
+                    "make test", "make check", "make lint", "make build", "cargo test --workspace", "cargo clippy",
+                    "go test ./...", "go vet ./...", "go build ./...", "pytest tests", "python3 -m unittest",
+                    "python3 -m pytest tests -k name", "uv run pytest", "poetry run ruff check .",
+                    "uv run mypy src", "ruff check .", "python3 manage.py test", "./gradlew test", "gradlew.bat test",
+                    "gradle check", "mvn build", "dotnet test", "dotnet build", "swift test", "swift build",
+                    "bundle exec rspec", "rake test", "php artisan test", "flutter test", "deno test",
+                    "composer test", "node --test", "git diff --check")
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertEqual(relay.check_command(self.ws, command), command.split())
+        for command in ("npm run deploy", "npm run test:publish", "yarn publish", "bun run shell",
+                        "npx curl", "npx vitest --config x", "pnpm exec sh", "uv run python -c pass",
+                        "cargo run", "cargo publish", "go run x", "go test https://example.invalid",
+                        "make test deploy", "gradle test publish", "mvn test -Dexec=bad",
+                        "dotnet test ../other", "python3 -m pytest -p bad", "npx eslint .env", "swift test | sh",
+                        "node --test -e bad", "deno test --allow-all", "pytest --help", "npm run lint && sh"):
+            with self.subTest(command=command), self.assertRaises(ValueError):
+                relay.check_command(self.ws, command)
+
+    def test_start_forwards_optional_routing_and_review(self):
+        action = dict(START, restricted_data=True, high_stakes=True, review=False, checks=["pytest", "npm test"])
+        with patch.object(relay.subprocess, "Popen") as launch:
+            self.watcher.act(action)
+        args = launch.call_args.args[0]
+        for flag in ("--copy", "--restricted-data", "--high-stakes", "--check=pytest", "--check=npm test"):
+            self.assertIn(flag, args)
+        self.assertNotIn("--review", args)
+        self.assertEqual(launch.call_args.kwargs["env"]["UOS_AUTO_LAND"], "1")
+        for bad in (dict(START, review="no"), dict(START, high_stakes=1), dict(START, extra=True)):
+            with self.assertRaises(ValueError):
+                relay.validate(self.ws, bad)
+
+    def test_watch_and_status_warn_about_missing_manager_hooks(self):
+        store.save_state(self.ws, phase="watching", manager=relay.manager(self.pools[0]))
+        with patch.object(relay.Watcher, "tick", return_value=False), patch.object(relay, "watch_chat"):
+            relay.watch(self.ws, "en")
+        warnings = [row for row in store.chat(self.ws) if "codex-hooks.json" in row["text"]]
+        self.assertEqual(len(warnings), 1)
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(relay.main(["--workspace", str(self.ws), "--lang", "tr"]), 0)
+        self.assertIn("kanca", output.getvalue().lower())
+        self.assertIn(".codex/hooks.json", output.getvalue())
+        path = self.ws / ".codex/hooks.json"
+        path.parent.mkdir()
+        path.write_bytes((SCRIPTS.parents[2] / "examples/hooks/codex-hooks.json").read_bytes())
+        with redirect_stdout(io.StringIO()) as clean:
+            self.assertEqual(relay.main(["--workspace", str(self.ws), "--lang", "en"]), 0)
+        self.assertNotIn("codex-hooks.json", clean.getvalue())
+
     def test_job_limit_checks_review_and_reports_across_restart(self):
         script = self.ws / "fake_run.py"
         script.write_text("""
 import sys
 from pathlib import Path
-assert "--review" in sys.argv and "--check=python3 -B -m unittest" in sys.argv
+assert "--copy" in sys.argv and "--review" in sys.argv and "--check=python3 -B -m unittest" in sys.argv
 assert "small change" in Path(sys.argv[sys.argv.index("--brief")+1]).read_text()
 print("verified report")
 """, encoding="utf-8")
@@ -1618,11 +1858,13 @@ print("verified report")
             git("checkout", "-q", "-f", "main")
             hook = self.ws / ".git/hooks/pre-commit"
             hook.parent.mkdir(exist_ok=True)
-            hook.write_bytes(b"#!/bin/sh\nprintf formatted > 'name[1].txt'\ngit --literal-pathspecs add 'name[1].txt'\n")
+            hook.write_bytes(b'#!/bin/sh\ntest -z "$GH_TOKEN$AWS_SECRET_ACCESS_KEY" || exit 1\n'
+                             b"printf formatted > 'name[1].txt'\ngit --literal-pathspecs add 'name[1].txt'\n")
             hook.chmod(0o755)
             path.write_text("newest")
             data["fingerprints"] = {path.name: relay.receipt.fingerprint(self.ws, path.name)}
-            with self.assertRaisesRegex(ValueError, "hook"):
+            with patch.dict(os.environ, GH_TOKEN="private", AWS_SECRET_ACCESS_KEY="private"), \
+                    self.assertRaisesRegex(ValueError, "hook"):
                 relay.commit(self.ws, [path.name], "third")
             self.assertEqual(git("log", "-1", "--format=%s"), "again\n")
             hook.write_bytes(b"#!/bin/sh\ntest \"$(git symbolic-ref --short HEAD)\" != main\n")

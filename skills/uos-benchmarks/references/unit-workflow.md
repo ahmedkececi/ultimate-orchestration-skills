@@ -28,10 +28,15 @@ Checks reject separate words like `&&`, `||`, `|`, `;`, `&`, `>`, `>>` and `<`, 
 They cannot catch every shell expression. For shell syntax, use `--check "sh -c 'cd frontend && make test'"`.
 For a failed check, finish and `receipt.py show` print up to 15 lines from the end of its output.
 Known credential patterns are hidden. Other secrets may still appear.
-Finish lists other units' files under `other_units` and skips them in stale checks.
+Finish lists other units' files under `other_units`. It skips them in stale checks unless the runner
+saw this worker change them while their owner was idle.
 This covers recorded units that overlapped in time or started from the same commit or an ancestor.
 Only an overlapping unit can account for a further edit to a file that was already changed at start.
 Unowned changes and failed checks block acceptance. Review flags before retrying with `--accept-flag ID --reason "..."`.
+Without `--owns`, a unit owns no paths. Standalone `receipt.py run` only checks ownership with `--owned`.
+The scanner compares assertions in Python test functions and common JS and TS `it` and `test` blocks.
+It can flag an early return or an equality check reduced to a truth check. Custom helpers and complex
+control flow can escape these checks.
 For work with no changed files, use `--no-receipt "read-only review"` instead.
 For rejection use `--result rejected --reject-type env|impl|scope --reason "..."`.
 Use `--result cancelled` to drop the reservation without scoring the lane.

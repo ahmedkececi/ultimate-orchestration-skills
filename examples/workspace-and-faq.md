@@ -76,7 +76,7 @@ All runtime files live under `.orchestration/`:
 | `.orchestration/target-rejects.json` | **Commit** | Target-scoped rejection classifier and circuit breaker (`reject_tracker.py`: `env` / `impl` / `scope`, `PARKED` / `LOCKED` states) |
 | `.orchestration/model-measurements.md` | **Commit** | Verified benchmark snapshot refreshed for this workspace |
 | `.orchestration/provider-catalogs.json` | **Commit** | Registered provider catalog sources added via `uos-add-provider` |
-| `.orchestration/lane-outcomes.json` | **Commit** | First-delivery results per lane (`outcomes.py`), counted beside public scores |
+| `.orchestration/lane-outcomes.json` | **Commit** | First-delivery results per lane (`outcomes.py`), counted beside public scores. `lane-outcome-details.json` holds the pool and corrections |
 | `.orchestration/action-gate.json` | **Commit** | Optional project-specific `ask` / `deny` command and tool rules for `orchestration_hook.py` |
 | `.orchestration/skill-local/` | **Commit** | Update-safe repo-local overrides (`.orchestration/skill-local/<skill>.md`) that survive upstream updates |
 | `.orchestration/archive/` | **Commit** | Lossless archive for completed checkpoint, backlog, and verification entries referenced by links |
@@ -226,7 +226,7 @@ Tüm çalışma zamanı dosyaları `.orchestration/` altında tutulur:
 | `.orchestration/target-rejects.json` | **Commit et** | Hedef bazlı ret sınıflandırıcı ve devre kesici (`reject_tracker.py`: `env` / `impl` / `scope`, `PARKED` / `LOCKED`) |
 | `.orchestration/model-measurements.md` | **Commit et** | Bu çalışma alanı için yenilenmiş doğrulanmış benchmark özeti |
 | `.orchestration/provider-catalogs.json` | **Commit et** | `uos-add-provider` ile eklenen sağlayıcı katalog kaynakları |
-| `.orchestration/lane-outcomes.json` | **Commit et** | Şerit başına ilk teslim sonuçları (`outcomes.py`); genel puanların yanında sayılır |
+| `.orchestration/lane-outcomes.json` | **Commit et** | Şerit başına ilk teslim sonuçları (`outcomes.py`); genel puanların yanında sayılır. Havuz ve düzeltme bilgisi `lane-outcome-details.json` içindedir |
 | `.orchestration/action-gate.json` | **Commit et** | `orchestration_hook.py` için projeye özel isteğe bağlı `ask` / `deny` komut ve araç kuralları |
 | `.orchestration/skill-local/` | **Commit et** | Upstream güncellemelerinden etkilenmeyen yerel skill uyarlamaları (`.orchestration/skill-local/<skill>.md`) |
 | `.orchestration/archive/` | **Commit et** | Bağlantılarla atıf yapılan tamamlanmış devir, kuyruk ve doğrulama kayıtları arşivi |

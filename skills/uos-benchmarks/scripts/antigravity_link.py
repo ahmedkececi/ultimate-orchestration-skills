@@ -14,7 +14,6 @@ import sys
 import time
 
 NAME = "uos-panel"
-LIMIT = 20_000  # The app's program takes the text as an argument. Windows allows 32,767 characters in all.
 
 LISTENER = '''"""An Antigravity chat in a terminal wakes up when this ends. UOS touches this file when a panel message waits."""
 import os
