@@ -452,7 +452,7 @@
         <summary data-i18n="fg8">When your quota ends or you are away</summary>
         <dl class="features">
           <dt><a data-file="skills/uos-benchmarks/references/relay.md" data-i18n="f44">Next coordinator</a></dt><dd data-i18n="f44d">Turn this on in the panel. When the quota of your chat ends, another AI from the order you set takes over with a handover note, starts work, checks it and goes on. “Hand over now” does it at once. Not yet tried with a quota that really ran out.</dd>
-          <dt><a data-file="skills/uos-benchmarks/references/relay.md" data-i18n="f45">Chat with the new coordinator</a></dt><dd data-i18n="f45d">The Chat tab shows what it does and takes your messages. Your own Claude Code, Codex or Antigravity chat goes on there too: write to it, edit what you sent, and allow or deny a step. You can take the project back at any time.</dd>
+          <dt><a data-file="skills/uos-benchmarks/references/relay.md" data-i18n="f45">Chat with the new coordinator</a></dt><dd data-i18n="f45d">The Chat tab shows what it does and takes your messages. Your own Claude Code, Codex or Antigravity chat goes on there too: write to it and edit what you sent. In Claude Code and Codex you can allow or deny a step. Antigravity asks in its own app. You can take the project back at any time.</dd>
           <dt><a data-file="skills/uos-benchmarks/references/relay.md" data-i18n="f46">You choose when it asks</a></dt><dd data-i18n="f46d">Choose “Ask me”, “Approve for me” or “Full access”. With the second it decides and commits by itself and asks only before it pushes or publishes. The third allows that too, for eight hours.</dd>
           <dt><a data-file="skills/uos-benchmarks/references/relay.md" data-i18n="f47">UOS on your phone</a></dt><dd data-i18n="f47d">The panel becomes an app on your phone with notices. You pair it once with a QR code. It runs over Tailscale, so nothing is open to the internet. Tried on an iPhone, not yet on Android.</dd>
           <dt><a data-file="skills/uos-awake/SKILL.md" data-i18n="f48">Keep the computer awake</a></dt><dd data-i18n="f48d">Tell your coordinator that you are leaving, or write /uos-awake. The computer then stays awake for 12 hours, so messages from your phone still arrive. Keep a laptop’s lid open.</dd>
@@ -877,7 +877,7 @@
       f44: "Next coordinator",
       f44d: "Turn this on in the panel. When the quota of your chat ends, another AI from the order you set takes over with a handover note, starts work, checks it and goes on. “Hand over now” does it at once. Not yet tried with a quota that really ran out.",
       f45: "Chat with the new coordinator",
-      f45d: "The Chat tab shows what it does and takes your messages. Your own Claude Code, Codex or Antigravity chat goes on there too: write to it, edit what you sent, and allow or deny a step. You can take the project back at any time.",
+      f45d: "The Chat tab shows what it does and takes your messages. Your own Claude Code, Codex or Antigravity chat goes on there too: write to it and edit what you sent. In Claude Code and Codex you can allow or deny a step. Antigravity asks in its own app. You can take the project back at any time.",
       f46: "You choose when it asks",
       f46d: "Choose “Ask me”, “Approve for me” or “Full access”. With the second it decides and commits by itself and asks only before it pushes or publishes. The third allows that too, for eight hours.",
       f47: "UOS on your phone",
@@ -1034,7 +1034,7 @@
       undoCmd: "Bir işi geri dönüş noktasına al.",
       panelText: "Bilgisayarında kotayı ve işleri takip et veya telefonundan yanıt ver. İki görselde de veriler uydurma.",
       panelAlt: "Bilgisayardaki UOS panelinde hesaplar ve kota çubukları.",
-      gain: "Üç eşit hesapla tek hesabın 3 katına yakın kota kullanırsın, hesap ekledikçe artar. Bu bir tahmin: UOS yeni işi %90'da başka hesaba kaydırır, %95'te durdurur, yani 2,7 ile 2,85 kat.",
+      gain: "Üç eşit hesapla tek hesabın 3 katına yakın kota kullanırsın, hesap ekledikçe artar. Bu bir tahmin: UOS yeni işi %90’da başka hesaba kaydırır, %95’te durdurur, yani 2,7 ile 2,85 kat.",
       gainText: "Bu tahmin, her hesabın bu işi yapabileceğini varsayar.",
       install: "Kurulum",
       title: "Kotan biter,",
@@ -1125,7 +1125,7 @@
       f14: "Hatalardan toparlanma",
       f14d: "Ağ ve sunucu hatalarında yeniden dener. On dakika ses vermeyen Claude ve Codex çalışanını durdurup işi devreder. uos run resume çökmeden sonra kaldığı yerden sürdürür.",
       f15: "Geri alma ve yineleme",
-      f15d: "uos undo --unit AD işin dosyalarını önceki haline döndürür. --redo bunu geri çevirir. Kontrollerden sonra dosyaları değiştirdiysen durur. Git’in yok saydığı dosyaları kapsamaz.",
+      f15d: "uos undo --unit AD işin dosyalarını önceki hâline döndürür. --redo bunu geri çevirir. Kontrollerden sonra dosyaları değiştirdiysen durur. Git’in yok saydığı dosyaları kapsamaz.",
       f16: "Ayrı kopyalar",
       f16d: "--copy ile dosyaların uos run land diyene kadar değişmez. uos run combine birkaç kopyayı birleştirir, verdiğin kontrolleri çalıştırır ve çakışmaları söyler.",
       f17: "Kuyruk ve gece çalışması",
@@ -1138,7 +1138,7 @@
       f44: "Sıradaki koordinatör",
       f44d: "Panelden açarsın. Sohbetinin kotası bitince belirlediğin sıradaki başka bir yapay zekâ devir notuyla yönetimi alır, iş başlatır, kontrol eder ve devam eder. “Şimdi devret” bunu hemen yapar. Gerçekten biten bir kotayla henüz denenmedi.",
       f45: "Yeni koordinatörle sohbet",
-      f45d: "Sohbet sekmesi ne yaptığını gösterir ve yazdıklarını ona iletir. Kendi Claude Code, Codex veya Antigravity sohbetin de burada sürer: Ona yazabilir, gönderdiğini düzenleyebilir, izin isteyen adıma onay verebilirsin. Projeyi istediğin an geri alabilirsin.",
+      f45d: "Sohbet sekmesi ne yaptığını gösterir ve yazdıklarını ona iletir. Kendi Claude Code, Codex veya Antigravity sohbetin de burada sürer: Ona yazabilir, gönderdiğini düzenleyebilirsin. Claude Code ve Codex’te bir adıma izin verebilir veya isteği reddedebilirsin. Antigravity izni kendi uygulamasında sorar. Projeyi istediğin an geri alabilirsin.",
       f46: "Ne zaman soracağını sen seçersin",
       f46d: "“Bana sor”, “Benim yerime onayla” veya “Tam yetki” seç. İkincisinde kendisi karar verir ve commit eder, yalnızca yükleme ve yayından önce sorar. Üçüncüsünde sekiz saat boyunca bunları da kendisi yapar.",
       f47: "Telefonunda UOS",
@@ -1530,7 +1530,7 @@
   };
   byId("skip").onclick = () => go(6);
   play.onclick = () => state.step === 7 ? go(0, true) : playback(!playing);
-  for (const event of ["pointerdown", "pointermove", "pointerup", "keydown", "focusin", "click"]) {
+  for (const event of ["pointerdown", "keydown", "focusin", "click"]) {
     sim.addEventListener(event, e => {
       if (e.target !== play && (playing || observer)) playback(false);
     }, true);
@@ -1655,12 +1655,16 @@
 
   function showPicture(id, name, alt) {
     const img = byId(id);
-    img.onerror = () => { img.hidden = true; };
-    img.onload = () => { img.hidden = false; };
+    const show = shown => {
+      img.hidden = !shown;
+      byId("panelShot").hidden = byId("panelImage").hidden && byId("phoneImage").hidden;
+    };
+    img.onerror = () => show(false);
+    img.onload = () => show(true);
     if (img.getAttribute("src") !== name) {
-      img.hidden = false;
+      show(true);
       img.src = name;
-    } else if (img.complete && !img.naturalWidth) img.hidden = true;
+    } else if (img.complete && !img.naturalWidth) show(false);
     img.alt = text(alt);
   }
   function render() {

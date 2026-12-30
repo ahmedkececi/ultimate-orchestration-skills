@@ -210,7 +210,7 @@ Bu komutları **projenin terminalinde** çalıştır. Her işin (*unit*) bir ad�
 ## Neler ölçülüyor, neler ölçülmüyor
 **Kararlar.** Yazılı 28 durumda ve üçer yanıtta Sol, UOS ile **84 yanıtın 80’inde** beklenen kararı verdi, UOS olmadan 72’sinde. Astra UOS ile **81**, UOS olmadan 71 yanıtta beklenen kararı verdi. Kazanç, müşteri dosyasını kimin okuyabileceği gibi UOS’un kendi kurallarından geliyor. Diğer durumlarda kazanç yok. UOS böyle bir karara yaklaşık 19.000 girdi tokenı ekliyor. [Yöntem ve sınırlar](evals/README.md#27-aralık-2026-sonucu)
 
-Üç eşit hesapla tek hesabın **3 katına** yakın kota kullanırsın, hesap ekledikçe artar. Bu bir tahmin: UOS yeni işi %90'da başka hesaba kaydırır, %95'te durdurur, yani 2,7 ile 2,85 kat. İşi hepsinin yapabildiği varsayılır.
+Üç eşit hesapla tek hesabın **3 katına** yakın kota kullanırsın, hesap ekledikçe artar. Bu bir tahmin: UOS yeni işi %90’da başka hesaba kaydırır, %95’te durdurur, yani 2,7 ile 2,85 kat. İşi hepsinin yapabildiği varsayılır.
 
 **Başlangıç skill dosyası** tek başına okunursa beş koordinatörde ilk yüklenen metnin boyutu **%87,3–88,0 azalır**. 2026-12-30 tarihinde her `SKILL.md` dosyasının UTF-8 bayt sayısı, aynı dosya ile `references/*.md` dosyalarının toplamıyla karşılaştırıldı. [Ölçümü tekrarla](tests/test_matrix.py).
 

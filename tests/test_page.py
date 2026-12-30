@@ -198,6 +198,10 @@ vm.runInNewContext(script.replace("const state =", check + "const state ="),
         sol = ["Sol", 25, 32]
         self.assertEqual(json.loads(proc.stdout), [[["Sonnet", 82, 87.46], sol], [sol], []])
 
+    def test_moving_the_mouse_does_not_stop_the_simulation(self):
+        self.assertIn('["pointerdown", "keydown", "focusin", "click"]', self.script)
+        self.assertNotIn("pointermove", self.script)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,11 +1,14 @@
 """Offline checks for the English and Turkish project introductions."""
 
 from html.parser import HTMLParser
+from pathlib import Path
 import re
+import sys
 import unittest
 from urllib.parse import unquote, urlsplit
 import xml.etree.ElementTree as ET
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_skills import REPO_ROOT, extract_markdown_heading_anchors, strip_fenced_code_blocks
 
 
@@ -144,7 +147,7 @@ class ReadmeTests(unittest.TestCase):
                             name = attr.split("}")[-1].lower()
                             self.assertFalse(name.startswith("on"), attr)
                             self.assertNotIn(name, ("href", "src", "base"))
-                        for value in [node.text or "", *node.attrib.values()]:
+                        for value in [node.text or "", node.tail or "", *node.attrib.values()]:
                             self.assertNotRegex(value, r"(?i)//|@import|url\s*\(|(?:javascript|data|file):")
 
 
