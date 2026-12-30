@@ -10,10 +10,10 @@ When Claude’s quota runs out, UOS goes on from the same files with another AI 
 
 No extra server or packages. UOS uses your own accounts. You can start with one account. A handoff needs a second eligible model.
 
-<a href="https://ahmedkececi.github.io/ultimate-orchestration-skills/"><picture>
+<p><a href="https://ahmedkececi.github.io/ultimate-orchestration-skills/"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/handoff-en-dark.svg">
   <img src="assets/handoff-en-light.svg" width="560" alt="The cart shows $30 instead of $60. Claude stops at 95% quota use. Codex takes over the work and the project. UOS runs your test and catches the $50 total. Codex corrects it to $60. The test passes, Gemini reviews the fix and you decide on your phone whether to upload to GitHub.">
-</picture></a>
+</picture></a></p>
 
 [**Try it live**](https://ahmedkececi.github.io/ultimate-orchestration-skills/) · Let Claude run out of quota, then [mark the file private](https://ahmedkececi.github.io/ultimate-orchestration-skills/?case=private#lab). If only Claude can read it and its quota is too low, the job waits. Both simulations run in your browser with invented data. The timings are for illustration. They use no accounts, files or models.
 

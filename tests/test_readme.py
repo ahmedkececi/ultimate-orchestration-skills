@@ -150,6 +150,13 @@ class ReadmeTests(unittest.TestCase):
                         for value in [node.text or "", node.tail or "", *node.attrib.values()]:
                             self.assertNotRegex(value, r"(?i)//|@import|url\s*\(|(?:javascript|data|file):")
 
+    def test_picture_starts_an_html_block(self):
+        # Without the block, GitHub splits <picture> and shows the light picture in the dark theme.
+        for name in ("README.md", "README.tr.md"):
+            with self.subTest(name=name):
+                text = (REPO_ROOT / name).read_text(encoding="utf-8")
+                self.assertRegex(text, r'(?m)^<p><a href="[^"]+"><picture>\n(?:  <.+>\n)+</picture></a></p>$')
+
 
 if __name__ == "__main__":
     unittest.main()

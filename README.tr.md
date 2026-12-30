@@ -10,10 +10,10 @@ Claude’un kotası dolunca UOS, izin verdiğin ve kotası olan başka bir yapay
 
 Ek sunucu ve ek paket yok. Kendi hesaplarınla çalışır. Tek hesapla başlayabilirsin, devir için ikinci bir uygun model gerekir.
 
-<a href="https://ahmedkececi.github.io/ultimate-orchestration-skills/?lang=tr"><picture>
+<p><a href="https://ahmedkececi.github.io/ultimate-orchestration-skills/?lang=tr"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/handoff-tr-dark.svg">
   <img src="assets/handoff-tr-light.svg" width="560" alt="Sepet toplamı 60 ₺ yerine 30 ₺ çıkıyor. Claude kotasının %95’ini kullanınca duruyor. Codex işi ve yönetimi devralıyor. İlk denemede toplam 50 ₺ çıkıyor. UOS testini çalıştırıp hatayı yakalıyor. Codex toplamı 60 ₺ olarak düzeltiyor. Test geçiyor, Gemini inceliyor. GitHub’a yüklenip yüklenmeyeceğine telefonundan sen karar veriyorsun.">
-</picture></a>
+</picture></a></p>
 
 [**Canlı dene**](https://ahmedkececi.github.io/ultimate-orchestration-skills/?lang=tr) · Claude’un kotasını tüket, sonra [dosyayı özel olarak işaretle](https://ahmedkececi.github.io/ultimate-orchestration-skills/?lang=tr&case=private#lab). Dosyayı yalnızca Claude görebiliyorsa ve kotası yetmiyorsa iş bekler. İki simülasyon da tarayıcında uydurma verilerle çalışır. Süreler örnektir. Hesabına, dosyana veya bir modele bağlanmaz.
 
