@@ -138,15 +138,20 @@ class PageTests(unittest.TestCase):
         self.assertEqual(films[0]["preload"], "none")
         self.assertNotIn("autoplay", films[0])
         self.assertEqual(films[0]["poster"], "film.jpg")
-        self.assertRegex(films[0]["src"], r"^https://github\.com/user-attachments/assets/[0-9a-f-]{36}$")
+        self.assertNotIn("src", films[0])
+        # The release sends a general file type, so Safari needs the type here.
+        self.assertEqual([attrs for tag, attrs in self.tags if tag == "source"], [{
+            "type": "video/mp4", "src": "https://github.com/ahmedkececi/ultimate-orchestration-skills"
+                                        "/releases/download/v4.8.1/uos-film.mp4"}])
         tracks = [attrs["src"] for tag, attrs in self.tags if tag == "track"]
         self.assertEqual(tracks, ["film.en.vtt", "film.tr.vtt"])
         for name in ["film.jpg", *tracks]:
             self.assertTrue(PAGE.with_name(name).is_file(), name)
         for name in ("README.md", "README.tr.md"):
-            self.assertIn("\n" + films[0]["src"] + "\n", (ROOT / name).read_text(encoding="utf-8"))
+            self.assertRegex((ROOT / name).read_text(encoding="utf-8"),
+                             r"\n\nhttps://github\.com/user-attachments/assets/[0-9a-f-]{36}\n\n")
         for tag, attrs in self.tags:
-            if tag not in ("a", "video", "track"):
+            if tag not in ("a", "video", "source", "track"):
                 for key in ("href", "src", "poster", "srcset", "data"):
                     if key in attrs:
                         self.assertIn(attrs[key], images)
