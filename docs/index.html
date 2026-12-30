@@ -214,7 +214,7 @@
      .fh code{display:none}.file{grid-template:none/minmax(0,1fr)}.shop{grid-template-columns:repeat(6,minmax(0,1fr));gap:7px;padding:9px 11px}.item{grid-column:span 2;flex-wrap:wrap;gap:0 5px;font-size:14px;min-height:42px;align-content:center;line-height:1.3}.item b{margin:0;width:100%}.item em{font-size:11px}.ghost::before{width:80%}.total{grid-column:span 3;min-height:44px;border:0;padding:0}.total b{margin-left:4px;font-size:24px}.pay,.gap{grid-column:span 3;font-size:14px}.sum{grid-template-columns:1fr 1fr;gap:6px}.sum div{flex-direction:column;align-items:flex-start;padding:7px 10px;gap:0}.sum span{font-size:12.5px}.sum b{font-size:22px;line-height:1.2}
      .ctl{gap:2px;margin-top:6px}.ctl button{padding:0 10px}.ctl .main{min-width:96px}.dots i{width:7px;height:7px}.dots [aria-current] i{width:14px}
      .hero{display:flex;flex-direction:column}.lead{order:1}.cta{order:2;align-self:center;margin:14px 0 0}.summary{order:3}.lead{margin:16px 0 0}.hero::before{height:420px}
-     .ai{min-height:126px}.ai .n span{margin:0;width:100%;line-height:1.2}.file,.phone{min-height:296px}.wait .scr>.ph+.msg{display:none}.ticks .pill{font-size:12px;padding:3px 8px}.ticks{gap:5px;align-content:flex-end;align-items:center}
+     .ai{min-height:126px}.ai .n span{margin:0;width:100%;line-height:1.2}.file,.phone{min-height:296px}.ticks .pill{font-size:12px;padding:3px 8px}.ticks{gap:5px;align-content:flex-end;align-items:center}
      .dots{flex-basis:calc(100% + 24px);margin-inline:-12px;justify-content:center}.dots button{min-height:28px;padding:0}
     }
     @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
@@ -285,7 +285,7 @@
   <main id="main">
     <section class="hero wrap">
       <h1><span data-i18n="title">Your quota runs out.</span> <em data-i18n="accent">Your work goes on.</em></h1>
-      <p class="lead" data-i18n="lead">UOS runs Claude Code, Codex and Antigravity on the same project, with your own accounts. When one runs out of quota, another that you allow goes on from the same files. UOS runs your test itself, and by default you have the last word.</p>
+      <p class="lead" data-i18n="lead">UOS runs Claude Code, Codex and Antigravity (Gemini) on the same project, with your own accounts. When one runs out of quota, another that you allow goes on from the same files. UOS runs your test itself, and by default you have the last word.</p>
       <a class="cta" href="#install" data-i18n="install">Install</a>
       <section class="sim" id="sim" hidden tabindex="-1" aria-labelledby="cap">
         <div class="say"><h2 id="cap"></h2><span class="tag" id="tag"></span></div>
@@ -310,7 +310,7 @@
           <div class="dots" id="dots"></div>
         </div>
         <div class="ctl" id="caseControls" hidden><button class="main" id="returnStory" data-i18n="returnStory">Back to the story</button></div>
-        <p class="note" data-i18n="note">No account, file or model is used. Times are for show. You supply the test, and a pass proves only what that test covers. Automatic handover of the manager was not yet tried with a quota that really ran out. “Hand over now” does it by hand.</p>
+        <p class="note" data-i18n="note">No account, file or model is used. Times are for show. You supply the test, and a pass proves only what that test covers. Automatic handover of the manager, the chat that runs your project, was not yet tried with a quota that really ran out. “Hand over now” does it by hand.</p>
         <details id="lab" hidden>
           <summary data-i18n="labTitle">Why?</summary>
           <p data-i18n="labIntro">Change Claude’s quota or the size of the job. Clear the private box to let Codex take it. The whole example above changes with it.</p>
@@ -348,7 +348,7 @@
       </section>
       <noscript>
         <div class="noscript" lang="en">
-          <strong>Simulation · invented data</strong> No account, file or model is used. Times are for show. You supply the test, and a pass proves only what that test covers. Automatic handover of the manager was not yet tried with a quota that really ran out. “Hand over now” does it by hand.
+          <strong>Simulation · invented data</strong> No account, file or model is used. Times are for show. You supply the test, and a pass proves only what that test covers. Automatic handover of the manager, the chat that runs your project, was not yet tried with a quota that really ran out. “Hand over now” does it by hand.
           <ol>
             <li><b>Claude starts the checkout page.</b> Your test expects a total of $60. UOS ran it before the work, so it does not pass yet. An undo point is saved.</li>
             <li><b>Claude’s quota runs out halfway.</b> The products are there, but the total and the pay button are missing. The files and the handover note stay.</li>
@@ -361,7 +361,7 @@
           </ol>
         </div>
         <div class="noscript" lang="tr">
-          <strong>Simülasyon · uydurma veri</strong> Hesap, dosya veya model kullanılmaz. Süreler gösterim içindir. Testi sen verirsin, geçmesi yalnızca o testin baktığını kanıtlar. Otomatik yönetici devri gerçekten biten bir kotayla henüz denenmedi. “Şimdi devret” ile elle de yapabilirsin.
+          <strong>Simülasyon · uydurma veri</strong> Hesap, dosya veya model kullanılmaz. Süreler gösterim içindir. Testi sen verirsin, geçmesi yalnızca o testin baktığını kanıtlar. Yönetici, projeni yürüten sohbettir. Otomatik devri gerçekten biten bir kotayla henüz denenmedi. “Şimdi devret” ile elle de yapabilirsin.
           <ol>
             <li><b>Claude ödeme sayfasına başladı.</b> Testin 60 ₺ toplam bekliyor. UOS onu işten önce çalıştırdı, daha geçmiyor. Geri alma noktası kaydedildi.</li>
             <li><b>Claude’un kotası işin yarısında bitti.</b> Ürünler var ama toplam ve ödeme düğmesi eksik. Dosyalar ve devir notu duruyor.</li>
@@ -459,7 +459,7 @@
         <summary data-i18n="fg8">When your quota ends or you are away</summary>
         <dl class="features">
           <dt><a data-file="skills/uos-benchmarks/references/relay.md" data-i18n="f44">Next coordinator</a></dt><dd data-i18n="f44d">Turn this on in the panel. When the quota of your chat ends, another AI from the order you set takes over with a handover note, starts work, checks it and goes on. “Hand over now” does it at once. Not yet tried with a quota that really ran out.</dd>
-          <dt><a data-file="skills/uos-benchmarks/references/relay.md" data-i18n="f45">Chat with the new coordinator</a></dt><dd data-i18n="f45d">The Chat tab shows what it does and takes your messages. Your own Claude Code, Codex or Antigravity chat goes on there too: write to it and edit what you sent. In Claude Code and Codex you can allow or deny a step. Antigravity asks in its own app. You can take the project back at any time.</dd>
+          <dt><a data-file="skills/uos-benchmarks/references/relay.md" data-i18n="f45">Chat with the new coordinator</a></dt><dd data-i18n="f45d">The Chat tab shows what it does and takes your messages. Your own Claude Code, Codex or Antigravity chat goes on there too: write to it and edit what you sent. In Claude Code and Codex you can allow or deny a step (tried with Claude Code only). Antigravity asks in its own app. You can take the project back at any time.</dd>
           <dt><a data-file="skills/uos-benchmarks/references/relay.md" data-i18n="f46">You choose when it asks</a></dt><dd data-i18n="f46d">Choose “Ask me”, “Approve for me” or “Full access”. With the second it decides and commits by itself and asks only before it pushes or publishes. The third allows that too, for eight hours.</dd>
           <dt><a data-file="skills/uos-benchmarks/references/relay.md" data-i18n="f47">UOS on your phone</a></dt><dd data-i18n="f47d">The panel becomes an app on your phone with notices. You pair it once with a QR code. It runs over Tailscale, so nothing is open to the internet. Tried on an iPhone, not yet on Android.</dd>
           <dt><a data-file="skills/uos-awake/SKILL.md" data-i18n="f48">Keep the computer awake</a></dt><dd data-i18n="f48d">Tell your coordinator that you are leaving, or write /uos-awake. The computer then stays awake for 12 hours, so messages from your phone still arrive. Keep a laptop’s lid open.</dd>
@@ -519,7 +519,7 @@
       <h2 data-i18n="method">How does UOS decide?</h2>
         <div class="reading">
           <p data-i18n="estimate">This example uses one of the sample profiles below. Effort is how much work a model may put into an answer. We show one level for each model. We show the first coding option that can start. If the top choice is blocked, UOS lists a possible alternative. The coordinator must check it before starting.</p>
-          <p data-i18n="limits">At 90% current or projected use UOS looks elsewhere. At 95% it stops new work on that option. Five-hour usage starts at 25% for Codex and 30% for Gemini. Weekly usage is fixed at 58% for Claude, 35% for Codex and 40% for Gemini. All readings are fresh. No other work is reserved.</p>
+          <p data-i18n="limits">At 90% current or projected use UOS looks elsewhere. At 95% it stops new work on that option. Codex starts with 75% of its five-hour quota left, Gemini with 70%. Of the weekly quota, Claude has 42% left, Codex 65% and Gemini 60%. All readings are fresh. No other work is reserved.</p>
           <p data-i18n="v31EvidenceDesc">When UOS recommends a model, it grades the evidence as strong, fair or weak using local results, score age and the sources behind the scores. Here the evidence is weak.</p>
           <p data-i18n="v31OutcomesDesc">The outcomes.py helper tracks whether first deliveries were accepted. Repeated failures can move a model down when a healthy alternative is available.</p>
           <a class="external" data-file="skills/uos-benchmarks/references/quota-routing.md" data-i18n="readRules">Read the selection rules ↗</a>
@@ -762,7 +762,7 @@
       "tr": ["Bütün kotalar biterse", "UOS bekler, sana haber verir ve kota yenilenince devam eder. Kredi satın almaz."],
       "en": ["every quota is used up", "UOS waits, tells you and goes on when a quota renews. It never buys credits."]},
     {"id": "kept", "ms": 0, "use": [100, 31, 30], "active": "codex", "roles": ["Astra"], "cart": "fixed", "result": "kept", "checks": ["passedBefore", "yourturn"], "phone": ["keptMsg"],
-      "tr": ["Test baştan geçiyorduysa", "Sonuç “Bozulmadı” olur. Hata düzeltmesi kendiliğinden kabul edilmez, sen bakarsın."],
+      "tr": ["Test zaten geçiyorsa", "Sonuç “Bozulmadı” olur. Hata düzeltmesi kendiliğinden kabul edilmez, sen bakarsın."],
       "en": ["the test already passed", "The result is “Kept”. A bug fix is then not accepted by itself. You look at it."]},
     {"id": "changed", "ms": 0, "use": [100, 33, 33], "active": "codex", "roles": ["Astra"], "cart": "changed", "result": "expired", "checks": ["retest"], "phone": ["changedMsg"],
       "tr": ["İncelemeden sonra dosya değişirse", "İnceleme geçersiz olur. Test ve inceleme yeni hâliyle tekrarlanır."],
@@ -785,7 +785,7 @@
       install: "Install",
       title: "Your quota runs out.",
       accent: "Your work goes on.",
-      lead: "UOS runs Claude Code, Codex and Antigravity on the same project, with your own accounts. When one runs out of quota, another that you allow goes on from the same files. UOS runs your test itself, and by default you have the last word.",
+      lead: "UOS runs Claude Code, Codex and Antigravity (Gemini) on the same project, with your own accounts. When one runs out of quota, another that you allow goes on from the same files. UOS runs your test itself, and by default you have the last word.",
       summary: "No proxy or extra packages. Use your own accounts. One is enough to start. A handover needs a second suitable model.",
       labIntro: "Change Claude’s quota or the size of the job. Clear the private box to let Codex take it. The whole example above changes with it.",
       used: "Claude’s quota left · 5 hours",
@@ -812,7 +812,7 @@
       simSub: "Sample accounts only. Model scores come from the Dec 26, 2026 snapshot. No account, file or model is accessed.",
       method: "How does UOS decide?",
       estimate: "This example uses one of the sample profiles below. Effort is how much work a model may put into an answer. We show one level for each model. We show the first coding option that can start. If the top choice is blocked, UOS lists a possible alternative. The coordinator must check it before starting.",
-      limits: "At 90% current or projected use UOS looks elsewhere. At 95% it stops new work on that option. Five-hour usage starts at 25% for Codex and 30% for Gemini. Weekly usage is fixed at 58% for Claude, 35% for Codex and 40% for Gemini. All readings are fresh. No other work is reserved.",
+      limits: "At 90% current or projected use UOS looks elsewhere. At 95% it stops new work on that option. Codex starts with 75% of its five-hour quota left, Gemini with 70%. Of the weekly quota, Claude has 42% left, Codex 65% and Gemini 60%. All readings are fresh. No other work is reserved.",
       v31EvidenceDesc: "When UOS recommends a model, it grades the evidence as strong, fair or weak using local results, score age and the sources behind the scores. Here the evidence is weak.",
       v31OutcomesDesc: "The outcomes.py helper tracks whether first deliveries were accepted. Repeated failures can move a model down when a healthy alternative is available.",
       readRules: "Read the selection rules ↗",
@@ -884,7 +884,7 @@
       f44: "Next coordinator",
       f44d: "Turn this on in the panel. When the quota of your chat ends, another AI from the order you set takes over with a handover note, starts work, checks it and goes on. “Hand over now” does it at once. Not yet tried with a quota that really ran out.",
       f45: "Chat with the new coordinator",
-      f45d: "The Chat tab shows what it does and takes your messages. Your own Claude Code, Codex or Antigravity chat goes on there too: write to it and edit what you sent. In Claude Code and Codex you can allow or deny a step. Antigravity asks in its own app. You can take the project back at any time.",
+      f45d: "The Chat tab shows what it does and takes your messages. Your own Claude Code, Codex or Antigravity chat goes on there too: write to it and edit what you sent. In Claude Code and Codex you can allow or deny a step (tried with Claude Code only). Antigravity asks in its own app. You can take the project back at any time.",
       f46: "You choose when it asks",
       f46d: "Choose “Ask me”, “Approve for me” or “Full access”. With the second it decides and commits by itself and asks only before it pushes or publishes. The third allows that too, for eight hours.",
       f47: "UOS on your phone",
@@ -987,7 +987,7 @@
       next: "Next",
       jump: "To the question",
       half: "cut off here",
-      note: "No account, file or model is used. Times are for show. You supply the test, and a pass proves only what that test covers. Automatic handover of the manager was not yet tried with a quota that really ran out. “Hand over now” does it by hand.",
+      note: "No account, file or model is used. Times are for show. You supply the test, and a pass proves only what that test covers. Automatic handover of the manager, the chat that runs your project, was not yet tried with a quota that really ran out. “Hand over now” does it by hand.",
       before: "Test not passed",
       order: "Wrong total",
       fixed: "Fixed",
@@ -1058,7 +1058,7 @@
       install: "Kurulum",
       title: "Kotan biter,",
       accent: "işin sürer.",
-      lead: "UOS, Claude Code, Codex ve Antigravity’yi kendi hesaplarınla aynı projede çalıştırır. Birinin kotası bitince izin verdiğin bir başkası aynı dosyalardan devam eder. Testini UOS çalıştırır, varsayılan ayarda son sözü sen söylersin.",
+      lead: "UOS; Claude Code, Codex ve Antigravity’yi (Gemini) kendi hesaplarınla aynı projede çalıştırır. Birinin kotası bitince izin verdiğin bir başkası aynı dosyalardan devam eder. Testini UOS çalıştırır, varsayılan ayarda son sözü sen söylersin.",
       summary: "Aracı sunucu veya ek paket yok. Kendi hesaplarınla çalışırsın. Tek hesapla başlayabilirsin. Devir için ikinci bir uygun model gerekir.",
       labIntro: "Claude’un kotasını ya da işin büyüklüğünü değiştir. Codex’in işi alabilmesi için özel işaretini kaldır. Üstteki örneğin tamamı birlikte değişir.",
       used: "Claude’da kalan kota · 5 saat",
@@ -1085,7 +1085,7 @@
       simSub: "Hesaplar kurgusaldır. Model puanları 26 Aralık 2026 verilerinden gelir. Hesaba, dosyaya veya modele erişilmez.",
       method: "UOS nasıl karar veriyor?",
       estimate: "Bu örnek, aşağıdaki örnek profillerden birini kullanır. Çaba, modelin yanıt için ne kadar çalışabileceğidir. Her model için tek düzey gösteriyoruz. Kodlama işine başlayabilecek ilk seçeneği gösteriyoruz. İlk sıradaki model başlayamazsa UOS varsa bir alternatif belirtir. Koordinatör işe başlamadan önce onu da kontrol eder.",
-      limits: "Mevcut veya tahmini kullanım %90’a ulaşınca UOS başka seçenek arar. %95’te o seçeneğe yeni iş vermez. Beş saatlik kullanım Codex için %25, Gemini için %30. Haftalık kullanım Claude için %58, Codex için %35 ve Gemini için %40 olarak sabit. Veriler güncel. Başka iş için kota ayrılmadı.",
+      limits: "Mevcut veya tahmini kullanım %90’a ulaşınca UOS başka seçenek arar. %95’te o seçeneğe yeni iş vermez. Beş saatlik kotadan Codex’te %75, Gemini’de %70 kaldı. Haftalık kotadan Claude’da %42, Codex’te %65, Gemini’de %60 kaldı. Veriler güncel. Başka iş için kota ayrılmadı.",
       v31EvidenceDesc: "UOS bir model önerdiğinde proje sonuçlarına, puanların yaşına ve kaynaklarına göre kanıt düzeyini belirtir. Güçlü (strong), orta (fair) veya zayıf (weak) olabilir. Buradaki kanıt zayıf.",
       v31OutcomesDesc: "outcomes.py ilk teslimlerin kabul edilip edilmediğini izler. Sağlıklı bir alternatif varsa tekrarlanan başarısızlıklar modelin sırasını düşürebilir.",
       readRules: "Seçim kurallarını oku ↗",
@@ -1157,7 +1157,7 @@
       f44: "Sıradaki koordinatör",
       f44d: "Panelden açarsın. Sohbetinin kotası bitince belirlediğin sıradaki başka bir yapay zekâ devir notuyla yönetimi alır, iş başlatır, kontrol eder ve devam eder. “Şimdi devret” bunu hemen yapar. Gerçekten biten bir kotayla henüz denenmedi.",
       f45: "Yeni koordinatörle sohbet",
-      f45d: "Sohbet sekmesi ne yaptığını gösterir ve yazdıklarını ona iletir. Kendi Claude Code, Codex veya Antigravity sohbetin de burada sürer: Ona yazabilir, gönderdiğini düzenleyebilirsin. Claude Code ve Codex’te bir adıma izin verebilir veya isteği reddedebilirsin. Antigravity izni kendi uygulamasında sorar. Projeyi istediğin an geri alabilirsin.",
+      f45d: "Sohbet sekmesi ne yaptığını gösterir ve yazdıklarını ona iletir. Kendi Claude Code, Codex veya Antigravity sohbetin de burada sürer: Ona yazabilir, gönderdiğini düzenleyebilirsin. Claude Code ve Codex’te bir adıma izin verebilir veya isteği reddedebilirsin (yalnızca Claude Code ile denendi). Antigravity izni kendi uygulamasında sorar. Projeyi istediğin an geri alabilirsin.",
       f46: "Ne zaman soracağını sen seçersin",
       f46d: "“Bana sor”, “Benim yerime onayla” veya “Tam yetki” seç. İkincisinde kendisi karar verir ve commit eder, yalnızca yükleme ve yayından önce sorar. Üçüncüsünde sekiz saat boyunca bunları da kendisi yapar.",
       f47: "Telefonunda UOS",
@@ -1260,7 +1260,7 @@
       next: "İleri",
       jump: "Soruya geç",
       half: "burada kesildi",
-      note: "Hesap, dosya veya model kullanılmaz. Süreler gösterim içindir. Testi sen verirsin, geçmesi yalnızca o testin baktığını kanıtlar. Otomatik yönetici devri gerçekten biten bir kotayla henüz denenmedi. “Şimdi devret” ile elle de yapabilirsin.",
+      note: "Hesap, dosya veya model kullanılmaz. Süreler gösterim içindir. Testi sen verirsin, geçmesi yalnızca o testin baktığını kanıtlar. Yönetici, projeni yürüten sohbettir. Otomatik devri gerçekten biten bir kotayla henüz denenmedi. “Şimdi devret” ile elle de yapabilirsin.",
       before: "Test geçmedi",
       order: "Toplam yanlış",
       fixed: "Düzeldi",
@@ -1543,11 +1543,12 @@
   }
   function go(step, run = false) {
     if (step === 7 && !state.answer) return;
+    const waiting = document.activeElement === play;
     state.step = step;
     if (step < 6) state.answer = null;
     showStory(true);
     playback(run);
-    if (!run && step === 6) sim.querySelector(".ask button").focus();
+    if ((!run || waiting) && step === 6) sim.querySelector(".ask button").focus();
   }
   function chooseCase(scene, deep = false) {
     playback(false);

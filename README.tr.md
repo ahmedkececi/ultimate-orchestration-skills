@@ -5,7 +5,7 @@
 
 ## Kotan biter, işin sürer.
 
-UOS, **Claude Code, Codex ve Antigravity**’yi kendi hesaplarınla aynı projede çalıştırır. Birinin kotası bitince izin verdiğin bir başkası aynı dosyalardan devam eder. Testini UOS çalıştırır, varsayılan ayarda son sözü sen söylersin.
+UOS; **Claude Code, Codex ve Antigravity**’yi (Gemini) kendi hesaplarınla aynı projede çalıştırır. Birinin kotası bitince izin verdiğin bir başkası aynı dosyalardan devam eder. Testini UOS çalıştırır, varsayılan ayarda son sözü sen söylersin.
 
 <p><a href="https://ahmedkececi.github.io/ultimate-orchestration-skills/?lang=tr"><picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/handoff-tr-dark-phone.svg">
@@ -14,7 +14,7 @@ UOS, **Claude Code, Codex ve Antigravity**’yi kendi hesaplarınla aynı projed
   <img src="assets/handoff-tr-light.svg" width="1000" alt="Ödeme sayfası istiyorsun. Claude’un kotası işin yarısında bitiyor, toplam ve ödeme düğmesi eksik kalıyor. Codex aynı dosyalardan devam edip sayfayı bitiriyor. Testin 60 ₺ bekliyordu, 60 ₺ çıktı. Gemini kodu onayladı. GitHub’a yüklenip yüklenmeyeceğine sen karar veriyorsun.">
 </picture></a></p>
 
-**Burada ne oluyor?** Claude yarım bir sayfayla duruyor. Codex bitiriyor. Codex “bitti” dese de toplam 50 ₺ çıkarsa testin bunu yakalar ve Codex bir düzeltme hakkı alır. Ödeme sayfası gibi riskli kodu başka bir model ailesi inceler. Sonra UOS sana sorar.
+**Burada ne oluyor?** Claude yarım bir sayfayla duruyor. Codex bitiriyor. Codex yanlış bir toplamla “bitti” derse testin bunu yakalar ve Codex bir düzeltme hakkı alır. Simülasyonda bunu da görürsün. Ödeme sayfası gibi riskli kodu başka bir model ailesi inceler. Sonra UOS sana sorar.
 
 Uygun başka bir model yoksa iş bekler. UOS kredi satın almaz. Resim ve [simülasyon](https://ahmedkececi.github.io/ultimate-orchestration-skills/?lang=tr) uydurma veri kullanır. Simülasyonda [dosyayı özel yapıp](https://ahmedkececi.github.io/ultimate-orchestration-skills/?lang=tr&case=private#lab) işin neden Claude’u beklediğini de görebilirsin.
 
@@ -102,14 +102,14 @@ Koordinatör, sohbetinde projeyi yöneten modeldir. Kullandığın araçta seçt
 ## Nasıl çalışır?
 1. **Seçim.** Çalışabilecek modelleri ve geçmesi gereken testi sen söylersin. UOS kurallarına, model puanlarına ve kotaya bakar. Mevcut ya da tahmini kullanım beş saatlik veya haftalık kotanın %90’ına ulaşınca başka bir model arar. %95’te o modele yeni iş vermez.
 2. **Çalışma.** UOS bir geri alma noktası kaydeder ve test baştan geçiyorsa bunu söyler. Kota işin ortasında biterse izin verdiğin sıradaki model dosyaları ve son mesajı alır. Küçük ve net bir düzeltmeyi koordinatör kendisi yapabilir.
-3. **Kontrol.** UOS testini işten önce ve sonra çalıştırır. İşten sonra geçmezse model bir düzeltme hakkı alabilir. Testin geçmesi yalnızca o testin baktığını kanıtlar. Oturum açma veya ödeme kodu gibi riskli değişiklikleri varsayılan ayarda başka bir model ailesi incelemek zorundadır. Sonradan dosya değişirse inceleme geçersiz olur.
+3. **Kontrol.** UOS testini işten önce ve sonra çalıştırır. İşten sonra geçmezse model bir düzeltme hakkı alabilir. Testin geçmesi yalnızca o testin baktığını kanıtlar. Oturum açma veya ödeme kodu gibi riskli değişiklikleri varsayılan ayarda başka bir model ailesi incelemek zorundadır. UOS bunları çoğunlukla dosya adından tanır, diğer riskli işleri `--high-stakes` ile sen işaretle. Sonradan dosya değişirse inceleme geçersiz olur.
 4. **Karar.** Kabul eder, reddeder veya geri alırsın. Git’in yok saydığı dosyalar geri alınmaz.
 
 **İki tür devir var.** *İşçi* tek bir işi yapar, yarım kalan dosyaları başka bir modele geçebilir. *Yönetici* senin sohbetindir. Devri açarsan sohbetinin kotası bitince başka bir yapay zekâ bütün projeyi devralabilir. *Bu, gerçekten biten bir kotayla henüz denenmedi.* “Şimdi devret” ile elle de yapabilirsin.
 
 **Ne zaman sorar?** Varsayılan ayar “Bana sor”. “Benim yerime onayla” seçeneğinde yönetici commit’i kendisi yapar, uzak depoya göndermeden veya yayınlamadan önce sorar. “Tam yetki” sekiz saat boyunca bunlara da izin verir.
 
-**Telefonundan.** Bir kez eşleştir, aynı panelde sohbet et ve soruları yanıtla. Bunun için Tailscale ve açık kalan bir bilgisayar gerekir. Telefon ve yönetici devri küçük bir arka plan programı kullanır. Geri kalan her şey onsuz çalışır. *iPhone’da denendi, Android’de henüz denenmedi.*
+**Telefonundan.** Bir kez eşleştir, aynı panelde sohbet et ve soruları yanıtla. Bunun için Tailscale ve açık kalan bir bilgisayar gerekir. Telefon ve yönetici devri küçük bir arka plan programını açık tutar. Normal işler için gerekmez. *iPhone’da denendi, Android’de henüz denenmedi.*
 
 **Sen uyurken.** `uos queue work` listendeki işleri sırayla yapar. Uzak depoya gönderme, yayınlama ve harcama seni bekler.
 

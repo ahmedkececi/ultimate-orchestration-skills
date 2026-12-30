@@ -5,7 +5,7 @@
 
 ## Your quota runs out. Your work goes on.
 
-UOS runs **Claude Code, Codex and Antigravity** on the same project, with your own accounts. When one runs out of quota, another that you allow goes on from the same files. UOS runs your test itself, and by default you have the last word.
+UOS runs **Claude Code, Codex and Antigravity** (Gemini) on the same project, with your own accounts. When one runs out of quota, another that you allow goes on from the same files. UOS runs your test itself, and by default you have the last word.
 
 <p><a href="https://ahmedkececi.github.io/ultimate-orchestration-skills/"><picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/handoff-en-dark-phone.svg">
@@ -14,7 +14,7 @@ UOS runs **Claude Code, Codex and Antigravity** on the same project, with your o
   <img src="assets/handoff-en-light.svg" width="1000" alt="You ask for a checkout page. Claude runs out of quota halfway, so the total and the pay button are missing. Codex goes on from the same files and finishes the page. Your test expected $60 and got $60. Gemini approved the code. You decide whether to upload it to GitHub.">
 </picture></a></p>
 
-**What happens here?** Claude stops with half a page. Codex finishes it. If Codex says “done” but the total shows $50, your test catches it and Codex gets one correction. For risky code such as a checkout, a model from another family reviews the change. Then UOS asks you.
+**What happens here?** Claude stops with half a page. Codex finishes it. If Codex says “done” with a wrong total, your test catches it and Codex gets one correction. The simulation shows this too. For risky code such as a checkout, a model from another family reviews the change. Then UOS asks you.
 
 If no other model fits, the job waits. UOS never buys credits. The picture and the [simulation](https://ahmedkececi.github.io/ultimate-orchestration-skills/) use invented data. In the simulation you can also [make the file private](https://ahmedkececi.github.io/ultimate-orchestration-skills/?case=private#lab) and see why the job then waits for Claude.
 
@@ -102,14 +102,14 @@ The coordinator is the model that manages your project in chat. Use the command 
 ## How it works
 1. **Choose.** You name the models that may work and the test that must pass. UOS checks your rules, model scores and quota. At 90% actual or estimated use of a five-hour or weekly limit, it looks for another model. At 95% it gives that one no new work.
 2. **Run.** UOS saves an undo point and tells you if the test already passes. If quota runs out mid-edit, the next model you allow gets the files and the last message. The coordinator may make a small, clear edit itself.
-3. **Check.** UOS runs your test before and after. If it fails after the work, the model can get one correction. A pass proves only what the test covers. By default, a model from another family must review risky changes such as sign-in or payment code. If a file changes after that, the review no longer counts.
+3. **Check.** UOS runs your test before and after. If it fails after the work, the model can get one correction. A pass proves only what the test covers. By default, a model from another family must review risky changes such as sign-in or payment code. UOS mostly spots them by file name, so mark other risky work yourself with `--high-stakes`. If a file changes after that, the review no longer counts.
 4. **Decide.** You accept, reject or undo. Undo skips files that Git ignores.
 
 **Two kinds of handover.** A *worker* does one task, and its unfinished files can go to another model. The *manager* is your chat. If you turn on handover, another AI can take over the whole project when your chat runs out of quota. *This has not yet been tried with a quota that really ran out.* “Hand over now” does it by hand.
 
 **When does it ask?** “Ask me” is the default. In “Approve for me” the manager commits on its own and asks before pushing or publishing. “Full access” lets it do those too, for eight hours.
 
-**From your phone.** Pair once, then chat and answer questions in the same panel. This needs Tailscale and a computer that stays on. Phone and manager handover use a small background program. Everything else runs without one. *Tried on an iPhone, not yet on Android.*
+**From your phone.** Pair once, then chat and answer questions in the same panel. This needs Tailscale and a computer that stays on. Phone and manager handover keep a small background program running. Ordinary tasks do not need it. *Tried on an iPhone, not yet on Android.*
 
 **While you sleep.** `uos queue work` runs the tasks on your list one after another. Pushing, publishing and spending wait for you.
 
