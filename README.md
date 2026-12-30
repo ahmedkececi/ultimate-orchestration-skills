@@ -9,7 +9,7 @@ UOS runs **Claude Code, Codex and Antigravity** (Gemini) on the same project, wi
 
 https://github.com/user-attachments/assets/f7f67a7c-6658-47b4-a35f-8ff25e0b0485
 
-<sub>37 seconds, with sound. Invented data. Voice: elevenlabs.io</sub>
+<sub>37 seconds, with sound. [Subtitles on the page](https://ahmedkececi.github.io/ultimate-orchestration-skills/#film). Invented data. Voice: elevenlabs.io</sub>
 
 **What happens here?** Claude stops with half a page. Codex finishes it. If Codex says “done” with a wrong total, your test catches it and Codex gets one correction. The simulation shows this too. For risky code such as a checkout, a model from another family reviews the change. Then UOS asks you.
 
