@@ -107,9 +107,9 @@ def main():
             raise
         reason = "UOS could not check this tool call. Try again after the update."
         if args.client == "antigravity":
-            print(json.dumps(dict(decision="deny", reason=reason)))
+            sys.stdout.write(json.dumps(dict(decision="deny", reason=reason)) + "\n")
             return 0
-        print(reason, file=sys.stderr)
+        sys.stderr.write(reason + "\n")
         return 2
 
 

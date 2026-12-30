@@ -1785,7 +1785,7 @@ def hook_warning(ws, current):
 
 
 def owns_watch(ws, pid):
-    """The recorded PID must be the only process with this project's locked watcher file open."""
+    """The recorded PID must have this project's locked watcher file open."""
     if pid in (1, os.getpid()):
         return False
     lock = store.folder(ws) / store.WATCH_LOCK
@@ -1808,11 +1808,10 @@ def owns_watch(ws, pid):
 
         # FileProcessIdsUsingFileInformation lists our query handle too.
         query = ct.windll.ntdll.NtQueryInformationFile
-        status, data = (ct.c_size_t * 2)(), (ct.c_size_t * 3)()
+        status, data = (ct.c_size_t * 2)(), (ct.c_size_t * 65)()
         with lock.open("rb") as stream:
             handle = ct.c_void_p(msvcrt.get_osfhandle(stream.fileno()))
-            return (query(handle, status, data, ct.sizeof(data), 47) == 0 and data[0] == 2
-                    and set(data[1:]) == {os.getpid(), pid})
+            return (query(handle, status, data, ct.sizeof(data), 47) == 0 and pid in data[1:1 + (data[0] & 0xFFFFFFFF)])
     return False
 
 
