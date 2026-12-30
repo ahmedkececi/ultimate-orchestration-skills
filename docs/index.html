@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; media-src 'self' https://github.com https://github-production-user-asset-6210df.s3.amazonaws.com; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta http-equiv="x-dns-prefetch-control" content="off">
   <title>UOS · Ultimate Orchestration Skills</title>
@@ -228,6 +228,10 @@
     .ctl { min-height:44px }
     #lab { margin-top:12px }
     .pictures { display:flex; align-items:center; justify-content:center; gap:2%; margin-top:22px }
+    .film { position:relative; margin-top:22px }
+    video { display:block; width:100%; height:auto; aspect-ratio:16/9; border-radius:18px; background:#000 }
+    #watch { position:absolute; inset:0; margin:auto; width:clamp(52px,7vw,88px); height:clamp(52px,7vw,88px); border-radius:50%; background:#fff; color:#0b1512; font-size:clamp(20px,2.6vw,32px); padding-left:.2em; box-shadow:0 8px 40px #0008 }
+    #watch:hover { transform:scale(1.06) }
     #panelImage { width:72% }
     #phoneImage { width:25% }
     #panelImage:has(+ [hidden]) { width:100% }
@@ -377,6 +381,11 @@
       <p class="summary" data-i18n="summary">No proxy or extra packages. Use your own accounts. One is enough to start. A handover needs a second suitable model.</p>
     </section>
     <div class="wrap what" id="cases" hidden><b data-i18n="wt">What if…</b></div>
+    <section class="wrap section" id="film">
+      <h2 data-i18n="film">Watch it in 37 seconds</h2>
+      <p data-i18n="filmText">The same story as a film, with sound and invented data. Voice: elevenlabs.io</p>
+      <div class="film"><video id="movie" controls playsinline preload="none" poster="film.jpg" width="1920" height="1080" src="https://github.com/user-attachments/assets/f7f67a7c-6658-47b4-a35f-8ff25e0b0485"><track kind="subtitles" srclang="en" label="English" src="film.en.vtt"><track kind="subtitles" srclang="tr" label="Türkçe" src="film.tr.vtt"></video><button type="button" id="watch" hidden>▶︎</button></div>
+    </section>
     <section class="wrap section" id="install">
       <div class="eyebrow"><i></i><span data-i18n="install">Install</span></div>
       <h2 data-i18n="start">Start with one account.</h2>
@@ -1011,6 +1020,8 @@
       returnStory: "Back to the story",
       labTitle: "Why?",
       gallery: "The panel",
+      film: "Watch it in 37 seconds",
+      filmText: "The same story as a film, with sound and invented data. Voice: elevenlabs.io",
       phoneAlt: "The UOS panel on a phone.",
       profileNote: "Choosing a profile here does not change the calculator.",
       waiting: "Waiting",
@@ -1284,6 +1295,8 @@
       returnStory: "Hikâyeye dön",
       labTitle: "Neden?",
       gallery: "Panel",
+      film: "37 saniyede izle",
+      filmText: "Aynı hikâyenin sesli filmi. Konuşma İngilizce, altyazı Türkçe. Veriler uydurma. Ses: elevenlabs.io",
       phoneAlt: "Telefonda UOS paneli.",
       profileNote: "Burada profil seçmen kota hesabını değiştirmez.",
       waiting: "Bekliyor",
@@ -1699,6 +1712,11 @@
   };
 
 
+  const movie = byId("movie"), watch = byId("watch");
+  movie.controls = watch.hidden = false;
+  watch.onclick = () => { movie.play(); movie.focus(); };
+  movie.onplay = () => { watch.hidden = movie.controls = true; };
+
   function showPicture(id, name, alt) {
     const img = byId(id);
     const show = shown => {
@@ -1721,6 +1739,8 @@
 
     showPicture("panelImage", state.lang === "tr" ? "panel-web.tr.png" : "panel-web.png", "panelAlt");
     showPicture("phoneImage", state.lang === "tr" ? "phone.tr.png" : "phone.png", "phoneAlt");
+    byId("watch").setAttribute("aria-label", text("film"));
+    for (const t of byId("movie").textTracks) t.mode = state.lang === "tr" && t.language === "tr" ? "showing" : "disabled";
     showTheme();
     showStory();
     showLab();

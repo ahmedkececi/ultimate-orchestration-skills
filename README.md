@@ -7,14 +7,18 @@
 
 UOS runs **Claude Code, Codex and Antigravity** (Gemini) on the same project, with your own accounts. When one runs out of quota, another that you allow goes on from the same files. UOS runs your test itself, and by default you have the last word.
 
+https://github.com/user-attachments/assets/f7f67a7c-6658-47b4-a35f-8ff25e0b0485
+
+<sub>37 seconds, with sound. Invented data. Voice: elevenlabs.io</sub>
+
+**What happens here?** Claude stops with half a page. Codex finishes it. If Codex says “done” with a wrong total, your test catches it and Codex gets one correction. The simulation shows this too. For risky code such as a checkout, a model from another family reviews the change. Then UOS asks you.
+
 <p><a href="https://ahmedkececi.github.io/ultimate-orchestration-skills/"><picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/handoff-en-dark-phone.svg">
   <source media="(max-width: 600px)" srcset="assets/handoff-en-light-phone.svg">
   <source media="(prefers-color-scheme: dark)" srcset="assets/handoff-en-dark.svg">
   <img src="assets/handoff-en-light.svg" width="1000" alt="You ask for a checkout page. Claude runs out of quota halfway, so the total and the pay button are missing. Codex goes on from the same files and finishes the page. Your test expected $60 and got $60. Gemini approved the code. You decide whether to upload it to GitHub.">
 </picture></a></p>
-
-**What happens here?** Claude stops with half a page. Codex finishes it. If Codex says “done” with a wrong total, your test catches it and Codex gets one correction. The simulation shows this too. For risky code such as a checkout, a model from another family reviews the change. Then UOS asks you.
 
 If no other model fits, the job waits. UOS never buys credits. The picture and the [simulation](https://ahmedkececi.github.io/ultimate-orchestration-skills/) use invented data. In the simulation you can also [make the file private](https://ahmedkececi.github.io/ultimate-orchestration-skills/?case=private#lab) and see why the job then waits for Claude.
 

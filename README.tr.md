@@ -7,14 +7,18 @@
 
 UOS; **Claude Code, Codex ve Antigravity**’yi (Gemini) kendi hesaplarınla aynı projede çalıştırır. Birinin kotası bitince izin verdiğin bir başkası aynı dosyalardan devam eder. Testini UOS çalıştırır, varsayılan ayarda son sözü sen söylersin.
 
+https://github.com/user-attachments/assets/f7f67a7c-6658-47b4-a35f-8ff25e0b0485
+
+<sub>37 saniye, sesli. Konuşma İngilizce, [Türkçe altyazılısı sayfada](https://ahmedkececi.github.io/ultimate-orchestration-skills/?lang=tr#film). Veriler uydurma. Ses: elevenlabs.io</sub>
+
+**Burada ne oluyor?** Claude yarım bir sayfayla duruyor. Codex bitiriyor. Codex yanlış bir toplamla “bitti” derse testin bunu yakalar ve Codex bir düzeltme hakkı alır. Simülasyonda bunu da görürsün. Ödeme sayfası gibi riskli kodu başka bir model ailesi inceler. Sonra UOS sana sorar.
+
 <p><a href="https://ahmedkececi.github.io/ultimate-orchestration-skills/?lang=tr"><picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/handoff-tr-dark-phone.svg">
   <source media="(max-width: 600px)" srcset="assets/handoff-tr-light-phone.svg">
   <source media="(prefers-color-scheme: dark)" srcset="assets/handoff-tr-dark.svg">
   <img src="assets/handoff-tr-light.svg" width="1000" alt="Ödeme sayfası istiyorsun. Claude’un kotası işin yarısında bitiyor, toplam ve ödeme düğmesi eksik kalıyor. Codex aynı dosyalardan devam edip sayfayı bitiriyor. Testin 60 ₺ bekliyordu, 60 ₺ çıktı. Gemini kodu onayladı. GitHub’a yüklenip yüklenmeyeceğine sen karar veriyorsun.">
 </picture></a></p>
-
-**Burada ne oluyor?** Claude yarım bir sayfayla duruyor. Codex bitiriyor. Codex yanlış bir toplamla “bitti” derse testin bunu yakalar ve Codex bir düzeltme hakkı alır. Simülasyonda bunu da görürsün. Ödeme sayfası gibi riskli kodu başka bir model ailesi inceler. Sonra UOS sana sorar.
 
 Uygun başka bir model yoksa iş bekler. UOS kredi satın almaz. Resim ve [simülasyon](https://ahmedkececi.github.io/ultimate-orchestration-skills/?lang=tr) uydurma veri kullanır. Simülasyonda [dosyayı özel yapıp](https://ahmedkececi.github.io/ultimate-orchestration-skills/?lang=tr&case=private#lab) işin neden Claude’u beklediğini de görebilirsin.
 

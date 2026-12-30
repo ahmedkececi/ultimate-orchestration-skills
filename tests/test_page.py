@@ -127,13 +127,26 @@ class PageTests(unittest.TestCase):
                 self.assertCountEqual([key for key in words if re.fullmatch(pattern, key)], expected)
 
     def test_offline_page(self):
-        self.assertLessEqual(len(self.html.encode("utf-8")), 140_000)
+        self.assertLessEqual(len(self.html.encode("utf-8")), 141_000)
         self.assertIn("default-src 'none'", self.html)
         self.assertIn("connect-src 'none'", self.html)
         self.assertEqual([attrs for tag, attrs in self.tags if tag == "script"], [{}])
         images = {"icon.png", "panel-web.png", "panel-web.tr.png", "phone.png", "phone.tr.png"}
+        # The film is the only outside file. It loads when a visitor presses play, never before.
+        films = [attrs for tag, attrs in self.tags if tag == "video"]
+        self.assertEqual(len(films), 1)
+        self.assertEqual(films[0]["preload"], "none")
+        self.assertNotIn("autoplay", films[0])
+        self.assertEqual(films[0]["poster"], "film.jpg")
+        self.assertRegex(films[0]["src"], r"^https://github\.com/user-attachments/assets/[0-9a-f-]{36}$")
+        tracks = [attrs["src"] for tag, attrs in self.tags if tag == "track"]
+        self.assertEqual(tracks, ["film.en.vtt", "film.tr.vtt"])
+        for name in ["film.jpg", *tracks]:
+            self.assertTrue(PAGE.with_name(name).is_file(), name)
+        for name in ("README.md", "README.tr.md"):
+            self.assertIn("\n" + films[0]["src"] + "\n", (ROOT / name).read_text(encoding="utf-8"))
         for tag, attrs in self.tags:
-            if tag != "a":
+            if tag not in ("a", "video", "track"):
                 for key in ("href", "src", "poster", "srcset", "data"):
                     if key in attrs:
                         self.assertIn(attrs[key], images)
