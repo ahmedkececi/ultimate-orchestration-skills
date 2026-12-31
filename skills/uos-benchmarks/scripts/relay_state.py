@@ -312,9 +312,9 @@ STEP = ("do", "ok", "detail", "lines")  # What a manager did. Only the panel sho
 
 
 def quotes(row):
-    """The passages that the user quoted. One is stored alone, as before v4.9."""
+    """The passages that the user quoted. A stored row keeps the first alone, because versions up to v4.8.1 read only that."""
     quote = row.get("quote") or []
-    return quote if isinstance(quote, list) else [quote]
+    return quote if isinstance(quote, list) else [quote, *row.get("more", ())]
 
 
 def check_quote(quote):
@@ -489,6 +489,8 @@ def post(ws, sender, kind, text, *, require_enabled=False, _held=False, _source=
             cancel_permission(ws, interactive(ws))
         row = {"id": number + 1, "at": utc_now(), "from": sender, "kind": kind, "text": redact(text), **fields}
         _message(sender, kind, row["text"], fields)
+        if len(cited) > 1:
+            row.update(quote=cited[0], more=cited[1:])
         if sender == "user" and kind == "message" and fields.get("place") == "panel" and (held or older_watch(ws)):
             # A later row must not advance the chat's delivery cursor past a held row during replacement.
             from relay import start_watch

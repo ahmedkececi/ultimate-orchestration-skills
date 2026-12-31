@@ -1732,6 +1732,7 @@ class Watcher:
                      for quote in store.quotes(row)]
             if found:
                 row = dict(row, quote=found if len(found) > 1 else found[0])
+                row.pop("more", None)
                 row["text"] = row.pop("text")  # The general message follows the passages and replies.
             messages.append(row)
         data = dict(messages=messages, results=self.data["results"])

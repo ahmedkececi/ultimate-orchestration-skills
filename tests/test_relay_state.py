@@ -279,6 +279,7 @@ class RelayTests(unittest.TestCase):
         relay.post(ws, "manager", "message", "A B C")
         parts = [dict(id=1, text="A", reply="One"), dict(id=1, text="B"), dict(id=1, text="C", reply="Three")]
         old = relay.post(ws, "user", "message", "End", quote=parts, place="panel")
+        self.assertEqual((old["quote"], relay.quotes(old)), (parts[0], parts))  # v4.8.1 reads row["quote"]["id"].
         turn = dict(delivered=old["id"])
         relay.write_file(relay._path(ws, "interactive.json"), turn)
         new = relay.post(ws, "user", "message", "End", quote=[dict(parts[0], reply="New"), *parts[1:]], edit=2, place="panel")
