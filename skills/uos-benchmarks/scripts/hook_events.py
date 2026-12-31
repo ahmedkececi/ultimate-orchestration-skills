@@ -1711,7 +1711,7 @@ def _relay_read_only(tool, args, cwd, root):
             words = control[0].words
             if words == ["uos", "relay"] or (here == root and words in (["uos", "relay", "back"], ["uos", "relay", "stop"])):
                 return True
-            if len(words) > 2 and words[-2] == "recall" and words[-1].isdecimal():
+            if len(words) > 2 and words[-2] == "recall" and re.fullmatch(r"-?[0-9]+", words[-1]):
                 words = words[:-1]
                 if here == root and words == ["uos", "relay", "recall"]:
                     return True
@@ -2207,6 +2207,17 @@ def _was_cut(turn, number):
     return False
 
 
+def _shortened(turn, row):
+    """Did the app itself shorten the chat here? Then its AI no longer has the older messages word for word."""
+    if row.get("subtype") == "compact_boundary":
+        cut = turn.get("cut") or {}
+        if not cut or cut.get("done"):
+            return True
+        cut["done"] = True  # hooks/panel.ts only took back an edited message.
+        return False
+    return row.get("type") == "compacted" or turn["client"] == "antigravity" and row.get("type") == "CHECKPOINT"
+
+
 def mirror(store, root, turn, last=None):
     """Caller holds the relay lock. A partial line stays at the cursor until it is complete."""
     digest = store.digest
@@ -2250,6 +2261,8 @@ def mirror(store, root, turn, last=None):
                         chosen = row["payload"]["thread_settings"]
                         turn.update(model=chosen["model"], effort=chosen.get("reasoning_effort") or turn.get("effort"),
                                     fast=chosen.get("service_tier") in ("fast", "priority"))
+                    if not first and _shortened(turn, row):
+                        turn["shortened"] = True
                     if not first:
                         back = _rewound(store, turn, stream, pos, row)
                         if back:
@@ -2826,7 +2839,7 @@ def _relay_event(client, event, payload, root, cwd=None, *, send=None, continuin
                               "So that this chat gets messages from the UOS panel while it is idle, start this command once "
                               f"as a background task: `{command}`. Do not wait for it and write nothing else. When it ends, "
                               "answer the panel message.")
-            if event == "session-start" and payload.get("source") == "compact" and same:
+            if turn.pop("shortened", None):
                 with suppress(Exception):
                     turn["past"] = relay_memory.past(root, turn, compacted=True)
             if submitted or own or background and event == "user-prompt-submit":
@@ -3034,7 +3047,7 @@ def build_session_summary(workspace, correction=None, notice=None, backlog=None)
 
     if cp_lines:
         parts.append("Active checkpoint (.orchestration/orchestration-checkpoint.md):")
-    shown = cp_lines[:MAX_CHECKPOINT_LINES]
+    shown = _checkpoint_lines(cp_lines)
     body = "\n".join(parts + shown).replace(UNTRUSTED_CLOSE_TAG, "&lt;/untrusted_workspace_state&gt;")
     while True:
         omitted = len(cp_lines) - len(shown)
@@ -3045,6 +3058,21 @@ def build_session_summary(workspace, correction=None, notice=None, backlog=None)
             return f"{prefix}{_truncate_utf8_bytes(body, available)}{notice}{suffix}"
         shown.pop()
         body = body.rsplit("\n", 1)[0]
+
+
+def _checkpoint_lines(lines):
+    """The first lines, but decisions and limits come along even when they stand further down."""
+    if len(lines) <= MAX_CHECKPOINT_LINES:
+        return lines[:]
+    chosen, inside = [], False
+    for at, line in enumerate(lines):
+        if line.startswith("#"):
+            inside = bool(re.match(r"#+\W*(?:\w+ ){0,3}(?:decision|constraint|karar|kısıt)", line, re.I))
+        if inside:
+            chosen.append(at)
+    chosen = [at for at in chosen if at >= MAX_CHECKPOINT_LINES // 2][:MAX_CHECKPOINT_LINES // 2]
+    first = [at for at in range(len(lines)) if at not in chosen][:MAX_CHECKPOINT_LINES - len(chosen)]
+    return [lines[at] for at in sorted(first + chosen)]
 
 
 def emit_pre_tool_use(client, action, reason, warning=None):

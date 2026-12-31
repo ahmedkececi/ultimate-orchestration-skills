@@ -771,6 +771,16 @@ class ShellGuardTests(unittest.TestCase):
 
 
 class SessionStartHookTests(unittest.TestCase):
+    def test_decisions_further_down_in_the_checkpoint_stay_in_view(self):
+        import hook_events
+
+        lines = ["# Checkpoint", *(f"task {n}" for n in range(30)), "## Kararlar", "port 4417", "## Next", "ship it"]
+        shown = hook_events._checkpoint_lines(lines)
+        self.assertEqual(len(shown), hook_events.MAX_CHECKPOINT_LINES)
+        self.assertEqual(shown[-2:], ["## Kararlar", "port 4417"])
+        self.assertEqual(shown[:2], ["# Checkpoint", "task 0"])
+        self.assertEqual(hook_events._checkpoint_lines(lines[:5]), lines[:5])
+
     def test_counts_whole_nonempty_lines_lost_to_either_limit(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / orchestration_hook.CHECKPOINT_REL

@@ -383,6 +383,49 @@ class RelayHookTests(unittest.TestCase):
         self.call("stop", last_assistant_message="done")
         self.assertEqual(store.state(self.root)["read"], 2)
 
+    def test_a_chat_that_shortened_itself_gets_its_decisions_back_once(self):
+        import relay_memory
+
+        rows = dict(claude=dict(type="system", subtype="compact_boundary"), codex=dict(type="compacted", payload={}),
+                    antigravity=dict(type="CHECKPOINT", source="SYSTEM"))
+        for client, row in rows.items():
+            with self.subTest(client), patch.object(hook, "_relay_agy_attended", return_value=True):
+                if store.settings(self.root)["enabled"]:
+                    store.set_enabled(self.root, False)
+                    store.forget(self.root)
+                self.enable()
+                path = self.root / f"{client}.jsonl"
+                path.write_text(self.codex_transcript.read_text() if client == "codex" else "")
+
+                def say(text):
+                    data = {"cwd": str(self.root), "session_id": "chat-1", "transcript_path": str(path), "prompt": text}
+                    if client == "antigravity":
+                        data = {"cwd": str(self.root), "conversationId": "agy-1", "rootConversationId": "agy-1", "invocationNum": 0,
+                                "hookEventName": "PreInvocation", "lastUserInput": text, "transcriptPath": str(path)}
+                    out = self.call("user-prompt-submit", data, client)[1]
+                    self.call("stop", {**data, "last_assistant_message": "ok"}, client)
+                    return out
+                say("Never attach the invoice PDF to an e-mail.")
+                say("The footer stays grey.")
+                store.write_file(store._path(self.root, "decisions.json"), dict(read=99, rows=[
+                    dict(id=store.chat(self.root)[-2 if client != "antigravity" else -1]["id"], text="The footer stays grey.")]))
+                self.assertNotIn("grey", say("go on"))
+                with path.open("a") as stream:
+                    stream.write(json.dumps(row) + "\n")
+                self.assertIn("The footer stays grey.", say("go on"))
+                self.assertNotIn("grey", say("go on"))
+                self.assertIn("invoice PDF", say("send the invoice as a pdf by e-mail"))
+                self.assertTrue(store.interactive(self.root)["past"]["compacted"])
+        # Going back to an edited message uses the same command of Claude, but nothing is lost there.
+        cut = dict(client="claude", cut=dict(id=3))
+        self.assertFalse(hook._shortened(cut, rows["claude"]))
+        self.assertTrue(hook._shortened(cut, rows["claude"]))
+
+    def test_the_other_manager_running_leaves_recall_to_the_chat(self):
+        for command, allowed in (("recall 83", True), ("recall -3", True), ("recall x", False), ("note 3", False)):
+            words = f"{hook._relay_back_command(self.root, command.split()[0])} {command.split()[1]}"
+            self.assertEqual(hook._relay_read_only("bash", {"command": words}, self.root, self.root), allowed, words)
+
     def test_a_finished_answer_settles_what_the_user_typed_in_the_app(self):
         self.enable()
         self.call("user-prompt-submit", prompt="typed in the app")

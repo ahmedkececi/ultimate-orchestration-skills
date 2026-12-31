@@ -646,7 +646,7 @@ def brief(value, room=400):
 
 
 def handover(ws, turn):
-    """At most about 40 KB. No model writes this, so it costs only what the new conversation reads."""
+    """At most about 36 KB. No model writes this, so it costs only what the new conversation reads."""
     data = {}
     with suppress(OSError, ValueError, LookupError, TypeError, AttributeError):
         relay_memory.join(ws, turn)
@@ -1193,7 +1193,7 @@ class Watcher:
     def learn(self, turn):
         """Let a small model of the same provider read once what a handover has no room for. Nothing waits for it."""
         if (self.learning and self.learning.is_alive() or not turn.get("home") or turn.get("background")
-                or not relay_memory.sessions(self.ws) and not store.refreshes(self.ws)  # This user never refreshes.
+                or not (turn.get("past") or store.refreshes(self.ws))  # Until then the chat still has every message.
                 or (self.candidate() or {}).get("pct", 0) >= 90):
             return
         batch, known = relay_memory.unlearned(self.ws)

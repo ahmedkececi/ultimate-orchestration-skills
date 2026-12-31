@@ -1359,6 +1359,33 @@ class RelayTests(unittest.TestCase):
         self.assertIn("could not be refreshed", store.chat(self.ws)[-1]["text"])
         self.assertEqual(store.interactive(self.ws)["session"], "desk")
 
+    def test_a_small_model_reads_the_rest_in_the_background(self):
+        self.desktop("codex", model="gpt-6.2-sol", prompt=1)
+        self.post("Never use red.", place="chat")
+        for number in range(40):
+            self.post(f"Step {number}: " + "look at every part of this page again " * 12, place="chat")
+        self.tick()
+        answer = runners.Result(exit_code=0, completed=True, message='{"decisions":[{"id":1,"quote":"Never use red."}],"ended":[]}')
+        turn = dict(store.interactive(self.ws), open=False)
+        with patch.object(runners, "run", return_value=answer) as ask, \
+                patch.object(runners, "command", wraps=runners.command) as command:
+            self.watcher.learn(turn)
+            self.assertFalse(ask.called)  # This chat has never been refreshed, so it still knows everything.
+            turn["past"] = dict(through=5, told=[])
+            with patch.object(self.watcher, "candidate", return_value={"pct": 95}):
+                self.watcher.learn(turn)
+            self.assertFalse(ask.called)
+            self.watcher.learn(turn)
+            self.watcher.learning.join(10)
+        spec = ask.call_args.args[0]
+        self.assertEqual(command.call_args.args[:3], ("codex", "gpt-6-luna", "low"))
+        self.assertEqual((spec.env["CODEX_HOME"], spec.env["UOS_RELAY_TURN"]), (turn["home"], "learn"))
+        self.assertIn("Never use red.", spec.stdin.decode())
+        text = relay.handover(self.ws, turn)
+        data = json.loads(text.split("Project data (JSON)\n", 1)[1])
+        self.assertEqual([item["text"] for item in data["older_decisions"]], ["Never use red."])
+        self.assertIn("recall", text)
+
     def test_the_handover_stays_small(self):
         for number in range(120):
             self.post(f"Message {number} " + "ş" * 900, place="chat")

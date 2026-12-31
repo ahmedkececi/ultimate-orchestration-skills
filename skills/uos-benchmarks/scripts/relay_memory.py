@@ -144,7 +144,7 @@ def keys(text, short=False):
 def related(rows, text, through, told=(), keep=()):
     """Older messages of the user about the same thing, the latest of them last. Common words alone find nothing.
 
-    The limits come from evals/refresh/search.py: a rare name, or two uncommon words with some weight.
+    The limits come from evals/refresh/decisions.py: a rare name, or two uncommon words with some weight.
     """
     names, words = keys(text, short=True)
     talk, by_id = conversation(rows, keep=keep), {row["id"]: row for row in rows}
