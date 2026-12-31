@@ -218,6 +218,8 @@ class ConnectionTests(unittest.TestCase):
             self.assertEqual(self.starts, 2)
 
     def test_a_trial_is_small_but_has_the_tools_that_create_files(self):
+        import connect_ai
+
         for runner in ("claude", "codex"):
             commands = []
             for trial in (False, True):
