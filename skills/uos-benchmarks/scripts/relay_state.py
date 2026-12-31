@@ -607,7 +607,7 @@ def newest(rows):
     return [row for row in rows if row["id"] not in edited]
 
 
-def _edited(ws, row, turn):
+def replaced(ws, row, turn):
     """The message that this one replaces, if the chat has read it. No app lets another program take it back."""
     if "edit" not in row:
         return None
@@ -635,7 +635,7 @@ def edit_note(ws, rows):
         "The user edited an earlier message in the UOS panel. The old version:\n{}\n\nThe new version has just arrived:\n{}\n\n"
         "Ignore what was said after the old one and go on from the new version. Do not undo file changes unless the user "
         "asks. Do not mention this note.").format(start(old["text"]), start(row["text"]))
-        for row in rows for old in [_edited(ws, row, turn)] if old)
+        for row in rows for old in [replaced(ws, row, turn)] if old)
 
 
 def amend(ws, number, old, after):

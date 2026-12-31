@@ -2139,6 +2139,69 @@ def _fold_later(store, root, turn, done=False):
             turn.pop("origin")
 
 
+def _tail_rows(path):
+    with path.open("rb") as stream:
+        return list(_rows_before(stream, stream.seek(0, os.SEEK_END)))[::-1]
+
+
+def _last_cut(rows):
+    return next((at for at in reversed(range(len(rows))) if rows[at].get("subtype") == "compact_boundary"), -1)
+
+
+def _cut(store, root, turn, rows):
+    """Where hooks/panel.ts can cut Claude's chat for this edit, and the rows that the app then leaves out.
+
+    None if the old message is not in the chat as it was sent. The chat then gets the note about the edit instead.
+    """
+    path, old = _relay_transcript(turn.get("transcript")), store.replaced(root, rows[0], turn)
+    if not path or not old or any("edit" in row for row in rows[1:]):
+        return None
+    sent = store.panel_text(root, [old], plain=True) if old.get("place") == "panel" else old["text"]
+    lines = _tail_rows(path)
+    cut, places = _last_cut(lines), {line["uuid"]: at for at, line in enumerate(lines) if line.get("uuid")}
+
+    def prompt(line):
+        text = _prompt_text("claude", line)
+        return text if isinstance(text, str) and not text.startswith(("<command-", "<local-command-")) else None
+
+    back = next((line for line in reversed(lines[cut + 1:]) if _shown(store, prompt(line) or "").strip() == _shown(store, sent).strip()),
+                None)
+    if not back or not back.get("uuid"):
+        return None
+    first = back  # A cut copies the rows it keeps. The app still shows the first ones.
+    while first.get("copyOf") in places:
+        first = lines[places[first["copyOf"]]]
+    # An edited version that is edited again: one line in the app stands for all of them.
+    earlier = turn.get("cut") or {}
+    if earlier.get("id") == old["id"] and places.get(earlier["first"], cut) < cut:
+        first = lines[places[earlier["first"]]]
+    gone, shown = [], set()
+    for line in lines[places[first["uuid"]]:]:
+        if line.get("copyOf"):
+            continue
+        message = line.get("message") or {}
+        blocks = message.get("content") if line.get("type") == "assistant" and isinstance(message.get("content"), list) else ()
+        ids = [message.get("id") if line.get("type") == "assistant" else line.get("uuid") if _prompt_text("claude", line) else None,
+               *(block.get("id") for block in blocks if isinstance(block, dict) and block.get("type") == "tool_use")]
+        gone += [name for name in ids if isinstance(name, str)]
+        if ids[0] and (prompt(line) or _answer(store, dict(turn, sent=[]), line)):
+            shown.add(ids[0])
+    note = (f"Düzenlendi · önceki {len(shown)} mesaj" if store.settings(root)["lang"] == "tr" else
+            f'Edited · {len(shown)} earlier message{"" if len(shown) == 1 else "s"}')
+    return dict(back=back["uuid"], fold=dict(first=first["uuid"], note=note, gone=list(dict.fromkeys(gone))))
+
+
+def _was_cut(turn, number):
+    """Did hooks/panel.ts cut the chat for this message? Then the AI no longer knows the old version."""
+    cut = turn.get("cut") or {}
+    if cut.get("id") != number:
+        return False
+    with suppress(OSError, AttributeError):
+        rows = _tail_rows(_relay_transcript(turn.get("transcript")))
+        return any(row.get("uuid") == cut["back"] for row in rows[:max(0, _last_cut(rows))])
+    return False
+
+
 def mirror(store, root, turn, last=None):
     """Caller holds the relay lock. A partial line stays at the cursor until it is complete."""
     digest = store.digest
@@ -2181,7 +2244,7 @@ def mirror(store, root, turn, last=None):
                         back = _rewound(store, turn, stream, pos, row)
                         if back:
                             turn["back"] = [digest(_shown(store, _prompt_text(turn["client"], row))), *back]
-                    text = _answer(store, turn, row)
+                    text = None if row.get("copyOf") else _answer(store, turn, row)  # A cut repeats the rows it keeps.
                     if turn["client"] == "claude" and text is not None:
                         turn["model"] = row["message"].get("model")
                     if not isinstance(text, str) or not text.strip():
@@ -2365,13 +2428,19 @@ def _wait_for_panel(root, payload):
                     text, note = store.panel_text(root, rows, plain=module), store.edit_note(root, rows)
                     previous_turn = dict(turn)
                     turn.update(at=store.utc_now(), turn_id=None, last=None, waiter=None)
+                    cut = None
                     if module:  # The prompt hook sees this text again and must know that the panel shows it already.
                         store.sending(turn, text, rows, note)
+                        if note:
+                            with suppress(Exception):
+                                cut = _cut(store, root, turn, rows)
+                        if cut:
+                            turn["cut"] = dict(id=rows[0]["id"], back=cut["back"], first=cut["fold"]["first"])
                     store.delivered(turn, rows[-1]["id"])
                     store.write_file(path, turn)
                     try:
                         if module:
-                            print(json.dumps({"text": text}), flush=True)
+                            print(json.dumps({"text": text, **(cut or {})}), flush=True)
                         else:
                             print("\n\n".join(filter(None, (text, note))), file=sys.stderr, flush=True)
                     except Exception:
@@ -2626,6 +2695,8 @@ def _relay_event(client, event, payload, root, cwd=None, *, send=None, continuin
                             open=event != "session-start", prompt=0, at=store.utc_now(), seen=store.utc_now(),
                             delivered=turn.get("delivered", 0))
             before, notes = dict(turn) if same else {}, own[2:] if own else []
+            if notes and _was_cut(turn, own[1]):
+                notes = []
             transcript = _relay_transcript(payload.get("transcript_path") or payload.get("transcriptPath"),
                                            must_exist=False)
             if transcript and str(transcript) != turn.get("transcript"):

@@ -1448,6 +1448,67 @@ class HookConfigFilesTests(unittest.TestCase):
                 result = subprocess.run([sys.executable, *command[1:]], capture_output=True)
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (code, b"", b""))
 
+    def run_panel_module(self, script):
+        """Run hooks/panel.ts without its types and with a stand-in for Claude Code."""
+        source = (REPO_ROOT / "skills/uos-benchmarks/hooks/panel.ts").read_text(encoding="utf-8")
+        source = re.sub(r"^(?:import )?type .*\n", "", source.replace("import type", "type"), flags=re.M)
+        source = re.sub(r": (?:EngineInterface|Register|Fold|Plan|string)( \| undefined)?(?=[,) \n])", "", source)
+        source = re.sub(r"<string(?:, Fold)?>| as (?:Fold|RenderElement)\b|(?<=\])!(?=\.)|^export ", "", source, flags=re.M)
+        result = subprocess.run(["node", "-"], input=source + script, capture_output=True, encoding="utf-8", timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_claude_module_goes_back_for_an_edited_message_and_opens_it_again(self):
+        out = self.run_panel_module('''
+            const h = (type, props, ...children) => ({type, ...props, children});
+            const row = (uuid, text) => ({uuid, text}), chat = [row("a", "one"), row("b", "ok"), row("c", "two"), row("d", "ok")];
+            const run = async (back, {late, surface = "desktop"} = {}) => {
+              folds.clear(), open.clear(), newest = undefined;
+              const hooks = {}, log = [], store = new Map();
+              register((name, ...rest) => { hooks[name] = rest.at(-1); });
+              const append = (door, uuid) => hooks["session.append"]($, {door, uuid}, async () => ({}));
+              const fold = {first: back, note: "Edited", gone: [back, "msg_d", "tool"]};
+              const $ = {session: {id: async () => "s1", cwd: async () => "/work", surface: async () => surface, messages: async () => chat},
+                command: {run: async () => log.push(await hooks["session.compact"]($, {trigger: "manual", messages: [...chat, ...late || []]}, async () => "asked"))},
+                prompt: {submit: async p => { log.push(p.text); await append("command", "x"); }},
+                store: {keys: async () => [...store.keys()], get: async k => store.get(k), set: async (k, v) => store.set(k, structuredClone(v)), delete: async k => store.delete(k)},
+                ui: {invalidate: () => {}, resolve: () => ({Box: "Box", Button: "Button"})},
+                process: {hookEnv: async () => ({}), spawn: () => {
+                  const child = (async function* () { yield {stream: "stdout", text: JSON.stringify({text: "new", back, fold})}; })();
+                  child.result = Promise.resolve({code: 0});
+                  return child;
+                }}};
+              const draw = (requestId, component = "AssistantMessage", props = {}) => hooks["ui.render"]($, {component, requestId, props}, async () => "row");
+              const all = async () => [await draw("a", "UserMessage"), await draw(back, "UserMessage"), await draw("msg_d-t0"), await draw("msg_e-t0"),
+                await draw("x", "UserMessage"), await draw("g", "ToolGroup", {calls: [{tool_use_id: "tool"}]}),
+                await draw("g", "ToolGroup", {calls: [{tool_use_id: "tool"}, {tool_use_id: "new"}]})];
+              await hooks["turn.complete"]($, {}, async () => ({}));
+              await new Promise(done => setTimeout(done, 20));
+              await hooks["turn.complete"]({...$, process: {}}, {}, async () => ({}));
+              const result = {log, shut: await all()};
+              if (result.shut[1].onPress) {
+                result.shut[1].onPress();
+                result.open = await all();
+                folds.clear(), open.clear();
+                await remember($); // The app was opened again.
+                result.again = await all();
+              }
+              return result;
+            };
+            (async () => console.log(JSON.stringify([await run("c"), await run("a"), await run("zz"), await run("c", {late: [row("n", "typed")]}),
+              await run("c", {surface: "terminal"})])))();''')
+        box, line = {"type": "Box", "children": []}, lambda text: {"type": "Button", "key": "uos-fold", "plain": True, "children": [text]}
+        cut, first, unknown, late, terminal = out
+        self.assertEqual(cut["log"], [{"messages": [{"uuid": "a", "text": "one"}, {"uuid": "b", "text": "ok"}]}, "new"])
+        self.assertEqual(cut["shut"], ["row", line("▸ Edited"), box, "row", box, box, "row"])
+        self.assertEqual(cut["open"], ["row", {"type": "Box", "flexDirection": "column", "children": [line("▾ Edited"), "row"]}, *["row"] * 5])
+        self.assertEqual(cut["again"], cut["shut"])
+        # The first message, an unknown one, something typed in between, the terminal: the chat stays and gets the note.
+        self.assertEqual((first["log"], unknown["log"], terminal["log"]), (["new"],) * 3)
+        self.assertEqual((list(late["log"][0]), late["log"][1]), (["skip"], "new"))
+        self.assertEqual([run["shut"] for run in out[1:]], [["row"] * 7] * 4)
+
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
     def test_claude_module_submits_the_panel_message_for_the_plugin_and_for_a_copy(self):
         skill = REPO_ROOT / "skills/uos-benchmarks"
@@ -1456,13 +1517,11 @@ class HookConfigFilesTests(unittest.TestCase):
             module, = json.loads((folder / "hooks/hooks.json").read_text())["modules"]
             self.assertTrue((folder / "hooks" / module).is_file())
         self.assertIn("panel(on, options)", (REPO_ROOT / "hooks/quota.ts").read_text())
-        source = (skill / "hooks/panel.ts").read_text(encoding="utf-8")
-        source = re.sub(r"^import type .*\n", "", source).replace("$: EngineInterface", "$").replace(": Register", "")
-        source = source.replace("export const", "const") + '''
+        out = self.run_panel_module('''
             const out = [];
             const run = async (root, answers, e = {}) => {
               const hooks = {}, log = [];
-              register((name, hook) => { hooks[name] = hook; });
+              register((name, ...rest) => { hooks[name] = rest.at(-1); });
               const $ = {session: {id: async () => "s1", cwd: async () => "/work"}, prompt: {submit: async p => log.push(p)},
                 process: {hookEnv: async () => ({CLAUDE_PLUGIN_ROOT: root}), spawn: ({argv, input}) => {
                   log.push([argv[0], argv[3], JSON.parse(input)]);
@@ -1482,15 +1541,24 @@ class HookConfigFilesTests(unittest.TestCase):
               await run("C:\\\\x\\\\uos-benchmarks", [[9009], [0]]);
               await run("C:\\\\x\\\\uos-benchmarks", [["SIGTERM"]]);
               await run("/plugin", [[0]], {agentId: "a1"});
+              for (const root of ["/plugin", "C:\\\\x\\\\uos-benchmarks"]) {
+                const hooks = {}, log = [], codes = [1, 0];
+                register((name, ...rest) => { hooks[name] = rest.at(-1); });
+                const $ = {process: {hookEnv: async () => ({CLAUDE_PLUGIN_ROOT: root}),
+                  run: async (argv, {stdin}) => { log.push([argv[0], argv[3], argv[4], stdin]); return {exitCode: codes.shift()}; }}};
+                for (const e of [{}, {rateLimits: []}, {rateLimits: [{kind: "seven_day"}]}]) await hooks["session.measure"]($, e, async () => ({}));
+                await new Promise(done => setTimeout(done, 20));
+                out.push(log);
+              }
               console.log(JSON.stringify(out));
-            })();'''
-        result = subprocess.run(["node", "-"], input=source, capture_output=True, encoding="utf-8", timeout=20)
-        self.assertEqual(result.returncode, 0, result.stderr)
+            })();''')
         sent = {"session_id": "s1", "cwd": "/work", "module": True}
         copy = "C:\\x\\uos-benchmarks/scripts/orchestration_hook.py"
-        self.assertEqual(json.loads(result.stdout), [
+        self.assertEqual(out, [
             [["python3", "/plugin/skills/uos-benchmarks/scripts/orchestration_hook.py", sent], {"text": "Yes", "asUser": True}],
-            *[[["python3", copy, sent], ["python", copy, sent]]] * 2, [["python3", copy, sent]], []])
+            *[[["python3", copy, sent], ["python", copy, sent]]] * 2, [["python3", copy, sent]], [],
+            *[[[python, folder + "/scripts/live_quota.py", "heard", '[{"kind":"seven_day"}]'] for python in ("python3", "python")]
+              for folder in ("/plugin/skills/uos-benchmarks", "C:\\x\\uos-benchmarks")]])
 
     def test_codex_windows_commands_pass_input_arguments_and_exit_status(self):
         hooks = json.loads((REPO_ROOT / "examples/hooks/codex-hooks.json").read_text())["hooks"]

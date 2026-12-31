@@ -754,6 +754,72 @@ class RelayHookTests(unittest.TestCase):
                 self.assertIn("edited", self.call("user-prompt-submit", prompt="paint it grey")[1])
             self.assertNotIn("note", store.interactive(self.root))
 
+    def test_an_edit_goes_back_in_the_chat_of_the_app(self):
+        self.enable()
+        path = self.root / "chat.jsonl"
+        fields = dict(transcript_path=str(path))
+
+        def write(*rows):
+            with path.open("a", encoding="utf-8") as stream:
+                stream.writelines(json.dumps(dict(row, sessionId="chat-1")) + "\n" for row in rows)
+
+        def user(uuid, text, **more):
+            return dict(more, type="user", uuid=uuid, message={"role": "user", "content": text})
+
+        def answer(uuid, text, *tools, **more):
+            return dict(more, type="assistant", uuid=uuid, message={"role": "assistant", "id": "msg_" + uuid, "content": [
+                *({"type": "tool_use", "id": name} for name in tools), {"type": "text", "text": text}]})
+
+        def ask(uuid, text, *tools):
+            self.call("user-prompt-submit", prompt=text, **fields)
+            write({"type": "mode"}, user(uuid, text), answer("answer-" + uuid, "ok " + uuid, *tools))
+            self.call("stop", **fields)
+
+        def edit(text, old):
+            self.panel(text, edit=next(row["id"] for row in store.chat(self.root) if row["text"] == old))
+            given = json.loads(self.call("wait", module=True)[1])
+            self.assertEqual(given.pop("text"), text)
+            return given
+
+        def cut(uuid, text, kept):
+            write({"type": "system", "subtype": "compact_boundary", "uuid": "cut-" + uuid},
+                  *(dict(row, uuid=f'{uuid}-{row["uuid"]}', copyOf=row["uuid"]) for row in kept),
+                  user("run-" + uuid, "<command-name>/compact</command-name>"))
+            told = self.call("user-prompt-submit", prompt=text, **fields)[1]
+            write(user(uuid, text), answer("answer-" + uuid, "ok " + uuid))
+            self.call("stop", **fields)
+            return told
+
+        with patch.object(hook, "_relay_client_command", return_value=os.getpid()):
+            write({"type": "mode"})
+            ask("a", "one")
+            ask("b", "two", "tool-1")
+            ask("c", "three")
+            given = edit("two again", "two")
+            self.assertEqual(given, {"back": "b", "fold": {"first": "b", "note": "Edited · 4 earlier messages", "gone": [
+                "b", "msg_answer-b", "tool-1", "c", "msg_answer-c"]}})
+            kept = [user("a", "one"), answer("answer-a", "ok a")]
+            self.assertNotIn("old version", cut("d", "two again", kept))
+            self.assertEqual([row["text"] for row in store.chat(self.root) if row["from"] == "manager"], ["ok a", "ok b", "ok c", "ok d"])
+            # An edit of the new version: one line stands for all versions.
+            given = edit("two at last", "two again")
+            self.assertEqual((given["back"], given["fold"]["first"], given["fold"]["note"]), ("d", "b", "Edited · 6 earlier messages"))
+            self.assertNotIn("msg_answer-a", given["fold"]["gone"])
+            self.assertIn("run-d", given["fold"]["gone"])
+            self.assertNotIn("old version", cut("e", "two at last", kept))
+            # The app still draws the first copy of a message that a cut kept.
+            given = edit("one again", "one")
+            self.assertEqual((given["back"], given["fold"]["first"]), ("e-a", "a"))
+            # Without a cut the chat gets the note, and the panel stays right.
+            self.assertIn("old version", self.call("user-prompt-submit", prompt="one again", **fields)[1])
+            write(user("f", "one again"), answer("answer-f", "ok f"))
+            self.call("stop", **fields)
+            self.assertEqual(edit("nobody wrote this", "two"), {})  # The old message is no longer in the chat.
+            with patch.object(hook, "_cut", side_effect=OSError()):
+                self.call("user-prompt-submit", prompt="nobody wrote this", **fields)
+                self.call("stop", **fields)
+                self.assertEqual(edit("still arrives", "one again"), {})
+
     def test_a_copy_of_the_chat_repeats_no_answer(self):
         self.enable()
         copy, session = self.root / "copy.jsonl", "22222222-2222-2222-2222-222222222222"

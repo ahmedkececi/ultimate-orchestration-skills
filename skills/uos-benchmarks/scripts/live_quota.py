@@ -383,7 +383,7 @@ def hear_claude(info, login, current):
 
 
 def hear_session(limits):
-    """The same from an open chat, through hooks/quota.ts.
+    """The same from an open chat, through hooks/panel.ts.
 
     The Claude app can be signed in with another account than this folder. Its week then ends at another time.
     """
