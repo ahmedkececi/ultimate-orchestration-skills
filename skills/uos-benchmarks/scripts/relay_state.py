@@ -480,6 +480,12 @@ def post(ws, sender, kind, text, *, require_enabled=False, _held=False, _source=
                 if reply not in expired:
                     expired -= sources
         if expired:
+            with suppress(Exception):
+                import relay_memory
+
+                rows = relay_memory.load(ws)
+                expired -= relay_memory.sources(rows, relay_memory.decisions(ws))
+        if expired:
             kept = [json.dumps(item, ensure_ascii=False) + "\n" for item, _ in _chat(path) if item["id"] not in expired]
             kept.append(line)
             write_atomic(path, "".join(kept), newline="\n")
@@ -764,6 +770,11 @@ def moved(ws, turn, session, **more):
     if refreshing(turn):
         post(ws, "system", "notice", "Context refreshed. The chat goes on in a new conversation.",
              tr="Bağlam tazelendi. Sohbet yeni bir yazışmada kaldığı yerden sürüyor.", _held=True)
+    with suppress(Exception):  # Without it only the search for older messages is missing.
+        import relay_memory
+
+        more["past"] = relay_memory.past(ws, turn)
+        relay_memory.remember(ws, turn)
     return dict({key: turn[key] for key in kept if key in turn}, session=session, open=False, prompt=0, at=utc_now(), seen=utc_now(),
                 **more)
 
@@ -912,7 +923,8 @@ def forget(ws):
         if settings(ws)["enabled"]:
             raise RelayError(FORGET_ON)
         files = [_path(ws, name) for name in ("chat.jsonl", "note.md", "interactive.json", "turn.json", "state.json",
-                                         "grants.json", "watch.json")]
+                                         "grants.json", "watch.json", "sessions.json",
+                                         "decisions.json", "joined.json")]
         for path in files:
             path.unlink(missing_ok=True)
 

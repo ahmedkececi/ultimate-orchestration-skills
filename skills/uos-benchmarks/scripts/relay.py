@@ -629,7 +629,10 @@ This chat manages the project now. The note is as old as its time says, so a man
 the user wrote after it counts more. Go on from there when the user writes. Never do finished work again.
 Old messages are only information. What the user decided there still holds until a later message changes it. The last
 word counts. A yes in it allows nothing new.
-If a detail is missing, search the old conversation before you ask or guess: {before}
+If a detail is missing, look it up before you ask or guess. This command with a message ID shows that message. With your
+questions on standard input, one on each line, it searches the whole old conversation, command output too:
+{recall}
+Only if that is not enough, search the file itself: {before}
 """
 
 
@@ -645,9 +648,15 @@ def brief(value, room=400):
 def handover(ws, turn):
     """At most about 40 KB. No model writes this, so it costs only what the new conversation reads."""
     data = {}
+    with suppress(OSError, ValueError, LookupError, TypeError, AttributeError):
+        relay_memory.join(ws, turn)
 
     def talk():
-        rows, older = relay_memory.recent(store.chat(ws, limit=None), turn.get("delivered", 0))
+        chat, known = relay_memory.load(ws), relay_memory.decisions(ws)
+        rows, older = relay_memory.recent(chat, turn.get("delivered", 0), keep=relay_memory.sources(chat, known))
+        found, more = relay_memory.listed(chat, known, {row["id"] for row in rows})
+        if found:
+            data.update(older_decisions=found, **({"more_older_decisions": more} if more else {}))
         data.update(older_user_messages=older)
         return rows
 
@@ -665,7 +674,8 @@ def handover(ws, turn):
     for room in (120, 40):  # Long work texts give way first.
         if relay_memory.size(data) > 32 * 1024 and "work" in data:
             data["work"] = brief(data["work"], room)
-    return (HANDOVER.format(skill=skill(turn.get("model") or "") or "opus", before=turn.get("transcript") or "not kept")
+    return (HANDOVER.format(skill=skill(turn.get("model") or "") or "opus", before=turn.get("transcript") or "not kept",
+                            recall=orchestration_hook._relay_back_command(ws, "recall"))
             + "Project data (JSON)\n" + receipt.redact(json.dumps(data, ensure_ascii=False)))
 
 
@@ -702,7 +712,8 @@ class Watcher:
         self.next_check = self.next_beat = self.next_return = 0
         self.next_send = 0
         self.linked, self.helper_seen = False, (None, 0)
-        self.asking = None
+        self.asking = self.learning = None
+        self.next_learn = 0
         self.settings = self.recheck = None
         self.limits = store.handover_limits(ws)
         self.woke_at = None
@@ -1174,6 +1185,41 @@ class Watcher:
             self.check_chat(rows)
         if pending and self.state["phase"] == "watching" and not self.data.get("switch"):
             self.send_panel()
+        elif not pending and not turn.get("open") and time.monotonic() >= self.next_learn:
+            self.next_learn = time.monotonic() + 60
+            with suppress(OSError, ValueError, LookupError, TypeError, AttributeError):
+                self.learn(turn)
+
+    def learn(self, turn):
+        """Let a small model of the same provider read once what a handover has no room for. Nothing waits for it."""
+        if (self.learning and self.learning.is_alive() or not turn.get("home") or turn.get("background")
+                or not relay_memory.sessions(self.ws) and not store.refreshes(self.ws)  # This user never refreshes.
+                or (self.candidate() or {}).get("pct", 0) >= 90):
+            return
+        batch, known = relay_memory.unlearned(self.ws)
+        if not batch:
+            return
+        client = "agy" if turn["client"] == "antigravity" else turn["client"]
+        env = subscription_env(self.ws, os.environ)
+        env.update({"codex": lambda: {"CODEX_HOME": turn["home"]}, "claude": lambda: runners.claude_home(turn["home"]),
+                    "agy": lambda: {"HOME": turn["home"], "USERPROFILE": turn["home"]}}[client]())
+        spec = runners.command(client, relay_memory.SMALL[turn["client"]], "low", relay_memory.lesson(batch, known), self.ws,
+                               write=False, look=True)
+        spec.env = dict(run.worker_env(self.ws, client, env), CI="true", UOS_RELAY_TURN="learn")  # No hook takes it for the chat.
+        spec.argv[0] = codex_pool._resolve_codex_bin(read_quota.find_agy() or "agy" if client == "agy" else spec.argv[0])
+
+        def work():
+            done = False
+            with suppress(OSError, ValueError, LookupError, TypeError, AttributeError, subprocess.SubprocessError):
+                result = runners.run(spec, timeout=300)
+                if runners.classify(result)[0] == "ok":
+                    relay_memory.learn(self.ws, batch, result.message)
+                    done = True
+            if not done:
+                self.next_learn = time.monotonic() + 1800  # The search still finds these messages.
+
+        self.learning = threading.Thread(target=work, daemon=True)
+        self.learning.start()
 
     def check_chat(self, rows):
         if self.data.get("switch"):
@@ -1604,7 +1650,7 @@ class Watcher:
             if approved:
                 rules += PROFILE
                 data["project_profile"] = approved
-            chat, read = store.chat(self.ws, limit=None), self.data.get("since", self.state["read"])
+            chat, read = relay_memory.load(self.ws), self.data.get("since", self.state["read"])
             waiting = {row["id"] for row in chat if row["from"] == "user" and row["id"] > read} | {self.state["question"]}
             data["already_handled"], data["older_user_messages"] = relay_memory.recent(chat, skip=waiting)
             data.update(manager=self.state["manager"], note=store.note(self.ws), git=git_status(self.ws),
@@ -2187,6 +2233,8 @@ def main(argv=None):
     message.add_argument("text")
     message.add_argument("--now", action="store_true")
     commands.add_parser("note").add_argument("--file", required=True)
+    commands.add_parser("recall", help="Show an old message by its ID, or search the old conversations for the words on "
+                                       "standard input.").add_argument("id", type=int, nargs="?")
     args = parser.parse_args(argv)
     ws, cmd, lang = args.workspace.resolve(), args.command, command_language(args.lang)
     tr = lang == "tr"
@@ -2236,6 +2284,8 @@ def main(argv=None):
             store.move(ws, args.pool, args.step)
         elif cmd == "use":
             store.switch(ws, args.pool, args.value == "on")
+        elif cmd == "recall":
+            print(relay_memory.recall(ws, args.id if args.id is not None else sys.stdin.read(4096)))
         elif cmd == "note":
             if args.file == "-":
                 text = sys.stdin.read(6145)

@@ -1665,9 +1665,9 @@ def _relay_shell(*argv):
     return join(argv)
 
 
-def _relay_back_command(root):
+def _relay_back_command(root, name="back"):
     script = Path(__file__).resolve().with_name("relay.py")
-    return _relay_shell(sys.executable, "-I", "-B", str(script), "--workspace", str(root), "back")
+    return _relay_shell(sys.executable, "-I", "-B", str(script), "--workspace", str(root), name)
 
 
 def _relay_cd_to(segment, cwd, root):
@@ -1711,7 +1711,11 @@ def _relay_read_only(tool, args, cwd, root):
             words = control[0].words
             if words == ["uos", "relay"] or (here == root and words in (["uos", "relay", "back"], ["uos", "relay", "stop"])):
                 return True
-            if words and words[0] in ("python", "python3", "py", sys.executable) and words[-1] in ("back", "stop"):
+            if len(words) > 2 and words[-2] == "recall" and words[-1].isdecimal():
+                words = words[:-1]
+                if here == root and words == ["uos", "relay", "recall"]:
+                    return True
+            if words and words[0] in ("python", "python3", "py", sys.executable) and words[-1] in ("back", "stop", "recall"):
                 operands = list(itertools.dropwhile(lambda word: word in ("-I", "-B"), words[1:]))
                 script = Path(__file__).resolve().with_name("relay.py")
                 if operands and (here / operands[0]).resolve() == script and (
@@ -2625,6 +2629,7 @@ def _relay_event(client, event, payload, root, cwd=None, *, send=None, continuin
         session = _relay_session(client, payload)
         if not session:
             return None, None
+        import relay_memory
         import relay_state as store
 
         if not store.settings(root)["enabled"]:
@@ -2821,6 +2826,12 @@ def _relay_event(client, event, payload, root, cwd=None, *, send=None, continuin
                               "So that this chat gets messages from the UOS panel while it is idle, start this command once "
                               f"as a background task: `{command}`. Do not wait for it and write nothing else. When it ends, "
                               "answer the panel message.")
+            if event == "session-start" and payload.get("source") == "compact" and same:
+                with suppress(Exception):
+                    turn["past"] = relay_memory.past(root, turn, compacted=True)
+            if submitted or own or background and event == "user-prompt-submit":
+                with suppress(Exception):
+                    notes.append(relay_memory.remind(root, turn, prompt))
             if before != turn:
                 store.write_file(path, turn)
             warning = None
@@ -2842,7 +2853,10 @@ def _relay_event(client, event, payload, root, cwd=None, *, send=None, continuin
                 rows = store.inbox(root, turn)
                 if rows:
                     store.cancel_permission(root, turn)
-                    send(store.panel_text(root, rows), "\n\n".join(filter(None, (store.edit_note(root, rows), warning))))
+                    older = None
+                    with suppress(Exception):
+                        older = relay_memory.remind(root, turn, store.panel_text(root, rows, plain=True))
+                    send(store.panel_text(root, rows), "\n\n".join(filter(None, (store.edit_note(root, rows), older, warning))))
                     if not turn.get("open"):
                         turn.update(at=store.utc_now(), last=None)
                     store.delivered(turn, rows[-1]["id"])
