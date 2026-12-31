@@ -30,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - **Faster answers from a manager that took over.** UOS now starts on your message at once. In our test with a provider that answers immediately, an answer took 0.3 seconds instead of 1.6 to 2.5. Most of the rest is the start of Claude Code itself.
+- **API accounts that do not answer.** If an API provider has sent nothing for 30 seconds, UOS sends the request once more and takes the first answer. Both count for your limit. Until the answer comes, the panel says whom it is waiting for.
 - **Huge Codex logs.** UOS reads only the start and the end of a very long Codex log. Before, opening a new project could take minutes when such logs had reached gigabytes.
 - **Refresh and compact after finished work.** "Refresh now" was only there while the manager worked, and a full context was not refreshed after finished work. A manager in Claude Code can now also compact.
 - **A refresh keeps what you said and decided.** Your own messages have room of their own in a new conversation. Before, two long answers or many notices could push your decisions out. A small model also lists your decisions in the background, and UOS checks each one against your own words. When a new message touches something older, the manager gets the old messages about it, and it can search all of them. The list comes back when an app shortens its chat by itself. In [our trials](evals/refresh/README.md) the manager followed 20 of 20 old decisions, without this 16.

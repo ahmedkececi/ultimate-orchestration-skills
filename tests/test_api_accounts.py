@@ -11,6 +11,7 @@ import secrets
 import subprocess
 import sys
 import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
@@ -224,6 +225,68 @@ class Accounts(unittest.TestCase):
                 else:
                     with self.assertRaises(IncompleteRead):
                         reply.read()
+
+    def stuck(self, plan, home=False):
+        """What the client gets if the provider treats its first and second request like this."""
+        card, seen, gone = dict(base_url=self.address, runner="claude", models=["one"]), [], []
+        lock = threading.Lock()
+
+        def answer(handler):
+            handler.rfile.read(int(handler.headers["Content-Length"]))
+            with lock:
+                seen.append(handler.headers["Idempotency-Key"])
+                kind = plan[len(seen) - 1]
+            if kind == "error":
+                handler.send_response(529)
+                handler.send_header("Content-Length", "0")
+                return handler.end_headers()
+            if kind != "nothing":
+                handler.send_response(200)
+                handler.send_header("Content-Type", "text/event-stream")
+                handler.end_headers()
+                handler.wfile.write(b'event: message_start\ndata: {"type": "message_start"}\n\nevent: ping\ndata: {"type": "ping"}\n\n')
+            if kind == "answer":
+                handler.wfile.write(b'event: content_block_start\ndata: {"type": "content_block_start"}\n\n')
+            else:
+                handler.connection.settimeout(5)
+                gone.append(handler.rfile.read(1))  # Ends as soon as UOS hangs up.
+            handler.close_connection = True
+
+        with patch.object(Provider, "do_POST", answer), patch.object(api_bridge, "PATIENCE", 0.3), \
+                patch.object(api_bridge, "local", return_value=home), api_bridge.worker(card, self.key) as (local, token):
+            url = urlsplit(local["base_url"])
+            client = HTTPConnection(url.hostname, url.port, timeout=2)
+            client.request("POST", "/v1/messages", json.dumps(dict(model="one")), {"Authorization": "Bearer " + token, "Idempotency-Key": "once"})
+            try:
+                with client.getresponse() as reply:
+                    result = reply.status, reply.read().count(b"content_block_start")
+            except TimeoutError:
+                result = None
+            count = local["unanswered"]()
+        for _ in range(50):
+            if len(gone) == sum(kind in ("nothing", "start") for kind in plan[:len(seen)]):
+                break
+            time.sleep(0.05)
+        self.assertEqual(gone, [b""] * len(gone))
+        return result, seen, count > 0, len(gone)
+
+    def test_a_request_that_gets_stuck_is_sent_once_more(self):
+        for first in ("nothing", "start"):
+            self.assertEqual(self.stuck([first, "answer"]), ((200, 2), ["once", None], True, 1))
+        self.assertEqual(self.stuck(["answer"]), ((200, 2), ["once"], False, 0))
+        self.assertEqual(self.stuck(["error"]), ((529, 0), ["once"], False, 0))  # The client decides about this one.
+        self.assertEqual(self.stuck(["nothing", "nothing"]), (None, ["once", None], True, 2))  # Never a third one.
+        self.assertEqual(self.stuck(["nothing"], home=True), (None, ["once"], False, 1))
+
+    def test_a_model_on_this_computer_may_take_its_time(self):
+        for url, here in (("http://localhost:11434", True), ("http://127.0.0.1:1", True), ("http://[::1]:1/v1", True),
+                          ("https://api.example.com", False), ("https://127.example.com", False)):
+            self.assertEqual(api_bridge.local(url), here, url)
+
+    def test_both_requests_count_for_the_limit(self):
+        with patch.object(ai, "charge") as charge, patch.object(ai, "budget_kind", return_value="tokens"):
+            ai.settle(self.ws, "lab", {}, "2026-01", dict(refused=[], answered=lambda: True, unanswered=lambda: 70), (10, 5, 3, 2))
+        self.assertEqual(charge.call_args.args[-1], (80, 5, 3, 2))
 
     def test_an_error_keeps_what_the_client_needs(self):
         card = dict(base_url=self.address, runner="claude", models=["one"])

@@ -24,6 +24,8 @@ Models that pass also appear in [Managers](relay.md). The account starts off. Tu
 if you agree to spend its money or tokens and send your chat and project files to the provider.
 The manager and workers share the budget. A manager reads the project and the chat at every step, so it uses many more tokens than a worker. Removing the account also removes it from the handover order.
 
+If a provider has sent nothing for 30 seconds, UOS sends the request once more and takes the first answer. The provider may charge for both, so both count for the limit. Models on your own computer get only one request.
+
 **New key** replaces the key without a paid test. **Change limit** sets a new total. What was spent still counts. **Remove** deletes the account and its key.
 Do this on the computer. Keys stay in the login Keychain on macOS, in a file protected by
 Windows DPAPI for your user, or in the Linux key store through `secret-tool`. Without that tool,
@@ -116,6 +118,8 @@ Denemeyi geçen modeller [Yöneticiler](relay.md) bölümünde de görünür. He
 Yalnızca hesabın parasını veya tokenini harcamayı ve sohbetinle proje dosyalarını sağlayıcıya
 göndermeyi kabul ediyorsan aç. Yönetici ve işçiler aynı bütçeyi kullanır. Yönetici her adımda projeyi ve sohbeti okur, bu yüzden bir işçiden çok daha fazla token harcar.
 Hesabı kaldırınca devir sırasından da çıkar.
+
+Sağlayıcı 30 saniye boyunca hiçbir şey göndermezse UOS isteği bir kez daha gönderir ve ilk gelen cevabı alır. Sağlayıcı ikisini de ücretlendirebilir, bu yüzden ikisi de sınıra sayılır. Bilgisayarındaki modellere yalnızca tek istek gider.
 
 **Yeni anahtar** ücretli deneme yapmadan anahtarı değiştirir. **Sınırı değiştir** yeni bir toplam belirler. Önceki harcama da sayılır. **Kaldır** hesabı ve anahtarı siler.
 Bu işlemler yalnızca bilgisayarda yapılır. Anahtar macOS'te oturum anahtar zincirinde,

@@ -689,6 +689,8 @@ def settle(ws, pool, card, month, local, tokens, **options):
     refused = local.get("refused")
     if not tokens and refused and refused[0] < 500 and not local["answered"]():
         tokens = (0, 0)  # The provider did no work.
+    if tokens and local.get("unanswered") and local["unanswered"]():
+        tokens = (tokens[0] + local["unanswered"](), *tokens[1:])
     if budget_kind(card) and tokens:
         charge(ws, pool, card, month, tokens, **options)
     return refused

@@ -5,6 +5,7 @@ from http.client import HTTPConnection, HTTPSConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import queue
 import re
 import secrets
 import socket
@@ -31,11 +32,23 @@ def hide(key):
     return lambda line: pattern.sub(b"[removed]", line)
 
 
-def forward(reply, write, clean):
+def local(url):
+    """A model on this computer answers late because it works. A second request would only slow it down."""
+    host = urlsplit(url).hostname or ""
+    return host in ("localhost", "::1") or re.fullmatch(r"127(?:\.\d+){3}", host) is not None
+
+
+def silent(head):
+    """Has the provider only confirmed the request so far?"""
+    return not any(line.startswith(b"data:") and not any(name in line for name in EARLY) for line in head.split(b"\n")[:-1])
+
+
+def forward(reply, write, clean, data=b""):
     """Pass on whole lines. Events and JSON cannot be read before the end of a line anyway."""
     rest = b""
-    while reply.length != 0:  # None for chunks and answers without a length.
-        data = reply.read1(65536)  # Unlike readline(), it reports a missing last chunk.
+    while True:
+        if not data and reply.length != 0:  # None for chunks and answers without a length.
+            data = reply.read1(65536)  # Unlike readline(), it reports a missing last chunk.
         if not data:
             break
         lines, end, tail = data.rpartition(b"\n")
@@ -43,6 +56,7 @@ def forward(reply, write, clean):
             write(clean(rest + lines + end))
             rest = b""
         rest += tail
+        data = b""
     if rest:
         write(clean(rest))
     if reply.length:
@@ -68,6 +82,8 @@ def error_name(body):
 
 
 PASSED = ("Accept", "anthropic-version", "anthropic-beta", "Idempotency-Key")
+PATIENCE = 30  # Seconds. Healthy answers began within 21, also with a long first message.
+EARLY = (b'"message_start"', b'"ping"', b'"response.created"', b'"response.in_progress"', b'"response.queued"')
 RETRY = ("Retry-After", "retry-after-ms", "x-should-retry")
 
 
@@ -127,46 +143,98 @@ class Handler(BaseHTTPRequestHandler):
         for name in PASSED:
             if name in self.headers:
                 headers[name] = self.headers[name]
-        base = server.card["base_url"]
-        upstream = connection(base, 600)  # As long as the clients wait themselves.
-        peer = None
+        done, tries = queue.Queue(), []
+
+        def send():
+            tries.append(Try(server, route, raw, headers, done))
+            threading.Thread(target=tries[-1].run, daemon=True).start()
+
         started = False
         try:
-            upstream.connect()
-            peer = upstream.sock
-            server.peers.add(peer)
-            if not server.active:
-                return
-            key = server.secret
-            headers["Authorization"] = "Bearer " + key
-            upstream.request("POST", urlsplit(base).path.rstrip("/") + route, raw, headers)
-            clean = hide(key)
-            with upstream.getresponse() as reply:
-                # Never copy other headers, reason phrases, cookies or redirect targets.
-                if not 200 <= reply.status < 300 or reply.getheader("Content-Encoding", "identity") != "identity":
-                    failed = 400 <= reply.status <= 599
-                    body = problem(reply, clean) if failed else b""
-                    server.refused[:] = [reply.status, error_name(body)]
-                    return self.refuse(reply.status if failed else 502, body,
-                                       [(name, reply.headers[name]) for name in RETRY
-                                        if re.fullmatch(r"[\w ,:.-]{1,40}", reply.headers.get(name, ""))])
-                started = server.answered = True
-                self.close_connection = True
-                self.send_response(reply.status)
-                stream = reply.getheader("Content-Type", "").startswith("text/event-stream")
-                self.send_header("Content-Type", "text/event-stream" if stream else "application/json")
-                self.send_header("Transfer-Encoding", "chunked")
-                self.send_header("Connection", "close")
-                self.end_headers()
-                forward(reply, self.chunk, clean)
-                self.chunk(b"")
+            send()
+            try:
+                found = done.get(timeout=PATIENCE)
+            except queue.Empty:  # Some requests get stuck at the provider. A second one is often answered at once.
+                if server.active and not local(server.card["base_url"]):
+                    headers.pop("Idempotency-Key", None)  # With the same key, the provider could wait for the stuck one.
+                    server.unanswered += len(raw) // 3  # The provider may count both. Rather too many tokens than too few.
+                    send()
+                found = done.get()
+            if not found.good and len(tries) == 2:
+                found = done.get()  # One failed. The other can still answer.
+            if found.reply is None:
+                raise HTTPException("No answer.")
+            reply, clean = found.reply, hide(found.key)
+            # Never copy other headers, reason phrases, cookies or redirect targets.
+            if not found.good:
+                failed = 400 <= reply.status <= 599
+                body = problem(reply, clean) if failed else b""
+                server.refused[:] = [reply.status, error_name(body)]
+                return self.refuse(reply.status if failed else 502, body,
+                                   [(name, reply.headers[name]) for name in RETRY
+                                    if re.fullmatch(r"[\w ,:.-]{1,40}", reply.headers.get(name, ""))])
+            started = server.answered = True
+            for other in tries:
+                if other is not found:
+                    other.close()
+            self.close_connection = True
+            self.send_response(reply.status)
+            self.send_header("Content-Type", "text/event-stream" if found.stream else "application/json")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            forward(reply, self.chunk, clean, found.head)
+            self.chunk(b"")
         except (HTTPException, OSError, ValueError):
             if not started:
                 server.refused[:] = [502, ""]
                 self.refuse(502)
         finally:
-            server.peers.discard(peer)
-            upstream.close()
+            for one in tries:
+                one.close()
+
+
+class Try:
+    """One request to the provider, up to the point where it really begins to answer."""
+
+    def __init__(self, server, route, raw, headers, done):
+        self.server, self.route, self.raw, self.headers, self.done = server, route, raw, dict(headers), done
+        self.peer = self.reply = None
+        self.head, self.good, self.stream, self.closed = b"", False, False, False
+        self.upstream = connection(server.card["base_url"], 600)  # As long as the clients wait themselves.
+
+    def run(self):
+        try:
+            self.upstream.connect()
+            self.peer = self.upstream.sock
+            self.server.peers.add(self.peer)
+            if self.closed or not self.server.active:
+                raise HTTPException("Not needed any more.")
+            self.key = self.server.secret
+            self.headers["Authorization"] = "Bearer " + self.key
+            self.upstream.request("POST", urlsplit(self.server.card["base_url"]).path.rstrip("/") + self.route, self.raw, self.headers)
+            reply = self.upstream.getresponse()
+            self.good = 200 <= reply.status < 300 and reply.getheader("Content-Encoding", "identity") == "identity"
+            self.stream = reply.getheader("Content-Type", "").startswith("text/event-stream")
+            while self.good and self.stream and reply.length != 0 and silent(self.head):
+                data = reply.read1(65536)
+                if not data:
+                    break
+                self.head += data
+            self.reply = reply
+        except (HTTPException, OSError, ValueError, AttributeError):  # AttributeError: closed while it was reading.
+            self.good = False
+        self.done.put(self)
+
+    def close(self):
+        self.closed = True
+        self.server.peers.discard(self.peer)
+        if self.peer:
+            with suppress(OSError):
+                self.peer.shutdown(socket.SHUT_RDWR)
+        if self.reply or not self.peer:
+            with suppress(OSError):
+                self.upstream.close()
 
 
 class Bridge(ThreadingHTTPServer):
@@ -191,13 +259,14 @@ def worker(card, key):
     token = secrets.token_urlsafe(32)
     with Bridge(("127.0.0.1", 0), Handler) as server:
         server.card, server.secret, server.token = card, key, token.encode()
-        server.peers, server.refused, server.answered = set(), [], False
+        server.peers, server.refused, server.answered, server.unanswered = set(), [], False, 0
         server.active = True
         thread = threading.Thread(target=server.serve, daemon=True)
         thread.start()
         url = f"http://127.0.0.1:{server.server_port}"
         try:
-            yield dict(card, base_url=url + ("/v1" if card["runner"] == "codex" else ""), refused=server.refused, answered=lambda: server.answered), token
+            yield dict(card, base_url=url + ("/v1" if card["runner"] == "codex" else ""), refused=server.refused, answered=lambda: server.answered,
+                       unanswered=lambda: server.unanswered), token
         finally:
             server.active = False
             server.secret = ""

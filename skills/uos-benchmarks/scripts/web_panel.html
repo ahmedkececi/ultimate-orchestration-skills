@@ -1581,6 +1581,8 @@ function relayNow() {
       : approval ? local("Waits for your permission.","İznini bekliyor.") : question ? local("Waits for your answer.","Yanıtını bekliyor.")
       : chat.some(row=>row.from==="user" && row.kind==="message" && row.id>read) ? local("Reads your message next.","Sırada senin mesajın var.")
       : running ? local(running===1 ? "1 job is running." : `${running} jobs are running.`,`${running} iş çalışıyor.`)
+      : chat.findLast(row=>row.kind!=="control")?.from!=="manager"
+        ? local(`Waiting for an answer from ${manager?.label || "the AI"}.`,`Cevap bekleniyor: ${manager?.label || "yapay zekâ"}.`)
       : local("Works on the next step.","Sonraki adım üzerinde çalışıyor.")];
   if (phase==="waiting" && reason) return [local("Work waits.","İş bekliyor."),reason[lang]];
   if (phase==="waiting") return [local("All accounts are full.","Bütün hesaplar dolu."),
