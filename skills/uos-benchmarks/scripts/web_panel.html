@@ -238,7 +238,8 @@ div.chat { display:flex; flex-direction:column; flex:1; min-height:0; width:100%
 .divider { display:flex; align-items:center; gap:10px; color:var(--dim); font-size:12px }
 .divider::before,.divider::after { content:""; height:1px; flex:1; background:var(--rule) }
 .quote-slot { position:relative; flex:none; align-self:center; height:0 }
-.quote-action { position:absolute; bottom:10px; left:50%; transform:translateX(-50%); display:flex; align-items:center; gap:8px;
+.quote-slot > * { position:fixed; z-index:1 }
+.quote-action { display:flex; align-items:center; gap:8px;
   padding:10px 20px; border-radius:99px; font-size:.9375rem; font-weight:650; white-space:nowrap;
   box-shadow:0 6px 24px #0004; -webkit-user-select:none; user-select:none }
 .quote-action,.quote-action:hover { background:var(--ink); color:var(--page) }
@@ -246,11 +247,25 @@ div.chat { display:flex; flex-direction:column; flex:1; min-height:0; width:100%
 .quote { display:block; border-left:3px solid var(--focus); padding:1px 0 1px 10px; font-size:.8125rem; line-height:1.4; color:var(--dim) }
 .quote b { display:block; color:var(--focus); font-size:.8rem }
 .mine .quote { width:100%; min-height:44px; margin-bottom:7px; border-radius:0; white-space:pre-wrap }
-.box .quote { position:relative; background:var(--hover); border-radius:0 12px 12px 0; padding:8px 44px 8px 10px; margin:0 6px 11px }
-.box .quote span { display:block; max-height:4.2em; overflow:auto; white-space:pre-wrap }
+.mine .reply { display:block; margin-bottom:12px; white-space:pre-wrap }
+.box .editing { position:relative; background:var(--hover); border-radius:0 12px 12px 0; padding:8px 44px 8px 10px; margin:0 6px 11px }
+.box .editing span,.quote-editor .quote span { display:block; max-height:4.2em; overflow:auto; white-space:pre-wrap }
+.editing .icon { position:absolute; top:0; right:0; font-size:20px }
 .quotes { max-height:32dvh; overflow:auto }
-.quotes .quote + .quote { margin-top:-5px }
-.quote .icon { position:absolute; top:0; right:0; font-size:20px }
+.quotes .quote { display:flex; align-items:center; border:0; padding:0; background:var(--hover); border-radius:12px }
+.quotes .quote + .quote { margin-top:4px }
+.quote-draft { flex:1; display:flex; align-items:center; gap:8px; padding:0 8px; white-space:nowrap }
+.quote-draft .excerpt { flex:1; overflow:hidden; text-overflow:ellipsis }
+.quote-draft .pill { flex:none; color:var(--ink) }
+.quotes .icon,.quote-editor .icon { background:none; font-size:20px }
+.quote-editor { width:min(23rem,100vw - 16px); padding:10px; border:1px solid var(--edge); border-radius:18px; background:var(--card);
+  box-shadow:0 6px 30px #0004; display:flex; flex-direction:column; gap:8px; overflow:auto }
+.quote-editor > div { display:flex; gap:6px; align-items:flex-start }
+.quote-editor .quote { flex:1; margin:4px 0 0 4px }
+.quote-editor .response { align-items:flex-end; border-top:1px solid var(--rule); padding-top:6px }
+.quote-editor textarea { flex:1; max-height:min(7em + 20px,(100dvh - var(--keyboard,0px))/3) }
+.quote-editor:focus-within { border-color:var(--dim) }
+::highlight(quoting) { background:color-mix(in srgb,var(--focus) 32%,transparent) }
 .flow [data-marked] { border-radius:12px; background:color-mix(in srgb,var(--focus) 18%,transparent) }
 .flow .mine[data-marked] > .text { box-shadow:0 0 0 2px var(--focus) }
 .text p,.text ul,.text ol,.text pre { margin:0 0 8px; white-space:pre-wrap }
@@ -292,8 +307,9 @@ div.chat { display:flex; flex-direction:column; flex:1; min-height:0; width:100%
 .composer { position:relative; flex:none; margin-bottom:20px }
 .box { padding:6px 10px 9px; border:1px solid var(--edge); border-radius:22px; background:var(--card); max-height:45dvh; overflow:auto }
 .box:focus-within { border-color:var(--dim) }
-.composer textarea { display:block; width:100%; max-height:22dvh; min-height:44px; padding:10px 5px; border:0; outline:0; resize:none;
-  background:none; color:var(--ink); font:inherit; font-size:max(16px,1rem); field-sizing:content }
+.composer textarea { max-height:22dvh; field-sizing:content }
+.chat textarea { display:block; width:100%; min-height:44px; padding:10px 5px; border:0; outline:0; resize:none;
+  background:none; color:var(--ink); font:inherit; font-size:max(16px,1rem) }
 .bar,.bar .end { display:flex; align-items:center; gap:6px }
 .bar .end { margin-left:auto; flex:none }
 .chip { display:flex; align-items:center; gap:6px; justify-content:center; min-height:44px; padding:4px 13px; font-size:.8125rem; font-weight:550; color:var(--dim) }
@@ -468,9 +484,9 @@ svg.sign { fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:roun
   .head { padding-block:0 }
   .composer { margin-bottom:4px }
   .box { padding-block:2px }
-  .box .quote { margin:0 }
+  .box .editing { margin:0 }
   .quotes { max-height:44px }
-  .box .quote span { max-height:1.4em }
+  .box .editing span { max-height:1.4em }
   .box textarea { max-height:44px }
   [data-typing] :is(.barline,.chat .top) { display:none }
   nav { padding-top:3px }
@@ -2100,15 +2116,16 @@ function stepsRow(rows, since) {
   return node;
 }
 // iOS can clear the selection between touching the button and its click.
-let selectedQuote, picking = false, markTimer;
+let selectedQuote, quoteRange, quoteRow, quoteFor, picking = false, markTimer;
 const elementOf = node => node?.nodeType===Node.TEXT_NODE ? node.parentElement : node;
 function chatSelection() {
   const selection = window.getSelection();
   if (selection?.rangeCount && !selection.isCollapsed && elementOf(selection.anchorNode)?.closest(".flow")) return selection;
 }
-function setQuotes(quotes) {
+const hasMessage = () => relayDraft.trim() || draftQuotes.some(quote=>quote.reply);
+function setQuotes(quotes, question=asked()) {
+  if (!hasMessage()) draftFor = question;
   draftQuotes = quotes;
-  if (!relayDraft.trim()) draftFor = asked();
   keepDraft(relayDraft);
   render();
   focusKey("relay-text");
@@ -2131,7 +2148,7 @@ function editCard() {
   const read = draftEdit.id<=Math.max(data.relay.read,data.relay.delivery?.delivered || 0);
   const close = button("remove-edit",()=>setEdit(null),"icon","×");
   close.setAttribute("aria-label",local("Cancel editing","Düzenlemeyi bırak"));
-  return div("quote",el("b","",local("Editing","Düzenleniyor")+" · "+clock(draftEdit.at,true)),
+  return div("quote editing",el("b","",local("Editing","Düzenleniyor")+" · "+clock(draftEdit.at,true)),
     span("",read ? local("The chat goes on from the new version. Files stay as they are.","Sohbet yeni hâlinden devam eder. Dosyalar olduğu gibi kalır.")
       : local("Not delivered yet. Only the new version is sent.","Henüz iletilmedi. Yalnızca yeni hâli gider.")),close);
 }
@@ -2141,8 +2158,9 @@ const quoteButton = button("relay-quote",()=>{
   quoteButton.hidden = true;
   window.getSelection()?.removeAllRanges();
   const {id,text} = selectedQuote;
-  if (draftQuotes.length>=10) return toast(local("Quote up to 10 passages in one message.","Bir mesajda en çok 10 alıntı yap."),true);
-  setQuotes(draftQuotes.some(quote=>quote.id===id && quote.text===text) ? draftQuotes : [...draftQuotes,selectedQuote]);
+  const existing = draftQuotes.find(quote=>quote.id===id && quote.text===text);
+  if (!existing && draftQuotes.length>=10) return quoteLimit();
+  openQuote(existing || selectedQuote);
 }, "quote-action",sign("M4 12c0-3.6 1.9-6 5.2-7l.8 1.7C8.2 7.5 7.3 8.7 7.2 10H10v7H4zm10 0c0-3.6 1.9-6 5.2-7l.8 1.7c-1.8.8-2.7 2-2.8 3.3H20v7h-6z"),span(""));
 quoteButton.hidden = true;
 
@@ -2154,7 +2172,7 @@ quoteButton.onpointerdown = event=>{
 quoteButton.onpointercancel = ()=>{picking=false; selectionChanged()};
 quoteButton.onpointerup = ()=>setTimeout(quoteButton.onpointercancel,400);
 function selectionChanged() {
-  if (picking) return;
+  if (picking || !quoteEditor.hidden) return;
   const selection = chatSelection();
   quoteButton.hidden = true;
   if (!selection || selection.rangeCount!==1) return;
@@ -2170,9 +2188,10 @@ function selectionChanged() {
   }
   selectedQuote = {id:Number(source.getAttribute("data-message")),text,
     from:source.getAttribute("data-from"),at:source.getAttribute("data-at")};
+  quoteRange = selection.getRangeAt(0).cloneRange();
   quoteButton.lastChild.textContent = local("Quote","Alıntıla");
   quoteButton.hidden = false;
-
+  placeQuote();
 }
 document.addEventListener("selectionchange",selectionChanged);
 function passage(node, row) {
@@ -2182,15 +2201,103 @@ function passage(node, row) {
   return node;
 }
 const quotesOf = row => [].concat(row?.quote || []).map(quote=>({...row.source,...quote}));
-// Without a reply it is part of the message that the user still writes.
-function quoteCard(quote, i, reply) {
+function quoteLimit() {
+  toast(local("Quote up to 10 passages in one message.","Bir mesajda en çok 10 alıntı yap."),true);
+}
+function quoteTitle(quote) {
   const who = quote.from==="user" ? local("You","Sen") : local("Manager","Yönetici");
-  const title = el("b","",quote.at ? who+" · "+clock(quote.at,true) : local("Quote","Alıntı"));
-  const text = span("",sample(quote.text)), nth = i ? "-"+i : "";
-  if (reply) return button("quote-"+reply+nth,()=>showOriginal(quote.id),"quote",title,text);
-  const close = button("remove-quote"+nth,()=>setQuotes(draftQuotes.filter(other=>other!==quote)),"icon","×");
+  return quote.at ? who+" · "+clock(quote.at,true) : local("Quote","Alıntı");
+}
+function quoteCard(quote, i) {
+  const nth = i ? "-"+i : "";
+  const row = button("quote-draft"+nth,event=>openQuote(quote,event.currentTarget),"quote-draft",
+    sign("M10 5l-7 6 7 6M3 11h10q8 0 8 8"),span("excerpt","“"+sample(quote.text)+"”"),
+    quote.reply ? span("pill",local("Replied","Yanıtlı")) : null);
+  row.setAttribute("aria-haspopup","dialog");
+  row.title = local("Edit quote","Alıntıyı düzenle");
+  const close = button("remove-quote"+nth,()=>removeQuote(quote),"icon","×");
   close.setAttribute("aria-label",local("Remove quote","Alıntıyı kaldır"));
-  return div("quote",title,text,close);
+  return div("quote",row,close);
+}
+// These nodes stay in the slot while the chat refreshes around them.
+const quoteReply = el("textarea"), quotePreview = div("quote",el("b"),span(""));
+quoteReply.key = "quote-reply";
+quoteReply.rows = 1;
+const quoteAdd = button("quote-add",addQuote,"round send",sign("M12 21V3M4 11l8-8 8 8"));
+const quoteRemove = button("quote-remove",()=>removeQuote(selectedQuote),"icon",sign("M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"));
+const quoteClose = button("quote-close",closeQuote,"icon","×");
+const quoteEditor = div("quote-editor",div("",quotePreview,quoteClose),div("response",quoteReply,quoteRemove,quoteAdd));
+quotePreview.id = "quote-preview";
+quoteEditor.setAttribute("role","dialog");
+quoteEditor.setAttribute("aria-describedby",quotePreview.id);
+quoteEditor.hidden = true;
+quoteButton.setAttribute("aria-haspopup","dialog");
+quoteReply.oninput = ()=>{
+  quoteReply.style.height = "auto";
+  quoteReply.style.height = quoteReply.scrollHeight+"px";
+  placeQuote();
+};
+function placeQuote() {
+  const node = quoteEditor.hidden ? quoteButton : quoteEditor;
+  if (node.hidden) return;
+  const anchor = quoteRow || (matchMedia("(pointer:fine)").matches && quoteRange) || $(".composer");
+  const rect = anchor.getBoundingClientRect();
+  const left = (visualViewport?.offsetLeft || 0)+8, top = (visualViewport?.offsetTop || 0)+8;
+  const width = (visualViewport?.width || innerWidth)-16, height = (visualViewport?.height || innerHeight)-16;
+  node.style.maxWidth = width+"px";
+  node.style.maxHeight = height+"px";
+  const x = rect.left+(rect.width-node.offsetWidth)/2, y = rect.top-node.offsetHeight-8;
+  const above = y>=top || anchor!==quoteRange;
+  node.style.left = Math.max(left,Math.min(x,left+width-node.offsetWidth))+"px";
+  node.style.top = Math.max(top,Math.min(above ? y : rect.bottom+8,top+height-node.offsetHeight))+"px";
+}
+function openQuote(quote, row) {
+  if (!quoteEditor.hidden && quoteChanged()) return quoteReply.focus();
+  selectedQuote = quote;
+  quoteRow = row;
+  quoteFor = asked();
+  if (row) quoteRange = null;
+  if (quoteRange && window.CSS?.highlights && window.Highlight)
+    window.CSS.highlights.set("quoting",new window.Highlight(quoteRange));
+  quotePreview.firstChild.textContent = quoteTitle(quote);
+  quotePreview.lastChild.textContent = sample(quote.text);
+  quotePreview.lastChild.scrollTop = 0;
+  quoteReply.value = quote.reply || "";
+  quoteReply.placeholder = local("Reply to this","Bu bölüme yanıt yaz");
+  quoteReply.setAttribute("aria-label",quoteReply.placeholder);
+  quoteEditor.setAttribute("aria-label",local("Quote","Alıntı"));
+  quoteAdd.title = local("Add","Ekle");
+  quoteRemove.title = local("Remove quote","Alıntıyı kaldır");
+  quoteAdd.setAttribute("aria-label",quoteAdd.title);
+  quoteRemove.setAttribute("aria-label",quoteRemove.title);
+  quoteClose.setAttribute("aria-label",local("Close","Kapat"));
+  quoteRemove.hidden = !draftQuotes.includes(quote);
+  quoteEditor.hidden = false;
+  quoteReply.oninput();
+  quoteReply.focus({preventScroll:true});
+}
+const quoteChanged = () => quoteReply.value!==(selectedQuote.reply || "");
+function closeQuote() {
+  window.CSS?.highlights?.delete("quoting");
+  quoteEditor.hidden = true;
+  quoteRow = quoteRange = selectedQuote = null;
+  focusKey("relay-text");
+}
+function removeQuote(quote) {
+  if (quote===selectedQuote) closeQuote();
+  setQuotes(draftQuotes.filter(other=>other!==quote));
+}
+function addQuote() {
+  const reply = quoteReply.value.trim();
+  if (Array.from(reply).length>2000) return toast(local("Keep your reply to 2000 characters or fewer.","Yanıtın en fazla 2000 karakter olsun."),true);
+  const quotes = draftQuotes.slice(), index = quotes.indexOf(selectedQuote);
+  if (index<0 && quotes.length>=10) return quoteLimit();
+  const quote = {...selectedQuote};
+  if (reply) quote.reply = reply;
+  else delete quote.reply;
+  quotes[index<0 ? quotes.length : index] = quote;
+  closeQuote();
+  setQuotes(quotes,quoteFor);
 }
 function deliveryState(row) {
   const {delivery,read,phase,reason} = data.relay;
@@ -2232,7 +2339,10 @@ function messageRow(row, before) {
   if (quiet) about.push(clock(row.at));
   else if (mine) about.push(row.place==="chat" ? local("in your own chat","kendi sohbetinde") : deliveryState(row));
   const text = row.kind==="control" ? [controlWord(row.text)] : mine || quiet ? inline(translated(row)) : markdown(translated(row));
-  const body = row.quote ? div("text",...quotesOf(row).map((quote,i)=>quoteCard(quote,i,row.id)),passage(span("",...text),row)) : div("text",...text);
+  const body = row.quote ? div("text",...quotesOf(row).flatMap((quote,i)=>[
+    button("quote-"+row.id+(i ? "-"+i : ""),()=>showOriginal(quote.id),"quote",el("b","",quoteTitle(quote)),span("",sample(quote.text))),
+    quote.reply ? passage(span("reply",...inline(quote.reply)),row) : null
+  ]),passage(span("",...text),row)) : div("text",...text);
   if (!quiet && !row.quote) passage(body,row);
   const node = div("message "+(quiet ? "notice" : mine ? "mine" : "theirs"),
     !quiet && (!before || seconds(before,row.at)>600) ? el("small","when",clock(row.at)) : null,
@@ -2405,7 +2515,7 @@ function closeSheet() {
 }
 function sendText(now=false) {
   const sent = relayDraft, text = sent.trim(), question = draftEdit ? null : asked();
-  if (!text) return toast(local("Write a message first.","Önce bir mesaj yaz."),true);
+  if (!hasMessage()) return toast(local("Write a message first.","Önce bir mesaj yaz."),true);
   if (new TextEncoder().encode(JSON.stringify(text)).length>16000)
     return toast(local("This message is too long. Send it in parts.","Bu mesaj çok uzun. Bölerek gönder."),true);
   if (!draftEdit && draftFor!==question) {
@@ -2419,7 +2529,14 @@ function sendText(now=false) {
 function sendChat(fields, sent) {
   const quotes = draftQuotes, edit = fields.action==="say" ? draftEdit : null;
   if (edit) fields.edit = edit.id;
-  const cited = quotes.map(({id,text})=>({id,text}));
+  const cited = quotes.map(({id,text,reply})=>reply ? {id,text,reply} : {id,text});
+  // With no general message, the last reply supplies the required closing text.
+  if (!fields.text) {
+    const index = cited.findLastIndex(quote=>quote.reply);
+    const [{id,text,reply}] = cited.splice(index,1);
+    fields.text = reply;
+    cited.push({id,text});
+  }
   if (cited.length) fields.quote = cited.length>1 ? cited : cited[0];
   changeRelay(fields,()=>{
     toEnd = true;
@@ -2538,9 +2655,9 @@ function chat() {
   field.value = relayDraft;
   field.placeholder = question && !draftEdit ? local("Write your own answer","Kendi yanıtını yaz") : local("Write to the manager","Yöneticiye yaz");
   field.setAttribute("aria-label",field.placeholder);
-  const typed = () => "composer"+(relayDraft.trim() ? " typed" : "");
+  const typed = () => "composer"+(hasMessage() ? " typed" : "");
   field.oninput = event => {
-    if (!relayDraft.trim()) draftFor = asked();
+    if (!hasMessage()) draftFor = asked();
     keepDraft(event.target.value);
     event.target.closest(".composer").className = typed();
   };
@@ -2573,7 +2690,7 @@ function chat() {
   panel.hidden = !relayQuota && !relayModes;
   panel.setAttribute("role","dialog");
   panel.setAttribute("aria-label",relayModes ? local("When should it ask you?","Sana ne zaman sorsun?") : model.title);
-  const cards = div("quotes",...draftQuotes.map((quote,i)=>quoteCard(quote,i)));
+  const cards = div("quotes",...draftQuotes.map(quoteCard));
   cards.hidden = !draftQuotes.length;
   const edits = draftEdit ? editCard() : div("");
   edits.hidden = !draftEdit;
@@ -2581,10 +2698,11 @@ function chat() {
   composer.hidden = off && !relayDraft && !draftQuotes.length && !draftEdit;
   const flow = div("flow",log,live,ask);
   flow.tabIndex = 0;
-  // The button floats above the message box and takes no row of its own.
+  // A refresh must leave the selection button and any unfinished reply in place.
   const slot = div("quote-slot");
+  slot.key = "quote-slot";
   if ($(".quote-slot")) slot.unchanged=true;
-  else slot.append(quoteButton);
+  else slot.append(quoteButton,quoteEditor);
   return [div("chat",top,flow,slot,composer)];
 }
 function questionText(text) {
@@ -2612,6 +2730,7 @@ function fit() {
   root.style.setProperty("--room",Math.max(88,Math.floor(available))+"px");
   if (chatSelection()) selectionChanged();
   else if (wasAtEnd && hiddenPart(flow)-flow.scrollTop>1) flow.scrollTop=hiddenPart(flow);
+  if (!quoteEditor.hidden) placeQuote();
 }
 const room = window.ResizeObserver && new ResizeObserver(fit);
 let watched;
@@ -2632,6 +2751,7 @@ function keyboard() {
     }
   }
   if (!zoom) fit();
+  else placeQuote();
 }
 document.addEventListener("focusin",event=>{
   if (!writing(event.target)) return;
@@ -2803,7 +2923,8 @@ addEventListener("hashchange",()=>{if (data && shortcuts().includes(linkedTab())
 document.addEventListener("keydown",event=>{
   if (!data || event.altKey || event.metaKey || event.ctrlKey) return;
   const key=event.key, list=tabs();
-  if (key==="Escape" && opened!==null) back();
+  if (key==="Escape" && tab==="chat" && !quoteEditor.hidden) closeQuote();
+  else if (key==="Escape" && opened!==null) back();
   else if (key==="Escape" && todoAsk!==null) closeTodoAsk();
   else if (key==="Escape" && (relayQuota || relayModes)) focusKey(closeSheet());
   else if (key==="Escape" && askFull) { askFull=false; render(); focusKey("mode-full") }
@@ -2815,10 +2936,11 @@ document.addEventListener("keydown",event=>{
     render();
   }
   else if (key==="Escape" && !list.includes(tab)) go(tab==="settings" ? returnTab : tab==="guide" ? "settings" : "general");
-  else if (event.target.matches(".composer textarea") && key==="Enter" && !event.shiftKey && !event.isComposing
+  else if (event.target.matches(".chat textarea") && key==="Enter" && !event.shiftKey && !event.isComposing
            && matchMedia("(pointer:fine)").matches) {
     event.preventDefault();
-    sendText();
+    if (event.target===quoteReply) addQuote();
+    else sendText();
   }
   else if (event.target.closest("input,textarea,select")) return;
   else if (/^[1-9]$/.test(key) && shortcuts()[key-1]) go(shortcuts()[key-1]);
@@ -2828,6 +2950,7 @@ document.addEventListener("keydown",event=>{
   }
 });
 document.addEventListener("click",event=>{
+  if (!quoteEditor.hidden && !event.target.closest(".quote-editor") && !quoteChanged()) closeQuote();
   if ((relayQuota || relayModes) && !event.target.closest(".composer")) closeSheet();
 },true);  // Before the button's own action, which can replace that button.
 let marks={}, phonesRead=0;
@@ -2881,6 +3004,7 @@ async function update() {
   setTimeout(update,document.hidden ? 5000 : 1250-Date.now()%1000);
 }
 addEventListener("scroll",event=>{
+  if (!quoteEditor.hidden && event.target.matches?.(".flow,.quotes,.box")) placeQuote();
   const flow = $(".flow");
   if (!flow || event.target!==flow) return;
   wasAtEnd = atEnd();
