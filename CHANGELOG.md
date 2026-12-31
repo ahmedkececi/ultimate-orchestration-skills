@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **All projects in one panel.** Tap the project name at the top left to change projects, now also in the panel on the computer. A project joins the list when you open its panel once. Your phone shows it too, without a new QR code or a second icon. If you want to choose the projects for the phone yourself, turn off "Add projects automatically" under Connected phones in Settings.
 - **Write from the panel without handover.** Writing to your chat from the panel or phone and handing over when your quota ends are now two switches under Managers. If you had handover on, both stay on. Without handover, your chat waits for its own quota.
+- **Model, thinking level and context of your own chat.** Press the model name in Chat to see all three, also when no other manager has taken over. You can change the model and the thinking level there: in Claude Code at once, in Antigravity with your next message from the panel, in Codex while it is closed.
 - **Phone connection without a command.** Turn on "Start with my chat" under Connected phones in Settings. After a restart of the computer, the phone connection then starts when you open a chat in a project with UOS. This is off at first.
 
 ### Fixed

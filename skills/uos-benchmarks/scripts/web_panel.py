@@ -174,6 +174,9 @@ class DemoRelay:
     def set_lang(self, ws, lang):
         pass
 
+    def tune(self, ws, name, value):
+        pass
+
     def set_mode(self, ws, mode, *, branch=None):
         full = mode == "full"
         self.data.update(mode=mode, until_full=utc(datetime.now(timezone.utc) + timedelta(hours=8)) if full else None)
@@ -581,8 +584,11 @@ class Reader:
             reason, delivery = found["reason"], found.get("delivery") or {}
             if delivery.get("model") and found["manager"]:  # The user picked these in the app.
                 found["manager"] = {**found["manager"], "model": delivery["model"], "effort": delivery["effort"]}
+            found["context"] = found["context"] or delivery.get("context")
             return {"at": at, "health": self.relay_health(state["beat"]), "read": state["read"], "branch": self.branch_read[1],
-                    "delivery": found.get("delivery"),
+                    "delivery": delivery and dict(delivery, models=[[model, model_name(model)] for model in dict.fromkeys(
+                        [*self.relay.MODELS.get(found["manager"]["pool"].partition(":")[0], ()), delivery["model"]])]
+                        if found["manager"] and delivery.get("model") else []) or None,
                     **{key: found[key] for key in ("enabled", "handover", "mode", "adapt", "phase", "following")}, "until": moment(found["until"]),
                     "reason": dict(zip(("en", "tr"), reason)) if reason else None,
                     "until_full": moment(found["until_full"]),
@@ -653,9 +659,9 @@ class Reader:
                     raise relay.RelayError("The branch has changed. Look again.")
                 relay.set_mode(ws, fields["mode"], branch=branch or None)
                 return "Saved.",
-            if action in ("adapt", "move", "use", "model", "effort", "fast"):
+            if action in ("adapt", "tune", "move", "use", "model", "effort", "fast"):
                 change = {"move": relay.move, "use": relay.switch,
-                          "model": relay.choose_model, "effort": relay.choose_effort, "fast": relay.set_fast,
+                          "model": relay.choose_model, "effort": relay.choose_effort, "fast": relay.set_fast, "tune": relay.tune,
                           "adapt": relay.set_adapt}[action]
                 change(ws, *fields.values())
                 return "Saved.",
@@ -753,6 +759,7 @@ CONTROLS = ("handover", "pause", "resume", "stop", "back", "stay", "fresh")
 RELAY_FIELDS = {"on": {}, "chat": {}, "off": {}, "mode": {"mode": str, "branch": str}, "move": {"pool": str, "step": int},
                 "use": {"pool": str, "on": bool}, "model": {"pool": str, "model": str},
                 "effort": {"pool": str, "effort": str}, "fast": {"pool": str, "on": bool}, "adapt": {"on": bool},
+                "tune": {"name": str, "value": str},
                 "say": {"text": str, "now": bool}, "answer": {"to": int, "text": str}, "control": {"text": str}}
 
 

@@ -894,7 +894,28 @@ class RelayPanelTests(unittest.TestCase):
         back = self.run_page(page, change=lambda relay: relay["manager"].update(effort="xhigh"))
         self.assertIn({"action": "effort", **pool, "effort": "high"}, back[1])  # The manager had raised it by itself.
         watching = self.run_page(page, change=lambda relay: relay.update(phase="watching"))
-        self.assertEqual(watching[1:], [[], ""])  # The model of the user's own chat is set in that chat.
+        self.assertEqual(watching[1:], [[], "Context61K / 258K · 24%"])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_the_sheet_changes_the_users_own_chat(self):
+        page = '''go("chat"); find("relay-models").onclick(); answer=[true,{message:"Saved."}];
+            for (const key of ["chat-model-gpt-6.3-astra","chat-model-gpt-6.2-sol","chat-effort-high","chat-effort-low"]) if (find(key)) await press(key);
+            out.push(sent.map(row=>row[1]),$(".choices").textContent);'''
+
+        def own(**more):
+            return lambda relay: relay.update(phase="watching", delivery=dict(dict(
+                client="codex", delivered=0, wait=None, model="gpt-6.3-astra", effort="high", want={}, tunable=True,
+                models=[["gpt-6.3-astra", "Astra 6.3"], ["gpt-6.2-sol", "Sol 6.2"]]), **more))
+        sent, words = self.run_page(page, change=own())
+        self.assertEqual(sent, [{"action": "tune", "name": "model", "value": "gpt-6.2-sol"},
+                                {"action": "tune", "name": "effort", "value": "low"}])
+        self.assertNotIn("Counts", words)
+        self.assertIn("Counts from the next message", self.run_page(page, change=own(want={"effort": "low"}))[1])
+        for client, why in (("codex", "only Codex can change"), ("claude", "Restart Claude Code"), ("antigravity", "in the chat itself")):
+            sent, words = self.run_page(page, change=own(tunable=False, client=client))
+            self.assertEqual(sent, [])
+            self.assertIn("Astra 6.3 · High", words)
+            self.assertIn(why, words)
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
     def test_text_of_an_ai_is_text_and_an_old_reading_is_ignored(self):

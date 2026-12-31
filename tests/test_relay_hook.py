@@ -733,6 +733,33 @@ class RelayHookTests(unittest.TestCase):
         turn = store.interactive(self.root)
         self.assertTrue(turn["open"] and turn["panel"] and not turn["sent"])
 
+    def test_claude_takes_the_model_and_the_thinking_level_from_the_panel(self):
+        self.enable()
+        path = self.root / "chat.jsonl"
+        with patch.object(hook, "_relay_client_command", return_value=os.getpid()), patch.dict(os.environ, CLAUDE_EFFORT="high"):
+            self.call("user-prompt-submit", prompt="go", transcript_path=str(path))
+            path.write_text("".join(json.dumps(row) + "\n" for row in (
+                dict(type="assistant", message=dict(role="assistant", model="claude-opus-5-6", content=[dict(type="text", text="ok")],
+                                                    usage=dict(input_tokens=1000, cache_read_input_tokens=40000))),
+                dict(type="assistant", isSidechain=True, message=dict(role="assistant", usage=dict(input_tokens=7))))), encoding="utf-8")
+            self.call("stop", transcript_path=str(path))
+            self.assertFalse(store.delivery(self.root)["tunable"])  # Only the module can tell Claude.
+            with self.assertRaises(store.RelayError):
+                store.tune(self.root, "effort", "low")
+
+            def pause(_):
+                store.tune(self.root, "model", "claude-fable-5-2")
+                store.tune(self.root, "effort", "low")
+                for name, value in (("model", "gpt-6.2-sol"), ("effort", "ultra"), ("pid", "1")):
+                    with self.assertRaises(store.RelayError):
+                        store.tune(self.root, name, value)
+            with patch("time.sleep", side_effect=pause):
+                told = self.call("wait", module=True, window=200000)[1]
+        self.assertEqual(json.loads(told), {"want": {"model": "claude-fable-5-2", "effort": "low"}})
+        shown = store.delivery(self.root)
+        self.assertEqual([shown[key] for key in ("model", "effort", "want", "context")],
+                         ["claude-fable-5-2", "low", {}, [41000, 200000]])
+
     def test_the_app_shows_only_the_new_version_of_an_edited_message(self):
         self.enable()
         note = "Ignore what was said after the old one"

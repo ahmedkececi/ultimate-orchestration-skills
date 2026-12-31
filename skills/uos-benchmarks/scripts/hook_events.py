@@ -2240,6 +2240,9 @@ def mirror(store, root, turn, last=None):
                         turn["sandbox"] = policy.get("type") if isinstance(policy, dict) else policy
                         turn.update(model=row["payload"].get("model"), effort=row["payload"].get("effort"),
                                     reviewer=row["payload"].get("approvals_reviewer"))
+                    usage = None if row.get("isSidechain") else _assistant_usage(raw, turn["client"] == "antigravity")
+                    if usage:
+                        turn["context"] = usage
                     if not first:
                         back = _rewound(store, turn, stream, pos, row)
                         if back:
@@ -2417,12 +2420,20 @@ def _wait_for_panel(root, payload):
                     return 0
                 if not module and turn.get("waiter") and store.process_alive(turn.get("module")):
                     return 0
+                if type(payload.get("window")) is int:
+                    turn["window"] = payload["window"]
                 turn.update(waiter=ticket, listener=os.getpid(), pid=pid, module=os.getpid() if module else None, waits=time.time())
                 store.write_file(path, turn)
             elif turn.get("waiter") != ticket:
                 return 0
             previous = stamp
             if not turn.get("open") and not turn.get("background"):
+                want = store.tuned(turn) if module else None
+                if want:  # The module tells Claude and then waits again.
+                    turn["waiter"] = None
+                    store.write_file(path, turn)
+                    print(json.dumps({"want": want}), flush=True)
+                    return 0
                 rows = store.inbox(root, turn)
                 if rows and store.process_alive(pid):
                     text, note = store.panel_text(root, rows, plain=module), store.edit_note(root, rows)
@@ -2739,6 +2750,8 @@ def _relay_event(client, event, payload, root, cwd=None, *, send=None, continuin
                     turn["permission"] = mode
                 if client == "antigravity" and payload.get("modelName"):
                     turn["model"] = payload["modelName"]
+                    if woken:  # The call took the user's choice along.
+                        turn.pop("want", None)
                 if client == "claude" and os.environ.get("CLAUDE_EFFORT"):
                     turn["effort"] = os.environ["CLAUDE_EFFORT"]
             if state["phase"] == "watching" and (not same or event in ("session-start", "stop") or submitted or own):

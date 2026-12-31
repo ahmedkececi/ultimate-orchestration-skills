@@ -63,7 +63,9 @@ async function hear($: EngineInterface, stdin: string) {
 async function listen($: EngineInterface) {
   const env = await $.process.hookEnv()
   const argv = ['-I', '-B', scripts(env.CLAUDE_PLUGIN_ROOT) + 'orchestration_hook.py', '--client', 'claude', '--event', 'wait']
-  const input = JSON.stringify({ session_id: await $.session.id(), cwd: await $.session.cwd(), module: true })
+  let window: number | undefined
+  try { window = (await $.session.usage()).context.window } catch {} // The message matters more than the size of the context.
+  const input = JSON.stringify({ session_id: await $.session.id(), cwd: await $.session.cwd(), module: true, window })
   for (const python of ['python3', 'python']) {
     try {
       let out = ''
@@ -73,7 +75,13 @@ async function listen($: EngineInterface) {
       if (signal) return // The session has ended or a newer version of this file waits now.
       if (code !== 0) continue
       if (!out) return
-      const { text, back, fold } = JSON.parse(out)
+      const { text, back, fold, want } = JSON.parse(out)
+      if (want) {
+        // As if the user had typed it there. Both count for this chat only.
+        for (const command of ['model', 'effort'])
+          if (want[command]) await $.command.run({ command, args: want[command] }).catch(() => {})
+        return listen($)
+      }
       if (back) await goBack($, back, fold).catch(() => {})
       await $.prompt.submit({ text, asUser: true })
       return

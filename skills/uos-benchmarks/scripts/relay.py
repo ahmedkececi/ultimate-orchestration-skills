@@ -1212,6 +1212,7 @@ class Watcher:
                 token = os.urandom(16).hex()
                 queue = client == "codex" and alive
                 if not queue:
+                    store.tuned(turn)
                     turn.update(background=token, child=None, dispatch=rows[-1]["id"], wait=None, overlap=False,
                                 note=store.edit_note(self.ws, rows))
                     store.write_file(path, turn)
@@ -1263,7 +1264,8 @@ class Watcher:
 
     def send_antigravity(self, path, turn, text):
         try:
-            if antigravity_link.send(turn["session"], text) is not False:
+            model = {"model": turn["model"]} if store.tuned(turn) else {}  # The hook forgets the wish when it has arrived.
+            if antigravity_link.send(turn["session"], text, **model) is not False:
                 return
         except OSError:
             pass

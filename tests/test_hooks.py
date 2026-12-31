@@ -1522,7 +1522,8 @@ class HookConfigFilesTests(unittest.TestCase):
             const run = async (root, answers, e = {}) => {
               const hooks = {}, log = [];
               register((name, ...rest) => { hooks[name] = rest.at(-1); });
-              const $ = {session: {id: async () => "s1", cwd: async () => "/work"}, prompt: {submit: async p => log.push(p)},
+              const $ = {session: {id: async () => "s1", cwd: async () => "/work", usage: async () => ({context: {window: 200000}})},
+                prompt: {submit: async p => log.push(p)}, command: {run: async p => { log.push(p); throw Error("refused"); }},
                 process: {hookEnv: async () => ({CLAUDE_PLUGIN_ROOT: root}), spawn: ({argv, input}) => {
                   log.push([argv[0], argv[3], JSON.parse(input)]);
                   const [code, ...parts] = answers.shift(), signal = code === "SIGTERM" ? code : null;
@@ -1541,6 +1542,7 @@ class HookConfigFilesTests(unittest.TestCase):
               await run("C:\\\\x\\\\uos-benchmarks", [[9009], [0]]);
               await run("C:\\\\x\\\\uos-benchmarks", [["SIGTERM"]]);
               await run("/plugin", [[0]], {agentId: "a1"});
+              await run("/plugin", [[0, '{"want": {"model": "claude-fable-5-2", "effort": "low"}}'], [0]]);
               for (const root of ["/plugin", "C:\\\\x\\\\uos-benchmarks"]) {
                 const hooks = {}, log = [], codes = [1, 0];
                 register((name, ...rest) => { hooks[name] = rest.at(-1); });
@@ -1552,11 +1554,13 @@ class HookConfigFilesTests(unittest.TestCase):
               }
               console.log(JSON.stringify(out));
             })();''')
-        sent = {"session_id": "s1", "cwd": "/work", "module": True}
+        sent = {"session_id": "s1", "cwd": "/work", "module": True, "window": 200000}
+        plugin = ["python3", "/plugin/skills/uos-benchmarks/scripts/orchestration_hook.py", sent]
         copy = "C:\\x\\uos-benchmarks/scripts/orchestration_hook.py"
         self.assertEqual(out, [
-            [["python3", "/plugin/skills/uos-benchmarks/scripts/orchestration_hook.py", sent], {"text": "Yes", "asUser": True}],
+            [plugin, {"text": "Yes", "asUser": True}],
             *[[["python3", copy, sent], ["python", copy, sent]]] * 2, [["python3", copy, sent]], [],
+            [plugin, {"command": "model", "args": "claude-fable-5-2"}, {"command": "effort", "args": "low"}, plugin],
             *[[[python, folder + "/scripts/live_quota.py", "heard", '[{"kind":"seven_day"}]'] for python in ("python3", "python")]
               for folder in ("/plugin/skills/uos-benchmarks", "C:\\x\\uos-benchmarks")]])
 

@@ -81,11 +81,11 @@ def beat():
     return None
 
 
-def send(session, text, wait=15):
+def send(session, text, wait=15, model=None):
     """True when the app took the message, False when it did not, None when nobody can tell."""
     path = folder() / "mail" / f"{os.urandom(16).hex()}.json"
     answer = path.with_suffix(".done")
-    _write(path, json.dumps({"session": session, "text": text, "until": time.time() + wait}))
+    _write(path, json.dumps({"session": session, "text": text, "until": time.time() + wait, "model": model}))
     end, taken = time.monotonic() + wait, False
     while True:
         if answer.exists():
@@ -116,7 +116,7 @@ def _deliver(path):
             if data["until"] > time.time():
                 hidden = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
                 ok = not subprocess.run([os.environ["ANTIGRAVITY_AGENTAPI_EXE"], "agentapi", "send-message", "--as-user",
-                                         data["session"], text], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                         *(["--model=" + data["model"]] if data.get("model") else []), data["session"], text], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                         stderr=subprocess.DEVNULL, timeout=60, **hidden).returncode
     finally:
         letter.unlink(missing_ok=True)

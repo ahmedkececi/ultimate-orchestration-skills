@@ -38,6 +38,7 @@ class RelayError(ValueError):
 
 NO_PROFILE = "Set up UOS in this project first. Ask your AI to start working with UOS here."
 FORGET_ON = "Turn off the chat in the panel before forgetting its data."
+APP_ONLY = "Only the app can change the model of this chat now."
 NO_REMOTE = "Full access needs a branch that is connected to an online repository. Here “Approve for me” is enough."
 WORDS = {
     "Choose a private folder outside the project.": "Projenin dışında özel bir klasör seç.",
@@ -63,6 +64,7 @@ WORDS = {
     "Choose one of your own messages to edit.": "Düzenlemek için kendi mesajlarından birini seç.",
     "Keep the handover note within 6 KB.": "Devir notu en fazla 6 KB olmalı.",
     NO_PROFILE: "Önce bu projede UOS'u kur. Yapay zekâna burada UOS ile çalışmaya başlamasını söyle.",
+    APP_ONLY: "Bu sohbetin modelini şu an yalnızca kendi uygulaması değiştirebilir.",
     FORGET_ON: "Verileri silmeden önce panelden yazışmayı kapat.",
 }
 BROKEN = "The relay data could not be read or saved."
@@ -691,6 +693,46 @@ def settle(ws, turn):
         _record(ws, "state", dict(current, read=turn["delivered"]))
 
 
+def _mind(turn):
+    """The model and the thinking level of the user's own chat."""
+    model, effort = turn.get("model"), turn.get("effort")
+    if model and turn["client"] == "antigravity" and model.rpartition("-")[2] in EFFORTS:
+        model, _, effort = model.rpartition("-")
+    return dict(model=model, effort=effort)
+
+
+def tunable(turn):
+    """Can UOS change the model of the user's own chat? Codex lets no other program change a chat that is open."""
+    if not turn.get("session") or not turn.get("model"):
+        return False
+    return bool(turn.get("module") if turn["client"] == "claude" else
+                turn.get("desktop") if turn["client"] == "antigravity" else False) or process_alive(turn.get("pid")) is False
+
+
+def tune(ws, name, value):
+    """The user picked a model or thinking level for the own chat. It counts from the next message there."""
+    with _locked(ws):
+        turn, current = interactive(ws), state(ws)
+        if current["phase"] != "watching" or not tunable(turn):
+            raise RelayError(APP_ONLY)
+        provider = turn["manager"]["pool"].partition(":")[0]
+        if value not in {"model": (*MODELS[provider], _mind(turn)["model"]), "effort": efforts(provider)}.get(name, ()):
+            raise RelayError("Choose a model from the list.")
+        turn["want"] = {**turn.get("want", {}), name: value}
+        write_file(_path(ws, "interactive.json"), turn)
+
+
+def tuned(turn):
+    """Take the user's choice as the chat's own from now on. The caller tells the app."""
+    want = turn.pop("want", None)
+    if want:
+        mind = {**_mind(turn), **want}
+        turn.update(mind)
+        if turn["client"] == "antigravity":  # The name ends with the thinking level.
+            turn["model"] = "-".join(filter(None, mind.values()))
+    return want
+
+
 def delivery(ws):
     turn = interactive(ws)
     reason = (turn.get("wait") or ("quota" if turn.get("failure") == "quota" else "queue" if turn.get("queued") else
@@ -703,11 +745,12 @@ def delivery(ws):
         reason = "unknown" if alive is None else "write" if alive and turn["client"] == "claude" else None
     # Only the hook listens, so Claude reads a message as a note. hooks/panel.ts may need a moment to take over.
     note = reason == "wake" and not turn.get("module") and time.time() - turn.get("waits", 0) > 5
-    model, effort = turn.get("model"), turn.get("effort")
-    if model and turn["client"] == "antigravity" and model.rpartition("-")[2] in EFFORTS:
-        model, _, effort = model.rpartition("-")
+    used, window = turn.get("context") or (None, None)
+    if used and turn["client"] == "antigravity":
+        from runners import AGY_WINDOW as window
     return dict(client=turn.get("client"), delivered=turn.get("delivered", 0), wait=reason,
-                background=bool(turn.get("background")), model=model, effort=effort, note=note)
+                background=bool(turn.get("background")), **_mind(turn), note=note, want=turn.get("want") or {},
+                tunable=tunable(turn), context=[used, window or turn.get("window")] if used else None)
 
 
 def chat(ws, after=0, limit=200, *, before=None):

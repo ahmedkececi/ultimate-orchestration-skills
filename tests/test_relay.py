@@ -1195,6 +1195,31 @@ class RelayTests(unittest.TestCase):
             self.tick()
         self.assertIn("--app_data_dir=antigravity", launch.call_args.args[0].argv)
 
+    def test_the_panel_sets_the_model_of_the_users_own_chat(self):
+        _, sent = self.antigravity()
+        self.desktop("antigravity", home=str(Path.home().resolve()), knock=True, model="gemini-4-neon-high", context=[5000, None])
+        self.assertEqual(store.delivery(self.ws)["context"], [5000, runners.AGY_WINDOW])
+        self.tick()
+        store.tune(self.ws, "effort", "low")
+        self.post("go on", place="panel")
+        self.tick()
+        call = json.loads(sent.read_text(encoding="utf-8"))
+        self.assertEqual(call[:-1], ["agentapi", "send-message", "--as-user", "--model=gemini-4-neon-low", "desk"])
+        self.assertEqual(store.delivery(self.ws)["want"], {"effort": "low"})  # Until it has arrived.
+        self.desk_hook("antigravity", "user-prompt-submit", call[-1], invocationNum=0, modelName="gemini-4-neon-low")
+        shown = store.delivery(self.ws)
+        self.assertEqual((shown["want"], shown["model"], shown["effort"]), ({}, "gemini-4-neon", "low"))
+
+        self.desktop("codex", model="gpt-6.2-sol", effort="high")
+        with patch.object(store, "process_alive", return_value=True), self.assertRaises(store.RelayError):
+            store.tune(self.ws, "effort", "low")  # Codex lets no other program change an open chat.
+        with patch.object(store, "process_alive", return_value=False):
+            store.tune(self.ws, "effort", "low")
+            self.post("next", place="panel")
+            with patch.object(runners, "run", return_value=runners.Result(errors=[dict(code="launch_config")])) as launch:
+                self.tick()
+        self.assertIn('model_reasoning_effort="low"', launch.call_args.args[0].argv)
+
     def test_antigravity_gets_a_call_and_its_hook_brings_the_message(self):
         _, sent = self.antigravity()
         self.desktop("antigravity", home=str(Path.home().resolve()), knock=True)

@@ -41,6 +41,14 @@ The Antigravity helper only calls the chat, with a short line such as "New messa
 
 Press the model name under the message field in **Chat**. The choices belong to that account and count from the manager's next step. They do not change the workers, whose model UOS picks for each job.
 
+While your own chat manages, the same place shows its model, thinking level and context, and you can change the first two for that chat:
+
+- **Claude Code**: at once, or when the present answer is finished. If the panel asks you to restart Claude Code, it has not loaded the new module of UOS yet.
+- **Antigravity**: with the next message you send from the panel.
+- **Codex**: only while Codex is closed. An open Codex lets no other program change its chat, so change it there.
+
+The rest of this list is about a manager that took over:
+
 - **Thinking level** starts at the level we recommend for the model. Lower it to save quota, raise it for harder work. The manager can change it by itself if you allow that.
 - **Speed** is only there for Codex. [Fast uses twice the quota](https://learn.chatgpt.com/docs/pricing#speed-multipliers) with Astra 6.3 and Sol 6.2. It is off by default and pauses when 10% of the quota is left. Claude's fast mode is not offered, because on subscriptions [it needs paid usage credits](https://code.claude.com/docs/en/fast-mode).
 - **Context** shows how full the manager's memory of this session is. At 300K tokens, or at 80% if the model has less room, the same manager goes on in a fresh session with its handover note. Running jobs are not touched. **Refresh now** does it earlier. The size for Antigravity comes from Google's documents, because the program does not report it.
@@ -125,6 +133,14 @@ Antigravity yardımcısı sohbete yalnızca "UOS panelinden yeni mesaj" gibi kı
 ## Model, düşünme seviyesi ve bağlam
 
 **Sohbet**'te mesaj kutusunun altındaki model adına bas. Seçimler o hesaba aittir ve yöneticinin sonraki adımında geçerli olur. Çalışanları etkilemez, onların modelini her iş için UOS seçer.
+
+Kendi sohbetin yönetirken aynı yerde onun modelini, düşünme seviyesini ve bağlamını görürsün. İlk ikisini o sohbet için değiştirebilirsin:
+
+- **Claude Code**: hemen, cevap yazıyorsa o cevap bitince. Panel Claude Code'u yeniden başlatmanı istiyorsa UOS'in yeni modülü orada henüz yüklenmemiştir.
+- **Antigravity**: panelden göndereceğin sonraki mesajla.
+- **Codex**: yalnızca Codex kapalıyken. Açık Codex, sohbetini başka bir programın değiştirmesine izin vermiyor, orada değiştir.
+
+Listenin kalanı devralan yönetici içindir:
 
 - **Düşünme seviyesi**, model için önerdiğimiz seviyeyle başlar. Kota kazanmak için düşür, zor iş için yükselt. İzin verirsen yönetici de kendisi değiştirebilir.
 - **Hız** yalnızca Codex'te var. [Hızlı mod](https://learn.chatgpt.com/docs/pricing#speed-multipliers) Astra 6.3 ve Sol 6.2'de iki kat kota harcar. Kapalı gelir ve kotanın yüzde 10’u kalınca durur. Claude'un hızlı modu yok, çünkü üyeliklerde [ücretli kullanım kredisi istiyor](https://code.claude.com/docs/en/fast-mode).

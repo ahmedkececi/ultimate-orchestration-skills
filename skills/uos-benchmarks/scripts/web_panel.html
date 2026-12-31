@@ -1968,9 +1968,35 @@ const filled = (node, share) => {
   node.style.setProperty("--used",(share || 0)+"%");
   return node;
 };
+function contextUse(...more) {
+  const {used,window} = data.relay.context, whole = value => short(Math.round(value/1000)*1000), share = window ? Math.min(100,used/window*100) : null;
+  return [caption(local("Context","Bağlam"),whole(used)+(window ? ` / ${whole(window)} · ${pct(share)}` : "")),
+    share===null ? null : filled(div("context"),share),...more];
+}
+// The user's own chat. What can be changed from here depends on its app.
+function chatSettings() {
+  const {delivery,context,candidates,manager} = data.relay, row = candidates.find(row=>row.pool===manager?.pool), nodes = [];
+  if (delivery?.model) {
+    const {model,effort,want={},models=[],client} = delivery, [,name=model] = models.find(([id])=>id===model) || [];
+    const tune = name => value => changeRelay({action:"tune",name,value}), level = levels[effort] ? levelName(effort) : effort;
+    if (delivery.tunable && row) nodes.push(
+      div("option-line",el("h2","","Model"),models.length===1 ? name : segments("chat-model","Model",want.model || model,models,tune("model"))),
+      caption(local("Thinking level","Düşünme seviyesi")),
+      segments("chat-effort",local("Thinking level","Düşünme seviyesi"),want.effort || effort,row.efforts.map(id=>[id,levelName(id)]),tune("effort")),
+      Object.keys(want).length ? el("p","note",client==="claude" ? local("Counts once the present answer is finished.","Şu anki cevap bitince geçerli olur.")
+        : local("Counts from the next message you send from here.","Buradan göndereceğin sonraki mesajda geçerli olur.")) : null);
+    else nodes.push(div("option-line",el("h2","","Model"),[name,level].filter(Boolean).join(" · ")),
+      el("p","note",client==="codex" ? local("While Codex is open, only Codex can change this.","Codex açıkken bunu yalnızca Codex değiştirebilir.")
+        : client==="claude" ? local("Restart Claude Code to change this from here.","Buradan değiştirebilmek için Claude Code’u yeniden başlat.")
+        : local("Change this in the chat itself.","Bunu sohbetin kendisinde değiştir.")));
+  }
+  if (context) nodes.push(...contextUse());
+  return nodes.length ? [div("choices",...nodes)] : [];
+}
 function managerSettings() {
   const {context,manager,candidates,adapt,phase} = data.relay, row = candidates.find(row=>row.pool===manager?.pool);
-  if (!row || ["off","watching"].includes(phase)) return [];
+  if (phase==="watching") return chatSettings();
+  if (!row || phase==="off") return [];
   const {pool,model,effort,fast} = row, [,name] = row.models.find(([id])=>id===model);
   const later = name!==manager.model || !adapt && effort!==manager.effort;
   const nodes = [div("option-line",el("h2","","Model"),row.models.length===1 ? name :
@@ -1985,11 +2011,9 @@ function managerSettings() {
     segments("pick-speed",local("Speed","Hız"),fast ? "fast" : "normal",[["normal",local("Normal","Normal")],["fast",local("Fast","Hızlı")]],id=>changeRelay({action:"fast",pool,on:id==="fast"}))),
     el("p","note",local("Fast mode uses twice the quota. It stops at 10% left.","Hızlı mod iki kat kota harcar. %10 kalınca durur.")));
   if (context) {
-    const {used,window,limit} = context, whole = value => short(Math.round(value/1000)*1000), share = window ? Math.min(100,used/window*100) : null;
-    nodes.push(caption(local("Context","Bağlam"),whole(used)+(window ? ` / ${whole(window)} · ${pct(share)}` : "")),
-      share===null ? null : filled(div("context"),share),
-      div("line",span("note dim",local(`Refreshed by itself at ${whole(limit)}.`,`${whole(limit)} olunca kendiliğinden tazelenir.`)),
-        phase!=="running" ? null : button("relay-fresh",()=>changeRelay({action:"control",text:"fresh"}),"pill",local("Refresh now","Şimdi tazele"))));
+    const limit = short(Math.round(context.limit/1000)*1000);
+    nodes.push(...contextUse(div("line",span("note dim",local(`Refreshed by itself at ${limit}.`,`${limit} olunca kendiliğinden tazelenir.`)),
+        phase!=="running" ? null : button("relay-fresh",()=>changeRelay({action:"control",text:"fresh"}),"pill",local("Refresh now","Şimdi tazele")))));
   }
   return [div("choices",...nodes)];
 }
