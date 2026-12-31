@@ -477,7 +477,7 @@ def watch_chat(ws, home, changed, done):
     chat, journal = home / "chat.jsonl", home / "interactive.json"
     message, saved, transcript = store.stamp(chat), None, None
     active_until = time.monotonic() + 60
-    while not done.wait(0.01 if time.monotonic() < active_until else 0.03):
+    while not done.wait(0.01 if time.monotonic() < active_until else 0.05):
         latest = store.stamp(chat)
         if latest != message:
             message = latest
@@ -2143,7 +2143,7 @@ class Watcher:
             rows = [row for row in rows if row["id"] > self.data["back"]]
         phase = self.state["phase"]
         if phase in ("running", "finished") and store.compacting(self.ws, self.state):
-            pct = self.quota() if time.monotonic() >= self.next_check else 0
+            pct = self.quota()[0] if time.monotonic() >= self.next_check else 0
             if pct is not None and pct < self.cutoff(self.state["manager"]["pool"], pct):
                 self.compact()
                 return True

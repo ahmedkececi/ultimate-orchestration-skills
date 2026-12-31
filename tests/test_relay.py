@@ -498,7 +498,7 @@ class RelayTests(unittest.TestCase):
         self.tick()
         store.compact(self.ws)
         self.watcher.next_check = 0
-        with patch.object(self.watcher, "quota", return_value=97), patch.object(self.watcher, "client") as client:
+        with patch.object(self.watcher, "quota", return_value=(97, None)), patch.object(self.watcher, "client") as client:
             self.tick()
         client.assert_not_called()
         self.assertFalse(store.snapshot(self.ws)["compacting"])
