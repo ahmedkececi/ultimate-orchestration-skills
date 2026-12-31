@@ -34,7 +34,7 @@ import todo
 
 try:
     import relay_state
-    from relay_state import change_limit, check_quote, order_snapshot, quotes, sort_order, successor
+    from relay_state import change_limit, check_quote, order_snapshot, quotes, redacted_quotes, sort_order, successor
     from relay_publish import WORDS as PUBLISH_WORDS
 except ModuleNotFoundError:  # The panel also works without the relay. Then it has no Managers and no Chat.
     relay_state, check_quote, quotes, order_snapshot, PUBLISH_WORDS = None, None, None, None, {}
@@ -229,9 +229,7 @@ class DemoRelay:
 
     def post(self, ws, sender, kind, text, **fields):
         if "quote" in fields:
-            from receipt import redact
-
-            cited = [dict(quote, text=redact(quote["text"])) for quote in quotes(fields)]
+            cited = redacted_quotes(fields)
             sources = self.originals(ws, {quote["id"] for quote in cited})
             if any(sources.get(quote["id"], {}).get("kind") not in ("message", "question", "answer") for quote in cited):
                 raise self.RelayError("Choose a message to quote.")
@@ -641,7 +639,7 @@ class Reader:
             sources.update(self.relay.originals(self.workspace, missing))
         for row, message in zip(rows, messages):
             if "quote" in row:
-                cited = [{key: quote[key] for key in ("id", "text")} for quote in quotes(row)]
+                cited = [{key: quote[key] for key in ("id", "text", "reply") if key in quote} for quote in quotes(row)]
                 about = [{key: sources[quote["id"]][key] for key in ("from", "at")} if quote["id"] in sources else {}
                          for quote in cited]
                 if len(cited) > 1:
@@ -997,7 +995,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get_all("Content-Type") != ["application/json"]:
             return self.answer(415, "Send the request as JSON.", "İsteği JSON olarak gönder.")
         lengths = self.headers.get_all("Content-Length", [])
-        if (self.headers.get_all("Transfer-Encoding") or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,5}", lengths[0])
+        if (self.headers.get_all("Transfer-Encoding") or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,6}", lengths[0])
                 or not 0 < int(lengths[0]) <= most * 1024):
             return self.answer(400, "Send a request of up to {0} KB.", "En çok {0} KB boyutunda bir istek gönder.", most)
         self.connection.settimeout(3)
@@ -1040,7 +1038,8 @@ class Handler(BaseHTTPRequestHandler):
                 reader.last_used = time.monotonic()
 
     def panel_action(self, reader, relay):
-        fields = self.read_json(64 if relay else 2)  # A message with ten quoted passages.
+        # Ten passages with replies can take 12 bytes per character in escaped JSON, plus the 16 KB message.
+        fields = self.read_json(512 if relay else 2)
         if fields is None:
             return
         try:

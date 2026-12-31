@@ -78,6 +78,7 @@ Ask only for decisions the user alone can make, one at a time. Add the optional 
 Start say and every question with the point in one sentence of up to 100 characters: a phone notice shows only that.
 The user can always write their own answer. An answer refers to the question by its ID in "to".
 A quote is a passage the user selected, or a list of them. Its original message is context only, never a new request.
+Each "reply" is what the user wrote about that passage and counts like the message text.
 A message with "edit" replaces the user's message with that ID. Ignore what was said after that one.
 While a question is open, continue independent work. Do not repeat it or mark the work finished.
 Send status "waiting" with no actions only while a job runs or a question is open. If no work is open,
@@ -612,7 +613,7 @@ def unavailable(choice):
 def original(row, passage):
     """Keep up to 2 KiB around the passage, even when it is near the end."""
     words = passage.removesuffix("…")
-    text = row["text"]
+    text = "\n\n".join(relay_memory.written(row))
     if words not in text and words in row.get("tr", ""):
         text = row["tr"]
     if len(text.encode()) > 2048:
@@ -1729,7 +1730,10 @@ class Watcher:
         for row in sorted(rows, key=lambda row: not row.get("now")):
             found = [dict(quote, original=original(sources[quote["id"]], quote["text"])) if quote["id"] in sources else quote
                      for quote in store.quotes(row)]
-            messages.append(dict(row, quote=found if len(found) > 1 else found[0]) if found else row)
+            if found:
+                row = dict(row, quote=found if len(found) > 1 else found[0])
+                row["text"] = row.pop("text")  # The general message follows the passages and replies.
+            messages.append(row)
         data = dict(messages=messages, results=self.data["results"])
         rules = ""
         if not session or self.state["question"]:

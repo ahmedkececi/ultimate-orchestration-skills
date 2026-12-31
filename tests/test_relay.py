@@ -642,7 +642,7 @@ class RelayTests(unittest.TestCase):
         with (store.folder(self.ws) / "chat.jsonl").open("a", encoding="utf-8") as stream:
             for i in range(1, 205):
                 stream.write(json.dumps(dict(old, id=old["id"] + i, text="More")) + "\n")
-        quote = dict(id=old["id"], text="Keep seven days.")
+        quote = dict(id=old["id"], text="Keep seven days.", reply="Too short.")
         waiting = self.post("Make it thirty?", quote=quote, now=True, place="panel")
         with patch.object(runners, "run", side_effect=RuntimeError("restart")), self.assertRaises(RuntimeError):
             self.tick()
@@ -674,11 +674,42 @@ class RelayTests(unittest.TestCase):
         self.tick()
         answer, = self.prompt_data()["messages"]
         self.assertEqual(answer["quote"]["original"], {k: old[k] for k in ("from", "at", "text")})
-        row = self.post("Both", quote=[dict(id=old["id"], text="blue"), dict(id=question, text="color")])
-        self.watcher.prompt([row], "session")
+        row = self.post("Both", quote=[dict(id=old["id"], text="blue", reply="Keep it."), dict(id=question, text="color")])
         found = json.loads(self.watcher.prompt([row], "session").split("Project data (JSON)\n", 1)[1])["messages"][0]["quote"]
         self.assertEqual([(part["id"], "text" in part["original"]) for part in found], [(old["id"], True), (question, True)])
+        self.assertEqual(found[0]["reply"], "Keep it.")
+        self.assertNotIn("reply", found[1])
+        self.assertEqual(relay.original(row, "Keep it.")["text"], "Keep it.\n\nBoth")
         self.assertEqual(answer["to"], question)
+
+    def test_panel_and_phone_read_ten_full_replies_and_refuse_oversize_requests(self):
+        from email.message import Message
+        import phone_server
+        import web_panel
+
+        reader = web_panel.Reader(self.ws, True)
+        reader.relay_action("say", text="End", quote=dict(id=2, text="checkout", reply="token=example"))
+        single = reader.messages(reader.relay.chat[-2:])[0]
+        self.assertEqual(single["quote"], dict(id=2, text="checkout", reply="[REDACTED]"))
+        self.assertEqual(single["source"]["from"], "manager")
+        quote = dict(id=2, text="😀" * 1000, reply="😀" * 2000)
+        fields = dict(action="say", now=False, text="x" * 16384, quote=[quote] * 10)
+        for cls in (web_panel.Handler, phone_server.Handler):
+            handler = cls.__new__(cls)
+            handler.connection, handler.server, handler.reply = Mock(), Mock(), Mock()
+            for body in (json.dumps(fields, ensure_ascii=False).encode(), json.dumps(fields).encode(), b"x" * (512 * 1024 + 1)):
+                handler.headers, handler.rfile = Message(), io.BytesIO(body)
+                handler.headers["Content-Type"] = "application/json"
+                handler.headers["Content-Length"] = str(len(body))
+                handler.panel_action(reader, True)
+                code, result, _ = handler.reply.call_args.args
+                if body.startswith(b"{"):
+                    self.assertEqual(code, 200)
+                    parts = json.loads(result)["relay"]["chat"][-2]["quote"]
+                    self.assertEqual([part["reply"] for part in parts], [quote["reply"]] * 10)
+                else:
+                    self.assertEqual((code, handler.rfile.tell()), (400, 0))
+                    self.assertIn("512 KB", json.loads(result)["message"])
 
     def test_work_question_allows_actions_news_and_panel_messages_then_waits(self):
         self.steps(dict(reply(CHECK, say="Checking the rest."), question=QUESTION),
@@ -858,7 +889,9 @@ class RelayTests(unittest.TestCase):
         log = self.repository()
         self.steps(reply(COMMIT), reply(COMMIT), reply(status="waiting"), reply(status="waiting"))
         self.tick("handover")
-        self.post("No", "answer", to=store.state(self.ws)["approval"])
+        source = store.post(self.ws, "manager", "message", "Keep this file?")
+        self.post("No", "answer", to=store.state(self.ws)["approval"], place="panel",
+                  quote=dict(id=source["id"], text="Keep this file?", reply="Allow"))
         self.tick()
         self.assertIn("The user said no.", self.calls()[-1][2])
         self.post("Allow", "answer", to=store.state(self.ws)["approval"])

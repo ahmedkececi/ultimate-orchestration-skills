@@ -2061,6 +2061,11 @@ def _rewound(store, turn, stream, pos, row):
     return (None, replaced) if replaced and (client == "antigravity" or not link) else None
 
 
+def _sent_text(store, root, row):
+    """Match the whole prompt, including replies beyond the display limit for a single text field."""
+    return store.panel_text(root, [row], plain=True) if "quote" in row else row["text"]
+
+
 def _branched(store, root, turn, done):
     """The user's chat went on in another file: a copy up to an earlier message, or the chat they left before.
 
@@ -2068,7 +2073,8 @@ def _branched(store, root, turn, done):
     """
     client, (line, before, number) = turn["client"], turn["origin"]
     path, old = _relay_transcript(turn.get("transcript")), _relay_transcript(before)
-    prompt = next((row["text"] for row, _ in store._chat(store._path(root, "chat.jsonl")) if row["id"] == number), None)
+    prompt = next((_sent_text(store, root, row) for row, _ in store._chat(store._path(root, "chat.jsonl"))
+                   if row["id"] == number), None)
     if not path or prompt is None:
         return None
 
@@ -2086,7 +2092,7 @@ def _branched(store, root, turn, done):
         if found:
             return True
         text = _prompt_text(client, row)
-        if isinstance(text, str) and text.strip() and (done or _shown(store, text).strip() == prompt):
+        if isinstance(text, str) and text.strip() and (done or store.redact(text).strip() == prompt.strip()):
             found.append(row)
         return False
 
@@ -2112,13 +2118,15 @@ def _branched(store, root, turn, done):
 def _fold(store, root, number, answer, replaced=None):
     """Mark the user's message as the new version of the first one after this answer. The panel then folds the rest."""
     start, first = 0 if answer is None else None, None
+    if answer is None:
+        replaced = store.redact(replaced).strip()
     for row, _ in store._chat(store._path(root, "chat.jsonl")):
         if row["id"] >= number:
             break
         if answer is not None and row["from"] == "manager" and row["text"] == _shown(store, answer):
             start, first = row["id"], None
         elif (row["from"], row["kind"]) == ("user", "message") and start is not None:
-            if answer is None and row["text"] == _shown(store, replaced).strip():
+            if answer is None and _sent_text(store, root, row).strip() == replaced:
                 first = row["id"]
             elif answer is not None and first is None:
                 first = row["id"]
@@ -2131,7 +2139,8 @@ def _fold_later(store, root, turn, done=False):
     text, answer, replaced = turn.get("back") or (None, None, None)
     if text:
         number = next((row["id"] for row, _ in reversed(list(store._chat(store._path(root, "chat.jsonl"))))
-                       if (row["from"], row["kind"]) == ("user", "message") and store.digest(row["text"]) == text), None)
+                       if (row["from"], row["kind"]) == ("user", "message")
+                       and store.digest(_sent_text(store, root, row)) == text), None)
         if number and number >= turn.get("prompt", 0):
             turn.pop("back")
             _fold(store, root, number, answer, replaced)
@@ -2161,7 +2170,7 @@ def _cut(store, root, turn, rows):
     path, old = _relay_transcript(turn.get("transcript")), store.replaced(root, rows[0], turn)
     if not path or not old or any("edit" in row for row in rows[1:]):
         return None
-    sent = store.panel_text(root, [old], plain=True) if old.get("place") == "panel" else old["text"]
+    sent = _sent_text(store, root, old)
     lines = _tail_rows(path)
     cut, places = _last_cut(lines), {line["uuid"]: at for at, line in enumerate(lines) if line.get("uuid")}
 
@@ -2169,7 +2178,7 @@ def _cut(store, root, turn, rows):
         text = _prompt_text("claude", line)
         return text if isinstance(text, str) and not text.startswith(("<command-", "<local-command-")) else None
 
-    back = next((line for line in reversed(lines[cut + 1:]) if _shown(store, prompt(line) or "").strip() == _shown(store, sent).strip()),
+    back = next((line for line in reversed(lines[cut + 1:]) if store.redact(prompt(line) or "").strip() == sent.strip()),
                 None)
     if not back or not back.get("uuid"):
         return None
@@ -2266,7 +2275,7 @@ def mirror(store, root, turn, last=None):
                     if not first:
                         back = _rewound(store, turn, stream, pos, row)
                         if back:
-                            turn["back"] = [digest(_shown(store, _prompt_text(turn["client"], row))), *back]
+                            turn["back"] = [digest(store.redact(_prompt_text(turn["client"], row))), *back]
                     text = None if row.get("copyOf") else _answer(store, turn, row)  # A cut repeats the rows it keeps.
                     if turn["client"] == "claude" and text is not None:
                         turn["model"] = row["message"].get("model")

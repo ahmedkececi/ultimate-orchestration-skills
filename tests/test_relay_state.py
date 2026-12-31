@@ -256,19 +256,51 @@ class RelayTests(unittest.TestCase):
         good = dict(id=1, text="ş" * 1000)
         for bad in (None, [], {}, dict(good, from_user=True), dict(good, id=True), dict(good, id=0),
                     dict(good, id=2), dict(good, id=3), dict(good, text=1), dict(good, text="  "),
-                    dict(good, text="ş" * 1001)):
+                    dict(good, text="ş" * 1001), dict(good, reply="yes", extra=True),
+                    *(dict(good, reply=value) for value in (None, 1, [], "", " \n", "😀" * 2001))):
             with self.subTest(quote=bad), self.assertRaises(relay.RelayError):
                 relay.post(ws, "user", "message", "Why?", quote=bad)
         for sender, kind, text in (("user", "message", " "), ("user", "control", "stop"), ("manager", "message", "Ok")):
             with self.assertRaises(relay.RelayError):
-                relay.post(ws, sender, kind, text, quote=good)
+                relay.post(ws, sender, kind, text, quote=dict(good, reply="Yes"))
         reply = relay.post(ws, "user", "message", "Why?", quote=good, now=True)
         self.assertEqual((reply["id"], reply["quote"]), (3, good))
         question = relay.post(ws, "manager", "question", "Really? token=example")
         relay.save_state(ws, question=question["id"])
-        answer = relay.post(ws, "user", "answer", "Yes", to=4, quote=dict(id=4, text="token=example"))
-        self.assertEqual(answer["quote"], dict(id=4, text="[REDACTED]"))
+        answer = relay.post(ws, "user", "answer", "Yes", to=4, quote=dict(id=4, text="token=example", reply="No token=example"))
+        self.assertEqual(answer["quote"], dict(id=4, text="[REDACTED]", reply="No [REDACTED]"))
         self.assertNotIn("example", (relay.folder(ws) / "chat.jsonl").read_text(encoding="utf-8"))
+
+    def test_panel_replies_follow_their_passages_in_the_prompt_and_edit_note(self):
+        import hook_events
+
+        ws = self.ws
+        relay.set_enabled(ws, True)
+        relay.post(ws, "manager", "message", "A B C")
+        parts = [dict(id=1, text="A", reply="One"), dict(id=1, text="B"), dict(id=1, text="C", reply="Three")]
+        old = relay.post(ws, "user", "message", "End", quote=parts, place="panel")
+        turn = dict(delivered=old["id"])
+        relay.write_file(relay._path(ws, "interactive.json"), turn)
+        new = relay.post(ws, "user", "message", "End", quote=[dict(parts[0], reply="New"), *parts[1:]], edit=2, place="panel")
+        for lang, title, label, reply in (("en", "The user wrote in the UOS panel", "Quoted passage", "Reply"),
+                                          ("tr", "Kullanıcı UOS panelinden yazdı", "Alıntı", "Yanıt")):
+            relay.set_lang(ws, lang)
+            text = f"{label}: A\n\n{reply}: One\n\n{label}: B\n\n{label}: C\n\n{reply}: Three\n\nEnd"
+            self.assertEqual(relay.panel_text(ws, [old]), title + ":\n" + text)
+            self.assertEqual(relay.panel_text(ws, [old], plain=True), text)
+            note = relay.edit_note(ws, [new])
+            self.assertIn(text, note)
+            self.assertIn(text.replace("One", "New"), note)
+        long = dict(id=1, text="ş" * 1000, reply="😀" * 2000)
+        full = relay.post(ws, "user", "message", "End", quote=[long] * 10, place="panel")
+        changed = relay.panel_text(ws, [full], plain=True)
+        turn["back"] = [relay.digest(changed), None, text]
+        hook_events._fold_later(relay, ws, turn)
+        self.assertNotIn("back", turn)
+        self.assertEqual(relay.chat(ws)[-1]["edit"], old["id"])
+        relay.write_file(relay._path(ws, "interactive.json"), dict(delivered=full["id"]))
+        edit = relay.post(ws, "user", "message", "End", quote=[long] * 9 + [dict(long, reply="Changed")], edit=full["id"])
+        self.assertIn("Changed", relay.edit_note(ws, [edit]))
 
     def test_an_edited_message_takes_the_place_of_the_old_one(self):
         relay.set_enabled(self.ws, True)
