@@ -59,7 +59,8 @@ class Node {
   getBoundingClientRect() { const list=body.all().filter(n=>n.matches(".message"));
     return {left:0,width:375,top:this.matches("body,.flow") ? 0 : this.matches(".composer") ? 520 : list.indexOf(this.closest(".message"))*100-flowTop} }
   get scrollHeight() { return flowHeight } get clientHeight() { return 600 }
-  get scrollTop() { return flowTop } set scrollTop(v) { flowTop=Math.max(0,Math.min(v,flowHeight-600)); scrolls.push(flowTop) }
+  get scrollTop() { return flowTop }
+  set scrollTop(v) { if (this.matches(".flow")) { flowTop=Math.max(0,Math.min(v,flowHeight-600)); scrolls.push(flowTop) } }
   focus() { document.activeElement=this }
   setPointerCapture() {}
   blur() { document.activeElement=body }
@@ -80,10 +81,11 @@ let innerWidth=800, selected, jumped, fine=true;
 const window={scrollTo() {},getSelection:()=>selected};
 const select=(from,text,to=from)=>{
   selected=from && {rangeCount:1,anchorNode:from,focusNode:to,toString:()=>text,removeAllRanges(){selected=null},
-    getRangeAt:()=>({getBoundingClientRect:()=>({left:220,width:100,bottom:200})})};
+    getRangeAt:()=>({cloneRange(){return this},getBoundingClientRect:()=>({left:220,width:100,top:180,bottom:200})})};
   listeners.selectionchange();
 };
-const addEventListener=(name,f)=>{listeners[name]=f}, visualViewport=null, matchMedia=q=>({matches:q!=="(pointer:fine)" || fine}), setTimeout=()=>0, clearTimeout=()=>{};
+let visualViewport=null;
+const addEventListener=(name,f)=>{listeners[name]=f}, matchMedia=q=>({matches:q!=="(pointer:fine)" || fine}), setTimeout=()=>0, clearTimeout=()=>{};
 const stored={}, sessionStorage={getItem:k=>stored[k] ?? null, setItem:(k,v)=>{stored[k]=v}, removeItem:k=>{delete stored[k]}};
 const location={hash:"#"+LANG,pathname:"/token/"}, navigator={language:LANG};
 let sent=[], answer=null, pages=[], reads=[];
@@ -102,7 +104,11 @@ const fetch=async(route,options)=>{
   return {ok:answer[0],status:answer[0] ? 200 : 400,headers:{get:()=>"application/json"},json:async()=>answer[1]};
 };
 const tick=()=>new Promise(done=>setImmediate(done));
-const find=key=>body.all().find(n=>n.key===key), press=async key=>{find(key).onclick(); await tick(); await tick()};
+const find=key=>body.all().find(n=>n.key===key), press=async key=>{const node=find(key); node.onclick({currentTarget:node}); await tick(); await tick()};
+const addPassage=async(node,words,reply="")=>{
+  select(node,words); await press("relay-quote");
+  find("quote-reply").value=reply; await press("quote-add");
+};
 const text=()=>document.querySelector("main").textContent;
 """
 
@@ -778,6 +784,8 @@ class RelayPanelTests(unittest.TestCase):
             await load(); fit(); render(); fit();
             out.push([...scrolls],selected.anchorNode===part,find("message-2")===original,pill.hidden);
             pill.onpointerdown({preventDefault(){}}); select(null); await press("relay-quote");
+            out.push(document.activeElement===find("quote-reply"),$(".quote-editor .quote").textContent);
+            await press("quote-add");
             out.push(pill.hidden,document.activeElement===field,$(".box .quote").textContent);
             await press("relay-send"); out.push(sent.length);
             field.value="Which one?"; field.oninput({target:field});
@@ -786,10 +794,10 @@ class RelayPanelTests(unittest.TestCase):
             answer=[true,{message:"Sent"}]; await press("relay-send");
             out.push(sent.at(-1)[1],Boolean($(".box .quote")),field.value,Object.keys(stored).length);''')
         self.assertEqual(out[:12], ["Quote", False, True, True, True, True, True, 2, [], True, True, False])
-        self.assertEqual(out[12:14], [True, True])
-        self.assertRegex(out[14], r"Manager · .*\d\d:\d\dcheckout page")
-        self.assertEqual(out[15:18], [0, out[14], True])
-        self.assertEqual(out[18:], [dict(action="answer", text="Which one?", to=10, quote=dict(id=2, text="checkout page")),
+        self.assertTrue(out[12])
+        self.assertRegex(out[13], r"Manager · .*\d\d:\d\dcheckout page")
+        self.assertEqual(out[14:20], [True, True, "“checkout page”×", 0, "“checkout page”×", True])
+        self.assertEqual(out[20:], [dict(action="answer", text="Which one?", to=10, quote=dict(id=2, text="checkout page")),
                                     False, "", 0])
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
@@ -814,18 +822,17 @@ class RelayPanelTests(unittest.TestCase):
         out = self.run_page('''go("chat"); const field=find("relay-text"), shown=()=>document.querySelectorAll(".box .quote").length;
             const mine=find("message-3").all().find(n=>n.hasAttribute("data-message"));
             const theirs=find("message-2").all().find(n=>n.matches("p")).firstChild;
-            const pick=async(node,text)=>{select(node,text); await press("relay-quote")};
             field.value="Bunlar?"; field.oninput({target:field});
-            await pick(mine,"Please"); await pick(theirs,"checkout page"); await pick(mine,"keep"); await pick(mine,"keep");
+            await addPassage(mine,"Please"); await addPassage(theirs,"checkout page"); await addPassage(mine,"keep"); await addPassage(mine,"keep");
             out.push(shown(),field.value);
             await press("remove-quote-1"); out.push(draftQuotes.map(quote=>quote.text));
             draftQuotes=[]; readDraft(); render(); out.push(shown());
             listeners.keydown({key:"Escape",target:field}); out.push(draftQuotes.map(quote=>quote.text));
-            await pick(theirs,"checkout page");
+            await addPassage(theirs,"checkout page");
             stored[Object.keys(stored)[0]]=JSON.stringify(["Eski",null,{id:3,text:"keep"}]); readDraft(); out.push(draftQuotes.length);
             draftQuotes=Array.from({length:10},(_,i)=>({id:2,text:"part "+i})); render();
-            await pick(mine,"Please"); out.push(shown());
-            draftQuotes=[]; readDraft(); render(); await pick(theirs,"checkout page");
+            select(mine,"Please"); await press("relay-quote"); out.push(shown());
+            draftQuotes=[]; readDraft(); render(); await addPassage(theirs,"checkout page");
             DATA.relay.at++; DATA.relay.question=null;
             DATA.relay.chat.push({id:11,at:DATA.time,from:"user",kind:"message",text:"Two",place:"panel",
               quote:[{id:2,text:"checkout",from:"manager",at:DATA.time},{id:3,text:"Please",from:"user",at:DATA.time}]});
@@ -837,23 +844,102 @@ class RelayPanelTests(unittest.TestCase):
         self.assertEqual(out[10:], [[dict(id=2, text="checkout"), dict(id=3, text="Please")], 0])
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_reply_draft_and_general_message(self):
+        out = self.run_page('''go("chat"); const field=find("relay-text");
+            await addPassage(find("message-2").querySelector("p"),"checkout page","  Keep it  ");
+            field.value="Thanks"; field.oninput({target:field});
+            draftQuotes=[]; relayDraft=""; readDraft(); render();
+            out.push(find("quote-draft").textContent,relayDraft);
+            await press("quote-draft"); out.push(find("quote-reply").value);
+            await press("quote-add"); answer=[true,{message:"Sent"}]; await press("relay-send");
+            out.push(sent[0][1],Object.keys(stored).length);
+            DATA.relay.at++; DATA.relay.chat.push({id:11,at:DATA.time,from:"user",kind:"message",text:"Thanks",
+              quote:[sent[0][1].quote,{id:3,text:"simple",reply:"I agree"}]});
+            await load(); const parts=find("message-11").querySelector(".text").childNodes;
+            out.push(parts.map(n=>n.textContent),parts[1].getAttribute("data-message"));
+            await addPassage(parts[1],"Keep it"); out.push(draftQuotes[0].id);
+            await press("edit-11"); await press("quote-draft-1"); out.push(find("quote-reply").value);
+            await press("quote-add"); await press("relay-send"); out.push(sent[1][1].quote);''',
+                            change=lambda relay: relay.update(question=None))
+        quote = dict(id=2, text="checkout page", reply="Keep it")
+        self.assertEqual(out[:5], ["“checkout page”Replied", "Thanks", "Keep it",
+                                   dict(action="say", text="Thanks", now=False, quote=quote), 0])
+        self.assertEqual(out[5:], [["Quotecheckout page", "Keep it", "Quotesimple", "I agree", "Thanks"],
+                                   "11", 11, "I agree", [quote, dict(id=3, text="simple", reply="I agree")]])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_only_replies_answer_a_question_without_changing_the_draft_on_failure(self):
+        out = self.run_page('''go("chat"); const part=$(".ask p");
+            await addPassage(part,"first","One"); await addPassage(part,"second","Two");
+            await addPassage(part,"third","  ");
+            out.push($(".composer").matches(".typed"));
+            answer=[false,{message:"No"}]; await press("relay-send");
+            out.push(draftQuotes.map(q=>[q.text,q.reply]),sent[0][1]);
+            answer=[true,{message:"Ok"}]; await press("relay-send");
+            out.push(sent[1][1],draftQuotes.length,$(".composer").matches(".typed"));
+            await addPassage(part,"last","Only one"); await press("relay-send"); out.push(sent[2][1]);''')
+        payload = dict(action="answer", to=10, text="Two", quote=[
+            dict(id=10, text="first", reply="One"), dict(id=10, text="third"), dict(id=10, text="second")])
+        self.assertEqual(out, [True, [["first", "One"], ["second", "Two"], ["third", None]], payload, payload, 0, False,
+                               dict(action="answer", to=10, text="Only one", quote=dict(id=10, text="last"))])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_reply_editor_survives_a_refresh_and_handles_enter_escape_and_taps(self):
+        out = self.run_page('''go("chat"); const part=$(".ask p"), field=find("relay-text");
+            window.CSS={highlights:new Map()}; window.Highlight=class {};
+            innerWidth=320; select(part,"invoice"); out.push(find("relay-quote").style.left);
+            await press("relay-quote"); const input=find("quote-reply"), card=input.closest(".quote-editor");
+            out.push(card.getAttribute("role"),input.placeholder,window.CSS.highlights.size,find("quote-remove").hidden);
+            input.value="First line"; input.oninput(); DATA.relay.at++;
+            DATA.relay.question={...DATA.relay.question,id:77}; await load(); render();
+            listeners.click({target:field});
+            out.push(find("quote-reply")===input,input.value,document.activeElement===input,card.hidden);
+            const enter=shiftKey=>listeners.keydown({target:input,key:"Enter",shiftKey,preventDefault(){}});
+            enter(true); fine=false; enter(false); out.push(draftQuotes.length);
+            visualViewport={width:320,height:200,offsetTop:10}; keyboard();
+            out.push(card.style.maxWidth,parseFloat(card.style.top)+card.offsetHeight<=210);
+            fine=true; enter(false); out.push(draftQuotes[0].reply,card.hidden,window.CSS.highlights.size,document.activeElement===field);
+            await press("relay-send"); out.push(sent.length);
+            await press("quote-draft"); input.value="Change"; listeners.keydown({target:input,key:"Escape"});
+            out.push(draftQuotes[0].reply,card.hidden);
+            select($(".ask p"),"other"); await press("relay-quote"); listeners.click({target:field}); out.push(card.hidden);''')
+        self.assertEqual(out, ["212px", "dialog", "Reply to this", 1, True, True, "First line", True, False, 0,
+                               "304px", True, "First line", True, 0, True, 0, "First line", True, True])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_edit_and_remove_at_the_quote_and_reply_limits(self):
+        out = self.run_page('''go("chat"); const part=$(".ask p");
+            for (let i=0;i<10;i++) await addPassage(part,"part "+i,"old");
+            select(part,"extra"); await press("relay-quote"); out.push($(".quote-editor").hidden,draftQuotes.length);
+            select(part,"part 1"); await press("relay-quote"); const input=find("quote-reply");
+            out.push(input.placeholder,input.value,find("quote-add").getAttribute("aria-label"),find("quote-remove").hidden);
+            input.value="😀".repeat(2001); await press("quote-add"); out.push($(".quote-editor").hidden,draftQuotes[1].reply);
+            input.value="😀".repeat(2000); await press("quote-add");
+            out.push(draftQuotes.length,Array.from(draftQuotes[1].reply).length,find("quote-draft-1").textContent);
+            await press("quote-draft-1"); input.value=" "; await press("quote-add"); out.push("reply" in draftQuotes[1]);
+            await press("quote-draft"); await press("quote-remove"); out.push(draftQuotes.length,draftQuotes[0].text);
+            await press("remove-quote-1"); out.push(draftQuotes[1].text);''', "tr")
+        self.assertEqual(out, [True, 10, "Bu bölüme yanıt yaz", "old", "Ekle", False, False, "old", 10, 2000,
+                               "“part 1”Yanıtlı", False, 9, "part 1", "part 3"])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
     def test_question_and_user_quotes_draft_close_and_now(self):
         out = self.run_page('''go("chat"); const pill=find("relay-quote"), field=find("relay-text");
             select($(".ask p").firstChild,"faturalarını"); out.push(pill.textContent); select(null); out.push(pill.hidden);
             select($(".ask p").firstChild,"faturalarını"); await press("relay-quote");
-            out.push(draftQuotes[0].id,$(".box .quote b").textContent);
+            const heading=$(".quote-editor b").textContent; await press("quote-add"); out.push(draftQuotes[0].id,heading);
             listeners.keydown({key:"Escape",target:field}); out.push(draftQuotes.length,Object.keys(stored).length);
             const mine=find("message-3").all().find(n=>n.hasAttribute("data-message"));
-            select(mine,"Please"); await press("relay-quote"); out.push($(".box .quote b").textContent);
+            select(mine,"Please"); await press("relay-quote"); out.push($(".quote-editor b").textContent); await press("quote-add");
             await press("remove-quote"); out.push(draftQuotes.length);
-            select(mine,"Please"); await press("relay-quote");
-            select($(".ask p"),"😀 ".repeat(499)+"word"); await press("relay-quote");
+            await addPassage(mine,"Please");
+            await addPassage($(".ask p"),"😀 ".repeat(499)+"word");
             const long=draftQuotes.at(-1).text;
             out.push(document.querySelectorAll(".box .quote").length,Array.from(long).length,long.slice(-1));
             answer=[true,{message:"Ok"}]; await press("option-10-0"); out.push(sent[0][1].quote.map(quote=>quote.id));
             DATA.relay.at++; DATA.relay.question=null; await load();
             for (const key of ["relay-send","relay-now"]) {
-              select(mine,"Please"); await press("relay-quote");
+              await addPassage(mine,"Please");
               field.value="Bak"; field.oninput({target:field}); await press(key);
             }
             out.push(sent.slice(1).map(pair=>pair[1]));''', "tr")
@@ -981,7 +1067,7 @@ class RelayPanelTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
     def test_the_model_and_menus_with_a_quote_and_no_text(self):
         out = self.run_page('''innerWidth=375; fine=false; go("chat");
-            select($(".ask p"),"invoice"); await press("relay-quote");
+            await addPassage($(".ask p"),"invoice");
             out.push(find("relay-models").textContent);
             DATA.relay.at++; Object.assign(DATA.relay.manager,{model:"Opus 5.6",effort:"xhigh"}); await load();
             out.push(find("relay-models").textContent);
