@@ -583,7 +583,7 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(rows["gemini"]["model"], "gemini-4-neon")
         self.assertEqual(rows["gemini"]["client"], "agy")
         self.assertEqual(rows["codex:one"]["model"], "gpt-6.3-astra")
-        self.assertEqual(set(rows["claude"]), set("pool label client model effort efforts recommended fast models status pct reset on place".split()))
+        self.assertEqual(set(rows["claude"]), set("pool label client model effort efforts recommended fast models paid status pct reset on place".split()))
         self.assertFalse((relay.folder(ws) / "settings.json").exists())
         relay.set_enabled(ws, True)
         self.codex("two")

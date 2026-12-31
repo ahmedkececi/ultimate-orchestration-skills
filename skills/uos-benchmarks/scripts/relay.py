@@ -2438,7 +2438,7 @@ def main(argv=None):
         sub = commands.add_parser(name)
         sub.add_argument("pool")
         sub.add_argument("value", choices=store.EFFORTS if name == "effort" else None)
-    for name in ("use", "fast", "adapt", "automatic"):
+    for name in ("use", "fast", "adapt", "automatic", "credits"):
         sub = commands.add_parser(name)
         if name in ("use", "fast"):
             sub.add_argument("pool")
@@ -2495,6 +2495,8 @@ def main(argv=None):
             store.set_mode(ws, args.value, hours=args.hours)
         elif cmd == "adapt":
             store.set_adapt(ws, args.value == "on")
+        elif cmd == "credits":
+            store.set_credits(ws, args.value == "on")
         elif cmd == "automatic":
             store.set_automatic(ws, args.value == "on")
         elif cmd in ("model", "effort"):

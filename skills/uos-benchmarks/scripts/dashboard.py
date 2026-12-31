@@ -40,6 +40,7 @@ import spend
 from state_lock import replace_file
 import todo
 import unit
+import usage_credits
 import why
 
 try:
@@ -502,6 +503,8 @@ def collect(workspaces, now, unlisted=()):
                        "used": key in busy or (chosen and provider != "codex"),
                        "flag": "down" if entry.get("status") == "down" else "closed" if mode == "close"
                        else "protected" if mode else ""}
+            account["models"] = {name: read_window(usage_credits.model_entry(entry, name), "weekly", now)
+                                 for name in entry.get("models") or ()}
             account["why"] = why_old(account, ws, seats if listed_seats else None)
             old = found.get((provider, key))
             if old is None or newest(account) > newest(old):
@@ -1807,7 +1810,11 @@ class Dashboard:
                 row.add(self.t("in use"), color)
             elif account.get("next"):
                 row.add(self.t("next"))
-            lines += [row, *self.share([account], now, first + step)]
+            lines.append(row)
+            for name, found in account.get("models", {}).items():  # Only the week has a quota of its own.
+                lines.append(Row().add("  " + name.capitalize(), "dim").to(first + step)
+                             .put(bar(found["pct"] or 0, size, shades_of(color), 0)).add(" ").add(*self.value(found["pct"], 0, old, False)))
+            lines += self.share([account], now, first + step)
         ages = [age_of(a) for a in group if a["known"]]
         right = self.t("read", t=self.time(max(ages))) if ages and max(ages) > OLD else ""
         body += self.box(self.t("accounts"), lines, right)

@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import accounts
 from state_lock import state_lock  # noqa: E402
+import usage_credits
 from resolve_lanes import (  # noqa: E402
     CALIBRATION_KEY,
     CODEX_SEAT_ID,
@@ -932,7 +933,7 @@ def _parse_claude_utilization(utilization, now):
 
     ingest("five_hour", utilization.get("five_hour"), core)
     ingest("weekly", utilization.get("seven_day"), core)
-    for key, raw in utilization.items():
+    for key, raw in {**utilization, **usage_credits.model_windows(utilization.get("limits"))}.items():
         if key not in ("five_hour", "seven_day"):
             ingest(key, raw, extra)
     if not core and not extra:
@@ -2049,6 +2050,9 @@ def apply_reading(state, reading):
         origin = reading.get("origin") or "oauth_api"
         stamp = reading.get("source_time") or reading["observed_at"]
         extra = reading.get("extra_windows") or {}
+        if reading.get("plan"):
+            entry["plan"] = reading["plan"]
+            entry["models"] = usage_credits.own_quotas(extra)
         details = ", ".join(f"{name} {row['pct']:g}%" for name, row in extra.items() if row.get("pct") is not None)
         note = f"{CLAUDE_NOTE_PREFIX}{origin} {stamp}" + (f" ({details})" if details else "")
         entry["note"] = _merge_note_fragment(entry.get("note"), CLAUDE_NOTE_PREFIX, note)

@@ -25,6 +25,7 @@ from pace import WEEKLY_MOVE_PCT
 from pool_limits import read_limits
 from refresh import normalize
 from state_lock import replace_file, serialized_write, state_lock
+import usage_credits
 
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
@@ -2858,6 +2859,9 @@ def parse_provider_state(raw_state, now, stale_minutes, *, selected_accounts=Non
     warnings = []
     stale_delta = timedelta(minutes=stale_minutes)
 
+    for pool, entry in list(normalized_entries.items()):
+        for name in entry.get("models") or () if pool.partition(":")[0] == "claude" else ():
+            normalized_entries[f"{pool}#{name}"] = usage_credits.model_entry(entry, name)
     for pool, entry in sorted(normalized_entries.items()):
         status_raw = entry.get("status", "up")
         if not isinstance(status_raw, str):
@@ -3007,6 +3011,8 @@ def parse_provider_state(raw_state, now, stale_minutes, *, selected_accounts=Non
             "observed_at": observed_at,
             "reasons": reasons,
         }
+        if entry.get("plan"):
+            evaluated[pool].update(plan=entry["plan"], models=entry.get("models"))
 
     return evaluated, warnings
 
@@ -3059,6 +3065,7 @@ NOT_RESTRICTED = "lane is not authorized for restricted data"
 NOT_ALLOWLISTED = "not in --providers allowlist"
 PERMISSION_REASONS = frozenset({NOT_AUTHORIZED, NOT_RESTRICTED, NOT_ALLOWLISTED})
 POOL_CLOSED = "the operator closed this pool for delegated work"
+CREDITS_OFF = "this Claude plan bills the model to usage credits, and UOS may not spend them"
 NOT_INDEPENDENT = "a high-stakes review needs a reviewer from another known model family; the operator decides"
 TRIAL_REQUIRED = "run connect_ai.py trial for this model and current card"
 RUNNER_MISMATCH = "profile runner does not match the connection"
@@ -3069,6 +3076,7 @@ EXCLUSION_CODES = {
     NOT_RESTRICTED: "restricted_data",
     NOT_ALLOWLISTED: "pool_not_allowed",
     POOL_CLOSED: "pool_closed",
+    CREDITS_OFF: "credits_off",
 }
 
 
@@ -3390,6 +3398,10 @@ def resolve_lanes(
         mstate = provider_states.get(model_state_key) if model_state_key not in (pool, lane_account) else None
         if primary_state and not primary_state["stale"] and mstate and _is_unconfigured_placeholder(mstate):
             mstate = None
+        if primary_state and pool == "claude":
+            mstate = mstate or provider_states.get(f"{lane_account or pool}#{usage_credits.family(cand['model'])}")
+            if usage_credits.blocked(primary_state, cand["model"]):
+                exclusion_reasons.append(CREDITS_OFF)
 
         constraints = [(pstate, ""), (mstate, "model ")]
         if lane_account is not None:

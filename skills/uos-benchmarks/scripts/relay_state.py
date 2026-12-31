@@ -31,6 +31,7 @@ import resolve_lanes as lanes
 import runners
 from shared_quota import write_file
 from state_lock import file_mutex, state_lock
+import usage_credits
 
 
 class RelayError(ValueError):
@@ -1140,7 +1141,8 @@ def quota_entries(pools, pool, model, account=None):
     if account is None:
         # Codex uses a dash for named seats in provider-state.json and the unit log.
         account = pools.get(pool.replace("codex:", "codex-", 1), pools.get(pool, {}))
-    entries = [account, pools.get(pool + "/" + model if provider != "codex" and name else model, {})]
+    entries = [account, pools.get(pool + "/" + model if provider != "codex" and name else model, {})
+               or provider == "claude" and usage_credits.model_entry(account, usage_credits.family(model)) or {}]
     if provider == "codex" and name:
         entries.append(pools.get("codex", {}))
     return entries
@@ -1297,12 +1299,15 @@ def _candidates(ws, only=None):
         seen.update(marks)
         if only and pool != only:
             continue
-        models = MODELS[provider]
-        choice = saved.get(pool, {})
-        model = choice.get("model", next(iter(models)))
         # Codex uses a dash for named seats in provider-state.json and the unit log.
         key = pool.replace("codex:", "codex-", 1)
         account = pools.get(key, pools.get(pool, {}))
+        paid = [model for model in MODELS[provider] if provider == "claude" and usage_credits.needed(account, model)]
+        models = {model: effort for model, effort in MODELS[provider].items() if model not in paid or usage_credits.allowed()}
+        choice = saved.get(pool, {})
+        if choice.get("model") in paid and choice["model"] not in models:
+            choice = {key: value for key, value in choice.items() if key not in ("model", "effort")}
+        model = choice.get("model", next(iter(models)))
         refusal = None
         if provider == "codex" and signed:
             reading, refusal = _codex_reading(home, key, identity, now)
@@ -1347,7 +1352,7 @@ def _candidates(ws, only=None):
         rows[pool] = dict(pool=pool, label=label, client=client, model=model, models=list(models),
                           effort=choice.get("effort", models[model]), efforts=list(efforts(provider)),
                           recommended=models[model], fast=choice.get("fast", False), status=status, pct=pct, on=choice.get("on", initial),
-                          reset=lanes.format_iso_precise(reset) if reset else None)
+                          paid=paid, reset=lanes.format_iso_precise(reset) if reset else None)
 
     if only:
         return list(rows.values())
@@ -1538,6 +1543,12 @@ def set_adapt(ws, on):
     _change(ws, adapt=on)
 
 
+def set_credits(ws, on):
+    """One choice for all projects: may UOS use models that a Claude plan bills to usage credits?"""
+    _switch(on)
+    usage_credits.allow(on)
+
+
 def set_refresh(ws, on):
     """Let UOS refresh the user's own chat when its context is full."""
     _switch(on)
@@ -1680,7 +1691,7 @@ def snapshot(ws):
     config, rows, chosen = settings(ws), candidates(ws), mode(ws)
     order = order_snapshot(rows, handover_limits(ws), current["manager"], config["enabled"] and config["handover"], ws=ws)
     return dict(enabled=config["enabled"], handover=config["enabled"] and config["handover"], adapt=config["adapt"],
-                refresh=refreshes(ws), automatic=automatic(ws), compacting=compacting(ws, current), mode=chosen, **order,
+                refresh=refreshes(ws), automatic=automatic(ws), credits=usage_credits.allowed(), compacting=compacting(ws, current), mode=chosen, **order,
                 delivery=delivery(ws) if current["phase"] == "watching" else None,
                 until_full=(grants(ws) or {}).get("until") if chosen == "full" else None,
                 question=opened.get(current["question"]),

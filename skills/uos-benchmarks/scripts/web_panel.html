@@ -739,13 +739,17 @@ function ending(a) {
   const w = a.windows.weekly, time = duration(w.reset), rest = pct(left(w));
   return span("note expiry",name(a)," · ",local(rest+" of the weekly quota expires in "+time+".","Haftalık kotada "+rest+" kaldı. "+time+" sonra silinir."));
 }
+// Some Claude plans count a week of its own for a single model.
+const ownQuotas = a => (a.models || []).map(m=>span("note dim",[a.name && name(a),m.name,
+  m.pct===null ? t("no reading") : local(pct(100-m.pct)+" of its own week left","kendi haftalık kotasında "+pct(100-m.pct)+" kaldı"),
+  m.reset && local("Resets in "+duration(m.reset),duration(m.reset)+" sonra yenilenir")].filter(Boolean).join(" · ")));
 function quotaRow(p, group, combined=false) {
   const full = group.filter(a=>a.full).length, color = providerColor(p);
   const count = group.length===1 ? local("1 account","1 hesap") : t("count",{n:group.length});
   const head = span("label",marker(color,true),el("b","",label(p)),full ? span("pill bad",t("full",{n:full})) : null,
     el("small","end",count,combined ? null : chevron()));
   if (combined) return div("provider",head,meters(group));
-  const row = button("pool-"+p,()=>go(p),"provider",head,meters(group,color),...group.filter(a=>a.ending).map(ending));
+  const row = button("pool-"+p,()=>go(p),"provider",head,meters(group,color),...group.flatMap(ownQuotas),...group.filter(a=>a.ending).map(ending));
   row.title = group.filter(a=>a.used && a.name).map(a=>name(a)+" · "+t("in use")).join(", ");
   return row;
 }
@@ -761,7 +765,7 @@ function accountRow(a) {
   const node = div("provider",span("label",marker(a.tint),el("b","",name(a)),
     a.full ? span("pill bad",local("Full","Dolu")) : null,a.flag ? span("pill warn",t(a.flag)) : null,
     state ? span(manages ? "pill good" : "pill",state) : null,model ? el("small","end",model) : null),
-    meters([a]),a.ending ? ending(a) : null);
+    meters([a]),...ownQuotas(a),a.ending ? ending(a) : null);
   node.key = "account-"+a.key;
   return node;
 }
@@ -1830,6 +1834,11 @@ function managers() {
   if (held) nodes.push(el("h2","",local("In use now","Şu an kullanılan")),div("card queue",managerRow(held,0,[held],candidates,true)));
   nodes.push(head,list);
   if (apiAvailable()) nodes.push(addApi());
+  const paid = [...new Set(candidates.flatMap(row=>row.paid || []))], spend = local("May use usage credits","Kullanım kredisi harcayabilsin");
+  if (paid.length || relay.credits) nodes.push(div("card",setting(spend,relay.credits
+      ? local("Models that your Claude plan bills to usage credits may manage and work.","Claude paketinde kredi isteyen modeller yönetici ve işçi olabilir.")
+      : local(paid.join(", ")+" needs usage credits in your Claude plan. UOS does not use it.",paid.join(", ")+", Claude paketinde kullanım kredisi ister. UOS onu kullanmaz."),
+    toggle("relay-credits",relay.credits,spend,()=>changeRelay({action:"credits",on:!relay.credits})))));
   if (enabled) nodes.push(section(local("When should it ask you?","Sana ne zaman sorsun?"),modeRows()));
   return nodes;
 }

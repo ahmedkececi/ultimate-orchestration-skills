@@ -54,7 +54,7 @@ SENSITIVE_PATHS = {(".github", "workflows"), (".claude", "settings.json"), (".cl
                    (".codex", "hooks"), (".agents", "hooks"), (".gemini", "hooks")}
 PATH_WORD = re.compile(r"A?a+|A+(?!a)|0+")
 # Another account cannot help with these.
-NOT_QUOTA = {"not_authorized", "restricted_data", "pool_not_allowed", "pool_closed", "pool_up", "protected", "no_score"}
+NOT_QUOTA = {"not_authorized", "restricted_data", "pool_not_allowed", "pool_closed", "credits_off", "pool_up", "protected", "no_score"}
 
 
 def load_units(path, *, repair=False, only=None):

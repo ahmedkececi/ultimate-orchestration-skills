@@ -14,6 +14,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Setup that knows your project.** In an existing project, your manager now looks at the files first, without changing anything. It tells you briefly what it found and proposes the allowed files and checks, so you only correct them. In a new project it asks what you want to build and makes a plan with you. It does not open files that look private.
 - **Help with the phone.** The panel links to Tailscale and says where to tap on iPhone and Android. Your phone shows its own remaining steps after pairing. `uos doctor` also checks the phone connection.
 - **Choose who manages.** Press the model name in Chat and pick the account that should take over, or your own chat. This works at any time, also after the work is finished.
+- **Usage credits only if you allow it.** Some Claude plans, such as Pro, bill Fable to usage credits. UOS then uses Fable neither as manager nor as worker. The switch **May use usage credits** under Managers allows it. An account whose plan has a separate weekly quota for Fable is not affected.
+- **Fable's own weekly quota.** If your Claude plan counts a separate week for a model, the panel shows what is left of it, and managers and workers stop at that quota too.
 - **Quotes with your reply.** Select a passage in the chat, tap **Quote** and write your reply right there. The quote then waits above the message box. Tap it to change your reply or remove it. Add up to ten, write a general message if you like, and send everything together. Before, a new quote replaced the last one, and there was no place for a reply to each.
 
 ### Changed

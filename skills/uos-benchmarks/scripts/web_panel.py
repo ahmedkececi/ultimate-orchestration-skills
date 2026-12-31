@@ -117,7 +117,8 @@ class DemoRelay:
                          ("claude:second", "Second account", "claude", opus, "ready", 12, True),
                          ("claude:main", "Main account", "claude", opus, "full", 97, True),
                          ("gemini:main", "Google account", "agy", ["gemini-4-neon"], "login", None, False))]
-        self.data = {"enabled": True, "handover": True, "mode": "ask", "refresh": False, "automatic": False, "compacting": False, "adapt": False, "phase": "running", "until": None,
+        self.row("claude:second").update(models=opus[:1], paid=opus[1:])
+        self.data = {"enabled": True, "handover": True, "mode": "ask", "refresh": False, "automatic": False, "compacting": False, "credits": False, "adapt": False, "phase": "running", "until": None,
                      "reason": None, "context": [61_000, 258_400], "until_full": None,
                      "manager": self.rows[0], "first": self.rows[2]}
         self.chat = []
@@ -181,6 +182,13 @@ class DemoRelay:
 
     def tune(self, ws, name, value):
         pass
+
+    def set_credits(self, ws, on):
+        self.data["credits"] = on
+        row = self.row("claude:second")  # In the sample, this account's plan needs credits for Fable.
+        row["models"] = ["claude-opus-5-6", *(row["paid"] if on else ())]
+        if row["model"] not in row["models"]:
+            self.choose_model(ws, row["pool"], row["models"][0])
 
     def set_refresh(self, ws, on):
         pass
@@ -279,7 +287,8 @@ def demo_data(screen, now):
             windows[window] = {"pct": pct, "held": 6 if name == "studio" else 0, "reset": now + reset, "age": 60}
         found[provider, key] = {"provider": provider, "key": key, "name": name, "windows": windows,
                                 "used": name in ("studio", "solo", "main"), "flag": "", "seat": provider == "codex",
-                                "rank": name == "solo"}
+                                "rank": name == "solo", "models": {"fable": {
+                                    "pct": 35, "reset": now + timedelta(days=3)}} if name == "studio" else {}}
     jobs = []
     for kind, uid, model, account, minutes, words in (
             ("running", "search-index", "Opus 5.6", "claude:studio", 11, []),
@@ -607,11 +616,14 @@ class Reader:
             if delivery.get("model") and found["manager"]:  # The user picked these in the app.
                 found["manager"] = {**found["manager"], "model": delivery["model"], "effort": delivery["effort"]}
             found["context"] = found["context"] or delivery.get("context")
+            unpaid = () if found["credits"] else {model for row in found["candidates"] for model in row.get("paid", ())
+                                                  if found["manager"] and row["pool"] == found["manager"]["pool"]}
             return {"at": at, "health": self.relay_health(state["beat"]), "read": state["read"], "branch": self.branch_read[1],
                     "delivery": delivery and dict(delivery, models=[[model, model_name(model)] for model in dict.fromkeys(
-                        [*self.relay.MODELS.get(found["manager"]["pool"].partition(":")[0], ()), delivery["model"]])]
+                        [*(model for model in self.relay.MODELS.get(found["manager"]["pool"].partition(":")[0], ())
+                           if model not in unpaid), delivery["model"]])]
                         if found["manager"] and delivery.get("model") else []) or None,
-                    **{key: found[key] for key in ("enabled", "handover", "refresh", "automatic", "compacting", "mode", "adapt", "phase", "following")}, "until": moment(found["until"]),
+                    **{key: found[key] for key in ("enabled", "handover", "refresh", "automatic", "compacting", "credits", "mode", "adapt", "phase", "following")}, "until": moment(found["until"]),
                     "reason": dict(zip(("en", "tr"), reason)) if reason else None,
                     "until_full": moment(found["until_full"]),
                     "context": dict(used=found["context"][0], window=found["context"][1],
@@ -620,6 +632,7 @@ class Reader:
                              "effort": found[key]["effort"]}
                        if found[key] else None for key in ("manager", "first")},
                     "candidates": [dict({key: row[key] for key in RELAY_ROW}, api=row.get("api", False),
+                                        paid=[model_name(model) for model in row.get("paid", ())],
                                         unlimited=row.get("unlimited", False),
                                         reset=moment(row["reset"]), models=[[model, model_name(model)] for model in
                                                                             dict.fromkeys([*row["models"], row["model"]])])
@@ -682,10 +695,10 @@ class Reader:
                     raise relay.RelayError("The branch has changed. Look again.")
                 relay.set_mode(ws, fields["mode"], branch=branch or None)
                 return "Saved.",
-            if action in ("adapt", "refresh", "tune", "move", "automatic", "limit", "use", "model", "effort", "fast", "manage", "compact"):
+            if action in ("credits", "adapt", "refresh", "tune", "move", "automatic", "limit", "use", "model", "effort", "fast", "manage", "compact"):
                 change = {"move": relay.move, "automatic": relay.set_automatic, "limit": relay.set_limit, "use": relay.switch,
                           "model": relay.choose_model, "effort": relay.choose_effort, "fast": relay.set_fast, "tune": relay.tune, "manage": relay.manage,
-                          "adapt": relay.set_adapt, "refresh": relay.set_refresh, "compact": relay.compact}[action]
+                          "adapt": relay.set_adapt, "credits": relay.set_credits, "refresh": relay.set_refresh, "compact": relay.compact}[action]
                 change(ws, *fields.values())
                 return "Saved.",
             return self.relay_message(action, **fields),
@@ -756,6 +769,9 @@ class Reader:
                 for key, w in account["windows"].items():
                     row["windows"][key] = {"pct": w["pct"], "held": w["held"], "age": w["age"],
                                            "reset": (w["reset"] - now).total_seconds() if w["reset"] else None}
+                row["models"] = [{"name": name.capitalize(), "pct": w["pct"],
+                                  "reset": (w["reset"] - now).total_seconds() if w["reset"] else None}
+                                 for name, w in account.get("models", {}).items()]
                 week = account["windows"]["weekly"]
                 row["ending"] = bool(week["pct"] is not None and week["pct"] + week["held"] <= 80
                                      and week["reset"] and dashboard.ends_soon(week["reset"].isoformat(), now))
@@ -784,7 +800,7 @@ TODO_FIELDS = {"add": {"text"}, "done": {"number"}, "drop": {"number"}, "start":
                "open": {"number", "client"}}
 CONTROLS = ("handover", "pause", "resume", "stop", "back", "stay", "fresh")
 RELAY_FIELDS = {"on": {}, "chat": {}, "off": {}, "mode": {"mode": str, "branch": str}, "move": {"pool": str, "step": int},
-                "automatic": {"on": bool}, "limit": {"pool": str, "limit": int, "target": str},
+                "automatic": {"on": bool}, "credits": {"on": bool}, "limit": {"pool": str, "limit": int, "target": str},
                 "use": {"pool": str, "on": bool}, "model": {"pool": str, "model": str},
                 "effort": {"pool": str, "effort": str}, "fast": {"pool": str, "on": bool}, "adapt": {"on": bool},
                 "tune": {"name": str, "value": str}, "refresh": {"on": bool}, "manage": {"pool": str}, "compact": {},

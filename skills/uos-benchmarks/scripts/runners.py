@@ -663,7 +663,7 @@ _MESSAGES = {
     "context": r"\b(?:context[_ ]length|context window|maximum context|prompt is too long|input is too long)\b",
     "config": r"\b(?:unknown|unrecogni[sz]ed|invalid|unsupported) (?:model|option|flag|argument)\b"
               r"|\bmodel\b[^\n]*\bnot found\b"
-              r"|\bunexpected argument\b|\bmodel_not_found\b",
+              r"|\bunexpected argument\b|\bmodel_not_found\b|\brequires? usage credits\b",
     "denied": r"\b(?:permission denied|access denied|operation not permitted|forbidden)\b",
 }
 _RESET = re.compile(r"\b(?:resets?(?: at| in)?|try again (?:at|after|in))\s*[:=]?\s*([^\n;]+)", re.I)
