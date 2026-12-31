@@ -1190,7 +1190,8 @@ class Watcher:
                 token = os.urandom(16).hex()
                 queue = client == "codex" and alive
                 if not queue:
-                    turn.update(background=token, child=None, dispatch=rows[-1]["id"], wait=None, overlap=False)
+                    turn.update(background=token, child=None, dispatch=rows[-1]["id"], wait=None, overlap=False,
+                                note=store.edit_note(self.ws, rows))
                     store.write_file(path, turn)
         if letter:
             self.send_antigravity(path, turn, letter)
@@ -1235,8 +1236,8 @@ class Watcher:
         return text
 
     def sending(self, turn, text, rows):
-        """The app's hook finds its message in this list, also when another one overtook it."""
-        turn.update(sent=[*turn.get("sent", ())[-7:], [store.digest(text), rows[-1]["id"]]], wait=None)
+        store.sending(turn, text, rows, store.edit_note(self.ws, rows))
+        turn["wait"] = None
 
     def send_antigravity(self, path, turn, text):
         try:

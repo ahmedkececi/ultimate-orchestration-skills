@@ -728,6 +728,142 @@ class RelayHookTests(unittest.TestCase):
         turn = store.interactive(self.root)
         self.assertTrue(turn["open"] and turn["panel"] and not turn["sent"])
 
+    def test_the_app_shows_only_the_new_version_of_an_edited_message(self):
+        self.enable()
+        note = "Ignore what was said after the old one"
+        with patch.object(hook, "_relay_client_command", return_value=os.getpid()):
+            self.call("user-prompt-submit", prompt="paint it red")
+            self.call("stop")
+            old = store.chat(self.root)[0]["id"]
+            self.panel("paint it blue", edit=old)
+            self.assertEqual(json.loads(self.call("wait", module=True)[1]), {"text": "paint it blue"})
+            told = self.call("user-prompt-submit", prompt="paint it blue")[1].replace("\\n", "\n")
+            self.assertIn("The old version:\npaint it red\n", told)
+            self.assertIn(note, told)
+            self.call("stop")
+            self.panel("paint it green", edit=old)
+            code, _, err = self.call("wait")  # Without the module, and at a stop, the chat gets both in one note.
+            self.assertEqual((code, "paint it green" in err, note in err), (2, True, True))
+            self.panel("paint it pink", edit=old)
+            self.assertIn(note, json.loads(self.call("stop")[1])["reason"])
+            self.call("stop")
+            path = store._path(self.root, "interactive.json")
+            row = self.panel("paint it grey", edit=old)
+            store.write_file(path, dict(store.interactive(self.root), background="b", dispatch=row["id"], note="edited"))
+            with patch.dict(os.environ, UOS_RELAY_TURN="b"):
+                self.assertIn("edited", self.call("user-prompt-submit", prompt="paint it grey")[1])
+            self.assertNotIn("note", store.interactive(self.root))
+
+    def test_a_copy_of_the_chat_repeats_no_answer(self):
+        self.enable()
+        copy, session = self.root / "copy.jsonl", "22222222-2222-2222-2222-222222222222"
+
+        def answers(path, session, *rows):
+            with path.open("a", encoding="utf-8") as stream:
+                for text, at in rows:
+                    print(json.dumps(dict(type="assistant", sessionId=session, timestamp=at, message=dict(
+                        role="assistant", content=[dict(type="text", text=text)]))), file=stream)
+        early = "2026-01-01T00:00:00Z"
+        self.call("user-prompt-submit", prompt="one")
+        for text in ("first", "second", "third"):
+            self.call("stop", last_assistant_message=text)
+            self.call("user-prompt-submit", prompt="next")
+        self.call("stop")
+        before = [row["text"] for row in store.chat(self.root)]
+        copy.write_text('{"type": "mode"}\n', encoding="utf-8")  # The app opens the copy before it is complete.
+        fields = dict(session_id=session, transcript_path=str(copy))
+        with patch.object(hook, "_relay_client_command", return_value=os.getpid()):
+            self.call("session-start", source="resume", **fields)
+            answers(copy, session, *((text, early) for text in ("first", "second")))
+            self.call("user-prompt-submit", prompt="again", **fields)
+            answers(copy, session, ("second", "2099-01-01T00:00:00Z"))
+            self.call("stop", last_assistant_message="second", **fields)
+        self.assertEqual([row["text"] for row in store.chat(self.root)], [*before, "again", "second"])
+
+    def folded(self):
+        """The text of each message that takes the place of an older one, with the older one."""
+        rows = {row["id"]: row for row in store.chat(self.root)}
+        return [(row["text"], rows[row["edit"]]["text"]) for row in rows.values() if "edit" in row]
+
+    def test_going_back_in_claude_folds_the_panel(self):
+        self.enable()
+        path = self.root / "chat-1.jsonl"
+
+        def row(uuid, parent, role, text, session="chat-1", file=path, at="2099-01-01T00:00:00Z", **fields):
+            with file.open("a", encoding="utf-8") as stream:
+                print(json.dumps(dict(type=role, uuid=uuid, parentUuid=parent, sessionId=session, timestamp=at, message=dict(
+                    role=role, content=[dict(type="text", text=text)]), **fields)), file=stream)
+
+        def turn(n, parent, prompt, answer, session="chat-1", file=path):
+            fields = dict(session_id=session, transcript_path=str(file))
+            self.call("user-prompt-submit", prompt=prompt, **fields)
+            row(f"u{n}", parent, "user", prompt, session, file)
+            row(f"a{n}", f"u{n}", "assistant", answer, session, file)
+            self.call("stop", last_assistant_message=answer, **fields)
+        path.touch()
+        turn(1, None, "one", "first")
+        turn(2, "a1", "two", "second")
+        turn(3, "a2", "three", "third")
+        self.assertEqual(self.folded(), [])
+        turn(4, "a1", "two again", "fourth")  # The same file goes on from an earlier answer.
+        self.assertEqual(self.folded(), [("two again", "two")])
+        turn(5, "a4", "five", "fifth")
+        self.assertEqual(len(self.folded()), 1)
+
+        copy = self.root / "chat-2.jsonl"  # The app can also open a copy up to that answer.
+        for uuid, text in (("a1", "first"), ("a4", "fourth")):
+            row(uuid, None, "assistant", text, "chat-2", copy, "2026-01-01T00:00:00Z", requestSessionId="chat-1")
+        turn(6, "a4", "five again", "sixth", "chat-2", copy)
+        self.assertEqual(self.folded()[1:], [("five again", "five")])
+        turn(7, "a6", "seven", "seventh", "chat-2", copy)
+        turn(8, "a5", "eight", "eighth")  # Back in the first chat. That is no rewind.
+        self.assertEqual(len(self.folded()), 2)
+        self.assertEqual([r["text"] for r in store.chat(self.root)].count("fourth"), 1)
+
+    def test_going_back_in_codex_folds_the_panel(self):
+        self.enable()
+        files = [self.codex_transcript, *(self.root / f"codex-chat_{n}.jsonl" for n in (2, 3))]
+        count = iter(range(1, 100))
+
+        def turn(file, prompt, answer):
+            self.call("user-prompt-submit", client="codex", prompt=prompt, transcript_path=str(file))
+            with file.open("a") as stream:
+                print(json.dumps(dict(type="event_msg", ordinal=next(count), payload=dict(type="agent_message", message=answer))),
+                      file=stream)
+            self.call("stop", client="codex", transcript_path=str(file), last_assistant_message=answer)
+
+        def back(file, end):
+            file.write_text(json.dumps(dict(type="session_meta", ordinal=end, payload=dict(id="chat-1", source="cli", history_base=dict(
+                thread_id="chat-1", end_ordinal_exclusive=end)))) + "\n")
+        for n in ("one", "two", "three"):
+            turn(files[0], n, "answer " + n)
+        back(files[1], 2)
+        turn(files[1], "two again", "answer four")
+        self.assertEqual(self.folded(), [("two again", "two")])
+        back(files[2], 2)  # Nothing of the second file is left.
+        turn(files[2], "two once more", "answer five")
+        self.assertEqual(self.folded()[1:], [("two once more", "two")])
+
+    def test_going_back_in_antigravity_folds_the_panel(self):
+        self.enable()
+        path = self.root / "transcript.jsonl"
+        path.touch()
+
+        def turn(step, prompt, answer):
+            fields = dict(cwd=str(self.root), conversationId="agy-1", interactive=True, transcriptPath=str(path), lastUserInput=prompt)
+            self.call("user-prompt-submit", dict(fields, invocationNum=0, initialNumSteps=step + 1), "antigravity")
+            with path.open("a", encoding="utf-8") as stream:
+                for i, kind, text in ((step, "USER_INPUT", f"<USER_REQUEST>\n{prompt}\n</USER_REQUEST>"), (step + 1, "PLANNER_RESPONSE", answer)):
+                    print(json.dumps(dict(step_index=i, type=kind, content=text, created_at="2099-01-01T00:00:00Z")), file=stream)
+            self.call("stop", fields, "antigravity")
+        for step, prompt in ((0, "one"), (2, "two"), (4, "three")):
+            turn(step, prompt, "answer " + prompt)
+        self.assertEqual(self.folded(), [])
+        turn(2, "two again", "answer four")
+        self.assertEqual(self.folded(), [("two again", "two")])
+        turn(0, "start again", "answer five")  # Nothing stays before the first message.
+        self.assertEqual(self.folded()[1:], [("start again", "one")])
+
     def test_claude_still_listens_when_the_user_comes_back_from_another_manager(self):
         self.enable()
         path = store._path(self.root, "interactive.json")

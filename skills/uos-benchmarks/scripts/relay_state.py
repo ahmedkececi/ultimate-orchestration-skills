@@ -623,19 +623,32 @@ def digest(text):
     return hashlib.sha256(text.strip().encode("utf-8", "replace")).hexdigest()
 
 
+def edit_note(ws, rows):
+    """What the chat has to know about edited messages. It goes beside the message, so the user sees only the new version."""
+    turn = interactive(ws) if any("edit" in row for row in rows) else {}
+    tr = settings(ws)["lang"] == "tr"
+    start = lambda text: text if len(text) <= 300 else text[:299] + "…"
+    return "\n\n".join((
+        "Kullanıcı UOS panelinde daha önceki bir mesajını düzenledi. Eski hâli:\n{}\n\nYeni hâli şimdi geldi:\n{}\n\n"
+        "Eskisinden sonra konuşulanları yok say ve yeni hâlinden devam et. Kullanıcı istemedikçe dosya değişikliklerini "
+        "geri alma. Bu nottan söz etme." if tr else
+        "The user edited an earlier message in the UOS panel. The old version:\n{}\n\nThe new version has just arrived:\n{}\n\n"
+        "Ignore what was said after the old one and go on from the new version. Do not undo file changes unless the user "
+        "asks. Do not mention this note.").format(start(old["text"]), start(row["text"]))
+        for row in rows for old in [_edited(ws, row, turn)] if old)
+
+
+def amend(ws, number, old):
+    """Under the state lock. The user went back in the app, so this message takes the place of an older one."""
+    path = _path(ws, "chat.jsonl")
+    rows = [dict(row, edit=old) if row["id"] == number and "edit" not in row else row for row, _ in _chat(path)]
+    write_atomic(path, "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), newline="\n")
+
+
 def panel_text(ws, rows, *, plain=False):
     tr = settings(ws)["lang"] == "tr"
-    turn = interactive(ws) if any("edit" in row for row in rows) else {}
 
     def message(row):
-        old = _edited(ws, row, turn)
-        if old:
-            start = old["text"] if len(old["text"]) <= 300 else old["text"][:299] + "…"
-            row = dict(row, text=(
-                "Bu mesajımı düzenledim:\n{}\n\nOndan sonra konuşulanları yok say ve yeni hâlinden devam et. "
-                "Ben istemedikçe dosya değişikliklerini geri alma. Yeni hâli:\n{}" if tr else
-                "I edited this message of mine:\n{}\n\nIgnore what was said after it and go on from the new version. "
-                "Do not undo file changes unless I ask. The new version:\n{}").format(start, row["text"]))
         title = "Kullanıcı UOS panelinden yazdı" if tr else "The user wrote in the UOS panel"
         label = "Alıntı" if tr else "Quoted passage"
         cited = [f'{label}: {quote["text"]}' for quote in quotes(row)]
@@ -651,6 +664,11 @@ def delivered(turn, through):
     turn.update(delivered=max(through, turn.get("delivered", 0)), panel=True, open=True, stopped=False, wait=None)
     for key in ("queued", "queue_sent", "quiet", "knocked", "knocks"):
         turn.pop(key, None)
+
+
+def sending(turn, text, rows, note=""):
+    """The hook of the app finds its message in this list, also when another one overtook it, and adds the note."""
+    turn["sent"] = [*turn.get("sent", ())[-7:], [digest(text), rows[-1]["id"], *([note] if note else [])]]
 
 
 def waiting(turn):

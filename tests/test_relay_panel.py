@@ -662,6 +662,14 @@ class RelayPanelTests(unittest.TestCase):
                                     False, "", 0])
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_an_answer_can_hold_a_table(self):
+        out = self.run_page(r'''const nodes=markdown("Quota\n| Pool | Week |\n|---|:-:|\n| **Claude** | 5 \\| 6 |\n| Codex | |\nDone [a.txt](a.txt) [b](c)\n| no table |");
+            out.push(nodes.map(node=>node.nodeName), nodes[1].firstChild.childNodes.map(row=>row.childNodes.map(cell=>cell.nodeName+":"+cell.textContent)),
+              nodes[2].textContent);''')
+        self.assertEqual(out, [["P", "DIV", "P"], [["TH:Pool", "TH:Week"], ["TD:Claude", "TD:5 | 6"], ["TD:Codex", "TD:"]],
+                               "Done a.txt [b](c)\n| no table |"])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
     def test_every_quote_joins_the_ones_before_it(self):
         out = self.run_page('''go("chat"); const field=find("relay-text"), shown=()=>document.querySelectorAll(".box .quote").length;
             const mine=find("message-3").all().find(n=>n.hasAttribute("data-message"));

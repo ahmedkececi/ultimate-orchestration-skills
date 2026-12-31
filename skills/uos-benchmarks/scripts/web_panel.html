@@ -239,6 +239,9 @@ div.chat { display:flex; flex-direction:column; flex:1; min-height:0; width:100%
 .text p,.text ul,.text ol,.text pre { margin:0 0 8px; white-space:pre-wrap }
 .text > :last-child { margin-bottom:0 }
 .text ul,.text ol { padding-left:22px; white-space:normal }
+.table { margin:0 0 8px; overflow-x:auto }
+.table table { border-collapse:collapse }
+.table :is(th,td) { padding:6px 16px 6px 0; border-bottom:1px solid var(--rule); text-align:left; vertical-align:top }
 .text li { margin:2px 0; white-space:pre-wrap }
 .text code,.ask code { padding:1px 5px; border-radius:5px; background:var(--track) }
 .chat pre { padding:9px 12px; border:1px solid var(--rule); border-radius:12px; background:var(--card); color:var(--ink);
@@ -1674,15 +1677,17 @@ async function openPhone() {
 
 // Only the marks that the managers use. Everything stays text, links too.
 const inline = text => text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/).map((part,i)=>
-  i%2===0 ? part : part[0]==="`" ? el("code","",part.slice(1,-1)) : el("strong","",part.slice(2,-2)));
+  i%2===0 ? part.replace(/\[([^\]\n]+)\]\(\1\)/g,"$1") : part[0]==="`" ? el("code","",part.slice(1,-1)) : el("strong","",part.slice(2,-2)));
 function markdown(text) {
   const nodes = [];
-  let words = [], list = null, code = null;
+  let words = [], list = null, code = null, table = null;
+  const lines = text.split("\n"), rule = /^\s*\|(?:\s*:?-+:?\s*\|)+\s*$/, cells = (line, tag) => el("tr","",
+    ...line.trim().slice(1,-1).replaceAll("\\|","\0").split("|").map(cell=>el(tag,"",...inline(cell.trim().replaceAll("\0","|")))));
   const flush = () => {
     if (words.length) nodes.push(el("p","",...inline(words.join("\n"))));
     words = [];
   };
-  for (const line of text.split("\n")) {
+  for (const [i,line] of lines.entries()) {
     if (/^\s*```/.test(line)) {
       if (code) nodes.push(el("pre","",code.join("\n")));
       else flush();
@@ -1694,6 +1699,15 @@ function markdown(text) {
       code.push(line);
       continue;
     }
+    if (/^\s*\|.*\|\s*$/.test(line) && (table || rule.test(lines[i+1] || ""))) {
+      if (!table) {
+        flush();
+        list = null;
+        nodes.push(div("table",table=el("table","",cells(line,"th"))));
+      } else if (!rule.test(line)) table.append(cells(line,"td"));
+      continue;
+    }
+    table = null;
     const item = line.match(/^\s*(?:[-*•]|(\d+)[.)])\s+(.+)/), title = line.match(/^#{1,6}\s+(.+)/);
     if (item) {
       flush();

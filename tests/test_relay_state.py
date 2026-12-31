@@ -285,15 +285,15 @@ class RelayTests(unittest.TestCase):
         green = say("Paint it green", edit=blue["id"])
         self.assertEqual([row["id"] for row in relay.inbox(self.ws, turn)], [green["id"]])
         relay.write_file(relay._path(self.ws, "interactive.json"), turn)
-        self.assertEqual(relay.panel_text(self.ws, [green], plain=True), "Paint it green")  # Nobody read the first ones.
+        self.assertEqual(relay.edit_note(self.ws, [green]), "")  # Nobody read the first ones.
 
         for seen in (dict(delivered=old["id"]), dict(sent=[["digest", old["id"]]])):
             with self.subTest(seen=seen):
                 relay.write_file(relay._path(self.ws, "interactive.json"), dict(turn, **seen))
-                text = relay.panel_text(self.ws, [green], plain=True)
-                self.assertIn("I edited this message of mine:\nPaint it red\n", text)
-                self.assertTrue(text.endswith("The new version:\nPaint it green"))
-                self.assertNotIn("blue", text)
+                self.assertEqual(relay.panel_text(self.ws, [green], plain=True), "Paint it green")  # What the app shows.
+                note = relay.edit_note(self.ws, [green])
+                self.assertIn("The old version:\nPaint it red\n\nThe new version has just arrived:\nPaint it green\n", note)
+                self.assertNotIn("blue", note)
 
     def test_quote_of_a_message_outside_the_last_page(self):
         ws = self.ws
