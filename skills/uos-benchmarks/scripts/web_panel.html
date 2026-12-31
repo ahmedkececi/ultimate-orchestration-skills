@@ -780,7 +780,7 @@ function apiPage() {
         limit==null ? null : button("limit-"+pool,()=>openApi(account,"limit"),"big",local("Change limit","Sınırı değiştir")),
         button("remove-"+pool,()=>openApi(account,"remove"),"big bad",local("Remove","Kaldır")))));
   }
-  nodes.push(div("note",local("To use a model for paid work, ask your coordinator to add it to the project profile with your approval.",
+  nodes.push(div("note",local("To use a model for paid work, ask your manager to add it to the project profile with your approval.",
     "Ücretli işlerde kullanmak için yöneticinden modeli senin onayınla proje profiline eklemesini iste.")));
   return nodes;
 }
@@ -848,7 +848,7 @@ function openApi(account=null, what="") {
   if (remove) {
     next(local("Delete both","İkisini de sil"),()=>send({action:"remove",pool:account.pool},saved));
   } else if (what==="limit") {
-    const tokens=account.unit==="tokens", limit=field(local("New limit in total","Yeni toplam sınır")+" · "+(tokens ? "token" : "USD"),"number");
+    const tokens=account.unit==="tokens", limit=field(local("New limit in total","Yeni toplam sınır")+" · "+(tokens ? local("tokens","token") : "USD"),"number");
     const row=step.lastChild, open=el("input"), warn=div("warn",noStop());
     open.type="checkbox";
     open.checked=account.limit>=noLimit;
@@ -908,7 +908,7 @@ function openApi(account=null, what="") {
       list.append(el("label","label",check,model));
     }
     const refused=answered===401 || answered===403;
-    step.append(models.length ? list : div(refused ? "warn" : "note",(refused ? local("The provider did not accept the key for its model list. Go back and check it, or accept its terms of use on its site. ",
+    step.append(models.length ? list : div(refused ? "warn" : "note",(refused ? local("The provider did not accept the key for its model list. Cancel and check it, or accept its terms of use on its site. ",
         "Sağlayıcı model listesi için anahtarı kabul etmedi. Vazgeçip anahtarı kontrol et veya sitesinde kullanım şartlarını kabul et. ")
       : answered===0 ? local("No server answered at this address. Check it. ","Bu adresten cevap gelmedi. Adresi kontrol et. ") : "")
       +local("No list available. Enter the exact model name, for example deepseek-v4.1-flash.","Liste alınamadı. Modelin tam adını yaz, örneğin deepseek-v4.1-flash.")));
@@ -1586,8 +1586,8 @@ function relayNow() {
 function relayWarnings() {
   const {health,handover,candidates} = data.relay, texts = [];
   if (health==="starting") texts.push(local("Connecting to your chat…","Sohbetine bağlanıyor…"));
-  if (health==="failed") texts.push(local("The panel cannot reach your chat. Turn the chat off and on again under Managers.",
-    "Panel sohbetine ulaşamıyor. Yöneticiler ekranında yazışmayı kapatıp yeniden aç."));
+  if (health==="failed") texts.push(local("The panel cannot reach your chat. Turn “Write to your chat from here” off and on again under Managers.",
+    "Panel sohbetine ulaşamıyor. Yöneticiler ekranında “Sohbetine buradan yaz” ayarını kapatıp yeniden aç."));
   if (handover && !candidates.some(row=>row.on)) texts.push(local("Nobody can take over. Switch on at least one account under Managers.",
     "Devralacak kimse yok. Yöneticiler ekranında en az bir hesabı aç."));
   return div("",...texts.map(text=>div("line warn",text)));
@@ -1802,7 +1802,7 @@ function managers() {
     : toast(local("Switch on at least one account first.","Önce en az bir hesabı aç."),true);
   const handover = div("card handover",setting(goOn,automatic ? auto ? local("The best account at that moment takes over.","O an en uygun hesap devralır.")
       : local("The first account with quota takes over.","Kotası olan ilk hesap devralır.")
-      : local("When your quota ends, your chat waits until it renews.","Kotan bitince sohbetin yenilenmesini bekler."),
+      : local("When your quota ends, your chat waits until it renews.","Kotan bitince sohbetin, kotan yenilenene kadar bekler."),
     toggle(automatic ? "handover-off" : "relay-on",automatic,goOn,action)));
   const next = candidates.find(r=>r.pool===relay.following);
   if (enabled && ["watching","running","finished"].includes(relay.phase)) {
@@ -2341,7 +2341,7 @@ function chatSettings() {
       el("p","note",local("Refresh: goes on in a new conversation, with the last messages and the open work.","Tazele: son mesajlar ve açık işlerle yeni bir yazışmada sürer.")
         +(client==="codex" ? local(" Your Codex window keeps the old one."," Codex penceren eskisinde kalır.") : "")
         +(compactable ? local(" Compact: the same conversation, cut down to a summary."," Sıkıştır: aynı yazışma özete indirilir.") : "")));
-    else if (client==="antigravity") nodes.push(el("p","note",local("Antigravity shortens it by itself.","Antigravity bunu kendiliğinden tazeler.")));
+    else if (client==="antigravity") nodes.push(el("p","note",local("Antigravity shortens it by itself.","Antigravity bunu kendiliğinden kısaltır.")));
   }
   return nodes.length ? [div("choices",...nodes)] : [];
 }

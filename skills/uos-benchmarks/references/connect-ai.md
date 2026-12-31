@@ -2,7 +2,7 @@
 
 ## From the computer
 
-In the panel, open **Accounts → Add with an API key**. Choose a provider or enter a trusted
+In the panel, choose **Add with an API key**. You find it under your quotas on **General** and at the end of **Managers**. Choose a provider or enter a trusted
 address, with or without `https://` and `/v1`. That server receives the key to list models. Pick
 models. Press **Not in the list?** and type part of a name to see matches. Tap one to tick it.
 **Continue** selects a single match for you. If several match, choose one first. If none match,
@@ -28,7 +28,7 @@ The manager and workers share the budget. A manager reads the project and the ch
 Do this on the computer. Keys stay in the login Keychain on macOS, in a file protected by
 Windows DPAPI for your user, or in the Linux key store through `secret-tool`. Without that tool,
 the panel warns before using an unencrypted private file (0600). Store failures stop the operation.
-Remove the account before moving the project. The key is tied to this computer, project path and card.
+Remove the account before moving the project. The key is tied to this computer, project path and account.
 
 API managers and workers get a temporary local address and job token. They never receive the key or
 its storage name. A program running as your user could still ask the system key store directly
@@ -95,7 +95,7 @@ on the card and `"restricted_data":true` in the profile. Keep private files out 
 
 ## Bilgisayardan
 
-Panelde **Hesaplar → API anahtarıyla ekle** seçeneğini aç. Sağlayıcı seç veya güvendiğin
+Panelde **API anahtarıyla ekle** seçeneğini aç. **Genel** sayfasında kotalarının altında ve **Yöneticiler** sayfasının sonunda bulursun. Sağlayıcı seç veya güvendiğin
 adresi gir. `https://` ve `/v1` kısımlarını yazman gerekmez. Model listesini almak için anahtar bu
 sunucuya gönderilir. Modelleri seç. **Listede yok mu?** yazısına basıp adın bir kısmını yaz.
 Eşleşen modellerden birine dokunursan kutusu işaretlenir. Tek eşleşme varsa **Devam et** onu
