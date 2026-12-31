@@ -771,7 +771,7 @@ class PageTests(unittest.TestCase):
         self.page("""
             DATA.guide={new:true,reading:false,profile:false,job:false,phone:false};
             const groups=DATA.groups; DATA.groups={};
-            DATA.relay.enabled=false; DATA.relay.phase="off";
+            DATA.relay.enabled=DATA.relay.handover=false; DATA.relay.phase="off";
             const jar={};
             Object.defineProperty(document,"cookie",{get:()=>Object.entries(jar).map(row=>row.join("=")).join("; "),
               set:line=>{const [key,value]=line.split(";")[0].split("="); jar[key]=value}});
@@ -828,7 +828,7 @@ class PageTests(unittest.TestCase):
                 """, f"""
                     assert.equal(tab,{'"welcome"' if starts else '"chat"'});
                     if (tab==="welcome") {{
-                      assert(text().includes("Your phone is connected") && text().includes("Turn on automatic handover"));
+                      assert(text().includes("Your phone is connected") && text().includes("Turn on the chat"));
                       assert(!find("open-guide"));
                       data.relay.enabled=true; render(); assert(text().includes("Your phone is ready"));
                       await press("welcome-done"); assert.equal(tab,"chat"); assert.match(document.cookie,/uos_seen=welcome/);

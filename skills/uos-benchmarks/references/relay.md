@@ -5,7 +5,7 @@ The AI in your chat manages the project. When its quota ends, the chat stops. Wi
 ## Turn it on
 
 1. Open the panel with `uos` and choose **Managers**. The project must be set up with UOS first.
-2. Turn on **Hand over automatically when quota runs out**. Choose **Change order** to show the arrows, move the accounts and choose it again to hide the arrows. Switch off accounts you do not want.
+2. Turn on **Hand over automatically when quota runs out**. Choose **Change order** to show the arrows, move the accounts and choose it again to hide the arrows. Switch off accounts you do not want. If you only want to write to your chat from the panel or phone, turn on **Write to your chat from here** instead. No other AI then takes over by itself: when the quota ends, your chat waits until it renews, and unfinished work goes on when you write again. **Hand over now** still works.
 3. Choose when it asks you:
 
 | | Ask me | Approve for me | Full access |
@@ -18,13 +18,13 @@ The AI in your chat manages the project. When its quota ends, the chat stops. Wi
 
 Before a push you see the target, the number of commits and files, and whether UOS checked all changes. A yes counts once and only for exactly that content. If a file, the branch or the online copy changes meanwhile, it asks again. Meanwhile the manager goes on with work that does not depend on your answer.
 
-The terminal panel has a simpler Managers page: you can switch handover on or off, reorder or toggle accounts, pick a model, change the mode, hand over, answer open questions and send a message. It shows only the latest answer or open question, with no chat history, and its **Full access** confirmation does not name the branch. Commands work too: `uos relay on`, `order`, `move POOL up`, `use POOL off`, `model POOL MODEL`, `effort POOL high`, `fast POOL on`, `adapt on`, `mode ask`, `mode auto`, `mode full --hours 8`, `handover`, `fresh`, `pause`, `resume`, `stop`, `back`, `off`.
+The terminal panel has a simpler Managers page: you can switch handover on or off, reorder or toggle accounts, pick a model, change the mode, hand over, answer open questions and send a message. It shows only the latest answer or open question, with no chat history, and its **Full access** confirmation does not name the branch. Commands work too: `uos relay on`, `chat` (without handover), `order`, `move POOL up`, `use POOL off`, `model POOL MODEL`, `effort POOL high`, `fast POOL on`, `adapt on`, `mode ask`, `mode auto`, `mode full --hours 8`, `handover`, `fresh`, `pause`, `resume`, `stop`, `back`, `off`.
 
 Before pushing, UOS runs your Git `pre-push` hook with a limit of five minutes. If the outgoing work changed the hook folder, review it and push by hand. UOS looks for the usual `filter=lfs` setting in committed `.gitattributes` files. It can miss custom rules. If that setting is present and the hook is missing, install Git LFS and push by hand.
 
 ## Continue the same chat from your phone
 
-With automatic handover on, write once in the app chat that manages the project. **Chat** shows its name, the latest answer and each new answer. You can leave your desk and keep writing here, including replies to a quote. **Hand over now** is for switching to another account.
+With **Write to your chat from here** on, write once in the app chat that manages the project. **Chat** shows its name, the latest answer and each new answer. You can leave your desk and keep writing here, including replies to a quote. **Hand over now** is for switching to another account.
 
 - **Waiting** tells you why the message is still here. **Delivered** means the chat received the message. If its quota runs out before it finishes, the next manager gets the unfinished request.
 - During work the chat reads your messages at its next tool call, model request or stopping point. Idle Claude Code listens in the background without asking a model, also while another manager works. An idle Codex or Antigravity chat takes the message in the app as if you had typed it there. Codex looks for such messages only every ten seconds. In the ChatGPT app on macOS, UOS asks it to look at once (0.3 to 1.1 seconds in our trial). That link is not documented by OpenAI. If it stops working, the message arrives up to ten seconds later, as in a terminal and on Windows. For Antigravity, UOS adds a small helper named **UOS panel** on the app's **Automations** page. If you turn it off there, it stays off, and the message waits until the chat works again.
@@ -90,7 +90,7 @@ Projeyi sohbetindeki yapay zekâ yönetir. Kotası bitince sohbet durur. Devir a
 ## Açmak için
 
 1. `uos` ile paneli aç ve **Yöneticiler** sekmesine geç. Önce projede UOS kurulu olmalı.
-2. **Kota bitince otomatik devret** ayarını aç. **Sırayı değiştir**’i seçip oklarla hesapları sırala. Tekrar seçince oklar gizlenir. İstemediğin hesapları kapat.
+2. **Kota bitince otomatik devret** ayarını aç. **Sırayı değiştir**’i seçip oklarla hesapları sırala. Tekrar seçince oklar gizlenir. İstemediğin hesapları kapat. Yalnızca panelden veya telefondan sohbetine yazmak istiyorsan bunun yerine **Sohbetine buradan yaz** ayarını aç. O zaman kimse kendiliğinden devralmaz: kota bitince sohbetin yenilenmesini bekler, yarım kalan iş sen yeniden yazınca sürer. **Şimdi devret** yine çalışır.
 3. Sana ne zaman soracağını seç:
 
 | | Bana sor | Benim yerime onayla | Tam yetki |
@@ -103,13 +103,13 @@ Başta **Bana sor** seçilidir. Bunu istediğin zaman **Sohbet**'te, model adın
 
 Yüklemeden önce hedefi, commit ve dosya sayısını ve UOS'un bütün değişiklikleri kontrol edip etmediğini görürsün. İzin bir kez ve yalnızca o içerik için geçerlidir. Bu arada bir dosya, dal veya çevrimiçi kopya değişirse yeniden sorulur. Yönetici bu sırada yanıtına bağlı olmayan işlere devam eder.
 
-Terminal panelinde daha sade bir Yöneticiler sayfası var: devri açıp kapatabilir, hesapları sıralayabilir veya kapatabilir, model ve kip seçebilir, devredebilir, açık soruları yanıtlayabilir ve mesaj gönderebilirsin. Yalnızca son yanıtı veya açık soruyu gösterir, sohbet geçmişi yoktur ve **Tam yetki** onay sorusunda dal adı yazmaz. Komutlar da çalışır: `uos relay on`, `order`, `move HAVUZ up`, `use HAVUZ off`, `model HAVUZ MODEL`, `effort HAVUZ high`, `fast HAVUZ on`, `adapt on`, `mode ask`, `mode auto`, `mode full --hours 8`, `handover`, `fresh`, `pause`, `resume`, `stop`, `back`, `off`.
+Terminal panelinde daha sade bir Yöneticiler sayfası var: devri açıp kapatabilir, hesapları sıralayabilir veya kapatabilir, model ve kip seçebilir, devredebilir, açık soruları yanıtlayabilir ve mesaj gönderebilirsin. Yalnızca son yanıtı veya açık soruyu gösterir, sohbet geçmişi yoktur ve **Tam yetki** onay sorusunda dal adı yazmaz. Komutlar da çalışır: `uos relay on`, `chat` (devirsiz), `order`, `move HAVUZ up`, `use HAVUZ off`, `model HAVUZ MODEL`, `effort HAVUZ high`, `fast HAVUZ on`, `adapt on`, `mode ask`, `mode auto`, `mode full --hours 8`, `handover`, `fresh`, `pause`, `resume`, `stop`, `back`, `off`.
 
 UOS yüklemeden önce Git `pre-push` kancanı çalıştırır ve en fazla beş dakika bekler. Yüklenecek iş kanca klasörünü değiştirdiyse değişiklikleri inceleyip elle yükle. UOS, Git'e kaydedilen `.gitattributes` dosyalarında yaygın `filter=lfs` ayarını arar. Özel kuralları gözden kaçırabilir. Bu ayar varsa ve kanca yoksa Git LFS'i kurup elle yükle.
 
 ## Aynı sohbete telefondan devam etmek
 
-Otomatik devir açıkken uygulamada projeyi yöneten sohbete bir kez yaz. **Sohbet** ekranında uygulamanın adını, son yanıtı ve yeni yanıtları görürsün. Masadan kalkınca buradan yazmaya devam edebilir, bir bölümü alıntılayıp yanıtlayabilirsin. Başka bir hesaba geçmek için **Şimdi devret** seçeneğini kullan.
+**Sohbetine buradan yaz** açıkken uygulamada projeyi yöneten sohbete bir kez yaz. **Sohbet** ekranında uygulamanın adını, son yanıtı ve yeni yanıtları görürsün. Masadan kalkınca buradan yazmaya devam edebilir, bir bölümü alıntılayıp yanıtlayabilirsin. Başka bir hesaba geçmek için **Şimdi devret** seçeneğini kullan.
 
 - **Bekliyor** yazısının yanında mesajın neden beklediğini görürsün. **İletildi** yazıyorsa mesaj sohbete ulaşmıştır. İş bitmeden kota tükenirse sıradaki yönetici yarım kalan isteği de alır.
 - Çalışan sohbet, bir araç kullandığında, modele yeniden sorduğunda ya da duracağı sırada mesajlarını okur. Boştaki Claude Code, modele sormadan arka planda bekler. Boştaki Codex ve Antigravity sohbeti mesajı, uygulamaya sen yazmışsın gibi alır. Codex bu mesajlara yalnızca on saniyede bir bakar. macOS'teki ChatGPT uygulamasında UOS hemen bakmasını ister (denememizde 0,3 ile 1,1 saniye). OpenAI bu bağlantıyı belgelemiyor. Çalışmazsa mesaj, terminalde ve Windows'ta olduğu gibi, en geç on saniye sonra ulaşır. UOS, Antigravity'nin **Automations** sayfasına **UOS panel** adlı küçük bir yardımcı ekler. Oradan kapatırsan kapalı kalır ve mesaj, sohbet yeniden çalışana kadar bekler.

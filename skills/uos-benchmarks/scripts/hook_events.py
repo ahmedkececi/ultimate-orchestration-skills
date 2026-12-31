@@ -2791,7 +2791,7 @@ def _relay_event(client, event, payload, root, cwd=None, *, send=None, continuin
                 store.write_file(path, turn)
             warning = None
             if event in ("user-prompt-submit", "pre-tool-use") and (client != "antigravity" or event != "pre-tool-use"):
-                if _relay_warning(store, root, path, turn):
+                if store.settings(root)["handover"] and _relay_warning(store, root, path, turn):
                     warning = ("Kotan yüzde 90'a ulaştı. `relay.py note` ile devir notunu kaydet. Yeni işe başlama."
                                if _relay_turkish() else
                                "Your quota reached 90%. Save the handover note with `relay.py note`. Start no new work.")

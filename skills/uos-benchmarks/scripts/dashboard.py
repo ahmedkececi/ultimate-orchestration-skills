@@ -137,7 +137,8 @@ EN = {
     "todo no client": "No Claude, Codex or Antigravity is installed. An idle manager can see the request at the next message.",
     "todo queue": "Ask the manager", "todo cancel": "Cancel", "todo unknown": "Unknown",
     "managers": "Managers", "relay enabled": "Go on with another AI when my quota ends",
-    "relay off": "Automatic handover is off.",
+    "relay chat": "Write to my chat from the panel",
+    "relay off": "The chat in the panel is off.",
     "relay own": "Your own chat manages now.", "relay working": "{name} is managing now.",
     "relay waiting": "Waiting for quota", "relay stopped": "Waiting for you", "relay finished": "Work finished",
     "relay until": "until {time}", "relay ready": "ready", "relay full": "full until {time}",
@@ -154,7 +155,7 @@ EN = {
     "relay send": "Send", "relay send now": "Stop and send", "relay sent": "Sent.",
     "relay control sent": "Request sent.", "relay question changed": "That question is no longer open.",
     "relay error": "Could not update the managers.", "relay unreadable": "Could not read the managers.",
-    "relay start failed": "Could not start automatic handover.", "relay starting": "Starting automatic handover…",
+    "relay start failed": "Could not connect the panel to your chat.", "relay starting": "Connecting the panel to your chat…",
     "relay demo": "Sample project", "relay demo preview": "Sample screen",
     "relay demo question": "Which page should I check next?", "relay demo home": "Home page",
     "relay demo help": "Help page",
@@ -218,7 +219,8 @@ TR = {
     "todo no client": "Claude, Codex veya Antigravity kurulu değil. Boştaki yönetici isteği sonraki mesajda görebilir.",
     "todo queue": "Yöneticiden iste", "todo cancel": "Vazgeç", "todo unknown": "Bilinmiyor",
     "managers": "Yöneticiler", "relay enabled": "Kotam bitince başkası devam etsin",
-    "relay off": "Otomatik devir kapalı.",
+    "relay chat": "Sohbetime panelden yazayım",
+    "relay off": "Panelden yazışma kapalı.",
     "relay own": "Şu anda kendi sohbetin yönetiyor.", "relay working": "Şu anda {name} yönetiyor.",
     "relay waiting": "Kota bekleniyor", "relay stopped": "Seni bekliyor", "relay finished": "İş bitti",
     "relay until": "{time} saatine kadar", "relay ready": "hazır", "relay full": "{time} saatine kadar dolu",
@@ -235,7 +237,7 @@ TR = {
     "relay send": "Gönder", "relay send now": "Durdur ve gönder", "relay sent": "Gönderildi.",
     "relay control sent": "İstek gönderildi.", "relay question changed": "Bu soru artık açık değil.",
     "relay error": "Yöneticiler güncellenemedi.", "relay unreadable": "Yöneticiler okunamadı.",
-    "relay start failed": "Otomatik devir başlatılamadı.", "relay starting": "Otomatik devir başlatılıyor…",
+    "relay start failed": "Panel sohbetine bağlanamadı.", "relay starting": "Panel sohbetine bağlanıyor…",
     "relay demo": "Örnek proje", "relay demo preview": "Örnek ekran",
     "relay demo question": "Şimdi hangi sayfayı kontrol edeyim?", "relay demo home": "Ana sayfa",
     "relay demo help": "Yardım sayfası",
@@ -1204,7 +1206,9 @@ class Dashboard:
                         index = models.index(row["model"]) if row["model"] in models else -1
                         self.relay_change(ws, relay_state.choose_model, ws, value, models[(index + 1) % len(models)])
             elif key in ("enter", " ") and action == "enabled":
-                self.relay_change(ws, self.relay_enable, ws, not view["enabled"])
+                self.relay_change(ws, self.relay_enable, ws, "chat" if view["handover"] else "on")
+            elif key in ("enter", " ") and action == "chat":
+                self.relay_change(ws, self.relay_enable, ws, "off" if view["enabled"] else "chat")
             elif key in ("enter", " ") and action == "mode":
                 if value == "full":
                     self.relay_confirm = ws
@@ -1236,21 +1240,21 @@ class Dashboard:
         self.read_relay(ws)
         return result
 
-    def relay_enable(self, ws, on):
+    def relay_enable(self, ws, choice):
         if ws in self.relay_starts:
             self.message = self.t("relay starting")
             return False
-        if not on:
+        if choice == "off":
             relay_state.set_enabled(ws, False)
             return True
         script = Path(__file__).resolve().with_name("relay.py")
         try:
             if not script.is_file():
                 raise FileNotFoundError(script)
-            relay_state.set_enabled(ws, True)
+            relay_state.set_enabled(ws, True, handover=choice == "on")
             flags = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
                      if os.name == "nt" else {"start_new_session": True})
-            command = [sys.executable, "-I", "-B", str(script), "--lang", self.lang, "on"]
+            command = [sys.executable, "-I", "-B", str(script), "--lang", self.lang, choice]
             self.relay_starts[ws] = subprocess.Popen(command, cwd=ws, stdin=subprocess.DEVNULL,
                                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **flags)
         except OSError:
@@ -1369,7 +1373,7 @@ class Dashboard:
         if self.relay_views[ws]["enabled"] and self.relay_views[ws]["candidates"]:
             words = [("u", self.t("relay up"), 0), ("d", self.t("relay down"), 0),
                      ("space", self.t("relay switch"), 0), *words]
-        label = {"account": "relay model", "enabled": "relay switch"}.get(action, "k pick")
+        label = {"account": "relay model", "enabled": "relay switch", "chat": "relay switch"}.get(action, "k pick")
         words.insert(-1, ("enter", self.t(label), 1))
         if len(self.targets) > 1:
             words.insert(0, ("↑↓", self.t("k pick"), 0))
@@ -1403,9 +1407,10 @@ class Dashboard:
                 body.append((Row().add(f" {title}  " if title else " ").add(self.relay_failed[ws], "yellow"), None))
             if not view or not view["enabled"]:
                 if ws not in self.relay_failed:
-                    text = self.t("relay enabled") + "  " + self.t("off") if view else self.t("relay off")
-                    target = ("relay", (ws, "enabled", None)) if view else None
-                    body.append((Row().add(" ").add(f" {title}  " if title else " ").add(text, "dim"), target))
+                    for action, word in (("chat", "relay chat"), ("enabled", "relay enabled")) if view else ((None, "relay off"),):
+                        text = self.t(word) + ("  " + self.t("off") if view else "")
+                        body.append((Row().add(" ").add(f" {title}  " if title else " ").add(text, "dim"),
+                                     ("relay", (ws, action, None)) if view else None))
                 continue
             body += self.relay_project(ws, view, now, title)
         return body
@@ -1427,7 +1432,9 @@ class Dashboard:
             until = lanes._quota_time(view["until"])
             if phase == "waiting" and until:
                 status += " " + self.t("relay until", time=f"{until.astimezone(now.tzinfo):%H:%M}")
-        lines = [target(switch("relay enabled", True), "enabled"), Row().add(status, "dim")]
+        lines = [target(switch("relay enabled", view["handover"]), "enabled"), Row().add(status, "dim")]
+        if not view["handover"]:  # With handover the chat is always on. This saves a row on a small screen.
+            lines.insert(0, target(switch("relay chat", True), "chat"))
         for account in view["candidates"]:
             flag = account["status"]
             reset = lanes._quota_time(account["reset"])
@@ -1510,7 +1517,7 @@ class Dashboard:
                           ("codex:sample", "Codex", "gpt-6.3-astra", "ready"),
                           ("claude:sample", "Claude", "claude-opus-5-6", "full"),
                           ("gemini:sample", "Antigravity", "gemini-4-neon-high", "login")), 1)]
-        self.relay_views[ws] = dict(enabled=True, mode="ask", until_full=None, phase="running", manager={"label": "Codex"},
+        self.relay_views[ws] = dict(enabled=True, handover=True, mode="ask", until_full=None, phase="running", manager={"label": "Codex"},
                                     until=None, candidates=candidates, approval=None,
                                     question={"id": 2, "text": self.t("relay demo question"),
                                               "options": [self.t("relay demo home"), self.t("relay demo help")]},

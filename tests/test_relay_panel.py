@@ -163,11 +163,15 @@ class RelayPanelTests(unittest.TestCase):
         relay = self.act("mode", mode="auto", branch="")[2]
         self.assertEqual((relay["mode"], relay["until_full"]), ("auto", None))
         self.assertIsNotNone(self.act("mode", mode="full", branch="main")[2]["until_full"])
+        status, message, relay = self.act("chat")
+        self.assertEqual((message, relay["enabled"], relay["handover"]), ("Turned off. No other AI takes over now.", True, False))
+        self.start.reset_mock()
         self.assertFalse(self.act("off")[2]["enabled"])
         self.start.assert_not_called()
         self.assertEqual(self.act("say", text="Hello", now=False)[:2], (400, "Turn this on under Managers first."))
-        self.assertTrue(self.act("on")[2]["enabled"])
+        self.assertEqual(self.act("chat")[1], "Turned on. You can write to your chat here.")
         self.start.assert_called_once()
+        self.assertTrue(self.act("on")[2]["handover"])
 
     def test_messages_controls_and_one_answer(self):
         self.serve(False)
@@ -569,8 +573,18 @@ class RelayPanelTests(unittest.TestCase):
         out = self.run_page('''go("managers"); out.push(text().includes("When your quota ends"),Boolean(find("mode-ask")));
             answer=[true,{message:"Turned on."}]; await press("relay-on"); out.push(sent,$("#toast").textContent);
             go("chat"); out.push(find("relay-text").closest(".composer").hidden,Boolean(find("relay-open")));''',
-                            change=lambda relay: relay.update(enabled=False, phase="off", question=None))
+                            change=lambda relay: relay.update(enabled=False, handover=False, phase="off", question=None))
         self.assertEqual(out, [True, False, [["relay", {"action": "on"}]], "Turned on.", True, True])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_the_chat_and_the_handover_have_their_own_switch(self):
+        steps = '''answer=[true,{message:"Saved."}];
+            const shown=()=>["relay-chat","relay-off","relay-on","handover-off"].filter(key=>find(key)); go("managers"); out.push(shown());
+            await press("handover-off"); data.relay.handover=false; render(); out.push(shown());
+            await press("relay-off"); data.relay.enabled=false; data.relay.phase="off"; render(); out.push(shown());
+            await press("relay-chat"); go("chat"); await press("relay-open"); out.push(sent.map(row=>row[1].action));'''
+        self.assertEqual(self.run_page(steps), [["relay-off", "handover-off"], ["relay-off", "relay-on"], ["relay-chat", "relay-on"],
+                                                ["chat", "off", "chat", "chat"]])
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
     def test_every_state_of_the_relay_can_be_shown(self):
@@ -580,7 +594,7 @@ class RelayPanelTests(unittest.TestCase):
                     'for (const tab of ["managers","chat"]) { go(tab); out.push(text()); }',
                     change=lambda relay: relay.update(phase=phase, question=None, chat=[], manager=None, first=None, until=None,
                                                       health="failed", candidates=[]))
-                self.assertIn("does not run", chat)
+                self.assertIn("cannot reach your chat", chat)
                 self.assertIn("No AI account was found", managers)
                 self.assertNotRegex(managers + chat, r"undefined|null|NaN|\[object")
 

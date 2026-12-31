@@ -815,7 +815,7 @@ function tips() {
     "Bu bilgisayardaki bütün yapay zekâ hesaplarını bul ve bu projede hangilerini kullanabileceğini bana sor.");
   const visit = (page,text) => cls => button("tip-go-"+page,()=>go(page),cls,text);
   return [
-    {key:"relay", fits:data.relay && !data.relay.error && !data.relay.enabled && data.relay.candidates.length>1, title:local("Go on when your quota ends","Kotan bitince iş durmasın"),
+    {key:"relay", fits:data.relay && !data.relay.error && !data.relay.handover && data.relay.candidates.length>1, title:local("Go on when your quota ends","Kotan bitince iş durmasın"),
       text:local("Turn on automatic handover. The next AI then goes on where yours stopped.","Otomatik devri aç. Sıradaki yapay zekâ kaldığın yerden devam eder."),
       act:visit("managers",local("Open Managers","Yöneticiler’i aç"))},
     {key:"protect", fits:low, title:local("Save the account that runs low","Azalan kotanı koru"),
@@ -884,9 +884,9 @@ function phoneSteps() {
   if ("Notification" in window && "PushManager" in window && navigator.serviceWorker && Notification.permission!=="denied") steps.push({done:subscribed || Notification.permission==="granted",
     title:local("Turn on notices","Bildirimleri aç"), inside:[el("p","",local("You hear when your manager asks something or finishes.","Yöneticin bir şey sorunca veya işi bitirince haberin olur.")),
       div("controls",button("welcome-notices",()=>notices(true),"big primary",pushBusy ? "…" : local("Turn on notices","Bildirimleri aç"))),pushError ? div("warn",pushError) : null]});
-  if (data.relay && !data.relay.error) steps.push({done:data.relay.enabled, title:local("Turn on automatic handover","Otomatik devri aç"), inside:[
-    el("p","",local("You need it to write to your manager from here.","Yöneticine buradan yazabilmen için gerekir.")),
-    div("controls",button("welcome-relay",()=>go("managers"),"big primary",local("Open Managers","Yöneticiler’i aç")))]});
+  if (data.relay && !data.relay.error) steps.push({done:data.relay.enabled, title:local("Turn on the chat","Yazışmayı aç"), inside:[
+    el("p","",local("You can then write to your project chat from here.","Böylece proje sohbetine buradan yazabilirsin.")),
+    div("controls",button("welcome-relay",()=>changeRelay({action:"chat"}),"big primary",local("Turn on","Aç")))]});
   return steps;
 }
 function welcome() {
@@ -1293,15 +1293,15 @@ function relayNow() {
       : delivery.note ? local("You can write here, but give approvals in Claude Code.","Buradan yazabilirsin ama onayları Claude Code'da ver.")
       : local("Write here or in the app.","Buradan da uygulamadan da yazabilirsin.")];
   return [local("Your own chat manages now.","Şu an kendi sohbetin yönetiyor."),
-    phase==="off" ? local("Turn on automatic handover to write here.","Buradan yazmak için otomatik devri aç.")
+    phase==="off" ? local("Turn on the chat to write here.","Buradan yazmak için yazışmayı aç.")
       : local("Write in the project chat once so UOS can find it.","UOS'un bulabilmesi için proje sohbetine bir kez yaz.")];
 }
 function relayWarnings() {
-  const {health,enabled,candidates} = data.relay, texts = [];
-  if (health==="starting") texts.push(local("Automatic handover is starting…","Otomatik devir başlatılıyor…"));
-  if (health==="failed") texts.push(local("Automatic handover does not run. Turn it off and on again under Managers.",
-    "Otomatik devir çalışmıyor. Yöneticiler ekranında kapatıp yeniden aç."));
-  if (enabled && !candidates.some(row=>row.on)) texts.push(local("Nobody can take over. Switch on at least one account under Managers.",
+  const {health,handover,candidates} = data.relay, texts = [];
+  if (health==="starting") texts.push(local("Connecting to your chat…","Sohbetine bağlanıyor…"));
+  if (health==="failed") texts.push(local("The panel cannot reach your chat. Turn the chat off and on again under Managers.",
+    "Panel sohbetine ulaşamıyor. Yöneticiler ekranında yazışmayı kapatıp yeniden aç."));
+  if (handover && !candidates.some(row=>row.on)) texts.push(local("Nobody can take over. Switch on at least one account under Managers.",
     "Devralacak kimse yok. Yöneticiler ekranında en az bir hesabı aç."));
   return div("",...texts.map(text=>div("line warn",text)));
 }
@@ -1452,7 +1452,7 @@ let editing = null;
 function managers() {
   const relay = data.relay, heading = label("managers");
   if (relay.error) return relayError(heading);
-  const {enabled,candidates} = relay, nodes = [title(heading)];
+  const {enabled,handover:automatic,candidates} = relay, nodes = [title(heading)];
   const order = button("reorder",()=>{reordering=!reordering; render()},"edit",sign(icons.order),local("Change order","Sırayı değiştir"));
   order.setAttribute("aria-expanded",reordering);
   const head = div("caption",el("h2","",local("Handover order","Devir sırası")),candidates.length>1 ? order : null);
@@ -1462,17 +1462,21 @@ function managers() {
     "No AI account was found. Sign in to Claude, Codex or Antigravity on this computer. This page looks again by itself.",
     "Yapay zekâ hesabı bulunamadı. Bu bilgisayarda Claude, Codex veya Antigravity’de oturum aç. Bu sayfa kendiliğinden yeniden bakar."))]));
   const goOn = local("Hand over automatically when quota runs out","Kota bitince otomatik devret");
-  const action = () => enabled ? changeRelay({action:"off"}) : candidates.some(row=>row.on) ? changeRelay({action:"on"})
+  const write = local("Write to your chat from here","Sohbetine buradan yaz");
+  const chat = div("card handover",setting(write,local("Your messages reach the project chat in the app, also from your phone.",
+    "Mesajların uygulamadaki proje sohbetine gider, telefonundan da."),
+    toggle(enabled ? "relay-off" : "relay-chat",enabled,write,()=>changeRelay({action:enabled ? "off" : "chat"}))));
+  const action = () => automatic ? changeRelay({action:"chat"}) : candidates.some(row=>row.on) ? changeRelay({action:"on"})
     : toast(local("Switch on at least one account first.","Önce en az bir hesabı aç."),true);
   const handover = div("card handover",setting(goOn,local("The first account with quota takes over.","Kotası olan ilk hesap devralır."),
-    toggle(enabled ? "relay-off" : "relay-on",enabled,goOn,action)));
+    toggle(automatic ? "handover-off" : "relay-on",automatic,goOn,action)));
   const next = candidates.find(r=>r.pool===relay.following);
-  if (!enabled) handover.append(div("dim",local("When your quota ends, follow the work in Chat.","Kotan bitince işi Sohbet’ten takip et.")));
-  else if (["watching","running"].includes(relay.phase)) {
+  if (!automatic) handover.append(div("dim",local("When your quota ends, your chat waits until it renews.","Kotan bitince sohbetin yenilenmesini bekler.")));
+  if (enabled && ["watching","running"].includes(relay.phase)) {
     const who = relay.phase==="running" ? relay.manager?.label : local("Your chat","Kendi sohbetin");
-    handover.append(div("setting",el("b","",[who,next?.label].filter(Boolean).join(" → ") || relayNow()[0]),control("handover")));
-  } else handover.append(div("dim",relayNow().join(" ")));
-  nodes.push(handover,relayWarnings(),head,list);
+    handover.append(div("setting",el("b","",[who,automatic && next?.label].filter(Boolean).join(" → ") || relayNow()[0]),control("handover")));
+  } else if (enabled) handover.append(div("dim",relayNow().join(" ")));
+  nodes.push(chat,handover,relayWarnings(),head,list);
   if (enabled) nodes.push(section(local("When should it ask you?","Sana ne zaman sorsun?"),modeRows()));
   return nodes;
 }
@@ -1516,9 +1520,9 @@ function phoneSettings() {
         "iPhone: Paylaş düğmesi, sonra Ana Ekrana Ekle. Android: ⋮ menüsü, sonra Ana ekrana ekle veya Uygulamayı yükle."))),
     step(last?.notices,"Turn on notices on the phone","Telefonda bildirimleri aç",
       el("p","",local("Open Settings in UOS on your phone.","Telefondaki UOS’ta Ayarlar’ı aç."))),
-    ...(data.relay && !data.relay.error ? [step(data.relay.enabled,"Turn on automatic handover","Otomatik devri aç",
-      el("p","",local("You need it to write to your manager from the phone.","Telefondan yöneticine yazabilmen için gerekir.")),
-      div("controls",button("phone-relay",()=>go("managers"),"big",local("Open Managers","Yöneticiler’i aç"))))] : [])]));
+    ...(data.relay && !data.relay.error ? [step(data.relay.enabled,"Turn on the chat","Yazışmayı aç",
+      el("p","",local("You can then write to your project chat from the phone.","Böylece proje sohbetine telefondan yazabilirsin.")),
+      div("controls",button("phone-relay",()=>changeRelay({action:"chat"}),"big",local("Turn on","Aç"))))] : [])]));
   const act=(key,en,tr,cls="")=>button("phone-"+key,()=>managePhone(key),"big "+cls,local(en,tr));
   const actions=div("controls",act("pair","Show QR","QR göster","primary"));
   if (devices.length && !shared) actions.append(act("share","Add this project","Bu projeyi ekle"));
@@ -2135,7 +2139,7 @@ function chat() {
 
   const provider = pool => ({agy:"gemini"})[pool.split(/[:-]/)[0]] || pool.split(/[:-]/)[0];
   const dot = manager && !off ? marker(providerColor(provider(manager.pool))) : null;
-  const choices = {running:["pause","handover","stop","back"],waiting:["stop","back"],stopped:["resume","back"],finished:["back"],
+  const choices = {running:["pause","handover","stop","back"],waiting:["stop","back"],stopped:relay.handover ? ["resume","back"] : ["resume","handover","back"],finished:["back"],
     watching:["handover"]}[phase] || [];
   const options = button("relay-more",()=>{relayMore=!relayMore; render()},"icon","•••");
   options.setAttribute("aria-label",local("More","Seçenekler"));
@@ -2144,7 +2148,7 @@ function chat() {
   const more = div("more",div("controls",...choices.map(control),button("chat-settings",()=>go("settings"),"big",label("settings"))),...jobs.map(job=>jobRow(job)));
   more.hidden = !relayMore || off;
   const top = div("top",div("head",dot,div("",title(headline.replace(/\.$/,"")),el("small","",detail)),
-    span("chat-clock"),off ? button("relay-open",()=>go("managers"),"big primary",label("managers")) : null,options),more,relayWarnings());
+    span("chat-clock"),off ? button("relay-open",()=>changeRelay({action:"chat"}),"big primary",local("Turn on the chat","Yazışmayı aç")) : null,options),more,relayWarnings());
 
   const field = el("textarea");
   field.key = "relay-text";

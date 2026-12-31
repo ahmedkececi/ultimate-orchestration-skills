@@ -37,7 +37,7 @@ class RelayError(ValueError):
 
 
 NO_PROFILE = "Set up UOS in this project first. Ask your AI to start working with UOS here."
-FORGET_ON = "Turn off automatic handover before forgetting its data."
+FORGET_ON = "Turn off the chat in the panel before forgetting its data."
 NO_REMOTE = "Full access needs a branch that is connected to an online repository. Here “Approve for me” is enough."
 WORDS = {
     "Choose a private folder outside the project.": "Projenin dışında özel bir klasör seç.",
@@ -63,7 +63,7 @@ WORDS = {
     "Choose one of your own messages to edit.": "Düzenlemek için kendi mesajlarından birini seç.",
     "Keep the handover note within 6 KB.": "Devir notu en fazla 6 KB olmalı.",
     NO_PROFILE: "Önce bu projede UOS'u kur. Yapay zekâna burada UOS ile çalışmaya başlamasını söyle.",
-    FORGET_ON: "Devir verilerini silmeden önce otomatik devri kapat.",
+    FORGET_ON: "Verileri silmeden önce panelden yazışmayı kapat.",
 }
 BROKEN = "The relay data could not be read or saved."
 WATCH_LOCK = ".watch.lock"
@@ -151,7 +151,7 @@ def _valid(name, data):
         return False
     if name == "settings":
         rows = data["order"]
-        return (all(type(data[key]) is bool for key in ("enabled", "adapt")) and isinstance(rows, list)
+        return (all(type(data[key]) is bool for key in ("enabled", "handover", "adapt")) and isinstance(rows, list)
                 and data["mode"] in (None, *MODES) and data["lang"] in (None, "en", "tr") and _number(data["picked"])
                 and all(row.keys() == {"pool", "model", "effort", "fast", "on"}
                         and type(row["on"]) is bool and type(row["fast"]) is bool
@@ -179,7 +179,7 @@ def _valid(name, data):
 def _record(ws, name, data=None):
     path = _path(ws, name + ".json")
     defaults = {
-        "settings": dict(version=1, enabled=False, mode=None, adapt=False, picked=0, lang=None, order=[]),
+        "settings": dict(version=1, enabled=False, handover=True, mode=None, adapt=False, picked=0, lang=None, order=[]),
         "state": dict(version=1, generation=0, phase="off", manager=None, first=None, session=None, context=None,
                       handovers=[], empty=0, read=0, question=None, approval=None, until=None, reason=None, pid=None, beat=None),
     }
@@ -190,9 +190,14 @@ def _record(ws, name, data=None):
                 data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=accounts._unique)
             except FileNotFoundError:
                 return defaults[name]
+            if name == "settings":
+                data.setdefault("handover", True)
         if not _valid(name, data) or data.keys() != defaults[name].keys():
             raise RelayError(BROKEN)
         if writing:
+            # Versions before v4.9 know no chat without handover. They must refuse this file, not hand over.
+            if name == "settings" and data["handover"]:
+                data = {key: value for key, value in data.items() if key != "handover"}
             write_file(path, data)  # Private mode before replacement, as for the manager lock.
         return data
     except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError) as error:
@@ -1033,7 +1038,7 @@ def _change(ws, *args, **changes):
 
 def _apply(ws, pool=None, *, step=None, model=None, effort=None, **flags):
     data = settings(ws)
-    if flags.keys() & {"enabled", "mode", "adapt", "lang"}:
+    if flags.keys() & {"enabled", "handover", "mode", "adapt", "lang"}:
         data.update(flags)
         if _path(ws, "settings.json").exists():
             _record(ws, "settings", data)
@@ -1066,13 +1071,15 @@ def _apply(ws, pool=None, *, step=None, model=None, effort=None, **flags):
     _record(ws, "settings", data)
 
 
-def set_enabled(ws, on):
+def set_enabled(ws, on, *, handover=True):
+    """The chat in the panel, and with `handover` another AI that goes on when the quota ends."""
     if on and not safe_output(ws, lanes.WORKSPACE_PROFILE).is_file():
         raise RelayError(NO_PROFILE)  # No worker could start.
     _switch(on)
+    _switch(handover)
     if not on:
         end_full(ws, now=True)
-    _change(ws, enabled=on)
+    _change(ws, enabled=on, handover=handover or not on)
     if not on:
         with _locked(ws):
             reap_permission(ws)
@@ -1140,7 +1147,7 @@ def snapshot(ws):
     current, messages, opened = conversation(ws)
     config, rows, chosen = settings(ws), candidates(ws), mode(ws)
     following, _ = successor(ws, avoid=[(current["manager"] or {}).get("pool")], rows=rows)
-    return dict(enabled=config["enabled"], adapt=config["adapt"], mode=chosen, candidates=rows,
+    return dict(enabled=config["enabled"], handover=config["enabled"] and config["handover"], adapt=config["adapt"], mode=chosen, candidates=rows,
                 delivery=delivery(ws) if current["phase"] == "watching" else None,
                 until_full=(grants(ws) or {}).get("until") if chosen == "full" else None,
                 following=following and following["pool"], question=opened.get(current["question"]),

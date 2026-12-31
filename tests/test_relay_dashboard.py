@@ -71,7 +71,9 @@ class RelayDashboardTests(unittest.TestCase):
         self.open(enabled=False)
         self.assertIn("Go on with another AI when my quota ends  off", self.frame())
         self.assertNotIn("Approve for me", self.frame())
-        self.assertEqual(len(self.screen.targets), 1)
+        self.assertIn("Write to my chat from the panel  off", self.frame())
+        self.assertEqual(len(self.screen.targets), 2)
+        self.pick("enabled")
         self.assertFalse(relay.settings(self.ws)["enabled"])
         self.launch.side_effect = None
         self.launch.return_value.poll.return_value = 0
@@ -208,6 +210,23 @@ class RelayDashboardTests(unittest.TestCase):
         with patch.object(relay, "panel_permission") as answer:
             self.press("enter")
             answer.assert_called_once_with(self.ws, row["id"], "Deny", "one")
+
+    def test_the_chat_works_without_handover(self):
+        self.open()
+        self.launch.side_effect = None
+        self.launch.return_value.poll.return_value = 0
+        self.assertNotIn("Write to my chat", self.frame())
+        is_file = Path.is_file
+        with patch.object(Path, "is_file", lambda path: path.name == "relay.py" or is_file(path)):
+            self.pick("enabled")
+            frame = self.press("enter")
+        self.assertEqual(self.launch.call_args[0][0][4:], ["--lang", "en", "chat"])
+        self.assertIn("Write to my chat from the panel  on", frame)
+        self.assertIn("Go on with another AI when my quota ends  off", frame)
+        self.screen.relay_starts.clear()
+        self.pick("chat")
+        self.press("enter")
+        self.assertFalse(relay.settings(self.ws)["enabled"])
 
     def test_a_permission_shows_what_happens_and_is_answered_here(self):
         self.open(lang="tr")

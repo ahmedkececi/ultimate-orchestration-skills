@@ -272,6 +272,11 @@ class RelayHookTests(unittest.TestCase):
         self.assertIn("relay.py note", json.loads(out)["systemMessage"])
         self.assertIn("Start no new work", out)
         self.assertNotIn("90%", self.call("user-prompt-submit", prompt="check again")[1])
+        store.set_enabled(self.root, True, handover=False)  # Nobody takes over, so there is nothing to prepare.
+        quota.write_text(json.dumps({"claude": {"weekly_pct": 92, "weekly_resets_at": "2099-01-01T00:00:00Z"}}))
+        self.assertNotIn("Start no new work", self.call("user-prompt-submit", prompt="check this too")[1])
+        store.set_enabled(self.root, True)
+        self.assertIn("Start no new work", self.call("user-prompt-submit", prompt="and this")[1])
 
     def test_named_codex_pool_uses_the_launch_home(self):
         self.enable()

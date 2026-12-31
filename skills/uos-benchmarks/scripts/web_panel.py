@@ -53,6 +53,8 @@ WAITING = "Asked for, waiting for the manager."
 RELAY_WORDS = {
     WAITING: todo.WORDS[WAITING],
     "Turned on. Another AI goes on when your quota ends.": "Açıldı. Kotan bitince başka bir yapay zekâ devam edecek.",
+    "Turned on. You can write to your chat here.": "Açıldı. Sohbetine buradan yazabilirsin.",
+    "Turned off.": "Kapatıldı.",
     "Turned off. No other AI takes over now.": "Kapatıldı. Artık başka bir yapay zekâ devralmaz.",
     "Saved.": "Kaydedildi.",
     "Sent.": "Gönderildi.",
@@ -113,7 +115,7 @@ class DemoRelay:
                          ("claude:second", "Second account", "claude", opus, "ready", 12, True),
                          ("claude:main", "Main account", "claude", opus, "full", 97, True),
                          ("gemini:main", "Google account", "agy", ["gemini-4-neon"], "login", None, False))]
-        self.data = {"enabled": True, "mode": "ask", "adapt": False, "phase": "running", "until": None,
+        self.data = {"enabled": True, "handover": True, "mode": "ask", "adapt": False, "phase": "running", "until": None,
                      "reason": None, "context": [61_000, 258_400], "until_full": None,
                      "manager": self.rows[0], "first": self.rows[2]}
         self.chat = []
@@ -150,7 +152,7 @@ class DemoRelay:
         return next(row for row in self.rows if row["pool"] == pool)
 
     def settings(self, ws):
-        return {"enabled": self.data["enabled"]}
+        return {key: self.data[key] for key in ("enabled", "handover")}
 
     def state(self, ws):
         return {"read": len(self.chat), "beat": utc(datetime.now(timezone.utc)), "phase": self.data["phase"]}
@@ -166,8 +168,8 @@ class DemoRelay:
     def earlier(self, ws, before):
         return [row for row in self.chat if row["id"] < before][-201:]
 
-    def set_enabled(self, ws, on):
-        self.data.update(enabled=on, phase="watching" if on else "off")
+    def set_enabled(self, ws, on, *, handover=True):
+        self.data.update(enabled=on, handover=on and handover, phase="watching" if on else "off")
 
     def set_lang(self, ws, lang):
         pass
@@ -551,7 +553,8 @@ class Reader:
 
         self.starts += 1
         self.started = time.monotonic()
-        self.starter = subprocess.Popen([sys.executable, "-I", "-B", str(RELAY), "on"], cwd=self.workspace,
+        command = "on" if self.relay.settings(self.workspace)["handover"] else "chat"
+        self.starter = subprocess.Popen([sys.executable, "-I", "-B", str(RELAY), command], cwd=self.workspace,
                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                         **DETACHED)
 
@@ -580,7 +583,7 @@ class Reader:
                 found["manager"] = {**found["manager"], "model": delivery["model"], "effort": delivery["effort"]}
             return {"at": at, "health": self.relay_health(state["beat"]), "read": state["read"], "branch": self.branch_read[1],
                     "delivery": found.get("delivery"),
-                    **{key: found[key] for key in ("enabled", "mode", "adapt", "phase", "following")}, "until": moment(found["until"]),
+                    **{key: found[key] for key in ("enabled", "handover", "mode", "adapt", "phase", "following")}, "until": moment(found["until"]),
                     "reason": dict(zip(("en", "tr"), reason)) if reason else None,
                     "until_full": moment(found["until_full"]),
                     "context": dict(used=found["context"][0], window=found["context"][1],
@@ -631,18 +634,19 @@ class Reader:
         """Do what the user chose. Return an English sentence and its values."""
         relay, ws = self.relay, self.workspace
         with self.relay_lock:
-            if action == "on":
-                relay.set_enabled(ws, True)
+            if action in ("on", "chat", "off"):
+                if self.starter:  # Else its late start could undo this.
+                    with suppress(subprocess.TimeoutExpired):
+                        self.starter.wait(4)
+                before = relay.settings(ws)["enabled"]
+                relay.set_enabled(ws, action != "off", handover=action != "chat")
+                if action == "off":
+                    return "Turned off.",
                 self.starts = 0
                 if not self.demo:
                     self.start_relay()
-                return "Turned on. Another AI goes on when your quota ends.",
-            if action == "off":
-                if self.starter:  # Else its late start could turn the relay on again.
-                    with suppress(subprocess.TimeoutExpired):
-                        self.starter.wait(4)
-                relay.set_enabled(ws, False)
-                return "Turned off. No other AI takes over now.",
+                return ("Turned on. Another AI goes on when your quota ends." if action == "on" else
+                        "Turned off. No other AI takes over now." if before else "Turned on. You can write to your chat here."),
             if action == "mode":
                 branch = self.branch() if fields["mode"] == "full" else None
                 if branch and branch != fields["branch"]:
@@ -746,7 +750,7 @@ RELAY_ROW = ("pool", "label", "client", "model", "effort", "efforts", "recommend
 TODO_FIELDS = {"add": {"text"}, "done": {"number"}, "drop": {"number"}, "start": {"number"},
                "open": {"number", "client"}}
 CONTROLS = ("handover", "pause", "resume", "stop", "back", "stay", "fresh")
-RELAY_FIELDS = {"on": {}, "off": {}, "mode": {"mode": str, "branch": str}, "move": {"pool": str, "step": int},
+RELAY_FIELDS = {"on": {}, "chat": {}, "off": {}, "mode": {"mode": str, "branch": str}, "move": {"pool": str, "step": int},
                 "use": {"pool": str, "on": bool}, "model": {"pool": str, "model": str},
                 "effort": {"pool": str, "effort": str}, "fast": {"pool": str, "on": bool}, "adapt": {"on": bool},
                 "say": {"text": str, "now": bool}, "answer": {"to": int, "text": str}, "control": {"text": str}}

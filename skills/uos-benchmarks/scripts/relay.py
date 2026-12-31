@@ -925,7 +925,29 @@ class Watcher:
             return None
         return question
 
+    def alone(self):
+        """Without automatic handover nobody else goes on by himself. A chat waits for its quota, a manager stops."""
+        self.data.update(switch=None, target=None)
+        self.record()
+        if self.state["phase"] != "watching":
+            reason = ["The manager cannot go on. Automatic handover is off, so choose who goes on.",
+                      "Yönetici devam edemiyor. Otomatik devir kapalı, kimin devam edeceğini sen seç."]
+            self.stop(reason)
+            self.notice(*reason)
+            return
+        pct = self.quota()
+        if pct is None or pct >= 95:
+            return
+        with store._locked(self.ws):  # The quota is back. The failure would hold back every message to this chat.
+            turn = store.interactive(self.ws)
+            if turn.get("failure"):
+                turn.update(failure=None, open=False)
+                store.write_file(store._path(self.ws, "interactive.json"), turn)
+
     def takeover(self, why, *, target=None):
+        if why != "asked" and not store.settings(self.ws)["handover"]:
+            self.alone()
+            return
         old = self.state["manager"]
         if not network():
             if why == "asked" or self.state["phase"] != "watching":
@@ -1970,6 +1992,7 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command")
     for cmd in ("on", "off", "order", *CONTROLS, "_watch"):
         commands.add_parser(cmd)
+    commands.add_parser("chat", help="Write to your chat from the panel, without automatic handover.")
     commands.add_parser("forget", help="Delete this project's local chat, note and turns after turning the relay off.",
                         description="While on, the relay stores redacted prompts from your chat, panel messages, replies, "
                                     "handover notes, session IDs, transcript paths and turn state. It sends relevant chat "
@@ -2024,9 +2047,9 @@ def main(argv=None):
                 print(row["place"], row["label"], row["pool"], enabled, row["model"], row["effort"],
                       *(("hızlı" if tr else "fast",) if row["fast"] else ()), STATUS[row["status"]][tr], row["reset"] or "")
             return 0
-        if cmd in ("on", "off"):
-            store.set_enabled(ws, cmd == "on")
-            if cmd == "on":
+        if cmd in ("on", "chat", "off"):
+            store.set_enabled(ws, cmd != "off", handover=cmd != "chat")
+            if cmd != "off":
                 start_watch(ws, lang)
             else:
                 watch(ws, lang)  # Clean up after a dead watcher too.
@@ -2057,7 +2080,7 @@ def main(argv=None):
                 store.save_state(ws, read=latest[-1]["id"])
         else:
             if not store.settings(ws)["enabled"]:
-                print("Önce devri aç." if tr else "Turn on automatic handover first.", file=sys.stderr)
+                print("Önce panelden yazışmayı aç." if tr else "Turn on the chat in the panel first.", file=sys.stderr)
                 return 1
             if cmd == "say":
                 store.post(ws, "user", "message", args.text, now=args.now, place="panel")

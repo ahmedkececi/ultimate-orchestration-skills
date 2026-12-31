@@ -1776,6 +1776,25 @@ sys.exit(hook.main(["--client", sys.argv[2], "--event", "permission-request"]))
         self.watcher.next_check = 0
         self.assertEqual(self.tick()["manager"]["label"], "Three")
 
+    def test_without_handover_the_chat_waits_for_its_own_quota(self):
+        store.set_enabled(self.ws, True, handover=False)
+        self.interactive(open=False, failure="quota")
+        self.post("go on", place="panel")
+        self.pools[0]["pct"] = 96
+        self.assertEqual(self.tick()["phase"], "watching")
+        self.assertEqual(relay.interactive(self.ws)["failure"], "quota")
+        self.pools[0]["pct"] = 3
+        self.watcher.next_check = 0
+        self.assertEqual(self.tick()["phase"], "watching")
+        self.assertIsNone(relay.interactive(self.ws)["failure"])
+        self.assertFalse(store.state(self.ws)["handovers"])
+        self.assertEqual(self.tick("handover")["manager"]["label"], "Two")  # The user can still choose it.
+        self.pools[1]["pct"] = 95
+        self.watcher.next_check = 0
+        current = self.tick()
+        self.assertEqual((current["phase"], current["manager"]["label"]), ("stopped", "Two"))
+        self.assertIn("Automatic handover is off", current["reason"][0])
+
     def test_quota_error_with_unfinished_work_and_closed_prompt(self):
         self.interactive(open=False, failure="quota")
         store.save_note(self.ws, "STATUS: open\nContinue.")
@@ -2060,8 +2079,11 @@ r.watch(Path.cwd().resolve(), "en")
                 self.assertEqual(relay.main(["--workspace", str(self.ws), "--lang", "tr", *argv]), code)
             return output.getvalue()
         with patch.object(relay, "start_watch") as start:
+            command("chat")
+            self.assertFalse(store.settings(self.ws)["handover"])
             command("on")
-            start.assert_called_once()
+            self.assertTrue(store.settings(self.ws)["handover"])
+            self.assertEqual(start.call_count, 2)
             self.assertIn("hazır", command("order"))
             command("move", "claude", "up")
             self.assertEqual(store.settings(self.ws)["order"][0]["pool"], "claude")

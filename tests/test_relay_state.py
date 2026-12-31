@@ -99,7 +99,7 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(relay.folder(ws), self.relay / key)
         with patch.dict(os.environ, UOS_RELAY_HOME=""):
             self.assertEqual(relay.folder(ws), self.home.parent / "config" / "uos" / "relay" / key)
-        self.assertEqual(relay.settings(ws), dict(version=1, enabled=False, mode=None, adapt=False, picked=0, lang=None, order=[]))
+        self.assertEqual(relay.settings(ws), dict(version=1, enabled=False, handover=True, mode=None, adapt=False, picked=0, lang=None, order=[]))
         self.assertIsNone(relay.grants(ws))
         self.assertEqual(relay.state(ws), dict(version=1, generation=0, phase="off", manager=None, first=None,
                          session=None, context=None, handovers=[], empty=0, read=0, question=None, approval=None, until=None, reason=None,
@@ -398,6 +398,19 @@ class RelayTests(unittest.TestCase):
         relay.set_mode(ws, "full")
         relay.set_enabled(ws, False)
         self.assertEqual((relay.mode(ws), relay.grants(ws)), ("auto", None))
+
+    def test_the_chat_can_be_on_without_handover(self):
+        path = relay.folder(self.ws) / "settings.json"
+        relay.set_enabled(self.ws, True)
+        self.assertNotIn("handover", json.loads(path.read_text(encoding="utf-8")))  # As every older version wrote it.
+        self.assertTrue(relay.snapshot(self.ws)["handover"])
+        relay.set_enabled(self.ws, True, handover=False)
+        relay.set_adapt(self.ws, True)
+        self.assertIs(json.loads(path.read_text(encoding="utf-8"))["handover"], False)
+        self.assertEqual([relay.snapshot(self.ws)[key] for key in ("enabled", "handover")], [True, False])
+        relay.set_enabled(self.ws, False)
+        self.assertEqual([relay.snapshot(self.ws)[key] for key in ("enabled", "handover")], [False, False])
+        self.assertNotIn("handover", json.loads(path.read_text(encoding="utf-8")))
 
     def test_first_order_and_new_accounts(self):
         ws = self.ws
