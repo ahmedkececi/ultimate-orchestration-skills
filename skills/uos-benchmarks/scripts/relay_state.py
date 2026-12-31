@@ -700,10 +700,30 @@ def waiting(turn):
     return bool(sent) and sent[-1][1] > turn.get("delivered", 0)
 
 
+def _settle(ws, turn, through):
+    """Under the state lock. A panel message that this chat has not received yet stays unread, and so does all after it."""
+    current, read = state(ws), 0
+    if current["phase"] != "watching":
+        return
+    seen = max(current["read"], turn.get("delivered", 0))
+    for row, _ in _chat(_path(ws, "chat.jsonl")):
+        if (row["id"] > through or row["id"] > seen and (row["from"], row["kind"]) == ("user", "message")
+                and row.get("place") in ("panel", "waiting")):
+            break
+        read = row["id"]
+    if read > current["read"]:
+        _record(ws, "state", dict(current, read=read))
+
+
 def settle(ws, turn):
-    current = state(ws)
-    if current["phase"] == "watching" and turn.get("delivered", 0) > current["read"]:
-        _record(ws, "state", dict(current, read=turn["delivered"]))
+    """The chat has finished its answer."""
+    _settle(ws, turn, max(turn.get("delivered", 0), turn.get("prompt") or 0))
+
+
+def noted(ws):
+    """The manager has just saved its note, which covers all that it knows."""
+    with _locked(ws):
+        _settle(ws, interactive(ws), float("inf"))
 
 
 def _mind(turn):

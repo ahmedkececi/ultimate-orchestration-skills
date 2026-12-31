@@ -2244,7 +2244,6 @@ def main(argv=None):
         elif cmd == "use":
             store.switch(ws, args.pool, args.value == "on")
         elif cmd == "note":
-            latest = store.chat(ws, limit=1)
             if args.file == "-":
                 text = sys.stdin.read(6145)
             else:
@@ -2252,8 +2251,7 @@ def main(argv=None):
                 with path.open(encoding="utf-8-sig") as note:
                     text = note.read(6145)
             store.save_note(ws, text)
-            if latest:
-                store.save_state(ws, read=latest[-1]["id"])
+            store.noted(ws)
         else:
             if not store.settings(ws)["enabled"]:
                 print("Önce panelden yazışmayı aç." if tr else "Turn on the chat in the panel first.", file=sys.stderr)

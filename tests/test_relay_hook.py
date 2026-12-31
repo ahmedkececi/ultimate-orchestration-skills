@@ -369,6 +369,26 @@ class RelayHookTests(unittest.TestCase):
         for part in ("Quoted passage: seven days", "Make it thirty?", "5h:7%"):
             self.assertIn(part, text)
 
+    def test_saving_the_note_keeps_a_waiting_panel_message(self):
+        import relay
+
+        self.enable()
+        self.call("user-prompt-submit", prompt="typed in the app")
+        self.panel("wait for me")
+        with patch.object(sys, "stdin", StringIO("STATUS: open")), redirect_stdout(StringIO()):
+            self.assertEqual(relay.main(["--workspace", str(self.root), "note", "--file", "-"]), 0)
+        self.assertEqual(store.state(self.root)["read"], 1)
+        self.assertEqual([row["text"] for row in store.inbox(self.root, store.interactive(self.root))], ["wait for me"])
+        self.assertIn("wait for me", self.call("post-tool-use")[1])
+        self.call("stop", last_assistant_message="done")
+        self.assertEqual(store.state(self.root)["read"], 2)
+
+    def test_a_finished_answer_settles_what_the_user_typed_in_the_app(self):
+        self.enable()
+        self.call("user-prompt-submit", prompt="typed in the app")
+        self.call("stop", last_assistant_message="done")
+        self.assertEqual(store.state(self.root)["read"], 1)
+
     def test_quota_warning_counts_what_the_watcher_counts(self):
         self.enable()
         pools = {"codex-work": {"weekly_pct": 10}, "codex": {"weekly_pct": 81}, "gpt-6.3-astra": {"five_hour_pct": 3}}

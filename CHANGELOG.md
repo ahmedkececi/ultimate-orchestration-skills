@@ -25,6 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **No panel message gets lost.** A message you wrote in the panel while the manager was saving its handover note counted as read and never reached it. What you had typed in the app and got an answer to no longer goes to the next manager as a new request.
 - **Your chat gets your panel messages again after a handover.** When another manager had worked in between, Claude Code no longer listened, so a message from the panel waited forever. After a handover because of quota, this also held back messages in Codex and Antigravity. If nothing listens in Claude Code, the panel now says what to do.
 - **A manager that takes over gets the UOS guide of its model.** Before, it only had the short relay rules. It also gets your project profile.
 - **Approvals from the panel.** An approval you write in the panel or on your phone now counts in an idle Claude Code chat, as if you had typed it there. Claude Code needs to load the new module of UOS for this. Where it does not, for example in an older version, the panel asks you to give approvals in the app.
