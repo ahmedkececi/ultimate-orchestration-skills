@@ -115,7 +115,7 @@ class DemoRelay:
                          ("claude:second", "Second account", "claude", opus, "ready", 12, True),
                          ("claude:main", "Main account", "claude", opus, "full", 97, True),
                          ("gemini:main", "Google account", "agy", ["gemini-4-neon"], "login", None, False))]
-        self.data = {"enabled": True, "handover": True, "mode": "ask", "adapt": False, "phase": "running", "until": None,
+        self.data = {"enabled": True, "handover": True, "mode": "ask", "refresh": False, "adapt": False, "phase": "running", "until": None,
                      "reason": None, "context": [61_000, 258_400], "until_full": None,
                      "manager": self.rows[0], "first": self.rows[2]}
         self.chat = []
@@ -175,6 +175,9 @@ class DemoRelay:
         pass
 
     def tune(self, ws, name, value):
+        pass
+
+    def set_refresh(self, ws, on):
         pass
 
     def set_mode(self, ws, mode, *, branch=None):
@@ -589,7 +592,7 @@ class Reader:
                     "delivery": delivery and dict(delivery, models=[[model, model_name(model)] for model in dict.fromkeys(
                         [*self.relay.MODELS.get(found["manager"]["pool"].partition(":")[0], ()), delivery["model"]])]
                         if found["manager"] and delivery.get("model") else []) or None,
-                    **{key: found[key] for key in ("enabled", "handover", "mode", "adapt", "phase", "following")}, "until": moment(found["until"]),
+                    **{key: found[key] for key in ("enabled", "handover", "refresh", "mode", "adapt", "phase", "following")}, "until": moment(found["until"]),
                     "reason": dict(zip(("en", "tr"), reason)) if reason else None,
                     "until_full": moment(found["until_full"]),
                     "context": dict(used=found["context"][0], window=found["context"][1],
@@ -659,10 +662,10 @@ class Reader:
                     raise relay.RelayError("The branch has changed. Look again.")
                 relay.set_mode(ws, fields["mode"], branch=branch or None)
                 return "Saved.",
-            if action in ("adapt", "tune", "move", "use", "model", "effort", "fast"):
+            if action in ("adapt", "refresh", "tune", "move", "use", "model", "effort", "fast"):
                 change = {"move": relay.move, "use": relay.switch,
                           "model": relay.choose_model, "effort": relay.choose_effort, "fast": relay.set_fast, "tune": relay.tune,
-                          "adapt": relay.set_adapt}[action]
+                          "adapt": relay.set_adapt, "refresh": relay.set_refresh}[action]
                 change(ws, *fields.values())
                 return "Saved.",
             return self.relay_message(action, **fields),
@@ -759,7 +762,7 @@ CONTROLS = ("handover", "pause", "resume", "stop", "back", "stay", "fresh")
 RELAY_FIELDS = {"on": {}, "chat": {}, "off": {}, "mode": {"mode": str, "branch": str}, "move": {"pool": str, "step": int},
                 "use": {"pool": str, "on": bool}, "model": {"pool": str, "model": str},
                 "effort": {"pool": str, "effort": str}, "fast": {"pool": str, "on": bool}, "adapt": {"on": bool},
-                "tune": {"name": str, "value": str},
+                "tune": {"name": str, "value": str}, "refresh": {"on": bool},
                 "say": {"text": str, "now": bool}, "answer": {"to": int, "text": str}, "control": {"text": str}}
 
 

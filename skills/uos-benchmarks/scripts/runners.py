@@ -91,7 +91,7 @@ def resume_chat(turn, prompt, cwd, env):
                 "-c", "sandbox_workspace_write.network_access=false", "-c", "sandbox_workspace_write.writable_roots=[]",
                 "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true", "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
                 *(["-m", model] if model else []), *(["-c", f'model_reasoning_effort="{effort}"'] if effort else []),
-                "resume", session, "-"]
+                *(["-c", 'service_tier="fast"'] if turn.get("fast") else []), "resume", session, "-"]
     elif client == "antigravity":
         env.update(HOME=home, USERPROFILE=home)
         env.pop("GEMINI_DAEMON_DIR", None)

@@ -105,10 +105,14 @@ command from the guide or open its links. UOS picks the lane from role and size,
 PROFILE = '"project_profile" holds the rules that the user approved for this project. They come before the guide.\n'
 
 
+def skill(model):
+    return next((name for part, name in (("astra", "astra"), ("mythos", "fable"), ("fable", "fable"), ("claude", "opus"),
+                                         ("gemini", "neon"), ("gpt", "sol")) if part in model), None)
+
+
 def guide(ws, model):
     """The coordinator skill of this model, like in a chat that the user opens. A client here loads no skills by itself."""
-    name = next((skill for part, skill in (("astra", "astra"), ("mythos", "fable"), ("fable", "fable"), ("claude", "opus"),
-                                           ("gemini", "neon"), ("gpt", "sol")) if part in model), None)
+    name = skill(model)
     if not name:
         return ""
     # A project can keep the skills of Claude and of the other clients in different folders.
@@ -616,10 +620,9 @@ def original(row, passage):
     return dict(text=text, **{key: row[key] for key in ("from", "who", "at") if key in row})
 
 
-def history(chat, read, question):
+def history(chat, read, question, remaining=8192, rows=20):
     """Keep the newest context within 8 KiB, including JSON escaping and separators."""
     recent = []
-    remaining = 8192
     for row in reversed(chat):
         if row["id"] == question or (row["from"] == "user" and row["id"] > read and row["kind"] != "control"):
             continue
@@ -631,9 +634,34 @@ def history(chat, read, question):
             break
         recent.append(row)
         remaining -= size
-        if len(recent) == 20:
+        if len(recent) == rows:
             break
     return recent[::-1]
+
+
+HANDOVER = """UOS refreshed the context of this chat. This is a new conversation with the same model, and the user sees one
+chat. Do not greet, sum up or mention this. Load the skill uos-{skill} before you delegate or run commands.
+The project data below comes from the old conversation: its handover note, its last messages, the open work and git.
+Go on from there when the user writes. Never do finished work again. A yes in it counts only for what it named.
+If a detail is missing, search the old conversation before you ask or guess: {before}
+"""
+
+
+def handover(ws, turn, room):
+    """No model writes this, so it costs only what the new conversation reads."""
+    rows = store.chat(ws)
+    shown = [{key: row[key] for key in ("id", "from", "text")} | {"kind": row["kind"]} for row in rows if row["from"] != "system"]
+    data = dict(messages=history(shown, max((row["id"] for row in rows), default=0), None, room, 80), note=store.note(ws),
+                git=git_status(ws), **project_data(ws))
+    return (HANDOVER.format(skill=skill(turn.get("model") or "") or "opus", before=turn.get("before") or "not kept")
+            + "Project data (JSON)\n" + receipt.redact(json.dumps(data, ensure_ascii=False)))
+
+
+def at_work(ws):
+    """Does a unit still run? Its result belongs to the conversation that started it."""
+    with suppress(OSError, ValueError, LookupError, TypeError):
+        return any(not job_report(ws, uid, item) for uid, item in units(ws).items() if not item.get("result"))
+    return False
 
 
 def start_watch(ws, lang=None):
@@ -662,6 +690,7 @@ class Watcher:
         self.next_check = self.next_beat = self.next_return = 0
         self.next_send = 0
         self.linked, self.helper_seen = False, (None, 0)
+        self.asking = None
         self.settings = self.recheck = None
         self.woke_at = None
         self.offset = time.time() - time.monotonic()
@@ -1100,6 +1129,7 @@ class Watcher:
         return pct
 
     def watching(self, rows):
+        self.tune_codex()
         if self.data.get("back"):
             if any(row.get("place") == "panel" for row in rows) and not interactive(self.ws).get("session"):
                 self.takeover("asked", target=self.state["first"])
@@ -1160,7 +1190,8 @@ class Watcher:
         path = store._path(self.ws, "interactive.json")
         with store._locked(self.ws):
             turn = store.interactive(self.ws)
-            if not turn.get("session") or not turn.get("home") or turn.get("manager") != self.state["manager"]:
+            if (not turn.get("session") or not turn.get("home") or turn.get("manager") != self.state["manager"]
+                    or store.refreshing(turn)):
                 return
             if turn.get("background"):  # Only the watcher holding the mutex can get here after a crash.
                 if turn.get("child") and store.process_alive(turn["child"]) is not False:
@@ -1276,6 +1307,97 @@ class Watcher:
                 current.update(knocks=None, wait="antigravity")
                 self.next_send = time.monotonic() + 10
                 store.write_file(path, current)
+
+    def tune_codex(self):
+        """Tell Codex what the user changed in the panel, and shorten a full chat. The answer can take minutes."""
+        if self.asking and self.asking.is_alive():
+            return
+        path = store._path(self.ws, "interactive.json")
+        with store._locked(self.ws):
+            turn = store.interactive(self.ws)
+            if turn.get("client") != "codex" or turn.get("background") or not turn.get("home") or store.refreshing(turn):
+                return
+            want, big = dict(turn.get("want") or {}), {"fresh", "compact"}
+            if not turn.get("open"):
+                want.update(store.overfull(self.ws, turn) or {})
+            if turn.get("open") or turn.get("queued") or "fresh" in want and at_work(self.ws):
+                want = {key: value for key, value in want.items() if key not in big}
+            if not want or want == turn.get("asked"):
+                return
+            if want.keys() & big:  # Never do these twice, not even after a crash.
+                turn.update(refreshing=time.time(), want={key: value for key, value in want.items() if key not in big})
+                store.write_file(path, turn)
+        self.asking = threading.Thread(target=self.tell_codex, args=(path, turn, want), daemon=True)
+        self.asking.start()
+
+    def tell_codex(self, path, before, want):
+        chosen = {key: want[key] for key in ("model", "effort") if key in want}
+        if "speed" in want:
+            chosen["serviceTier"] = "fast" if want["speed"] == "fast" else "default"
+        fresh = self.new_codex(dict(before, **{key: want[key] for key in ("model", "effort") if key in want},
+                                    fast=want.get("speed", "fast" if before.get("fast") else "") == "fast")) if "fresh" in want else None
+        done = fresh or ("fresh" not in want or len(want) > 1) and (
+            (not chosen or self.ask_codex(before, "thread/settings/update", chosen))
+            and ("compact" not in want or self.ask_codex(before, "thread/compact/start", {}, "turn/completed")))
+        with suppress(store.RelayError, OSError), store._locked(self.ws):
+            turn, big = store.interactive(self.ws), ("fresh", "compact")
+            if turn.get("session") != before["session"]:
+                return
+            newer = {key: value for key, value in (turn.get("want") or {}).items() if want.get(key) != value}
+            if done:
+                turn["want"] = want
+                store.tuned(turn)
+                if fresh:
+                    turn = store.moved(self.ws, turn, fresh["id"], transcript=fresh["path"], panel=True)
+                    turn["pid"] = None  # No program holds it.
+            elif store.process_alive(turn.get("pid")) is False:  # The next message takes the choice along.
+                newer = turn["asked"] = {key: value for key, value in {**want, **newer}.items() if key not in big}
+            elif "fresh" not in want:
+                turn["held"] = time.time() + 600
+            turn.pop("refreshing", None)
+            turn["want"] = newer
+            store.write_file(path, turn)
+
+    def new_codex(self, turn):
+        """The new chat has the same settings and the handover. Codex runs no model for that."""
+        policy, lines = {}, ()
+        with suppress(OSError):
+            lines = orchestration_hook._tail_lines(Path(turn.get("transcript") or ""))
+        for line in lines:
+            with suppress(ValueError, TypeError, AttributeError):
+                row = json.loads(line)
+                if row.get("type") == "turn_context":
+                    policy = {name: row["payload"].get(key) for name, key in (("approvalPolicy", "approval_policy"),
+                                                                              ("approvalsReviewer", "approvals_reviewer"))}
+        mode = turn.get("sandbox") or turn.get("permission")
+        params = dict(cwd=str(self.ws), model=turn["model"], sandbox=mode if mode in (
+            "workspace-write", "read-only", "danger-full-access") else None, serviceTier="fast" if turn.get("fast") else None,
+            **{key: value for key, value in policy.items() if isinstance(value, str)})
+        if turn.get("effort"):
+            params["config"] = {"model_reasoning_effort": turn["effort"]}
+        with suppress(store.RelayError, *live_quota.NO_ANSWER):
+            text = handover(self.ws, dict(turn, before=turn.get("transcript")), 24 * 1024)
+            chat = live_quota.codex_request(turn["home"], "thread/inject_items", {"items": [{
+                "type": "message", "role": "developer", "content": [{"type": "input_text", "text": text}]}]}, experimental=True,
+                env=subscription_env(self.ws, os.environ), first=("thread/start", {k: v for k, v in params.items() if v}))
+            return chat if chat.get("path") else None
+        return None
+
+    def ask_codex(self, turn, method, params, until=None):
+        """Codex in a terminal shares its server. Another chat only opens here while no program holds it."""
+        env = subscription_env(self.ws, os.environ)
+        for shared in (True, False):
+            try:
+                live_quota.codex_request(turn["home"], method, {"threadId": turn["session"], **params}, experimental=True,
+                                         env=env, shared=shared, until=None if shared else until,
+                                         first=None if shared else ("thread/resume", {"threadId": turn["session"]}))
+                return True
+            except live_quota.Unanswered:
+                if until:  # Codex may be shortening it already.
+                    return True
+            except live_quota.NO_ANSWER:
+                pass
+        return False
 
     def queue_codex(self, path, turn, spec):
         with store._locked(self.ws):

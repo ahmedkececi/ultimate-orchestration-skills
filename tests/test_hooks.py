@@ -1542,7 +1542,7 @@ class HookConfigFilesTests(unittest.TestCase):
               await run("C:\\\\x\\\\uos-benchmarks", [[9009], [0]]);
               await run("C:\\\\x\\\\uos-benchmarks", [["SIGTERM"]]);
               await run("/plugin", [[0]], {agentId: "a1"});
-              await run("/plugin", [[0, '{"want": {"model": "claude-fable-5-2", "effort": "low"}}'], [0]]);
+              await run("/plugin", [[0, '{"want": {"model": "claude-fable-5-2", "effort": "low", "compact": "now", "fresh": "now"}}'], [0]]);
               for (const root of ["/plugin", "C:\\\\x\\\\uos-benchmarks"]) {
                 const hooks = {}, log = [], codes = [1, 0];
                 register((name, ...rest) => { hooks[name] = rest.at(-1); });
@@ -1554,13 +1554,15 @@ class HookConfigFilesTests(unittest.TestCase):
               }
               console.log(JSON.stringify(out));
             })();''')
-        sent = {"session_id": "s1", "cwd": "/work", "module": True, "tune": True, "window": 200000}
+        sent = {"session_id": "s1", "cwd": "/work", "module": True, "tune": True, "fresh": True, "window": 200000}
         plugin = ["python3", "/plugin/skills/uos-benchmarks/scripts/orchestration_hook.py", sent]
         copy = "C:\\x\\uos-benchmarks/scripts/orchestration_hook.py"
         self.assertEqual(out, [
             [plugin, {"text": "Yes", "asUser": True}],
             *[[["python3", copy, sent], ["python", copy, sent]]] * 2, [["python3", copy, sent]], [],
-            [plugin, {"command": "model", "args": "claude-fable-5-2"}, {"command": "effort", "args": "low"}, plugin],
+            [plugin, {"command": "model", "args": "claude-fable-5-2"}, {"command": "effort", "args": "low"},
+             {"command": "compact", "args": "Keep the open work, running units, decisions, approvals and the next step."},
+             {"command": "clear", "args": ""}, plugin],
             *[[[python, folder + "/scripts/live_quota.py", "heard", '[{"kind":"seven_day"}]'] for python in ("python3", "python")]
               for folder in ("/plugin/skills/uos-benchmarks", "C:\\x\\uos-benchmarks")]])
 

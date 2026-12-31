@@ -58,6 +58,8 @@ async function hear($: EngineInterface, stdin: string) {
   }
 }
 
+const keep = 'Keep the open work, running units, decisions, approvals and the next step.'
+
 // Wakes an idle chat with a message from the UOS panel, as the user's own words. A settings hook can only pass it on
 // as a note, and Claude rightly takes no approval from a note. The hook stays for versions that do not load this file.
 async function listen($: EngineInterface) {
@@ -65,7 +67,7 @@ async function listen($: EngineInterface) {
   const argv = ['-I', '-B', scripts(env.CLAUDE_PLUGIN_ROOT) + 'orchestration_hook.py', '--client', 'claude', '--event', 'wait']
   let window: number | undefined
   try { window = (await $.session.usage()).context.window } catch {} // The message matters more than the size of the context.
-  const input = JSON.stringify({ session_id: await $.session.id(), cwd: await $.session.cwd(), module: true, tune: true, window })
+  const input = JSON.stringify({ session_id: await $.session.id(), cwd: await $.session.cwd(), module: true, tune: true, fresh: true, window })
   for (const python of ['python3', 'python']) {
     try {
       let out = ''
@@ -80,6 +82,9 @@ async function listen($: EngineInterface) {
         // As if the user had typed it there. Both count for this chat only.
         for (const command of ['model', 'effort'])
           if (want[command]) await $.command.run({ command, args: want[command] }).catch(() => {})
+        if (want.compact) await $.command.run({ command: 'compact', args: keep }).catch(() => {})
+        // The hook for the new conversation hands over the open work, so no model has to write a summary.
+        if (want.fresh) await $.command.run({ command: 'clear', args: '' }).catch(() => {})
         return listen($)
       }
       if (back) await goBack($, back, fold).catch(() => {})
@@ -110,7 +115,11 @@ export const register: Register = (on) => {
     return result
   })
   on('session.compact', async ($, e, next) => {
-    if (!plan || e.agentId || e.trigger !== 'manual') return next(e)
+    if (!plan || e.agentId || e.trigger !== 'manual') {
+      const result = await next(e)
+      if (!e.agentId) void listen($).catch(() => {}) // Claude starts its session hooks again, which ends the wait.
+      return result
+    }
     const at = e.messages.length - plan.left
     if (e.messages[at]?.text !== plan.old || e.messages[e.messages.length - 1]?.text !== plan.last)
       return { skip: 'The chat went on in the meantime. / Bu arada sohbet devam etti.' }

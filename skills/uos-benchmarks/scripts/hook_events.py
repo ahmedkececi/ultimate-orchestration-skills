@@ -2240,6 +2240,10 @@ def mirror(store, root, turn, last=None):
                         turn["sandbox"] = policy.get("type") if isinstance(policy, dict) else policy
                         turn.update(model=row["payload"].get("model"), effort=row["payload"].get("effort"),
                                     reviewer=row["payload"].get("approvals_reviewer"))
+                    if turn["client"] == "codex" and (row.get("payload") or {}).get("type") == "thread_settings_applied":
+                        chosen = row["payload"]["thread_settings"]
+                        turn.update(model=chosen["model"], effort=chosen.get("reasoning_effort") or turn.get("effort"),
+                                    fast=chosen.get("service_tier") in ("fast", "priority"))
                     if not first:
                         back = _rewound(store, turn, stream, pos, row)
                         if back:
@@ -2398,7 +2402,7 @@ def _wait_for_panel(root, payload):
         return 0
     ticket = os.urandom(12).hex()
     path = store._path(root, "interactive.json")
-    watched = [path.parent / name for name in ("settings.json", "state.json", "interactive.json", "chat.jsonl")]
+    watched = [path.parent / name for name in ("settings.json", "refresh.json", "state.json", "interactive.json", "chat.jsonl")]
     previous = None
     while store.process_alive(pid):
         if previous is not None:
@@ -2415,19 +2419,28 @@ def _wait_for_panel(root, payload):
             if previous is None:
                 if not store.settings(root)["enabled"]:
                     return 0
-                if not module and turn.get("waiter") and store.process_alive(turn.get("module")):
+                if not module and (store.refreshing(turn) or turn.get("waiter") and store.process_alive(turn.get("module"))):
                     return 0
-                turn["tunes"] = payload.get("tune") is True  # A module that is still loaded from before an update cannot.
+                # A module that is still loaded from before an update cannot do these.
+                turn.update(tunes=payload.get("tune") is True, freshens=payload.get("fresh") is True)
                 if type(payload.get("window")) is int:
                     turn["window"] = payload["window"]
+                turn.pop("refreshing", None)
                 turn.update(waiter=ticket, listener=os.getpid(), pid=pid, module=os.getpid() if module else None, waits=time.time())
                 store.write_file(path, turn)
             elif turn.get("waiter") != ticket:
                 return 0
             previous = stamp
             if not turn.get("open") and not turn.get("background"):
-                want = store.tuned(turn) if turn.get("tunes") else None
+                want = (store.tuned(turn) or store.overfull(root, turn) or {}) if turn.get("tunes") else {}
+                if "fresh" in want:
+                    from relay import at_work
+
+                    if at_work(root):  # Its report has to reach this conversation first.
+                        turn["want"] = {"fresh": want.pop("fresh")}
                 if want:  # The module tells Claude and then waits again.
+                    if want.keys() & {"fresh", "compact"}:
+                        turn["refreshing"] = time.time()
                     turn["waiter"] = None
                     store.write_file(path, turn)
                     print(json.dumps({"want": want}), flush=True)
@@ -2691,6 +2704,9 @@ def _relay_event(client, event, payload, root, cwd=None, *, send=None, continuin
                     turn.update(ended=True, waiter=None)
                     store.write_file(path, turn)
                 return None, None
+            if (event == "session-start" and client == "claude" and not same and payload.get("source") == "clear"
+                    and pid and turn.get("client") == client and turn.get("pid") == pid and turn.get("home") == home):
+                turn, same = store.moved(root, turn, session, handover=store.refreshing(turn)), True
             if not same:
                 if not submitted and (turn.get("session") or turn.get("stopped") or event == "user-prompt-submit"):
                     return None, None
@@ -3003,6 +3019,9 @@ def _assistant_usage(line, antigravity=False):
         return None
     if not isinstance(row, dict):
         return None
+    if row.get("type") == "compacted" or row.get("subtype") == "compact_boundary":  # Codex and Claude shortened the chat.
+        size = (row.get("compactMetadata") or {}).get("postTokens")
+        return size if type(size) is int else 0, None
     if row.get("type") == "event_msg":  # Codex. Its input tokens include the cached ones.
         payload = row.get("payload")
         info = payload.get("info") if isinstance(payload, dict) and payload.get("type") == "token_count" else None
@@ -3019,7 +3038,7 @@ def _assistant_usage(line, antigravity=False):
     if antigravity and row.get("type") == "PLANNER_RESPONSE" and row.get("source") in (None, "MODEL"):
         usage = row
         optional = ("cache_read_tokens",)
-    elif row.get("type") == "assistant" and not row.get("isSidechain"):
+    elif row.get("type") == "assistant" and not row.get("isSidechain") and not row.get("copyOf"):
         msg = row.get("message")
         usage = msg.get("usage") if isinstance(msg, dict) and msg.get("model") != "<synthetic>" else None
         optional = OPTIONAL_USAGE_TOKEN_KEYS
@@ -3218,6 +3237,21 @@ def _memory_notice(workspace, quiet, client, payload):
     text = memory_due.notice(workspace, language=command_language())
     return text and ("In your first answer, tell the user this in their own language, in two short sentences. "
                      "Start only after the user agrees.\n" + text)
+
+
+def _handover(root, payload):
+    """What a conversation needs to know that UOS opened to refresh the user's own chat."""
+    with suppress(Exception):
+        import relay
+        import relay_state as store
+
+        with store._locked(root, quick=True):
+            turn = store.interactive(root)
+            if turn.get("session") != payload.get("session_id") or not turn.pop("handover", None):
+                return None
+            store.write_file(store._path(root, "interactive.json"), turn)
+        return relay.handover(root, turn, 6 * 1024)
+    return None
 
 
 def _start_phone(client, payload, root):
@@ -3449,5 +3483,6 @@ def _handle(client, event, workspace, argv):
                 notice = _memory_notice(workspace, notice, client, payload) or notice
     backlog = _todo_notice(client, event, payload, workspace)
     _start_phone(client, payload, relay_root)
-    summary = "\n\n".join(filter(None, (owner, quota, build_session_summary(workspace, correction, notice, backlog))))
+    handed = _handover(relay_root, payload) if client == "claude" and payload.get("source") == "clear" else None
+    summary = "\n\n".join(filter(None, (owner, handed, quota, build_session_summary(workspace, correction, notice, backlog))))
     return emit_session_start(client, summary)

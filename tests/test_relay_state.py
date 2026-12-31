@@ -412,6 +412,17 @@ class RelayTests(unittest.TestCase):
         self.assertEqual([relay.snapshot(self.ws)[key] for key in ("enabled", "handover")], [False, False])
         self.assertNotIn("handover", json.loads(path.read_text(encoding="utf-8")))
 
+    def test_older_versions_can_read_the_settings_with_refresh_on(self):
+        path = relay.folder(self.ws) / "settings.json"
+        relay.set_enabled(self.ws, True)
+        before = path.read_bytes()
+        self.assertFalse(relay.snapshot(self.ws)["refresh"])
+        relay.set_refresh(self.ws, True)
+        self.assertTrue(relay.snapshot(self.ws)["refresh"])
+        self.assertEqual(path.read_bytes(), before)
+        relay.set_refresh(self.ws, False)
+        self.assertFalse(relay.snapshot(self.ws)["refresh"])
+
     def test_first_order_and_new_accounts(self):
         ws = self.ws
         self.claude()

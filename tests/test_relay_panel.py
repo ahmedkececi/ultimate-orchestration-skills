@@ -899,20 +899,25 @@ class RelayPanelTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
     def test_the_sheet_changes_the_users_own_chat(self):
         page = '''go("chat"); find("relay-models").onclick(); answer=[true,{message:"Saved."}];
-            for (const key of ["chat-model-gpt-6.3-astra","chat-model-gpt-6.2-sol","chat-effort-high","chat-effort-low"]) if (find(key)) await press(key);
+            for (const key of ["chat-model-gpt-6.3-astra","chat-model-gpt-6.2-sol","chat-effort-high","chat-effort-low","chat-speed-fast","chat-refresh","chat-fresh","chat-compact"]) if (find(key)) await press(key);
             out.push(sent.map(row=>row[1]),$(".choices").textContent);'''
 
         def own(**more):
             return lambda relay: relay.update(phase="watching", delivery=dict(dict(
-                client="codex", delivered=0, wait=None, model="gpt-6.3-astra", effort="high", want={}, tunable=True,
+                client="codex", delivered=0, wait=None, model="gpt-6.3-astra", effort="high", want={}, tunable=True, freshable=True, compactable=True, fast=False, refreshing=False,
                 models=[["gpt-6.3-astra", "Astra 6.3"], ["gpt-6.2-sol", "Sol 6.2"]]), **more))
         sent, words = self.run_page(page, change=own())
         self.assertEqual(sent, [{"action": "tune", "name": "model", "value": "gpt-6.2-sol"},
-                                {"action": "tune", "name": "effort", "value": "low"}])
+                                {"action": "tune", "name": "effort", "value": "low"},
+                                {"action": "tune", "name": "speed", "value": "fast"}, {"action": "refresh", "on": True},
+                                {"action": "tune", "name": "fresh", "value": "now"},
+                                {"action": "tune", "name": "compact", "value": "now"}])
         self.assertNotIn("Counts", words)
-        self.assertIn("Counts from the next message", self.run_page(page, change=own(want={"effort": "low"}))[1])
-        for client, why in (("codex", "only Codex can change"), ("claude", "Restart Claude Code"), ("antigravity", "in the chat itself")):
-            sent, words = self.run_page(page, change=own(tunable=False, client=client))
+        self.assertIn("Telling Codex", self.run_page(page, change=own(want={"effort": "low"}))[1])
+        self.assertIn("Counts from the next message", self.run_page(page, change=own(want={"effort": "low"}, client="antigravity"))[1])
+        self.assertIn("On it", self.run_page(page, change=own(refreshing=True))[1])
+        for client, why in (("codex", "Change this in the app"), ("claude", "Restart Claude Code"), ("antigravity", "in the chat itself")):
+            sent, words = self.run_page(page, change=own(tunable=False, freshable=False, compactable=False, client=client))
             self.assertEqual(sent, [])
             self.assertIn("Astra 6.3 · High", words)
             self.assertIn(why, words)

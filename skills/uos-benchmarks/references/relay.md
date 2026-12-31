@@ -45,7 +45,14 @@ While your own chat manages, the same place shows its model, thinking level and 
 
 - **Claude Code**: at once, or when the present answer is finished. If the panel asks you to restart Claude Code, it has not loaded the new module of UOS yet.
 - **Antigravity**: with the next message you send from the panel.
-- **Codex**: only while Codex is closed. An open Codex lets no other program change its chat, so change it there.
+- **Codex**: at once in a terminal, also the speed. The ChatGPT app shares a chat it has open with no other program. The panel tells you when you have to change it there.
+
+When a chat gets long, two buttons help:
+
+- **Refresh now** goes on in a new conversation of the same app, with the same model. UOS hands over the last messages, the handover note, the open work and the place of the old conversation. No model writes that, and the panel shows one chat. Claude Code stays in the same window. Its old conversation is still there under `/resume`. An open Codex window keeps the old conversation, and the chat goes on in the panel.
+- **Compact** shortens the same conversation to a summary, as `/compact` does. Details can get lost.
+
+Turn on the switch above them and UOS refreshes by itself after an answer, once 300K tokens or 80% of the model's room are full. In Codex it does so only while you write from the panel. Refreshing waits until running jobs are finished. The switch is off at first. Antigravity shortens its chats by itself.
 
 The rest of this list is about a manager that took over:
 
@@ -138,7 +145,14 @@ Kendi sohbetin yönetirken aynı yerde onun modelini, düşünme seviyesini ve b
 
 - **Claude Code**: hemen, cevap yazıyorsa o cevap bitince. Panel Claude Code'u yeniden başlatmanı istiyorsa UOS'in yeni modülü orada henüz yüklenmemiştir.
 - **Antigravity**: panelden göndereceğin sonraki mesajla.
-- **Codex**: yalnızca Codex kapalıyken. Açık Codex, sohbetini başka bir programın değiştirmesine izin vermiyor, orada değiştir.
+- **Codex**: terminalde hemen, hız dahil. ChatGPT uygulaması, içinde açık olan sohbeti başka programlarla paylaşmıyor. Orada değiştirmen gerektiğinde panel söyler.
+
+Sohbet uzayınca iki düğme yardım eder:
+
+- **Şimdi tazele**, aynı uygulamada aynı modelle yeni bir yazışmada devam eder. UOS son mesajları, devir notunu, açık işleri ve eski yazışmanın yerini aktarır. Bunu hiçbir model yazmaz, panel de tek bir sohbet gösterir. Claude Code aynı pencerede kalır, eski yazışma `/resume` altında durur. Açık bir Codex penceresi eski yazışmada kalır, sohbet panelde sürer.
+- **Sıkıştır**, `/compact` gibi aynı yazışmayı bir özete indirir. Ayrıntılar kaybolabilir.
+
+Üstlerindeki düğmeyi açarsan 300 bin token veya modelin yerinin yüzde 80'i dolunca UOS cevaptan sonra kendisi tazeler. Codex'te bunu yalnızca panelden yazarken yapar. Tazeleme, çalışan işlerin bitmesini bekler. Bu düğme başta kapalıdır. Antigravity sohbetlerini kendisi kısaltır.
 
 Listenin kalanı devralan yönetici içindir:
 

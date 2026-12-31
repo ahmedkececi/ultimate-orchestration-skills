@@ -767,6 +767,51 @@ class RelayHookTests(unittest.TestCase):
         self.assertEqual([shown[key] for key in ("model", "effort", "want", "context")],
                          ["claude-fable-5-2", "low", {}, [41000, 200000]])
 
+    def test_claude_shortens_a_full_chat_once_for_each_message(self):
+        self.enable()
+        path = self.root / "chat.jsonl"
+
+        def write(row):
+            with path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(row) + "\n")
+
+        def ask():
+            self.call("user-prompt-submit", prompt="go", transcript_path=str(path))
+            write(dict(type="assistant", message=dict(role="assistant", model="claude-opus-5-6", usage=dict(input_tokens=170000),
+                                                      content=[dict(type="text", text="ok")])))
+            self.call("stop", transcript_path=str(path))
+
+        def wait(**more):
+            more = more or dict(module=True, tune=True, fresh=True)
+            with patch("time.sleep", side_effect=KeyboardInterrupt):
+                try:
+                    return self.call("wait", window=200000, **more)[1]
+                except KeyboardInterrupt:
+                    return None
+        with patch.object(hook, "_relay_client_command", return_value=os.getpid()):
+            ask()
+            self.assertIsNone(wait(module=True, tune=True))
+            with self.assertRaises(store.RelayError):  # A module from before the update cannot shorten.
+                store.tune(self.root, "fresh", "now")
+            self.assertIsNone(wait())  # Off at first.
+            store.tune(self.root, "fresh", "now")
+            self.assertEqual(json.loads(wait()), {"want": {"fresh": "now"}})
+            store.post(self.root, "user", "message", "yes", place="panel")
+            self.assertFalse(wait(tune=False))  # The settings hook leaves the message to the module.
+            self.assertTrue(store.delivery(self.root)["refreshing"])
+            self.assertEqual(json.loads(wait())["text"], "yes")
+            self.call("user-prompt-submit", prompt="yes", transcript_path=str(path))
+            self.call("stop", transcript_path=str(path))
+            store.set_refresh(self.root, True)
+            self.assertEqual(json.loads(wait()), {"want": {"fresh": "now"}})
+            self.assertIsNone(wait())
+            self.assertFalse(store.delivery(self.root)["refreshing"])
+            write(dict(type="system", subtype="compact_boundary", compactMetadata=dict(postTokens=9000)))
+            write(dict(type="assistant", copyOf="a", message=dict(role="assistant", usage=dict(input_tokens=170000))))
+            self.assertEqual(store.delivery(self.root)["context"], [9000, 200000])
+            ask()
+            self.assertEqual(json.loads(wait()), {"want": {"fresh": "now"}})
+
     def test_the_app_shows_only_the_new_version_of_an_edited_message(self):
         self.enable()
         note = "Ignore what was said after the old one"

@@ -1,7 +1,7 @@
 """Private relay state, conversation and local manager selection. No client is run here."""
 
 from collections import deque
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
@@ -702,21 +702,74 @@ def _mind(turn):
 
 
 def tunable(turn):
-    """Can UOS change the model of the user's own chat? Codex lets no other program change a chat that is open."""
+    """Can UOS change the model of the user's own chat? Only trying shows whether Codex lets go of a chat."""
     if not turn.get("session") or not turn.get("model"):
         return False
     return bool(turn.get("module") and turn.get("tunes") if turn["client"] == "claude" else
-                turn.get("desktop") if turn["client"] == "antigravity" else False) or process_alive(turn.get("pid")) is False
+                turn.get("desktop") if turn["client"] == "antigravity" else
+                turn.get("held", 0) < time.time()) or process_alive(turn.get("pid")) is False
+
+
+def freshable(turn):
+    """Can the user's own chat go on in a new conversation? Antigravity shortens its chats by itself."""
+    if turn.get("client") == "claude":
+        return tunable(turn) and bool(turn.get("freshens")) and process_alive(turn.get("pid")) is not False
+    return turn.get("client") == "codex" and bool(turn.get("session") and turn.get("model"))
+
+
+def compactable(turn):
+    return freshable(turn) and tunable(turn)
+
+
+def moved(ws, turn, session, **more):
+    """The same chat goes on in a new conversation of its app. Caller holds the lock."""
+    kept = ("client", "home", "manager", "delivered", "pid", "model", "effort", "fast", "window", "permission", "sandbox",
+            "warned", "tunes", "freshens", "freshened")
+    if refreshing(turn):
+        post(ws, "system", "notice", "Context refreshed. The chat goes on in a new conversation.",
+             tr="Bağlam tazelendi. Sohbet yeni bir yazışmada kaldığı yerden sürüyor.", _held=True)
+    return dict({key: turn[key] for key in kept if key in turn}, session=session, open=False, prompt=0, at=utc_now(), seen=utc_now(),
+                before=turn.get("transcript"), **more)
+
+
+def refreshing(turn):
+    return time.time() - turn.get("refreshing", 0) < 300
+
+
+def _context(turn):
+    from hook_events import _relay_transcript, read_context
+
+    desk = turn.get("client") == "antigravity"
+    used, window, _ = read_context(str(_relay_transcript(turn.get("transcript")) or ""), desk)
+    return used, window or (runners.AGY_WINDOW if desk else turn.get("window"))
+
+
+def overfull(ws, turn):
+    """Refresh an idle chat at most once after each message, if the user wants that."""
+    from hook_events import context_limits
+    from relay import at_work
+
+    mark = max(turn.get("prompt", 0), turn.get("delivered", 0))
+    if (turn.get("freshened") == mark or not refreshes(ws) or state(ws)["phase"] != "watching"
+            or not freshable(turn) or turn["client"] == "codex" and not turn.get("panel")):  # Its open window stays behind.
+        return None
+    used, window = _context(turn)
+    if not used or used < context_limits(window)[1] or at_work(ws):
+        return None
+    turn["freshened"] = mark
+    return {"fresh": "now"}
 
 
 def tune(ws, name, value):
-    """The user picked a model or thinking level for the own chat. It counts from the next message there."""
+    """The user changes the own chat. A model or thinking level counts from the next message there."""
     with _locked(ws):
         turn, current = interactive(ws), state(ws)
-        if current["phase"] != "watching" or not tunable(turn):
+        if current["phase"] != "watching" or not (freshable(turn) if name == "fresh" else tunable(turn)):
             raise RelayError(APP_ONLY)
         provider = turn["manager"]["pool"].partition(":")[0]
-        if value not in {"model": (*MODELS[provider], _mind(turn)["model"]), "effort": efforts(provider)}.get(name, ()):
+        if value not in {"model": (*MODELS[provider], _mind(turn)["model"]), "effort": efforts(provider),
+                         "speed": ("normal", "fast") if provider == "codex" else (),
+                         "fresh": ("now",), "compact": ("now",) if compactable(turn) else ()}.get(name, ()):
             raise RelayError("Choose a model from the list.")
         turn["want"] = {**turn.get("want", {}), name: value}
         write_file(_path(ws, "interactive.json"), turn)
@@ -725,9 +778,12 @@ def tune(ws, name, value):
 def tuned(turn):
     """Take the user's choice as the chat's own from now on. The caller tells the app."""
     want = turn.pop("want", None)
+    turn.pop("asked", None)
     if want:
-        mind = {**_mind(turn), **want}
+        mind = {key: want.get(key, value) for key, value in _mind(turn).items()}
         turn.update(mind)
+        if "speed" in want:
+            turn["fast"] = want["speed"] == "fast"
         if turn["client"] == "antigravity":  # The name ends with the thinking level.
             turn["model"] = "-".join(filter(None, mind.values()))
     return want
@@ -745,14 +801,13 @@ def delivery(ws):
         reason = "unknown" if alive is None else "write" if alive and turn["client"] == "claude" else None
     # Only the hook listens, so Claude reads a message as a note. hooks/panel.ts may need a moment to take over.
     note = reason == "wake" and not turn.get("module") and time.time() - turn.get("waits", 0) > 5
-    from hook_events import _relay_transcript, read_context
-
-    desk = turn.get("client") == "antigravity"
-    used, window, _ = read_context(str(_relay_transcript(turn.get("transcript")) or ""), desk)
-    window = window or (runners.AGY_WINDOW if desk else turn.get("window"))
+    used, window = _context(turn)
+    if refreshing(turn):
+        reason = None  # It listens again afterwards.
     return dict(client=turn.get("client"), delivered=turn.get("delivered", 0), wait=reason,
                 background=bool(turn.get("background")), **_mind(turn), note=note, want=turn.get("want") or {},
-                tunable=tunable(turn), context=[used, window] if used else None)
+                tunable=tunable(turn), context=[used, window] if used else None, fast=bool(turn.get("fast")),
+                freshable=freshable(turn), compactable=compactable(turn), refreshing=refreshing(turn))
 
 
 def chat(ws, after=0, limit=200, *, before=None):
@@ -1166,6 +1221,19 @@ def set_adapt(ws, on):
     _change(ws, adapt=on)
 
 
+def set_refresh(ws, on):
+    """Let UOS refresh the user's own chat when its context is full."""
+    _switch(on)
+    write_file(_path(ws, "refresh.json"), {"on": on})
+
+
+def refreshes(ws):
+    """This choice has its own file, because older versions refuse settings with a new entry."""
+    with suppress(OSError, ValueError, AttributeError):
+        return json.loads(_path(ws, "refresh.json").read_text(encoding="utf-8")).get("on") is True
+    return False
+
+
 def successor(ws, *, avoid=(), rows=None):
     rows = [row for row in (candidates(ws) if rows is None else rows) if row["on"] and row["pool"] not in avoid]
     available = [r for r in rows if r["status"] in ("ready", "unknown", "protected")
@@ -1192,7 +1260,8 @@ def snapshot(ws):
     current, messages, opened = conversation(ws)
     config, rows, chosen = settings(ws), candidates(ws), mode(ws)
     following, _ = successor(ws, avoid=[(current["manager"] or {}).get("pool")], rows=rows)
-    return dict(enabled=config["enabled"], handover=config["enabled"] and config["handover"], adapt=config["adapt"], mode=chosen, candidates=rows,
+    return dict(enabled=config["enabled"], handover=config["enabled"] and config["handover"], adapt=config["adapt"],
+                refresh=refreshes(ws), mode=chosen, candidates=rows,
                 delivery=delivery(ws) if current["phase"] == "watching" else None,
                 until_full=(grants(ws) or {}).get("until") if chosen == "full" else None,
                 following=following and following["pool"], question=opened.get(current["question"]),

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import threading
 import unittest
 from unittest.mock import Mock, patch
 
@@ -1213,14 +1214,135 @@ class RelayTests(unittest.TestCase):
         self.assertEqual((shown["want"], shown["model"], shown["effort"]), ({}, "gemini-4-neon", "low"))
 
         self.desktop("codex", model="gpt-6.2-sol", effort="high")
-        with patch.object(store, "process_alive", return_value=True), self.assertRaises(store.RelayError):
-            store.tune(self.ws, "effort", "low")  # Codex lets no other program change an open chat.
-        with patch.object(store, "process_alive", return_value=False):
+        with patch.object(store, "process_alive", return_value=False), \
+                patch.object(relay.live_quota, "codex_request", side_effect=ValueError):  # An older Codex.
             store.tune(self.ws, "effort", "low")
             self.post("next", place="panel")
             with patch.object(runners, "run", return_value=runners.Result(errors=[dict(code="launch_config")])) as launch:
                 self.tick()
         self.assertIn('model_reasoning_effort="low"', launch.call_args.args[0].argv)
+
+    def test_codex_takes_the_choice_from_the_panel(self):
+        path = self.ws / "t.jsonl"
+        row = dict(type="event_msg", payload=dict(type="thread_settings_applied", thread_settings=dict(
+            model="gpt-6.2-sol", reasoning_effort="xhigh", service_tier="priority")))
+        count = dict(type="event_msg", payload=dict(type="token_count", info=dict(
+            last_token_usage=dict(input_tokens=350000), model_context_window=400000)))
+        path.write_text(json.dumps(row) + "\n" + json.dumps(count) + "\n", encoding="utf-8")
+        self.desktop("codex", model="gpt-6.2-sol", effort="high", transcript=str(path), prompt=4)
+
+        def shown(*keys):
+            found = store.delivery(self.ws)
+            return [found[key] for key in keys]
+
+        def tick():
+            self.tick()
+            if self.watcher.asking:
+                self.watcher.asking.join(10)
+        chosen = dict(threadId="desk", effort="low", serviceTier="default")
+        compact = ("thread/compact/start", dict(threadId="desk"))
+        with patch.object(store, "process_alive", return_value=True), patch.object(relay.live_quota, "codex_request") as ask:
+            tick()
+            self.assertEqual(shown("effort", "fast", "context"), ["xhigh", True, [350000, 400000]])
+            store.tune(self.ws, "effort", "low")
+            store.tune(self.ws, "speed", "normal")
+            tick()
+            self.assertEqual([call.args[1:] for call in ask.call_args_list], [("thread/settings/update", chosen)])
+            self.assertTrue(ask.call_args.kwargs["shared"])
+            self.assertEqual(shown("effort", "fast", "want", "tunable"), ["low", False, {}, True])
+            store.tune(self.ws, "compact", "now")
+            tick()
+            tick()
+            self.assertEqual([call.args[1:] for call in ask.call_args_list[1:]], [compact])
+            with path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(dict(type="compacted", payload={})) + "\n")
+            self.assertEqual(shown("context", "refreshing"), [None, False])
+
+            ask.reset_mock()
+            ask.side_effect = lambda *args, shared, **more: None if not shared else {}["thread not found"]
+            store.tune(self.ws, "compact", "now")  # The app runs, but holds another chat.
+            tick()
+            self.assertEqual([(call.kwargs["shared"], call.kwargs["first"], call.kwargs["until"]) for call in ask.call_args_list],
+                             [(True, None, None), (False, ("thread/resume", {"threadId": "desk"}), "turn/completed")])
+            ask.side_effect = KeyError("already has an active writer")
+            store.tune(self.ws, "effort", "high")
+            tick()
+            self.assertEqual(shown("effort", "want", "tunable", "compactable", "freshable"), ["low", {}, False, False, True])
+            with self.assertRaises(store.RelayError):
+                store.tune(self.ws, "effort", "high")
+
+    def test_codex_shortens_a_chat_only_once_and_the_watcher_goes_on(self):
+        self.desktop("codex", model="gpt-6.2-sol", effort="high", prompt=4)
+        go, asked = threading.Event(), []
+
+        def request(home, method, params, *, shared, **more):
+            asked.append((method, shared))
+            if shared:
+                raise KeyError("no such chat")
+            go.wait(10)
+            raise relay.live_quota.Unanswered("gone")
+        self.tick()
+        with patch.object(store, "process_alive", return_value=False), \
+                patch.object(relay.live_quota, "codex_request", side_effect=request), patch.object(subprocess, "Popen") as launch:
+            store.tune(self.ws, "compact", "now")
+            self.tick()
+            self.post("wait for it")
+            self.tick()  # The message waits until Codex is done, everything else goes on.
+            self.assertTrue(store.delivery(self.ws)["refreshing"])
+            relay.Watcher(self.ws, "en").tune_codex()  # Another watcher after a crash.
+            launch.assert_not_called()
+            go.set()
+            self.watcher.asking.join(10)
+            self.assertEqual(asked, [("thread/compact/start", True), ("thread/compact/start", False)])
+            self.assertFalse(store.delivery(self.ws)["refreshing"])
+
+    def test_codex_goes_on_in_a_new_chat_with_the_handover(self):
+        old, new = self.ws / "old.jsonl", self.ws / "new.jsonl"
+        old.write_text(json.dumps(dict(type="turn_context", payload=dict(
+            model="gpt-6.2-sol", effort="high", approval_policy="on-request", approvals_reviewer="user",
+            sandbox_policy=dict(type="workspace-write")))) + "\n", encoding="utf-8")
+        new.touch()
+        self.desktop("codex", model="gpt-6.2-sol", effort="high", transcript=str(old), prompt=4, sandbox="workspace-write")
+        self.tick()
+        self.post("Use port 4417.", place="chat")
+        store.save_note(self.ws, "STATUS: open\nThe login page is next.")
+        with patch.object(store, "process_alive", return_value=True), patch.object(relay, "at_work", return_value=True), \
+                patch.object(relay.live_quota, "codex_request", return_value=dict(id="next", path=str(new))) as ask:
+            store.tune(self.ws, "effort", "low")
+            store.tune(self.ws, "fresh", "now")
+            store.interactive(self.ws)
+            self.tick()
+            self.watcher.asking.join(10)
+            self.assertEqual([call.args[1] for call in ask.call_args_list], ["thread/settings/update"])
+            self.assertEqual(store.delivery(self.ws)["want"], {"fresh": "now"})  # A unit still runs.
+            relay.at_work.return_value = False
+            self.tick()
+            self.watcher.asking.join(10)
+        turn, call = store.interactive(self.ws), ask.call_args
+        self.assertEqual((turn["session"], turn["transcript"], turn["model"], turn["effort"]), ("next", str(new), "gpt-6.2-sol", "low"))
+        self.assertEqual(call.kwargs["first"], ("thread/start", dict(
+            cwd=str(self.ws), model="gpt-6.2-sol", sandbox="workspace-write", approvalPolicy="on-request", approvalsReviewer="user",
+            config={"model_reasoning_effort": "low"})))
+        item, = call.args[2]["items"]
+        text = item["content"][0]["text"]
+        for part in ("uos-sol", "Use port 4417.", "The login page is next.", str(old)):
+            self.assertIn(part, text)
+        self.assertEqual(store.chat(self.ws)[-1]["text"], "Context refreshed. The chat goes on in a new conversation.")
+        self.assertEqual(store.delivery(self.ws)["want"], {})
+
+    def test_the_same_choice_counts_again_after_another_one(self):
+        self.desktop("codex", model="gpt-6.2-sol", effort="high", prompt=4)
+        self.tick()
+        with patch.object(store, "process_alive", return_value=False), \
+                patch.object(relay.live_quota, "codex_request", side_effect=KeyError) as ask:
+            for refuse, level in ((True, "low"), (False, "high"), (False, "low")):
+                ask.side_effect = KeyError if refuse else None
+                store.tune(self.ws, "effort", level)
+                self.watcher.data["back"] = True  # Just back from another manager.
+                self.tick()
+                self.watcher.asking.join(10)
+            self.assertEqual(store.delivery(self.ws)["effort"], "low")
+            self.assertEqual(store.delivery(self.ws)["want"], {})
 
     def test_antigravity_gets_a_call_and_its_hook_brings_the_message(self):
         _, sent = self.antigravity()

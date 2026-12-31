@@ -667,29 +667,64 @@ class Unanswered(ValueError):
     """Codex got the request, but nobody can tell what it did with it."""
 
 
-def codex_request(home, method, params, *, experimental=False, env=None):
-    """Ask Codex over a pipe, so other programs cannot read the request in the list of processes."""
+def _frames(stream):
+    """Read the messages of a WebSocket (RFC 6455) after its greeting."""
+    while stream.readline() not in (b"\r\n", b""):
+        pass
+    yield b"{}"  # The server drops what comes before its greeting.
+    message = b""
+    while len(head := stream.read(2)) == 2:
+        size = head[1] & 127
+        if size > 125:
+            size = int.from_bytes(stream.read(2 if size == 126 else 8), "big")
+        data = stream.read(size)
+        if head[0] & 15 > 2:  # Not a part of a message.
+            continue
+        message += data
+        if head[0] & 128:
+            yield message
+            message = b""
+
+
+def _frame(data):
+    size = len(data)
+    long = b"" if size < 126 else size.to_bytes(2 if size < 65536 else 8, "big")
+    return bytes([129, 128 | (size if not long else 126 if len(long) == 2 else 127)]) + long + bytes(4) + data  # The mask is zero.
+
+
+def codex_request(home, method, params, *, experimental=False, env=None, shared=False, first=None, until=None):
+    """Ask Codex over a pipe, so other programs cannot read the request in the list of processes.
+
+    "shared" asks the server that Codex in a terminal shares with other programs, which holds the open chats.
+    "first" is a method with its parameters that opens the chat of the request. "until" waits for that event after the answer.
+    """
     process = subprocess.Popen(
-        [codex_pool._resolve_codex_bin("codex"), "app-server"], cwd=Path.home(),
+        [codex_pool._resolve_codex_bin("codex"), "app-server", *(["proxy"] if shared else [])], cwd=Path.home(),
         env={**(os.environ if env is None else env), "CODEX_HOME": str(home)},
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         **({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}))
     lines = queue.Queue()
 
     def listen():
         with suppress(OSError, ValueError), process.stdout as stream:
-            for line in stream:
-                lines.put(line)
+            for line in _frames(stream) if shared else stream:
+                lines.put(line.decode("utf-8", "replace"))
         lines.put(None)
 
     def send(message):
-        process.stdin.write(json.dumps(message) + "\n")
+        data = json.dumps(message).encode()
+        process.stdin.write(_frame(data) if shared else data + b"\n")
         process.stdin.flush()
 
     listener = threading.Thread(target=listen, daemon=True)
     listener.start()
-    deadline, asked = time.monotonic() + TIMEOUT, False
+    deadline, asked, given, opened = time.monotonic() + TIMEOUT, False, None, None
     try:
+        if shared:
+            process.stdin.write(b"GET /rpc HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                                b"Sec-WebSocket-Key: dW9zLXVvcy11b3MtdW9zLQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+            process.stdin.flush()
+            lines.get(timeout=TIMEOUT)
         send({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "uos", "version": "1"},
                                                           "capabilities": {"experimentalApi": experimental}}})
         while True:
@@ -699,10 +734,21 @@ def codex_request(home, method, params, *, experimental=False, env=None):
             answer = json.loads(line)
             if answer.get("id") == 1:
                 send({"method": "initialized"})
+                if first:
+                    send({"id": 3, "method": first[0], "params": first[1]})
+            elif answer.get("id") == 3:
+                opened = answer["result"]["thread"]
+                params = {**params, "threadId": opened["id"]}
+            if answer.get("id") == (3 if first else 1):
                 send({"id": 2, "method": method, "params": params})
                 asked = True
             elif answer.get("id") == 2:
-                return answer["result"]  # A refusal has none.
+                given = answer["result"]  # A refusal has none.
+                if not until:
+                    return opened if first else given
+                deadline = time.monotonic() + 300
+            elif given is not None and answer.get("method") == until:
+                return given
     except (OSError, ValueError, queue.Empty) as exc:
         if asked:
             raise Unanswered("Codex gave no answer.") from exc

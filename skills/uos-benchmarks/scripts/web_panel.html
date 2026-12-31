@@ -1975,7 +1975,7 @@ function contextUse(...more) {
 }
 // The user's own chat. What can be changed from here depends on its app.
 function chatSettings() {
-  const {delivery,context,candidates,manager} = data.relay, row = candidates.find(row=>row.pool===manager?.pool), nodes = [];
+  const {delivery,context,candidates,manager,refresh} = data.relay, row = candidates.find(row=>row.pool===manager?.pool), nodes = [];
   if (delivery?.model) {
     const {model,effort,want={},models=[],client} = delivery, [,name=model] = models.find(([id])=>id===model) || [];
     const tune = name => value => changeRelay({action:"tune",name,value}), level = levels[effort] ? levelName(effort) : effort;
@@ -1983,16 +1983,33 @@ function chatSettings() {
       div("option-line",el("h2","","Model"),models.length===1 ? name : segments("chat-model","Model",want.model || model,models,tune("model"))),
       caption(local("Thinking level","Düşünme seviyesi")),
       segments("chat-effort",local("Thinking level","Düşünme seviyesi"),want.effort || effort,row.efforts.map(id=>[id,levelName(id)]),tune("effort")),
-      Object.keys(want).length ? el("p","note",client==="claude" ? local("Counts once the present answer is finished.","Şu anki cevap bitince geçerli olur.")
+      client!=="codex" ? null : div("option-line",el("h2","",local("Speed","Hız")),speeds("chat-speed",want.speed || (delivery.fast ? "fast" : "normal"),tune("speed"))),
+      client!=="codex" ? null : el("p","note",local("Fast mode uses twice the quota.","Hızlı mod iki kat kota harcar.")),
+      ["model","effort","speed"].some(key=>key in want) ? el("p","note",client==="claude" ? local("Counts once the present answer is finished.","Şu anki cevap bitince geçerli olur.")
+        : client==="codex" ? local("Telling Codex…","Codex’e bildiriliyor…")
         : local("Counts from the next message you send from here.","Buradan göndereceğin sonraki mesajda geçerli olur.")) : null);
     else nodes.push(div("option-line",el("h2","","Model"),[name,level].filter(Boolean).join(" · ")),
-      el("p","note",client==="codex" ? local("While Codex is open, only Codex can change this.","Codex açıkken bunu yalnızca Codex değiştirebilir.")
+      delivery.tunable ? null : el("p","note",client==="codex" ? local("The ChatGPT app keeps this chat to itself while it is open there. Change this in the app.","ChatGPT uygulaması bu sohbeti açıkken kimseyle paylaşmıyor. Bunu uygulamada değiştir.")
         : client==="claude" ? local("Restart Claude Code to change this from here.","Buradan değiştirebilmek için Claude Code’u yeniden başlat.")
         : local("Change this in the chat itself.","Bunu sohbetin kendisinde değiştir.")));
   }
-  if (context) nodes.push(...contextUse());
+  if (context) {
+    const limit = short(Math.round(context.limit/1000)*1000), {client,want={},freshable,compactable,refreshing} = delivery || {}, wish = name => changeRelay({action:"tune",name,value:"now"});
+    nodes.push(...contextUse());
+    if (freshable) nodes.push(
+      div("line",span("",local(`Refresh by itself at ${limit}`,`${limit} olunca kendiliğinden tazele`)),
+        toggle("chat-refresh",refresh,local("Refresh the chat by itself when it is full","Sohbeti dolunca kendiliğinden tazele"),()=>changeRelay({action:"refresh",on:!refresh}))),
+      refreshing || want.fresh || want.compact ? el("p","note",refreshing ? local("On it…","Yapılıyor…") : local("Starts when the present work is finished.","Şu anki iş bitince başlar."))
+        : div("line",button("chat-fresh",()=>wish("fresh"),"pill",local("Refresh now","Şimdi tazele")),
+          compactable ? button("chat-compact",()=>wish("compact"),"pill",local("Compact","Sıkıştır")) : null),
+      el("p","note",local("Refresh: goes on in a new conversation, with the last messages and the open work.","Tazele: son mesajlar ve açık işlerle yeni bir yazışmada sürer.")
+        +(client==="codex" ? local(" Your Codex window keeps the old one."," Codex penceren eskisinde kalır.") : "")
+        +(compactable ? local(" Compact: the same conversation, cut down to a summary."," Sıkıştır: aynı yazışma özete indirilir.") : "")));
+    else if (client==="antigravity") nodes.push(el("p","note",local("Antigravity shortens it by itself.","Antigravity bunu kendiliğinden tazeler.")));
+  }
   return nodes.length ? [div("choices",...nodes)] : [];
 }
+const speeds = (key, value, change) => segments(key,local("Speed","Hız"),value,[["normal",local("Normal","Normal")],["fast",local("Fast","Hızlı")]],change);
 function managerSettings() {
   const {context,manager,candidates,adapt,phase} = data.relay, row = candidates.find(row=>row.pool===manager?.pool);
   if (phase==="watching") return chatSettings();
@@ -2008,7 +2025,7 @@ function managerSettings() {
     div("line",span("",local("The manager may change it when needed","Gerekince yönetici değiştirebilsin")),
       toggle("relay-adapt",adapt,local("The manager may change its thinking level","Yönetici düşünme seviyesini değiştirebilsin"),()=>changeRelay({action:"adapt",on:!adapt})))];
   if (row.client==="codex") nodes.push(div("option-line",el("h2","",local("Speed","Hız")),
-    segments("pick-speed",local("Speed","Hız"),fast ? "fast" : "normal",[["normal",local("Normal","Normal")],["fast",local("Fast","Hızlı")]],id=>changeRelay({action:"fast",pool,on:id==="fast"}))),
+    speeds("pick-speed",fast ? "fast" : "normal",id=>changeRelay({action:"fast",pool,on:id==="fast"}))),
     el("p","note",local("Fast mode uses twice the quota. It stops at 10% left.","Hızlı mod iki kat kota harcar. %10 kalınca durur.")));
   if (context) {
     const limit = short(Math.round(context.limit/1000)*1000);

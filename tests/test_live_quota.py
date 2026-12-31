@@ -130,7 +130,7 @@ class LiveQuotaTests(unittest.TestCase):
         def popen(command, **options):
             if command[-2:] == ["fake-agy", "acp"]:
                 command = [*command[:-2], sys.executable, "-B", str(self.root / "agy.py"), "acp"]
-            return start([sys.executable, str(self.root / "server.py")] if "app-server" in command else command, **options)
+            return start([sys.executable, str(self.root / "server.py"), *command[2:]] if "app-server" in command else command, **options)
 
         for change in (patch.dict(os.environ, clean, clear=True), patch.object(read_quota, "find_agy", return_value="fake-agy"),
                        patch.object(live_quota.subprocess, "Popen", popen)):
@@ -196,6 +196,45 @@ class LiveQuotaTests(unittest.TestCase):
                 with self.assertRaises(live_quota.NO_ANSWER) as error:
                     live_quota.codex_request(self.home, "thread/queue/add", {})
                 self.assertEqual(isinstance(error.exception, live_quota.Unanswered), case == "after")
+
+    def test_codex_request_uses_the_server_that_a_terminal_shares(self):
+        (self.root / "server.py").write_text('''import json, os, pathlib, sys
+stream, asked = sys.stdin.buffer, []
+if "proxy" not in sys.argv:
+    sys.exit(1)
+while stream.readline() != b"\\r\\n":
+    pass
+def say(data, first=129):
+    size = len(data)
+    sys.stdout.buffer.write(bytes([first, size]) if size < 126 else bytes([first, 126]) + size.to_bytes(2, "big") if size < 65536
+                            else bytes([first, 127]) + size.to_bytes(8, "big"))
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+sys.stdout.buffer.write(b"HTTP/1.1 101 Switching Protocols\\r\\n\\r\\n")
+sys.stdout.buffer.flush()
+while len(asked) < 4:
+    first, size = stream.read(2)
+    size &= 127
+    if size > 125:
+        size = int.from_bytes(stream.read(2 if size == 126 else 8), "big")
+    mask, data = stream.read(4), stream.read(size)
+    row = json.loads(bytes(byte ^ mask[at % 4] for at, byte in enumerate(data)))
+    asked.append(row["method"])
+    if "id" in row:
+        say(b"", 137)
+        answer = json.dumps({"id": row["id"], "result": {"asked": asked, "size": len(data), "text": row["params"].get("text"), "chat": row["params"].get("threadId"), "thread": {"id": "new"}}}).encode()
+        say(answer[:9], 1)
+        say(answer[9:], 128)
+say(b\'{"method":"turn/completed"}\')
+''')
+        for size in (10, 300, 70000):
+            answer = live_quota.codex_request(self.home, "thread/compact/start", {"threadId": "t", "text": "ş" * size}, shared=True,
+                                              first=("thread/resume", {"threadId": "t"}), until="turn/completed")
+            self.assertEqual(answer["text"], "ş" * size)
+            self.assertEqual(answer["asked"], ["initialize", "initialized", "thread/resume", "thread/compact/start"])
+            self.assertEqual(answer["chat"], "new")
+        with self.assertRaises(live_quota.NO_ANSWER):
+            live_quota.codex_request(self.home, "thread/loaded/list", {})
 
     def test_google_refresh_keeps_legacy_reading(self):
         root = self.root / ".gemini"
