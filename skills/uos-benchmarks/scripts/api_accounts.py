@@ -123,21 +123,21 @@ def publish(ws, card, key, store):
     path = ai.safe_output(ws, ai.CARDS)
     path.parent.mkdir(exist_ok=True)
     ai.register_budget(ws, card, {})
-    for model in card["models"]:
-        ai.trial(ws, pool, card, model, True, trial_key=key)
-    with state_lock(path):
-        cards = ai.add_names(ai.load(ws))
-        if pool in cards:
-            raise ValueError
-        cards[pool] = card
-        ai.add_names(cards)
-        ai.validate(card)
-        ai.save_key(ws, pool, card, key, store)
-        try:
+    ai.save_key(ws, pool, card, key, store)  # Before anything costs money.
+    try:
+        for model in card["models"]:
+            ai.trial(ws, pool, card, model, True, trial_key=key)
+        with state_lock(path):
+            cards = ai.add_names(ai.load(ws))
+            if pool in cards:
+                raise ValueError
+            cards[pool] = card
+            ai.add_names(cards)
+            ai.validate(card)
             ai.lanes._write_json_atomic(path, cards)
-        except Exception:
-            ai.remove_key(ws, pool, card)
-            raise
+    except BaseException:
+        ai.remove_key(ws, pool, card)
+        raise
     return dict(pool=pool)
 
 

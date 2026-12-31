@@ -34,9 +34,9 @@ def folder(workspace=None):
     return path
 
 
-def _run(command, data=None):
+def _run(command, data=None, *, missing=False):
     result = subprocess.run(command, input=data or b"", capture_output=True, timeout=30)
-    if result.returncode:
+    if result.returncode and not (missing and not result.stderr.strip()):  # No error text: there was nothing to delete.
         raise ValueError
     return result.stdout.rstrip(b"\r\n")
 
@@ -76,7 +76,7 @@ def _file(action, name, value, encrypted):
     path = folder() / (name + (".dpapi" if encrypted else ".key"))
     shared_quota._exists(path)
     if action == "delete":
-        path.unlink()
+        path.unlink(missing_ok=True)
     elif action == "load":
         data = path.read_bytes()
         return _dpapi(data, False) if encrypted else data
@@ -102,7 +102,8 @@ def _access(action, name, value=None, store=None):
             return _keychain(action, name, value)
         if store == "secret-tool":
             args = {"save": ["store", "--label=UOS API"], "load": ["lookup"], "delete": ["clear"]}
-            return _run(["secret-tool", *args[action], "application", "uos", "account", name], value)
+            return _run(["secret-tool", *args[action], "application", "uos", "account", name], value,
+                        missing=action == "delete")
         if store in ("file", "dpapi"):
             return _file(action, name, value, store == "dpapi")
         raise ValueError
@@ -112,6 +113,8 @@ def _access(action, name, value=None, store=None):
 
 def save(name, value, *, store=None):
     _access("save", name, value.encode(), store)
+    if load(name, store=store) != value:
+        raise ValueError("Could not access the API key store.")
 
 
 def load(name, *, store=None):

@@ -223,9 +223,12 @@ def save_key(ws, pool, card, key, store):
 
 def remove_key(ws, pool, card):
     if panel_card(card):
-        entry = binding(ws, pool, card)
-        secret_store.delete(entry["name"], store=entry["store"])
-        binding_path(ws, pool).unlink()
+        path = binding_path(ws, pool)
+        shared_quota._exists(path)
+        entry = read(path)  # Also for a card that changed. Without a file nothing is left to delete.
+        if entry:
+            secret_store.delete(entry["name"], store=entry["store"])
+            path.unlink()
 
 
 def key_for(ws, pool, card):
@@ -649,10 +652,10 @@ def result(runner, output):
     return ok, message if isinstance(message, str) else "", tokens
 
 
-def launch(ws, pool, card, model, prompt, effort=None, unit=None, size=None, *, trial_key=None):
+def launch(ws, pool, card, model, prompt, effort=None, unit=None, size=None, *, known_key=None):
     now = datetime.now(timezone.utc)
     month = now.strftime("%Y-%m")
-    key = trial_key if trial_key is not None else key_for(ws, pool, card)
+    key = known_key if known_key is not None else key_for(ws, pool, card)
     check_limit(ws, pool, card, now)
     with TemporaryDirectory(dir=ws / ".orchestration") as tmp, api_bridge.worker(card, key) as (local, token):
         home = Path(tmp) / "home"
@@ -714,7 +717,7 @@ def trial(ws, pool, card, model, yes, *, trial_key=None):
             raise ValueError("Review the estimate and repeat with --yes.")
     record = dict(date=datetime.now(timezone.utc).date().isoformat(), digest=digest(card), passed=False)
     if trial_key is not None:
-        launch(ws, pool, card, model, TRIAL_PROMPT, trial_key=trial_key)
+        launch(ws, pool, card, model, TRIAL_PROMPT, known_key=trial_key)
         card["trials"][model] = dict(record, passed=True)
         return
     try:
@@ -741,11 +744,10 @@ def run(ws, uid, prompt):
         card = load(ws).get(pool)
         if not card or digest(card) != snap.get("connection") or not approved(card, model):
             raise ValueError("Card or trial changed. Repeat the trial and reserve a new unit.")
-        if card["key_env"] and not panel_card(card) and not os.getenv(card["key_env"]):
-            raise ValueError("Set the key variable before starting.")
+        key = key_for(ws, pool, card)  # Before the unit counts as started.
         state[lanes.PENDING_KEY][uid]["started_at"] = lanes.format_iso_precise(datetime.now(timezone.utc))
         lanes._write_json_atomic(path, state)
-    launch(ws, pool, card, model, prompt, snap["effort"], uid, snap["unit_size"])
+    launch(ws, pool, card, model, prompt, snap["effort"], uid, snap["unit_size"], known_key=key)
 
 
 class Parser(argparse.ArgumentParser):

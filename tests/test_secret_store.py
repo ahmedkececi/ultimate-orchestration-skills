@@ -82,7 +82,7 @@ class StoreTests(unittest.TestCase):
             path, = store.folder().iterdir()
             self.assertFalse(self.value.encode() in path.read_bytes())
             self.assertTrue(store.load("example") == self.value)
-            self.assertEqual(dll.kernel32.LocalFree.call_count, 2)
+            self.assertEqual(dll.kernel32.LocalFree.call_count, 3)  # Saved, checked, read.
             store.delete("example")
             self.assertFalse(path.exists())
 

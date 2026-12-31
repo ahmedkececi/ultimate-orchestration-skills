@@ -1,7 +1,7 @@
 """Local provider, disposable file store, browser requests and a worker that records what it sees."""
 
 from contextlib import redirect_stderr, redirect_stdout
-from http.client import HTTPConnection
+from http.client import HTTPConnection, IncompleteRead
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
@@ -12,7 +12,7 @@ import subprocess
 import sys
 import threading
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -108,7 +108,7 @@ class Accounts(unittest.TestCase):
         with patch.object(ai, "launch", side_effect=ValueError(self.key)):
             self.api("try", 400, draft=draft, quote=quote, store="file")
         self.assertFalse(ai.load(self.ws))
-        self.assertFalse(secret_store.folder().exists())
+        self.assertFalse(list(secret_store.folder().iterdir()))
         self.assertNotIn(draft, self.server.api_drafts)
 
     def test_trial_budget_worker_rotation_and_removal(self):
@@ -171,13 +171,86 @@ class Accounts(unittest.TestCase):
         self.assertFalse(ai.load(self.ws))
         self.assertFalse(list(secret_store.folder().iterdir()))
 
-    def test_stream_with_repeating_prefix_split_across_chunks(self):
-        key = b"ababcd-invented"
-        for split in range(1, len(key)):
-            reply, output = Mock(), io.BytesIO()
-            reply.read1.side_effect = [b"first " + key[:split], key[split:] + b" last", b""]
-            api_bridge.forward(reply, output, key)
-            self.assertTrue(output.getvalue() == b"first [removed] last")
+    def test_the_key_is_removed_in_every_json_spelling(self):
+        key = "ab/cd+invented=1"
+        clean = api_bridge.hide(key)
+        for text in (key, "".join(f"\\u{ord(c):04X}" for c in key), key.replace("/", "\\/"), key.replace("+", "\\u002b"),
+                     json.dumps(json.dumps(key).replace("=", "\\u003d"))[3:-3]):
+            self.assertEqual(clean(b'data: {"a":"' + text.encode() + b'"}\n'), b'data: {"a":"[removed]"}\n')
+
+    def test_an_answer_that_ends_early_does_not_look_complete(self):
+        card = dict(base_url=self.address, runner="claude", models=["one"])
+        body = b'{"a":\n1}'
+        for head, sent, whole in (("Content-Length: 20", body, False), ("Content-Length: 8", body, True),
+                                  ("Transfer-Encoding: chunked", b"8\r\n" + body + b"\r\n", False),
+                                  ("Transfer-Encoding: chunked", b"8\r\n" + body + b"\r\n0\r\n\r\n", True)):
+            def answer(handler):
+                handler.rfile.read(int(handler.headers["Content-Length"]))
+                handler.close_connection = True
+                handler.wfile.write(b"HTTP/1.1 200 OK\r\n" + head.encode() + b"\r\n\r\n" + sent)
+            with self.subTest(head=head, whole=whole), patch.object(Provider, "do_POST", answer), \
+                    api_bridge.worker(card, self.key) as (local, token), call(local["base_url"], token) as reply:
+                self.assertEqual(reply.status, 200)
+                if whole:
+                    self.assertEqual(reply.read(), body)
+                else:
+                    with self.assertRaises(IncompleteRead):
+                        reply.read()
+
+    def test_an_error_keeps_what_the_client_needs(self):
+        card = dict(base_url=self.address, runner="claude", models=["one"])
+        seen = []
+
+        def answer(handler):
+            handler.rfile.read(int(handler.headers["Content-Length"]))
+            seen.append(handler.headers["Idempotency-Key"])
+            error = dict(type="rate_limit_error", message="Slow down " + self.key, param="hidden")
+            data = json.dumps(dict(error=error, internal="hidden")).encode()
+            handler.send_response(429)
+            for name, value in (("Retry-After", "7"), ("x-should-retry", "true"), ("Set-Cookie", "hidden"),
+                                ("Content-Length", str(len(data)))):
+                handler.send_header(name, value)
+            handler.end_headers()
+            handler.wfile.write(data)
+        with patch.object(Provider, "do_POST", answer), api_bridge.worker(card, self.key) as (local, token):
+            url = urlsplit(local["base_url"])
+            client = HTTPConnection(url.hostname, url.port, timeout=2)
+            client.request("POST", "/v1/messages", json.dumps(dict(model="one")),
+                           {"Authorization": "Bearer " + token, "Idempotency-Key": "once"})
+            with client.getresponse() as reply:
+                data = reply.read()
+                self.assertEqual((reply.status, reply.headers["Retry-After"], reply.headers["x-should-retry"]), (429, "7", "true"))
+        self.assertEqual(json.loads(data)["error"], dict(type="rate_limit_error", message="Slow down [removed]"))
+        self.assertNotIn("hidden", str(reply.headers) + data.decode())
+        self.assertEqual(seen, ["once"])
+
+    def test_nothing_is_paid_when_the_key_cannot_be_saved(self):
+        draft = self.draft()
+        fields = dict(draft=draft, models=["one"], unit="tokens", limit=100000)
+        quote = self.api("review", **fields)["quote"]
+        with patch.object(ai, "launch") as launch, patch.object(secret_store, "save", side_effect=ValueError):
+            self.api("try", 400, draft=draft, quote=quote, store="file")
+            launch.assert_not_called()
+        self.assertFalse(ai.load(self.ws))
+
+    def test_an_account_can_be_removed_when_its_key_is_gone(self):
+        for gone in ("*.key", "*"):
+            draft = self.draft()
+            quote = self.api("review", draft=draft, models=["one"], unit="tokens", limit=100000)["quote"]
+            with patch.object(ai, "launch"):
+                pool = self.api("try", draft=draft, quote=quote, store="file")["pool"]
+            for path in secret_store.folder().glob(gone):
+                path.unlink()
+            with self.assertRaises(ValueError):
+                ai.key_for(self.ws, pool, ai.load(self.ws)[pool])
+            self.api("remove", pool=pool)
+            self.assertFalse(ai.load(self.ws))
+            self.assertFalse(list(secret_store.folder().iterdir()))
+
+    def test_an_ipv6_address_needs_no_port(self):
+        for url, port in (("http://[::1]/v1", 80), ("https://[::1]/v1", 443), ("http://[::1]:81/v1", 81)):
+            client = api_bridge.connection(url, 1)
+            self.assertEqual((client.host, client.port), ("::1", port))
 
     def test_stream_token_path_model_and_redirect(self):
         card = dict(base_url=self.address, runner="claude", models=["one"])

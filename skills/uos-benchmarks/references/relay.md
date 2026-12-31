@@ -26,7 +26,7 @@ Before pushing, UOS runs your Git `pre-push` hook with a limit of five minutes. 
 
 **Automatic** sorts ready accounts once by soonest renewal, then most quota left, using whichever quota has less left (short or weekly). Next come accounts with 20% or less left or at their limit, then full, protected, closed and signed-out accounts, followed by those with unknown quota. Switched-off accounts stay off and come last. You can still move accounts with **Change order**.
 
-Tap **Handover limit** on an account. With **None**, UOS hands over at 5% left to the next account in order. You can choose another percentage and a specific account. For example, if is1 hands over to is4 at 15% and is4 cannot work, UOS follows the order. It uses an account at its own limit only as a last resort.
+Tap **Handover limit** on an account. With **None**, UOS hands over at 5% left to the next account in order. You can choose another percentage and a specific account. For example, if is1 hands over to is4 at 15% and is4 cannot work, UOS follows the order. If no account has more than its own limit left, the chat goes on until 5% is left.
 
 ## Continue the same chat from your phone
 
@@ -132,7 +132,7 @@ UOS yüklemeden önce Git `pre-push` kancanı çalıştırır ve en fazla beş d
 
 **Otomatik**, kısa süreli ve haftalık kotalardan daha az kalanı esas alıp hazır hesapları bir kez sıralar, önce kotası en erken yenilene, eşitlikte en çok kotası kalana öncelik verir. Ardından %20 veya daha az kotası kalan ya da devir sınırına ulaşan hesaplar gelir. Onları dolu, korumalı, kapalı, oturumu kapalı ve kotası bilinmeyen hesaplar izler. Senin kapattığın hesaplar kapalı kalır ve en sona gider. **Sırayı değiştir** ile hesapları yine taşıyabilirsin.
 
-Hesabın **Devir sınırı** seçeneğine dokun. **Yok** seçiliyken %5 kalınca sıradaki hesap devralır. Başka bir yüzde ve devralacak hesabı seçebilirsin. Örneğin is1'e %15 kalınca is4 devralacaksa ve o anda is4 çalışamıyorsa UOS sırayı izler. Kendi sınırına ulaşan bir hesabı yalnızca başka hesap çalışamıyorsa kullanır.
+Hesabın **Devir sınırı** seçeneğine dokun. **Yok** seçiliyken %5 kalınca sıradaki hesap devralır. Başka bir yüzde ve devralacak hesabı seçebilirsin. Örneğin is1'e %15 kalınca is4 devralacaksa ve o anda is4 çalışamıyorsa UOS sırayı izler. Kendi sınırının üstünde kotası kalan başka hesap yoksa sohbet %5 kalana kadar sürer.
 
 ## Aynı sohbete telefondan devam etmek
 
