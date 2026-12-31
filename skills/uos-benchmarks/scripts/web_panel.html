@@ -1333,7 +1333,7 @@ async function managePhone(action="status", id, on) {
   }
 }
 function phoneSettings() {
-  const {devices=[],ready,shared,auto,serving,svg,code,error,approval}=phones;
+  const {devices=[],ready,shared,auto,start,serving,svg,code,error,approval}=phones;
   const last=svg || code ? null : devices.at(-1);
   const step=(done,en,tr)=>el("li","",done ? span("good","✓ ") : null,local(en,tr));
   const steps=el("ol","",
@@ -1364,16 +1364,21 @@ function phoneSettings() {
   if (svg || code) box.append(div("dim",local("Use once within 5 minutes.","5 dakika içinde bir kez kullan.")));
   box.append(devices.length ? foldable("phone-steps","choice",[local("Connection steps","Bağlantı adımları")],[steps]) : steps);
   box.append(el("p","dim",local(
-    "Every paired phone can open and control all projects in its list at the top left. It can also allow uploads. After restarting the computer, open the panel or start the relay. UOS does not start at login.",
-    "Eşleşen her telefon, sol üstteki listesinde duran bütün projeleri açıp yönetebilir, yükleme izni de verebilir. Bilgisayar yeniden başlayınca paneli aç veya devri başlat. UOS oturum açınca kendiliğinden başlamaz.")));
+    "Every paired phone can open and control all projects in its list at the top left. It can also allow uploads. UOS does not start with the computer. After a restart, "+
+      (start ? "open a chat." : "open the panel, start the relay or turn on “Start with my chat”."),
+    "Eşleşen her telefon, sol üstteki listesinde duran bütün projeleri açıp yönetebilir, yükleme izni de verebilir. UOS bilgisayarla birlikte başlamaz. Bilgisayarı yeniden başlatınca "+
+      (start ? "bir sohbet aç." : "paneli aç, devri başlat veya “Sohbetimle birlikte başlat” ayarını aç."))));
   const rows=devices.map(d=>setting(d.name,[d.installed ? local("Home Screen","Ana ekran") : local("Browser","Tarayıcı"),
     d.notices ? local("Notices on","Bildirimler açık") : local("Notices off","Bildirimler kapalı")].join(" · "),
     div("controls",d.installed ? null : button("code-"+d.id,()=>managePhone("code",d.id),"big",local("Get a code","Kod al")),
       button("remove-"+d.id,()=>managePhone("remove",d.id),"big",local("Remove","Kaldır")))));
-  if (auto!==undefined) rows.push(setting(local("Add projects automatically","Projeleri otomatik ekle"),
+  const choice=(key,on,title,detail)=>rows.push(setting(title,detail,toggle("phone-"+key,on,title,()=>managePhone(key,undefined,!on))));
+  if (auto!==undefined) choice("auto",auto,local("Add projects automatically","Projeleri otomatik ekle"),
     local("A project joins the phone's list when you open its panel or turn on its relay.",
-          "Bir projenin panelini veya devrini açınca proje telefondaki listeye girer."),
-    toggle("phone-auto",auto,local("Add projects automatically","Projeleri otomatik ekle"),()=>managePhone("auto",undefined,!auto))));
+          "Bir projenin panelini veya devrini açınca proje telefondaki listeye girer."));
+  if (start!==undefined) choice("start",start,local("Start with my chat","Sohbetimle birlikte başlat"),
+    local("When you open a chat with your manager on the computer, the phone connection starts too. You do not need to write a command.",
+          "Bilgisayarda yöneticinle bir sohbet açınca telefon bağlantısı da başlar. Komut yazman gerekmez."));
   if (serving || devices.length) box.append(act("off","Turn off phone access","Telefon erişimini kapat","bad"));
   return div("card devices",el("h2","",local("Connected phones","Bağlı telefonlar")),...rows,box);
 }

@@ -2965,6 +2965,20 @@ def _memory_notice(workspace, quiet, client, payload):
                      "Start only after the user agrees.\n" + text)
 
 
+def _start_phone(client, payload, root):
+    """Start the phone server with the user's chat, if the user turned this on in Settings."""
+    with suppress(Exception):
+        config = os.environ.get("XDG_CONFIG_HOME")
+        file = (Path(config).expanduser() if config else Path.home() / ".config") / "uos/phone.json"
+        if (not file.is_file() or json.loads(file.read_bytes()).get("start") is not True
+                or os.environ.get("UOS_RELAY_TURN") or not _manager_session(client, payload)):
+            return
+        import phone_server
+
+        # A second working copy of a project is not a project of its own.
+        phone_server.start(root, listed=not (Path(root) / ".git").is_file())
+
+
 def _stop_reminder(client, payload, workspace):
     if not _can_remind_at_stop(client, payload) or not _manager_session(client, payload):
         return None
@@ -3179,5 +3193,6 @@ def _handle(client, event, workspace, argv):
             with suppress(Exception):
                 notice = _memory_notice(workspace, notice, client, payload) or notice
     backlog = _todo_notice(client, event, payload, workspace)
+    _start_phone(client, payload, relay_root)
     summary = "\n\n".join(filter(None, (owner, quota, build_session_summary(workspace, correction, notice, backlog))))
     return emit_session_start(client, summary)

@@ -267,6 +267,43 @@ class PhoneTests(unittest.TestCase):
         names = json.loads(self.http("/projects", cookie)[2])
         self.assertCountEqual(names.values(), [self.root.name + "/shop", "other", "deep/shop"])
 
+    def test_a_chat_starts_the_phone_only_when_turned_on_and_only_for_the_user(self):
+        import hook_events as hook
+
+        payload = {"session_id": "chat", "cwd": str(self.ws)}
+        self.serve()
+        self.pair(self.second)
+        copy = self.root / "copy"
+        (copy / ".orchestration").mkdir(parents=True)
+        (copy / ".git").write_text("gitdir: elsewhere\n")
+        with patch.object(app, "launch") as launch, patch.object(app, "running", return_value=False) as running, \
+                patch.object(hook, "_manager_session", return_value=True) as manager:
+            hook._start_phone("claude", payload, self.ws)
+            self.assertFalse(app.manage(self.ws, {"action": "status"})["start"])  # Off at first.
+            launch.reset_mock()
+            self.assertIsNone(app.manage(self.ws, {"action": "start", "on": "yes"}))
+            self.assertNotIn(self.ws, app.projects().values())
+            self.assertTrue(app.manage(self.ws, {"action": "start", "on": True})["start"])
+            launch.reset_mock()
+            for client in ("claude", "codex", "antigravity"):
+                hook._start_phone(client, payload, self.ws)
+            self.assertEqual(launch.call_count, 3)
+            self.assertIn(self.ws, app.projects().values())
+            hook._start_phone("claude", payload, copy)
+            self.assertEqual(launch.call_count, 4)
+            self.assertNotIn(copy, app.projects(phone=False).values())
+            running.return_value = True
+            hook._start_phone("claude", payload, self.ws)
+            running.return_value = False
+            manager.return_value = False  # For example a worker or claude -p.
+            hook._start_phone("claude", payload, self.ws)
+            manager.return_value = True
+            with patch.dict(os.environ, UOS_RELAY_TURN="1"):
+                hook._start_phone("claude", payload, self.ws)
+            app.manage(self.ws, {"action": "off"})
+            hook._start_phone("claude", payload, self.ws)  # No phone is paired.
+            self.assertEqual(launch.call_count, 4)
+
     def test_the_panel_on_the_computer_changes_projects_in_place(self):
         app.start(self.second)
         reader = app.web_panel.Reader(self.ws, False)
@@ -704,7 +741,7 @@ class PageTests(unittest.TestCase):
             DATA.projects={"0123456789abcdef":"Shop","aaaaaaaaaaaaaaaa":"Book"};
             const original=fetch;
             fetch=async(route,options)=>original(route.split("/").at(-1),options);
-            answer=[true,{ready:true,shared:false,auto:false,devices:[{id:"a",name:"iPhone"}]}];
+            answer=[true,{ready:true,shared:false,auto:false,start:false,devices:[{id:"a",name:"iPhone"}]}];
         """, """
             assert.equal(stored["uos-panel"],token+"p/0123456789abcdef/");
             assert.equal(find("project").value,"0123456789abcdef");
@@ -714,6 +751,12 @@ class PageTests(unittest.TestCase):
             assert.equal(find("phone-auto").getAttribute("aria-checked"),"false");
             await press("phone-auto");
             assert.deepEqual(sent.at(-1),["phone",{action:"auto",on:true}]);
+            assert(text().includes("turn on “Start with my chat”"));
+            answer[1].start=true;
+            await press("phone-start");
+            assert.deepEqual(sent.at(-1),["phone",{action:"start",on:true}]);
+            assert.equal(find("phone-start").getAttribute("aria-checked"),"true");
+            assert(!text().includes("turn on “Start"));
             go("chat");
             find("project").oninput({target:{value:"0123456789abcdef"}});
             assert.equal(sent.at(-1)[0],"phone");

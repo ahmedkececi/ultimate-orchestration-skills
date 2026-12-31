@@ -75,8 +75,8 @@ def launch(wait=False):
         return json.loads(line) if line else error(PhoneError(FAILED))
 
 
-def start(ws):
-    """Called when opening the computer panel or starting a relay. Never require Tailscale for either.
+def start(ws, listed=True):
+    """Called when opening the computer panel or a chat, or starting a relay. Never require Tailscale for this.
 
     This also puts the project on the list, so that nobody has to add it by hand."""
     with suppress(OSError, ValueError, subprocess.SubprocessError):
@@ -85,7 +85,7 @@ def start(ws):
         with suppress(OSError, ValueError):
             enabled = web_panel.relay_state and web_panel.relay_state.settings(ws)["enabled"]
         with link.store() as data:
-            if enabled or (ws / ".orchestration").is_dir():
+            if listed and (enabled or (ws / ".orchestration").is_dir()):
                 link.remember(data, ws, data.get("auto", True))
             needed = bool(data["devices"] or data.get("serve"))
         if needed and not running():
@@ -102,12 +102,12 @@ def disconnect():
 def manage(ws, fields):
     """Desktop only. Never return hashes, push endpoints or file names."""
     action = fields.get("action")
-    if action not in ("status", "pair", "code", "share", "auto", "remove", "off"):
+    if action not in ("status", "pair", "code", "share", "auto", "start", "remove", "off"):
         return None
-    device = action in ("remove", "code")
-    if fields.keys() != ({"action", "id"} if device else {"action", "on"} if action == "auto" else {"action"}):
+    device, switch = action in ("remove", "code"), action in ("auto", "start")
+    if fields.keys() != ({"action", "id"} if device else {"action", "on"} if switch else {"action"}):
         return None
-    if action == "auto" and type(fields["on"]) is not bool:
+    if switch and type(fields["on"]) is not bool:
         return None
     if device and not re.fullmatch("[0-9a-f]{32}", str(fields["id"])):
         return None
@@ -136,10 +136,13 @@ def manage(ws, fields):
                     for shown in [*web_push.available(data).values(), *([ws] if fields["on"] else [])]:
                         link.remember(data, shown, True)
                     data["auto"] = fields["on"]
+            elif action == "start":
+                with link.store() as data:
+                    data["start"] = fields["on"]
         with link.store() as data:
             result.update(devices=[dict(id=d["id"], name=d["name"], installed=d.get("installed", False),
                                         notices=bool(d.get("endpoint"))) for d in data["devices"]],
-                          pending=pending(data), serving=bool(data.get("serve")), auto=data.get("auto", True))
+                          pending=pending(data), serving=bool(data.get("serve")), auto=data.get("auto", True), start=data.get("start", False))
         result["shared"] = ws in projects().values()
         # Pairing must let Serve ask for HTTPS consent. On other visits also
         # recover if the computer started up before Tailscale was ready.

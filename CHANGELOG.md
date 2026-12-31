@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - **All projects in one panel.** Tap the project name at the top left to change projects, now also in the panel on the computer. A project joins the list when you open its panel once. Your phone shows it too, without a new QR code or a second icon. If you want to choose the projects for the phone yourself, turn off "Add projects automatically" under Connected phones in Settings.
+- **Phone connection without a command.** Turn on "Start with my chat" under Connected phones in Settings. After a restart of the computer, the phone connection then starts when you open a chat in a project with UOS. This is off at first.
 
 ### Fixed
 
