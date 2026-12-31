@@ -279,11 +279,21 @@ class RelayPanelTests(unittest.TestCase):
             self.assertNotIn("private", body)
             answer = json.loads(body)["relay"]["chat"][-1]
             self.assertEqual(answer["text"], "yes")
+            with patch.object(self.reader, "relay_snapshot", side_effect=AssertionError):
+                headers = [("X-UOS-Chat", str(row["id"])), ("X-UOS-Chat-Only", "1")]
+                status, _, body = self.request(self.path + "data", headers=headers)
+                self.assertEqual((status, json.loads(body)["chat"][-1]), (200, answer))
+                self.assertNotIn("private", body)
             with patch.object(REAL, "wait_for_change", return_value=False) as wait:
                 self.assertEqual(json.loads(get(row["id"])[2])["relay"]["chat"][-1], answer)
                 wait.assert_not_called()
                 self.assertEqual(json.loads(get(answer["id"])[2]), {})
                 wait.assert_called_once()
+            question = REAL.post(self.ws, "manager", "question", "Which?", options=["A", "B"])
+            REAL.save_state(self.ws, question=question["id"])
+            headers = [("X-UOS-Chat", str(answer["id"])), ("X-UOS-Chat-Only", "1")]
+            status, _, body = self.request(self.path + "data", headers=headers)
+            self.assertEqual((status, json.loads(body)["relay"]["question"]["id"]), (200, question["id"]))
 
     def test_phone_wait_uses_only_the_selected_project_reader(self):
         import phone_server
@@ -616,7 +626,7 @@ class RelayPanelTests(unittest.TestCase):
               chat:[{id:42,at:data.time,text:"go",place:"panel",kind:"message",from:"user"}]};
             const reply={...pending,at:pending.at+1,chat:[...pending.chat,{id:43,at:data.time,text:"early",from:"manager",kind:"message"}]};
             answer=[true,{relay:pending,message:"Sent."}];
-            pages.push({relay:reply});
+            pages.push({at:reply.at,chat:reply.chat});
             await changeRelay({action:"say",text:"go",now:false}); await tick();
             await followReply(); await load();
             out.push(text().includes("early"),transcript.map(r=>r.id));

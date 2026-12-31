@@ -246,7 +246,9 @@ class RelayTests(unittest.TestCase):
         with patch.object(runners, "run", return_value=result):
             self.tick("handover")
             self.pools[0].update(pct=93, status="full")
-            self.assertEqual(self.go_on()["manager"]["pool"], "api:lab")
+            with patch.object(self.watcher, "candidate", wraps=self.watcher.candidate) as candidate:
+                self.assertEqual(self.go_on()["manager"]["pool"], "api:lab")
+                candidate.assert_called_once_with()
             self.pools[0].update(pct=96)
             self.assertNotEqual(self.go_on()["manager"]["pool"], "api:lab")
 
@@ -329,7 +331,7 @@ class RelayTests(unittest.TestCase):
                 store.write_file(path, dict(client=client, session="s", home="h", manager=manager, open=True, failure="quota",
                                             delivered=store.interactive(self.ws).get("delivered", 0)))
                 self.watcher = relay.Watcher(self.ws, "en")
-                with patch.object(self.watcher, "send_panel"), patch.object(self.watcher, "quota", return_value=10):
+                with patch.object(self.watcher, "send_panel"), patch.object(self.watcher, "quota", return_value=(10, None)):
                     self.tick("back")
                     row = self.post("hello", place="panel")
                     self.tick()
@@ -365,7 +367,7 @@ class RelayTests(unittest.TestCase):
             state = self.go_on()
         self.assertEqual((state["manager"]["model"], state["manager"]["effort"]), ("gpt-6.2-sol", "xhigh"))
         self.watcher.data["warned"] = True  # No double use of the last tenth of the quota.
-        with patch.object(self.watcher, "quota", return_value=91):
+        with patch.object(self.watcher, "quota", return_value=(91, None)):
             self.go_on()
         self.assertEqual(seen, [("gpt-6.3-astra", "high", None, False), ("gpt-6.3-astra", "max", "codex-session", True),
                                 ("gpt-6.2-sol", "xhigh", None, True), ("gpt-6.2-sol", "xhigh", "codex-session", False)])
@@ -756,6 +758,21 @@ class RelayTests(unittest.TestCase):
         self.assertIsNone(self.tick()["question"])
         self.assertEqual(self.prompt_data()["messages"], [answer])
         self.assertEqual(store.state(self.ws)["phase"], "running")
+
+    def test_plain_reply_survives_exit_before_checking_the_original_chat(self):
+        self.steps(DONE, DONE)
+        self.tick("handover")
+        row = self.post("again", place="panel")
+        with patch.object(self.watcher, "own_chat_full", side_effect=SystemExit), self.assertRaises(SystemExit):
+            self.tick()
+        state = store.state(self.ws)
+        self.assertEqual((state["phase"], state["read"], state["session"]), ("finished", row["id"], "codex-session"))
+        self.assertFalse(manager_lock.get_status(self.ws)["active"])
+        self.assertEqual(store.note(self.ws), DONE["note"])
+        self.watcher = relay.Watcher(self.ws, "en")
+        self.tick()
+        self.assertEqual(len(self.calls()), 2)
+        self.assertEqual([r["text"] for r in store.chat(self.ws, after=row["id"])], [DONE["say"]])
 
     def test_an_answer_is_no_finished_work(self):
         hello = reply(status="finished", say="Fine, and you?")
@@ -2654,7 +2671,7 @@ r.network = lambda: True
 r.git_status = lambda ws: "clean"
 r.notify.send = lambda *args: None
 r.unit.keep_fresh = r.logins.read_paced = lambda *args, **options: None
-r.store.candidates = lambda ws: [dict(pool="codex", client="codex", label="One", model="gpt-6.3-astra", effort="high",
+r.store.candidates = lambda ws, **kwargs: [dict(pool="codex", client="codex", label="One", model="gpt-6.3-astra", effort="high",
                                       on=True, status="ready", pct=10, fast=False)]
 r.runners.command = test.fake_command
 def execute(ws, argv, timeout, env):
@@ -2681,9 +2698,9 @@ r.watch(Path.cwd().resolve(), "en")
                 redirect_stderr(io.StringIO()):
             relay.watch(self.ws, "en")
         pauses = [call.args[0] for call in sleep.call_args_list]
-        self.assertEqual(pauses[:2], [5, 1])  # One failure followed by a successful tick.
-        self.assertEqual(pauses[2:], sorted(pauses[2:]))
-        self.assertAlmostEqual(sum(pauses[2:]), 300, delta=20)
+        self.assertEqual(pauses[:2], [5, 5])  # A successful tick resets the retry budget.
+        self.assertEqual(pauses[1:], sorted(pauses[1:]))
+        self.assertAlmostEqual(sum(pauses[1:]), 300, delta=20)
         state = store.state(self.ws)
         self.assertEqual(state["phase"], "stopped")
         self.notify.assert_called_once_with("UOS", state["reason"][0])

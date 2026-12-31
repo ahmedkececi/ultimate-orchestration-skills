@@ -545,7 +545,12 @@ def run(spec, *, timeout, quiet_limit=600, on_line=None, log=None, should_stop=N
                     result.reason = "quiet"
                 elif events.rule and spec.client != "agy":
                     result.reason = events.rule
-                elif not buffers and proc.poll() is not None:
+                elif not buffers:
+                    # Both readers have finished. Only the process can wake us now.
+                    try:
+                        proc.wait(timeout=0.05)
+                    except subprocess.TimeoutExpired:
+                        continue
                     break
                 if result.reason != "exited":
                     _signal_group(proc, job)

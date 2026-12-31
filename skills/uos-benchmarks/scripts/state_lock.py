@@ -45,10 +45,12 @@ def file_mutex(lock_path, *, timeout_sec=15.0):
     fd = os.open(path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
         deadline = time.monotonic() + timeout_sec
+        delay = 0.001  # A chat reader often holds the lock for less than a millisecond.
         while not _try_lock(fd):
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"Timed out waiting for lock {path}")
-            time.sleep(0.02)
+            time.sleep(delay)
+            delay = min(0.02, delay * 2)
         yield
     finally:
         # Both flock and Windows byte-range locks are released on close.

@@ -117,13 +117,16 @@ def folder(ws):
         raise RelayError("Choose a private folder outside the project.")
     try:
         for path in (*reversed(root.parents), root):
-            if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
-                raise RelayError("Choose a private folder outside the project.")
-            if not path.exists():
+            try:
+                mode = path.lstat().st_mode
+            except FileNotFoundError:
                 path.mkdir(mode=0o700, exist_ok=True)
-        if not root.is_dir():
+                mode = path.lstat().st_mode
+            if stat.S_ISLNK(mode) or getattr(path, "is_junction", lambda: False)():
+                raise RelayError("Choose a private folder outside the project.")
+        if not stat.S_ISDIR(mode):
             raise RelayError(BROKEN)
-        if os.name != "nt" and stat.S_IMODE(root.stat().st_mode) != 0o700:
+        if os.name != "nt" and stat.S_IMODE(mode) != 0o700:
             root.chmod(0o700)
     except OSError as error:
         raise RelayError(BROKEN) from error
@@ -133,7 +136,7 @@ def folder(ws):
 def _path(ws, name):
     try:
         path = safe_output(folder(ws), name)
-        if path.exists():
+        with suppress(FileNotFoundError):
             info = path.lstat()
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 raise RelayError(BROKEN)
@@ -559,9 +562,9 @@ def stamp(path):
         return None
 
 
-def wait_for_change(path, previous):
-    for _ in range(33):
-        time.sleep(0.03)
+def wait_for_change(path, previous, *, interval=0.03):
+    for _ in range(round(1 / interval)):
+        time.sleep(interval)
         if stamp(path) != previous:
             return True
     return False
@@ -1186,7 +1189,7 @@ def remove_api(ws, pool):
             write_file(_path(ws, "api-managers.json"), saved)
 
 
-def _api_rows(ws, now, restricted, limits, failures):
+def _api_rows(ws, now, restricted, limits, failures, only=None):
     try:
         cards = connect_ai.load(ws)
     except (OSError, ValueError, RecursionError):
@@ -1196,7 +1199,7 @@ def _api_rows(ws, now, restricted, limits, failures):
     names = connect_ai.display_names(cards)
     saved = api_managers(ws)
     for key, card in cards.items():
-        if not connect_ai.panel_card(card):
+        if (only and only != "api:" + key) or not connect_ai.panel_card(card):
             continue
         models = [m for m in card["models"] if connect_ai.approved(card, m)]
         if not models:
@@ -1239,21 +1242,24 @@ def _api_rows(ws, now, restricted, limits, failures):
                    place=choice.get("place", sys.maxsize))
 
 
-def _candidates(ws):
+def _candidates(ws, only=None):
     now = datetime.now(timezone.utc)
-    config, current = settings(ws), state(ws)
-    saved = {row["pool"]: row for row in config["order"]}
-    initial = not _path(ws, "settings.json").exists()
     path = safe_output(ws, lanes.WORKSPACE_STATE)
     raw = read_quota.load_state(path) if path.exists() else {}
+    restricted = any(item.get("request", {}).get("restricted_data") for item in raw.get("_pending", {}).values())
+    limits = pool_limits.read_limits(ws, now)
+    current = state(ws)
+    failures = _failures(ws, current)
+    if only and only.startswith("api:"):
+        return list(_api_rows(ws, now, restricted, limits, failures, only))
+
+    saved = {row["pool"]: row for row in settings(ws)["order"]}
+    initial = not _path(ws, "settings.json").exists()
     pools = {lanes.normalize_state_key(key): value for key, value in raw.items() if not key.startswith("_")}
     profile = safe_output(ws, lanes.WORKSPACE_PROFILE)
     text = profile.read_text(encoding="utf-8-sig") if profile.exists() else ""
     authorized = lanes.parse_authorized_lanes(text)
-    restricted = any(item.get("request", {}).get("restricted_data") for item in raw.get("_pending", {}).values())
     permitted = {key[2] for key, lane in (authorized or {}).items() if not restricted or lane["restricted_data"]}
-    limits = pool_limits.read_limits(ws, now)
-    failures = _failures(ws, current)
     found = list(_accounts(ws))
     names = {pool for pool, _, _ in found}
     for provider in CLIENTS:
@@ -1285,9 +1291,12 @@ def _candidates(ws):
             identity = logins.codex_plan(home)[1]
             if identity:
                 marks.add(identity)
-        if pool in rows or marks & seen:
+        marks.add(pool)
+        if marks & seen:
             continue
         seen.update(marks)
+        if only and pool != only:
+            continue
         models = MODELS[provider]
         choice = saved.get(pool, {})
         model = choice.get("model", next(iter(models)))
@@ -1340,6 +1349,8 @@ def _candidates(ws):
                           recommended=models[model], fast=choice.get("fast", False), status=status, pct=pct, on=choice.get("on", initial),
                           reset=lanes.format_iso_precise(reset) if reset else None)
 
+    if only:
+        return list(rows.values())
     if initial:
         manager = (current["manager"] or {}).get("pool")
         if not manager:
@@ -1357,11 +1368,11 @@ def _candidates(ws):
     return [dict(rows[key], place=i) for i, key in enumerate(order, 1)]
 
 
-def candidates(ws, *, saved=False):
-    """The accounts in the user's own order ("saved"), or with Automatic on in the order that is best right now."""
+def candidates(ws, *, saved=False, only=None):
+    """In saved or automatic order. A single manager needs no ranking or quota reads for other accounts."""
     try:
-        rows = _candidates(Path(ws))
-        if not saved and automatic(ws):
+        rows = _candidates(Path(ws), only)
+        if not only and not saved and automatic(ws):
             sort_order(rows, handover_limits(ws))
             rows = [dict(row, place=place) for place, row in enumerate(rows, 1)]
         return rows

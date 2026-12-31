@@ -1515,15 +1515,16 @@ async function followReply() {
   if (waitingForChat || tab!=="chat" || document.hidden || data?.demo || last?.place!=="panel" || !waits) return;
   waitingForChat = true;
   try {
-    const [response,next] = await request("data",{headers:{"X-UOS-Chat":String(last.id)}});
+    const [response,next] = await request("data",{headers:{"X-UOS-Chat":String(last.id),"X-UOS-Chat-Only":"1"}});
     if (!response.ok) return;
-    if (next?.relay?.at>=data.relay.at && next.relay.chat) {
-      rememberChat(next.relay.chat);
-      data.relay = next.relay;
+    const update = next?.relay || (next?.chat && {...data.relay,...next});
+    if (update?.at>=data.relay.at && update.chat) {
+      rememberChat(update.chat);
+      data.relay = update;
       delete marks.relay;
       render();
     }
-    setTimeout(followReply,50);
+    setTimeout(followReply,update ? 50 : 0);
   } catch {
     // The normal refresh also handles a lost connection.
   } finally {
@@ -1543,7 +1544,7 @@ async function changeRelay(fields, done) {
     }
     toast(result?.message || local("This did not work. Try again.","Olmadı. Yeniden dene."),!response.ok);
     if (response.ok) done?.();
-    if (response.ok && fields.action==="say") followReply();
+    if (response.ok && ["say","answer"].includes(fields.action)) followReply();
   } catch {
     toast(local("No answer from the panel. Check whether it worked before you try again.",
                 "Panelden yanıt gelmedi. Yeniden denemeden önce olup olmadığına bak."),true);
