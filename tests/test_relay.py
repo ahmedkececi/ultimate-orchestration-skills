@@ -440,6 +440,62 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(self.tick("fresh")["phase"], "running")
         self.assertEqual([c[1] for c in self.calls()], ["", ""])
 
+    def test_the_user_hands_over_to_a_chosen_account_even_after_the_work(self):
+        self.steps(DONE, reply(), reply())
+        self.assertEqual(self.tick("handover")["phase"], "finished")
+        with self.assertRaisesRegex(store.RelayError, "manages the project already"):
+            store.manage(self.ws, "codex")
+        self.pools[1]["on"] = False
+        for pool in ("claude", "unknown"):
+            with self.assertRaisesRegex(store.RelayError, "cannot take over now"):
+                store.manage(self.ws, pool)
+        store.manage(self.ws, "gemini")  # Not the next one in order.
+        asked = store.chat(self.ws)[-1]
+        self.assertEqual((asked["kind"], asked["text"]), ("control", "handover"))  # Older versions read this too.
+        self.assertEqual(self.tick()["manager"]["pool"], "gemini")
+        self.pools[1]["on"] = True
+        self.assertIsNone(store.chosen(self.ws, asked["id"] + 1))
+        self.assertEqual(self.tick("handover")["manager"]["pool"], "claude")  # A later request follows the order again.
+        (store.folder(self.ws) / "target.json").write_text("[]", encoding="utf-8")
+        self.assertIsNone(store.chosen(self.ws, asked["id"]))
+
+    def test_a_full_context_is_refreshed_after_finished_work_too(self):
+        self.steps(DONE)
+        run = runners.run
+
+        def full(*args, **kwargs):
+            result = run(*args, **kwargs)
+            result.context = 300_000, 1_000_000
+            return result
+        with patch.object(runners, "run", full), patch.object(relay.orchestration_hook, "read_context", return_value=(None,) * 3):
+            state = self.tick("handover")
+        self.assertEqual((state["phase"], state["session"], state["context"]), ("finished", None, None))
+
+    def test_only_claude_code_compacts_and_keeps_its_session(self):
+        self.steps(DONE, DONE)
+        self.tick("handover")
+        with self.assertRaisesRegex(store.RelayError, "Refresh instead"):
+            store.compact(self.ws)
+        for good in (True, False):
+            if good:
+                store.manage(self.ws, "claude")
+                self.tick()
+            session = store.state(self.ws)["session"]
+            store.compact(self.ws)
+            self.assertTrue(store.snapshot(self.ws)["compacting"])
+            result = runners.Result(completed=good, exit_code=0 if good else 1, session=session)
+            with patch.object(runners, "command", real_command), patch.object(runners, "run", return_value=result) as client:
+                self.tick()
+                self.tick()  # Only once.
+            spec = client.call_args.args[0]
+            self.assertEqual(client.call_count, 1)
+            self.assertEqual(spec.stdin, b"/compact")
+            self.assertNotIn("--disable-slash-commands", spec.argv)
+            state = store.state(self.ws)
+            self.assertEqual((state["phase"], state["session"]), ("finished", session))
+            self.assertFalse(store.snapshot(self.ws)["compacting"])
+            self.assertIn("compacted" if good else "did not work", store.chat(self.ws)[-1]["text"])
+
     def test_codex_context_comes_from_its_session_file(self):
         folder = self.home / ".codex/sessions/2026/12/29"
         folder.mkdir(parents=True)
@@ -2066,7 +2122,7 @@ sys.exit(hook.main(["--client", sys.argv[2], "--event", "permission-request"]))
             self.assertEqual(self.tick()["phase"], "watching")
             takeover.assert_not_called()
             self.tick("handover")
-            takeover.assert_called_once_with("asked")
+            takeover.assert_called_once_with("asked", target=None)
             takeover.reset_mock()
             self.interactive()
             self.watcher.next_check = 0

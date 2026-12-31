@@ -475,7 +475,7 @@ def watch_chat(ws, home, changed, done):
     """Keep following an open turn while the watcher waits on quota or a background client."""
     chat, journal = home / "chat.jsonl", home / "interactive.json"
     message, saved, transcript = store.stamp(chat), None, None
-    while not done.wait(0.1):
+    while not done.wait(0.03):
         latest = store.stamp(chat)
         if latest != message:
             message = latest
@@ -1129,7 +1129,7 @@ class Watcher:
         elif action == "handover":
             if self.state["phase"] == "watching":
                 self.data.update(avoid=[], broken=[])  # The user starts over. Pools tried in an earlier relay count again.
-            self.takeover("asked")
+            self.takeover("asked", target=store.chosen(self.ws, row["id"]))
         elif action == "resume" and prior == "watching":
             if self.state["phase"] != "watching":
                 self.save(phase="watching", reason=None)
@@ -1149,6 +1149,22 @@ class Watcher:
         self.save(session=None, context=None)
         store.post(self.ws, "system", "notice", "Context refreshed. The manager goes on from its handover note.",
                    tr="Bağlam tazelendi. Yönetici devir notundan devam ediyor.")
+
+    def compact(self):
+        """Claude Code shortens its own conversation. The user asked for it."""
+        store.compacting(self.ws, self.state, done=True)
+        pending = "since" in self.data
+        kind, _ = self.client([], self.state["read"], compact=True)
+        self.data["asking"] = False
+        if not pending:
+            self.data.pop("since", None)
+        self.record()
+        if kind == "ok":
+            self.save(context=None)
+            self.notice("Conversation compacted.", "Yazışma sıkıştırıldı.")
+        elif kind != "interrupted":
+            self.notice("Compacting did not work. The conversation stays as it was. You can refresh it instead.",
+                        "Sıkıştırma olmadı. Yazışma olduğu gibi duruyor. Bunun yerine tazeleyebilirsin.")
 
     def candidate(self):
         pool = self.state["manager"]["pool"]
@@ -1798,7 +1814,7 @@ class Watcher:
                     return "server", result
         return None, result
 
-    def client(self, rows, through):
+    def client(self, rows, through, *, compact=False):
         current = self.state["manager"]
         choice = self.candidate()
         why = unavailable(choice)
@@ -1831,9 +1847,14 @@ class Watcher:
             if wanted["model"] != current["model"]:
                 session = None
             self.save(manager=wanted, context=self.state["context"] if session else None)
+        if compact and (client != "claude" or not session):
+            return "broken", None
         model = f"{wanted['model']}-{wanted['effort']}" if client == "agy" else wanted["model"]
-        spec = runners.command(client, model, wanted["effort"], self.prompt(rows, session, client), self.ws, write=False,
+        prompt = "/compact" if compact else self.prompt(rows, session, client)
+        spec = runners.command(client, model, wanted["effort"], prompt, self.ws, write=False,
                                look=True, session=session, env=env, fast=choice["fast"] and not self.data.get("warned"))
+        if compact:
+            spec.argv.remove("--disable-slash-commands")
         spec.env = run.worker_env(self.ws, client, subscription_env(self.ws, env if api else spec.env))
         if spec.argv[0] == "agy":
             spec.argv[0] = read_quota.find_agy() or "agy"
@@ -2011,7 +2032,7 @@ class Watcher:
                 row = store.post(self.ws, "manager", "question", who=who, **question)
                 self.save(question=row["id"])
                 notify.send("UOS", row["text"], question=row["id"])
-        if self.state["phase"] == "running" and context and context[0] >= orchestration_hook.context_limits(context[1])[1]:
+        if self.state["phase"] in ("running", "finished") and context and context[0] >= orchestration_hook.context_limits(context[1])[1]:
             self.fresh()
         idle = self.state["phase"] == "running" and not self.at_work()
         if idle and self.data.get("idle"):
@@ -2088,6 +2109,11 @@ class Watcher:
         if self.data.get("back"):
             rows = [row for row in rows if row["id"] > self.data["back"]]
         phase = self.state["phase"]
+        if phase in ("running", "finished") and store.compacting(self.ws, self.state):
+            if time.monotonic() >= self.next_check:
+                self.quota()
+            self.compact()
+            return True
         if phase == "watching":
             self.watching(rows)
         elif phase in ("finished", "stopped") and rows and rows[-1]["id"] > self.state["read"]:
@@ -2099,6 +2125,7 @@ class Watcher:
                 self.claim()
                 self.next_check = 0  # The quota may have changed since the end of the last job.
                 self.save(phase="running", question=None)
+                self.running(rows, through)  # The user waits for the answer.
             elif self.data.get("held") != "watching":  # Writing to a paused manager means: go on.
                 self.data.update(held=False, idle=False, ready=True, retries=0)
                 self.claim()
@@ -2314,7 +2341,7 @@ def watch(ws, lang):
                             raise
                         time.sleep(pause)
                 hold(watcher.state["phase"] in ("running", "waiting"))
-                if watcher.state["phase"] == "watching" and watcher.state["manager"]:
+                if watcher.state["manager"]:
                     changed.wait(1)
                     changed.clear()
                 else:
@@ -2371,6 +2398,7 @@ def main(argv=None):
         if name in ("use", "fast"):
             sub.add_argument("pool")
         sub.add_argument("value", choices=("on", "off"))
+    commands.add_parser("manage", help="Hand over to this account now.").add_argument("pool")
     mode = commands.add_parser("mode", help="What waits for your yes. ask: decisions, commit, push and release. "
                                             "auto: push and release. full: nothing, for the given hours.")
     mode.add_argument("value", choices=store.MODES)
@@ -2430,6 +2458,9 @@ def main(argv=None):
             store.set_fast(ws, args.pool, args.value == "on")
         elif cmd == "move":
             store.move(ws, args.pool, args.step)
+        elif cmd == "manage":
+            store.manage(ws, args.pool)
+            start_watch(ws, lang)
         elif cmd == "use":
             store.switch(ws, args.pool, args.value == "on")
         elif cmd == "recall":

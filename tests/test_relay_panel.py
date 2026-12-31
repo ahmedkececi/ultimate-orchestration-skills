@@ -622,6 +622,21 @@ class RelayPanelTests(unittest.TestCase):
         self.assertEqual(out, [True, [42, 43], [42, 43], ["42"]])
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_a_manager_can_be_left_and_refreshed_after_its_work(self):
+        out = self.run_page('''go("chat"); relayMore=true; render(); out.push(text());
+            for (const client of ["claude","codex"]) {
+              data.relay.candidates.find(r=>r.pool===data.relay.manager.pool).client=client;
+              data.relay.context={used:9000,window:1000000,limit:300000};
+              const drawn=quotaSheet().filter(Boolean).map(n=>n.textContent).join(" "); out.push(drawn);
+            }''', change=lambda relay: relay.update(phase="finished", question=None))
+        self.assertIn("Hand over now", out[0])
+        for sheet in out[1:]:
+            for words in ("Who manages", "My own chat", "Refresh now"):
+                self.assertIn(words, sheet)
+        self.assertIn("Compact", out[1])
+        self.assertNotIn("Compact", out[2])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
     def test_own_chat_delivery_changes_without_a_new_row(self):
         def own(relay):
             relay.update(phase="watching", question=None, read=0, chat=[

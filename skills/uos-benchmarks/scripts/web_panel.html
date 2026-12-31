@@ -335,6 +335,7 @@ div.chat { display:flex; flex-direction:column; flex:1; min-height:0; width:100%
 .sheet .choices .line { gap:5px; color:var(--dim) }
 .sheet .choices .line button { flex:none }
 .sheet .line { flex-wrap:nowrap }
+.pair { display:flex; gap:6px; flex:none }
 .sheet.menu { width:min(100%,27rem) }
 .sheet > .close { position:sticky; top:0; float:right; z-index:1; background:var(--card); font-size:1.3rem }
 .mode { display:grid; grid-template-columns:22px 1fr 18px; gap:12px; align-items:center; width:100%; min-height:56px; padding:9px 12px; border-radius:14px }
@@ -1492,8 +1493,10 @@ function toast(text, bad=false) {
 let waitingForChat = false;
 async function followReply() {
   const relay = data?.relay, last = relay?.chat?.at(-1);
-  if (waitingForChat || tab!=="chat" || document.hidden || data?.demo || relay?.phase!=="watching" ||
-      last?.place!=="panel" || last.kind!=="message" || last.id<=relay.read || seconds(last.at,data.time)>60) return;
+  // The own chat takes a message within a minute. A manager that has taken over can work longer on the answer.
+  const own = relay?.phase==="watching", waits = own ? last?.kind==="message" && last.id>relay.read && seconds(last.at,data.time)<=60 :
+    ["running","finished"].includes(relay?.phase) && ["message","answer","control"].includes(last?.kind) && seconds(last.at,data.time)<=600;
+  if (waitingForChat || tab!=="chat" || document.hidden || data?.demo || last?.place!=="panel" || !waits) return;
   waitingForChat = true;
   try {
     const [response,next] = await request("data",{headers:{"X-UOS-Chat":String(last.id)}});
@@ -1612,6 +1615,16 @@ function picker(key, value, items, title, change) {
   node.oninput = event => change(event.target.value);
   return node;
 }
+const canManage = row => row.on && ["ready","unknown","protected"].includes(row.status)
+  && !(["running","finished"].includes(data.relay.phase) && data.relay.manager?.pool===row.pool);
+function chooseManager() {
+  const {phase,manager,candidates} = data.relay, own = phase==="watching", now = own ? "" : manager?.pool;
+  const rows = candidates.filter(row=>row.pool===now || canManage(row)).map(row=>[row.pool,row.label]);
+  if (rows.length<(own ? 1 : 2) && own) return null;
+  const title = local("Who manages","Yöneten");
+  return div("option-line",el("h2","",title),picker("chat-manager",now,[["",local("My own chat","Kendi sohbetim")],...rows],title,
+    pool=>changeRelay(pool ? {action:"manage",pool} : {action:"control",text:"back"})));
+}
 function handoverLimit(row, rows) {
   const {pool,limit} = row, title = local("Hand over when","Devret"), to = local("To","Devralan");
   const target = rows.some(r=>r.pool===row.target) ? row.target : "";
@@ -1624,11 +1637,12 @@ function handoverLimit(row, rows) {
       picker("limit-"+pool,limit,left,title+" · "+row.label,value=>save(Number(value),target)),
     !data.relay.automatic ? span("dim",to) : null,
     data.relay.automatic ? null : row.api && !choices.length ? span("",local("Next in order","Sıradaki")) :
-      picker("target-"+pool,target,[["",local("Next in order","Sıradaki")],...choices],to+" · "+row.label,value=>save(limit,value)));
+      picker("target-"+pool,target,[["",local("Next in order","Sıradaki")],...choices],to+" · "+row.label,value=>save(limit,value)),
+    data.relay.enabled && canManage(row) ? button("manage-"+pool,()=>changeRelay({action:"manage",pool}),"pill",local("Hand over to it now","Şimdi buna devret")) : null);
 }
 function managerRow(row, i, rows) {
   const [client,shade] = {claude:["Claude","claude"],codex:["Codex","codex"],agy:["Antigravity","gemini"]}[row.client] || [row.client,"other"];
-  const {pool,on} = row, manages = data.relay.phase==="running" && data.relay.manager?.pool===pool;
+  const {pool,on} = row, manages = ["running","finished"].includes(data.relay.phase) && data.relay.manager?.pool===pool;
   const tone = row.status==="ready" ? "" : row.status==="full" ? "bad" : "warn";
   const choice = row.api && row.models.length===1 ? span("fixed",row.models[0][1]) :
     picker("model-"+pool,row.model,row.models,local("Model of ","Model: ")+row.label,model=>changeRelay({action:"model",pool,model}));
@@ -1785,8 +1799,8 @@ function managers() {
       : local("When your quota ends, your chat waits until it renews.","Kotan bitince sohbetin yenilenmesini bekler."),
     toggle(automatic ? "handover-off" : "relay-on",automatic,goOn,action)));
   const next = candidates.find(r=>r.pool===relay.following);
-  if (enabled && ["watching","running"].includes(relay.phase)) {
-    const who = relay.phase==="running" ? relay.manager?.label : local("Your chat","Kendi sohbetin");
+  if (enabled && ["watching","running","finished"].includes(relay.phase)) {
+    const who = relay.phase!=="watching" ? relay.manager?.label : local("Your chat","Kendi sohbetin");
     handover.append(div("setting",el("b","",[who,automatic && next?.label].filter(Boolean).join(" → ") || relayNow()[0]),control("handover")));
   } else if (enabled) handover.append(div("dim",relayNow().join(" ")));
   nodes.push(chat,handover,relayWarnings(),head,list);
@@ -2325,7 +2339,7 @@ function chatSettings() {
 }
 const speeds = (key, value, change) => segments(key,local("Speed","Hız"),value,[["normal",local("Normal","Normal")],["fast",local("Fast","Hızlı")]],change);
 function managerSettings() {
-  const {context,manager,candidates,adapt,phase} = data.relay, row = candidates.find(row=>row.pool===manager?.pool);
+  const {context,manager,candidates,adapt,phase,compacting} = data.relay, row = candidates.find(row=>row.pool===manager?.pool);
   if (phase==="watching") return chatSettings();
   if (!row || phase==="off") return [];
   const {pool,model,effort,fast} = row, [,name] = row.models.find(([id])=>id===model);
@@ -2344,7 +2358,10 @@ function managerSettings() {
   if (context) {
     const limit = short(Math.round(context.limit/1000)*1000);
     nodes.push(...contextUse(div("line",span("note dim",local(`Refreshed by itself at ${limit}.`,`${limit} olunca kendiliğinden tazelenir.`)),
-        phase!=="running" ? null : button("relay-fresh",()=>changeRelay({action:"control",text:"fresh"}),"pill",local("Refresh now","Şimdi tazele")))));
+        div("pair",button("relay-fresh",()=>changeRelay({action:"control",text:"fresh"}),"pill",local("Refresh now","Şimdi tazele")),
+          row.client!=="claude" || !["running","finished"].includes(phase) || compacting ? null :
+            button("relay-compact",()=>changeRelay({action:"compact"}),"pill",local("Compact","Sıkıştır"))))),
+      compacting ? el("p","note",local("Compacts when the present step is finished.","Şu anki adım bitince sıkıştırılır.")) : null);
   }
   return [div("choices",...nodes)];
 }
@@ -2358,7 +2375,7 @@ function quotaSheet() {
   const paid = name => data.relay.candidates.find(r=>r.api && r.on && r.label===name);
   const budgets = data.budgets.filter(b=>paid(b.name)).sort((a,b)=>(paid(b.name).pool===pool)-(paid(a.name).pool===pool)).map(budgetRow);
   rows[pool?.startsWith("api:") ? "unshift" : "push"](...budgets);
-  return [...managerSettings(),div("line",el("strong","",local("Quota left","Kalan kota")),
+  return [chooseManager(),...managerSettings(),div("line",el("strong","",local("Quota left","Kalan kota")),
     button("relay-order",()=>go("managers",true),"pill",local("Change the order","Sırayı değiştir"))),
     ...(rows.length ? rows : [empty(data.hints[lang])])];
 }
@@ -2497,7 +2514,7 @@ function chat() {
 
   const provider = pool => ({agy:"gemini"})[pool.split(/[:-]/)[0]] || pool.split(/[:-]/)[0];
   const dot = manager && !off ? marker(providerColor(provider(manager.pool))) : null;
-  const choices = {running:["pause","handover","stop","back"],waiting:["stop","back"],stopped:relay.handover ? ["resume","back"] : ["resume","handover","back"],finished:["back"],
+  const choices = {running:["pause","handover","stop","back"],waiting:["stop","back"],stopped:relay.handover ? ["resume","back"] : ["resume","handover","back"],finished:["handover","back"],
     watching:["handover"]}[phase] || [];
   const options = button("relay-more",()=>{relayMore=!relayMore; render()},"icon","•••");
   options.setAttribute("aria-label",local("More","Seçenekler"));

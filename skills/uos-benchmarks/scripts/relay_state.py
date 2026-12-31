@@ -47,6 +47,10 @@ WORDS = {
     "The relay data could not be read or saved.": "Devir bilgileri okunamadı veya kaydedilemedi.",
     "Check the project accounts and limits.": "Projenin hesaplarını ve sınırlarını kontrol et.",
     "Choose an account from the list.": "Listeden bir hesap seç.",
+    "This account cannot take over now. Turn it on or choose another one.": "Bu hesap şu an devralamaz. Hesabı aç veya başka birini seç.",
+    "This account manages the project already.": "Projeyi zaten bu hesap yönetiyor.",
+    "Only Claude Code can compact, and only once it has answered. Refresh instead.":
+        "Yalnızca Claude Code sıkıştırabilir, o da en az bir cevap verdikten sonra. Bunun yerine tazele.",
     "Choose a handover limit from the list.": "Listeden bir devir sınırı seç.",
     "Choose a model from the list.": "Listeden bir model seç.",
     "Choose a thinking level from the list.": "Listeden bir düşünme seviyesi seç.",
@@ -541,8 +545,8 @@ def stamp(path):
 
 
 def wait_for_change(path, previous):
-    for _ in range(10):
-        time.sleep(0.1)
+    for _ in range(33):
+        time.sleep(0.03)
         if stamp(path) != previous:
             return True
     return False
@@ -964,7 +968,8 @@ def forget(ws):
             raise RelayError(FORGET_ON)
         files = [_path(ws, name) for name in ("chat.jsonl", "note.md", "interactive.json", "turn.json", "state.json",
                                          "grants.json", "watch.json", "sessions.json",
-                                         "decisions.json", "joined.json", "windows.json", "api-managers.json")]
+                                         "decisions.json", "joined.json", "windows.json", "api-managers.json",
+                                         "target.json", "compact.json")]
         for home in folder(ws).glob("api-*"):
             if re.fullmatch("api-[0-9a-f]{24}", home.name) and home.is_dir() and not home.is_symlink():
                 shutil.rmtree(home)
@@ -1413,6 +1418,51 @@ def move(ws, pool, step):
     _change(ws, pool, step=step)
 
 
+def manage(ws, pool):
+    """Hand over to this account now. The request in the chat is the usual one, which older versions know too."""
+    with _locked(ws):
+        current = state(ws)
+        row = next((row for row in candidates(ws) if row["pool"] == pool), None)
+        if not row or not row["on"] or row["status"] not in ("ready", "unknown", "protected"):
+            raise RelayError("This account cannot take over now. Turn it on or choose another one.")
+        if current["phase"] in ("running", "finished") and (current["manager"] or {}).get("pool") == pool:
+            raise RelayError("This account manages the project already.")
+        asked = post(ws, "user", "control", "handover", place="panel", _held=True)
+        write_file(_path(ws, "target.json"), dict(id=asked["id"], pool=pool))
+
+
+def _wish(ws, name):
+    with suppress(OSError, ValueError, RecursionError):
+        data = json.loads(_path(ws, name).read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
+    return {}
+
+
+def chosen(ws, number):
+    """The account that the user chose with this request, or None for the next one in order."""
+    data = _wish(ws, "target.json")
+    return dict(pool=data["pool"]) if data.get("id") == number and _text(data.get("pool")) else None
+
+
+def compact(ws):
+    """Ask the manager that has taken over to shorten its conversation. Its next pause is soon enough."""
+    with _locked(ws):
+        current = state(ws)
+        pool = (current["manager"] or {}).get("pool")
+        client = next((row["client"] for row in candidates(ws) if row["pool"] == pool), None)
+        if current["phase"] not in ("running", "finished") or client != "claude" or not current["session"]:
+            raise RelayError("Only Claude Code can compact, and only once it has answered. Refresh instead.")
+        write_file(_path(ws, "compact.json"), dict(session=current["session"]))
+
+
+def compacting(ws, current, *, done=False):
+    wanted = bool(current["session"]) and _wish(ws, "compact.json").get("session") == current["session"]
+    if done:
+        _path(ws, "compact.json").unlink(missing_ok=True)
+    return wanted
+
+
 def switch(ws, pool, on):
     _switch(on)
     _change(ws, pool, on=on)
@@ -1583,7 +1633,7 @@ def snapshot(ws):
     config, rows, chosen = settings(ws), candidates(ws), mode(ws)
     order = order_snapshot(rows, handover_limits(ws), current["manager"], config["enabled"] and config["handover"], ws=ws)
     return dict(enabled=config["enabled"], handover=config["enabled"] and config["handover"], adapt=config["adapt"],
-                refresh=refreshes(ws), automatic=automatic(ws), mode=chosen, **order,
+                refresh=refreshes(ws), automatic=automatic(ws), compacting=compacting(ws, current), mode=chosen, **order,
                 delivery=delivery(ws) if current["phase"] == "watching" else None,
                 until_full=(grants(ws) or {}).get("until") if chosen == "full" else None,
                 question=opened.get(current["question"]),

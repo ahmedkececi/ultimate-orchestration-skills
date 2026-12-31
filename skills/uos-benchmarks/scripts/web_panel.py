@@ -117,7 +117,7 @@ class DemoRelay:
                          ("claude:second", "Second account", "claude", opus, "ready", 12, True),
                          ("claude:main", "Main account", "claude", opus, "full", 97, True),
                          ("gemini:main", "Google account", "agy", ["gemini-4-neon"], "login", None, False))]
-        self.data = {"enabled": True, "handover": True, "mode": "ask", "refresh": False, "automatic": False, "adapt": False, "phase": "running", "until": None,
+        self.data = {"enabled": True, "handover": True, "mode": "ask", "refresh": False, "automatic": False, "compacting": False, "adapt": False, "phase": "running", "until": None,
                      "reason": None, "context": [61_000, 258_400], "until_full": None,
                      "manager": self.rows[0], "first": self.rows[2]}
         self.chat = []
@@ -184,6 +184,13 @@ class DemoRelay:
 
     def set_refresh(self, ws, on):
         pass
+
+    def compact(self, ws):
+        self.data["context"] = None
+
+    def manage(self, ws, pool):
+        self.data.update(phase="running", manager=self.row(pool))
+        self.add("system", "notice", self.data["manager"]["label"] + " is managing the project now.")
 
     def set_mode(self, ws, mode, *, branch=None):
         full = mode == "full"
@@ -606,7 +613,7 @@ class Reader:
                     "delivery": delivery and dict(delivery, models=[[model, model_name(model)] for model in dict.fromkeys(
                         [*self.relay.MODELS.get(found["manager"]["pool"].partition(":")[0], ()), delivery["model"]])]
                         if found["manager"] and delivery.get("model") else []) or None,
-                    **{key: found[key] for key in ("enabled", "handover", "refresh", "automatic", "mode", "adapt", "phase", "following")}, "until": moment(found["until"]),
+                    **{key: found[key] for key in ("enabled", "handover", "refresh", "automatic", "compacting", "mode", "adapt", "phase", "following")}, "until": moment(found["until"]),
                     "reason": dict(zip(("en", "tr"), reason)) if reason else None,
                     "until_full": moment(found["until_full"]),
                     "context": dict(used=found["context"][0], window=found["context"][1],
@@ -677,10 +684,10 @@ class Reader:
                     raise relay.RelayError("The branch has changed. Look again.")
                 relay.set_mode(ws, fields["mode"], branch=branch or None)
                 return "Saved.",
-            if action in ("adapt", "refresh", "tune", "move", "automatic", "limit", "use", "model", "effort", "fast"):
+            if action in ("adapt", "refresh", "tune", "move", "automatic", "limit", "use", "model", "effort", "fast", "manage", "compact"):
                 change = {"move": relay.move, "automatic": relay.set_automatic, "limit": relay.set_limit, "use": relay.switch,
-                          "model": relay.choose_model, "effort": relay.choose_effort, "fast": relay.set_fast, "tune": relay.tune,
-                          "adapt": relay.set_adapt, "refresh": relay.set_refresh}[action]
+                          "model": relay.choose_model, "effort": relay.choose_effort, "fast": relay.set_fast, "tune": relay.tune, "manage": relay.manage,
+                          "adapt": relay.set_adapt, "refresh": relay.set_refresh, "compact": relay.compact}[action]
                 change(ws, *fields.values())
                 return "Saved.",
             return self.relay_message(action, **fields),
@@ -782,7 +789,7 @@ RELAY_FIELDS = {"on": {}, "chat": {}, "off": {}, "mode": {"mode": str, "branch":
                 "automatic": {"on": bool}, "limit": {"pool": str, "limit": int, "target": str},
                 "use": {"pool": str, "on": bool}, "model": {"pool": str, "model": str},
                 "effort": {"pool": str, "effort": str}, "fast": {"pool": str, "on": bool}, "adapt": {"on": bool},
-                "tune": {"name": str, "value": str}, "refresh": {"on": bool},
+                "tune": {"name": str, "value": str}, "refresh": {"on": bool}, "manage": {"pool": str}, "compact": {},
                 "say": {"text": str, "now": bool}, "answer": {"to": int, "text": str}, "control": {"text": str}}
 
 
@@ -1066,7 +1073,7 @@ class Handler(BaseHTTPRequestHandler):
         if not reader.demo:
             with suppress(*dashboard.BROKEN):  # Notices then come in the language of this page.
                 reader.relay.set_lang(reader.workspace, self.headers.get("Accept-Language", "").lower()[:2])
-                if code == 200 and action in ("say", "answer", "control"):  # Do not let the user wait for a stopped watcher.
+                if code == 200 and action in ("say", "answer", "control", "manage", "compact"):  # Do not let the user wait for a stopped watcher.
                     reader.relay_health(reader.relay.state(reader.workspace)["beat"], SOON)
         reader.due = 0.0
         self.server.changed.set()
