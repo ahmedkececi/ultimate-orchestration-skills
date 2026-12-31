@@ -347,6 +347,28 @@ class DashboardTests(unittest.TestCase):
         after = later + timedelta(hours=1)
         self.assertEqual(self.screen(now=after).reasons("claude"), [])  # Renewed since then.
 
+    def test_an_unanswered_question_explains_an_old_reading_of_codex_and_gemini(self):
+        later = NOW + timedelta(hours=1)
+        for provider, command in (("gemini", "agy login"), ("codex", "codex login")):
+            self.pools[provider] = reading(5, 5)
+        base.write(self.state, "provider-state.json", self.pools)
+        (self.state / "codex-pool.json").unlink()
+        base.write(self.state, "project-profile.md", "")
+        with patch.object(dashboard.unit, "login_of", side_effect=lambda ws, key: f"{key.partition(':')[0]}|x|"):
+            for provider, command in (("gemini", "agy login"), ("codex", "codex login")):
+                with self.subTest(provider):
+                    account = {"provider": provider, "key": provider, "windows": self.screen().data["groups"][provider][0]["windows"]}
+                    with patch.object(dashboard, "age_of", return_value=3600), patch.object(
+                            dashboard, "newest", return_value=NOW.timestamp()):
+                        self.assertIsNone(dashboard.why_old(account, self.ws))
+                        with patch.object(live_quota.time, "time", return_value=later.timestamp()):
+                            live_quota.note(f"{provider}|x|", None)
+                        self.assertEqual(dashboard.why_old(account, self.ws), "no answer " + provider)
+                        for words in (dashboard.EN, dashboard.TR):
+                            self.assertIn(command, words["no answer " + provider])
+                        live_quota.note(f"{provider}|x|", [1, 2])
+                        self.assertIsNone(dashboard.why_old(account, self.ws))
+
     def test_old_codex_rows_without_a_list_are_explained_and_offered(self):
         (self.state / "codex-pool.json").unlink()
         base.write(self.state, "project-profile.md", "")

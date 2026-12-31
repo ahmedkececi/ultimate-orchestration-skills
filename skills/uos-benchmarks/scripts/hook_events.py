@@ -2157,6 +2157,9 @@ def _wait_for_panel(root, payload):
 
     hooks/panel.ts runs it too and submits the message as the user's own. The hook can only pass on a note, so it
     leaves the wait to the module where Claude Code loads one.
+
+    It keeps waiting while another manager works, the quota is used up or the relay is off. Nothing starts it again
+    when the user comes back to this chat, because that takes no turn here.
     """
     if not _relay_settings_path(root).is_file() or os.environ.get("UOS_RELAY_TURN"):
         return 0
@@ -2184,13 +2187,14 @@ def _wait_for_panel(root, payload):
         with store._locked(root, quick=True):
             turn = store.interactive(root)
             if (turn.get("session") != session or turn.get("client") != "claude" or turn.get("ended")
-                    or turn.get("home") != str(_relay_home("claude", payload)) or turn.get("failure")
-                    or not store.settings(root)["enabled"] or store.state(root)["phase"] != "watching"):
+                    or turn.get("home") != str(_relay_home("claude", payload))):
                 return 0
             if previous is None:
+                if not store.settings(root)["enabled"]:
+                    return 0
                 if not module and turn.get("waiter") and store.process_alive(turn.get("module")):
                     return 0
-                turn.update(waiter=ticket, pid=pid, module=os.getpid() if module else None, waits=time.time())
+                turn.update(waiter=ticket, listener=os.getpid(), pid=pid, module=os.getpid() if module else None, waits=time.time())
                 store.write_file(path, turn)
             elif turn.get("waiter") != ticket:
                 return 0

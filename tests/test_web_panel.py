@@ -237,19 +237,38 @@ class WebPanelTests(unittest.TestCase):
         self.assertTrue(any(job["checks"] and job["cost"] and job["files"] for job in data["jobs"]))
 
     def test_the_guide_follows_what_the_user_has_done(self):
-        folder = self.ws / ".orchestration"
-        reader = web_panel.Reader(self.ws, False)
-        (folder / "project-profile.md").unlink(missing_ok=True)
-        (folder / "units.jsonl").unlink(missing_ok=True)
-        with patch("phone_link.devices", return_value=[]):
-            self.assertEqual(reader.guide(), dict(reading=False, profile=False, job=False, phone=False))
-        (folder / "project-profile.md").touch()
-        self.log_unit("first", finish=None)
-        with patch("phone_link.devices", return_value=[{"id": "a", "name": "Phone"}]):
-            self.assertEqual(reader.guide(), dict(reading=False, profile=True, job=True, phone=True))
-        with patch("phone_link.devices", side_effect=ValueError):
-            self.assertFalse(reader.guide()["phone"])
+        folder, settings = self.ws / ".orchestration", self.root / "guide" / "panel.json"
+        for name in ("project-profile.md", "units.jsonl", "orchestration-checkpoint.md", "orchestration-ledger.md"):
+            (folder / name).unlink(missing_ok=True)
+        with patch.object(web_panel.dashboard, "settings_path", return_value=settings):
+            reader = web_panel.Reader(self.ws, False)
+            with patch("phone_link.devices", return_value=[]):
+                self.assertEqual(reader.guide(), dict(new=True, reading=False, profile=False, job=False, phone=False))
+            reader.screen.remember(web_panel.datetime.now().astimezone())
+            self.assertTrue(web_panel.Reader(self.ws, False).guide()["new"])  # Closing the panel does not end the steps.
+            (folder / "project-profile.md").touch()
+            with patch("phone_link.devices", return_value=[{"id": "a", "name": "Phone"}]):
+                self.assertEqual(reader.guide(), dict(new=True, reading=False, profile=True, job=False, phone=True))
+            with patch("phone_link.devices", side_effect=ValueError):
+                self.assertFalse(reader.guide()["phone"])
+            (folder / "orchestration-checkpoint.md").write_text("Work")  # A manager may work without a unit log.
+            self.assertEqual([reader.guide()[key] for key in ("new", "job")], [False, True])
+            (folder / "orchestration-checkpoint.md").unlink()
+            guide = web_panel.Reader(self.ws, False).guide()  # The same after an update or in another project.
+            self.assertEqual([guide[key] for key in ("new", "job")], [False, False])
+            settings.write_text(json.dumps({"seen": {"a": "2026-12-01T00:00:00Z"}}))  # From before the guide existed.
+            self.assertFalse(web_panel.Reader(self.ws, False).guide()["new"])
         self.assertIsNone(web_panel.Reader(None, True).guide())
+
+    def test_a_later_reading_of_the_quota_does_not_hide_the_guide(self):
+        reader = web_panel.Reader(self.ws, False)
+        reader.screen.processes = {"quota": None}
+        self.assertTrue(reader.guide()["reading"])
+        reader.screen.processes = {}
+        self.assertFalse(reader.guide()["reading"])
+        reader.screen.processes = {"quota": None}
+        self.assertFalse(reader.guide()["reading"])
+        reader.screen.processes = {}
 
     def test_browser_opens_once_unless_disabled(self):
         for extra in ([], ["--no-open"]):

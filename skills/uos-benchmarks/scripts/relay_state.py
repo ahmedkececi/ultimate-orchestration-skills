@@ -58,6 +58,7 @@ WORDS = {
     "Check the message and try again.": "Mesajı kontrol edip tekrar dene.",
     "Keep the message within 16 KB.": "Mesaj en fazla 16 KB olmalı.",
     "Select up to 1000 characters in one message.": "Bir mesajdan en fazla 1000 karakter seç.",
+    "Quote up to 10 passages in one message.": "Bir mesajda en çok 10 alıntı yap.",
     "Choose a message to quote.": "Alıntılamak için bir mesaj seç.",
     "Choose one of your own messages to edit.": "Düzenlemek için kendi mesajlarından birini seç.",
     "Keep the handover note within 6 KB.": "Devir notu en fazla 6 KB olmalı.",
@@ -283,7 +284,21 @@ def allowed(ws, branch=None):
 STEP = ("do", "ok", "detail", "lines")  # What a manager did. Only the panel shows these rows.
 
 
+def quotes(row):
+    """The passages that the user quoted. One is stored alone, as before v4.9."""
+    quote = row.get("quote") or []
+    return quote if isinstance(quote, list) else [quote]
+
+
 def check_quote(quote):
+    if isinstance(quote, list):
+        if not 1 < len(quote) <= 10:
+            raise RelayError("Quote up to 10 passages in one message.")
+        for part in quote:
+            if isinstance(part, list):
+                raise RelayError("Check the message and try again.")
+            check_quote(part)
+        return
     if (not isinstance(quote, dict) or quote.keys() != {"id", "text"} or not _number(quote["id"])
             or not quote["id"] or not _text(quote["text"]) or len(quote["text"]) > 1000):
         raise RelayError("Select up to 1000 characters in one message.")
@@ -374,11 +389,12 @@ def post(ws, sender, kind, text, *, require_enabled=False, _held=False, _source=
                 fields[key] = redact(fields[key])
         if "options" in fields:
             fields["options"] = [redact(option) for option in fields["options"]]
-        quote = fields.get("quote")
-        if quote:
-            fields["quote"] = dict(quote, text=redact(quote["text"]))
+        cited = [dict(quote, text=redact(quote["text"])) for quote in quotes(fields)]
+        if cited:
+            fields["quote"] = cited if len(cited) > 1 else cited[0]
+        unknown = {quote["id"] for quote in cited}
         path = _path(ws, "chat.jsonl")
-        number, question, original, edited = 0, False, False, "edit" not in fields
+        number, question, edited = 0, False, "edit" not in fields
         held = False
         cutoff = datetime.now(timezone.utc) - timedelta(days=30)
         read, expired, references = None, set(), {}
@@ -387,12 +403,12 @@ def post(ws, sender, kind, text, *, require_enabled=False, _held=False, _source=
             held = held or row.get("place") == "waiting"
             if _source and row.get("source") == _source:  # Restart between append and transcript cursor.
                 return row
-            if quote and number == quote["id"]:
-                original = row["kind"] in ("message", "answer", "question")
+            if number in unknown and row["kind"] in ("message", "answer", "question"):
+                unknown.remove(number)
             if number == fields.get("edit"):
                 edited = (row["from"], row["kind"]) == ("user", "message")
             if "quote" in row:
-                references[number] = row["quote"]["id"]
+                references[number] = {quote["id"] for quote in quotes(row)}
             if number == fields.get("to"):
                 question = row if row.get("kind") == "question" else None
             elif "to" in row and row["to"] == fields.get("to"):
@@ -418,7 +434,7 @@ def post(ws, sender, kind, text, *, require_enabled=False, _held=False, _source=
                 raise RelayError("Check the message and try again.")
         elif _request is not None:
             raise RelayError("Check the message and try again.")
-        if quote and not original:
+        if unknown:
             raise RelayError("Choose a message to quote.")
         if not edited:
             raise RelayError("Choose one of your own messages to edit.")
@@ -438,12 +454,11 @@ def post(ws, sender, kind, text, *, require_enabled=False, _held=False, _source=
             row["permission"] = True  # An audit entry, never a user prompt.
         line = json.dumps(row, ensure_ascii=False) + "\n"
         # A retained quote still needs its original, even across a restart.
-        if quote:
-            expired.discard(quote["id"])
+        expired -= {quote["id"] for quote in cited}
         if expired:
-            for reply, source in reversed(references.items()):
+            for reply, sources in reversed(references.items()):
                 if reply not in expired:
-                    expired.discard(source)
+                    expired -= sources
         if expired:
             kept = [json.dumps(item, ensure_ascii=False) + "\n" for item, _ in _chat(path) if item["id"] not in expired]
             kept.append(line)
@@ -613,7 +628,7 @@ def panel_text(ws, rows, *, plain=False):
     turn = interactive(ws) if any("edit" in row for row in rows) else {}
 
     def message(row):
-        old, quote = _edited(ws, row, turn), row.get("quote")
+        old = _edited(ws, row, turn)
         if old:
             start = old["text"] if len(old["text"]) <= 300 else old["text"][:299] + "…"
             row = dict(row, text=(
@@ -623,9 +638,10 @@ def panel_text(ws, rows, *, plain=False):
                 "Do not undo file changes unless I ask. The new version:\n{}").format(start, row["text"]))
         title = "Kullanıcı UOS panelinden yazdı" if tr else "The user wrote in the UOS panel"
         label = "Alıntı" if tr else "Quoted passage"
+        cited = [f'{label}: {quote["text"]}' for quote in quotes(row)]
         if plain:  # The app shows it as the user's own message.
-            return f'{label}: {quote["text"]}\n\n{row["text"]}' if quote else row["text"]
-        context = f'\n{label}: {quote["text"]}\n' if quote else ""
+            return "\n\n".join([*cited, row["text"]])
+        context = "".join(f"\n{quote}\n" for quote in cited)
         return f'{title}:{context}\n{row["text"]}'
     return "\n\n".join(map(message, rows))
 
@@ -652,10 +668,13 @@ def settle(ws, turn):
 def delivery(ws):
     turn = interactive(ws)
     reason = (turn.get("wait") or ("quota" if turn.get("failure") == "quota" else "queue" if turn.get("queued") else
-              "busy" if turn.get("open") else "wake" if turn.get("waiter") else None))
+              "busy" if turn.get("open") else None))
+    listener = turn.get("listener") or turn.get("module")  # Before v4.9 only the module left its number.
+    if not reason and turn.get("waiter") and (not listener or process_alive(listener) is not False):
+        reason = "wake"
     if not reason and turn.get("client"):
         alive = process_alive(turn.get("pid"))  # Codex and Antigravity can be reached while they are open.
-        reason = "unknown" if alive is None or alive and turn["client"] == "claude" else None
+        reason = "unknown" if alive is None else "write" if alive and turn["client"] == "claude" else None
     # Only the hook listens, so Claude reads a message as a note. hooks/panel.ts may need a moment to take over.
     note = reason == "wake" and not turn.get("module") and time.time() - turn.get("waits", 0) > 5
     model, effort = turn.get("model"), turn.get("effort")

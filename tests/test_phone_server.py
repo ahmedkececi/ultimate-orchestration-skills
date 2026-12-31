@@ -769,7 +769,7 @@ class PageTests(unittest.TestCase):
 
     def test_a_new_user_sees_one_step_at_a_time_and_then_one_suggestion_a_day(self):
         self.page("""
-            DATA.guide={reading:false,profile:false,job:false,phone:false};
+            DATA.guide={new:true,reading:false,profile:false,job:false,phone:false};
             const groups=DATA.groups; DATA.groups={};
             DATA.relay.enabled=false; DATA.relay.phase="off";
             const jar={};
@@ -789,6 +789,7 @@ class PageTests(unittest.TestCase):
             assert(text().includes("Copied"));
             data.guide.profile=true; render();
             assert(text().includes("2 / 3") && text().includes("Start small"));
+            data.guide.new=false; render(); assert(!text().includes("2 / 3")); data.guide.new=true; render();
             await press("guide-hide");
             assert(!text().includes("2 / 3"));
             assert(text().includes("Suggestion"));

@@ -271,11 +271,12 @@ class RelayPanelTests(unittest.TestCase):
             phone_server.Handler.private(handler, "/p/" + key + "/data", False, "phone")
             handler.wait_chat.assert_called_once_with(reader)
 
-    def test_messages_and_answers_accept_only_one_valid_quote(self):
+    def test_messages_and_answers_accept_only_valid_quotes(self):
         self.serve(False)
         quote = dict(id=2, text="The checkout page")
         for bad in (None, [], dict(quote, id=99), dict(quote, id=5), dict(quote, id=True),
-                    dict(quote, text=" "), dict(quote, who="Me"), dict(quote, text="a" * 1001)):
+                    dict(quote, text=" "), dict(quote, who="Me"), dict(quote, text="a" * 1001),
+                    [quote], [quote] * 11, [quote, dict(quote, id=99)], [quote, [quote, quote]], [quote, None]):
             with self.subTest(quote=bad):
                 self.assertEqual(self.act("say", text="Hello", now=False, quote=bad)[0], 400)
         self.assertEqual(self.act("say", text=" ", now=True, quote=quote)[0], 400)
@@ -288,7 +289,9 @@ class RelayPanelTests(unittest.TestCase):
             row = relay["chat"][-2]
             self.assertEqual(row["quote"], quote)
             self.assertEqual(row["source"], {"from": "manager", "at": self.relay.chat[1]["at"]})
-            self.assertNotIn("original", row["quote"])
+        full = [dict(quote, text="ğ" * 1000)] * 10
+        status, _, relay = self.act("say", text="Both?", now=False, quote=full)
+        self.assertEqual((status, [part["text"] for part in relay["chat"][-2]["quote"]]), (200, ["ğ" * 1000] * 10))
 
     def test_only_an_own_message_can_be_edited(self):
         self.serve(False)
@@ -601,8 +604,8 @@ class RelayPanelTests(unittest.TestCase):
     def test_editing_a_message_folds_what_came_after_it(self):
         out = self.run_page('''go("chat"); const field=find("relay-text");
             field.value="Half a thought"; field.oninput({target:field});
-            await press("edit-3"); out.push(field.value,draftQuote.id,document.activeElement===field);
-            await press("remove-edit"); out.push(field.value,draftQuote);
+            await press("edit-3"); out.push(field.value,draftQuotes[0].id,document.activeElement===field);
+            await press("remove-edit"); out.push(field.value,draftQuotes.length);
             await press("edit-3"); draftEdit=null; readDraft(); out.push(draftEdit.id,draftBefore);
             field.value="Please keep it short."; field.oninput({target:field});
             answer=[false,{message:"No."}]; await press("relay-send"); out.push(draftEdit.id,field.value);
@@ -614,7 +617,7 @@ class RelayPanelTests(unittest.TestCase):
               Boolean(find("message-2").closest(".edited")));
             DATA.relay.at++; DATA.relay.chat.push({id:12,at:DATA.time,from:"user",kind:"message",text:"Shorter.",edit:11,place:"panel"});
             await load(); out.push(document.querySelectorAll(".edited").length,find("edited-12").textContent.includes("Please keep it short."));''')
-        self.assertEqual(out[:9], ["Please keep the page simple.", 2, True, "Half a thought", None, 3, "Half a thought", 3,
+        self.assertEqual(out[:9], ["Please keep the page simple.", 2, True, "Half a thought", 0, 3, "Half a thought", 3,
                                    "Please keep it short."])
         self.assertEqual(out[9], {"action": "say", "text": "Please keep it short.", "now": True, "edit": 3,
                                   "quote": {"id": 2, "text": "The checkout page is being built now."}})
@@ -647,7 +650,7 @@ class RelayPanelTests(unittest.TestCase):
             out.push(pill.hidden,document.activeElement===field,$(".box .quote").textContent);
             await press("relay-send"); out.push(sent.length);
             field.value="Which one?"; field.oninput({target:field});
-            draftQuote=null; readDraft(); render(); out.push($(".box .quote").textContent);
+            draftQuotes=[]; readDraft(); render(); out.push($(".box .quote").textContent);
             answer=[false,{message:"No"}]; await press("relay-send"); out.push(Boolean($(".box .quote")));
             answer=[true,{message:"Sent"}]; await press("relay-send");
             out.push(sent.at(-1)[1],Boolean($(".box .quote")),field.value,Object.keys(stored).length);''')
@@ -659,19 +662,47 @@ class RelayPanelTests(unittest.TestCase):
                                     False, "", 0])
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_every_quote_joins_the_ones_before_it(self):
+        out = self.run_page('''go("chat"); const field=find("relay-text"), shown=()=>document.querySelectorAll(".box .quote").length;
+            const mine=find("message-3").all().find(n=>n.hasAttribute("data-message"));
+            const theirs=find("message-2").all().find(n=>n.matches("p")).firstChild;
+            const pick=async(node,text)=>{select(node,text); await press("relay-quote")};
+            field.value="Bunlar?"; field.oninput({target:field});
+            await pick(mine,"Please"); await pick(theirs,"checkout page"); await pick(mine,"keep"); await pick(mine,"keep");
+            out.push(shown(),field.value);
+            await press("remove-quote-1"); out.push(draftQuotes.map(quote=>quote.text));
+            draftQuotes=[]; readDraft(); render(); out.push(shown());
+            listeners.keydown({key:"Escape",target:field}); out.push(draftQuotes.map(quote=>quote.text));
+            await pick(theirs,"checkout page");
+            stored[Object.keys(stored)[0]]=JSON.stringify(["Eski",null,{id:3,text:"keep"}]); readDraft(); out.push(draftQuotes.length);
+            draftQuotes=Array.from({length:10},(_,i)=>({id:2,text:"part "+i})); render();
+            await pick(mine,"Please"); out.push(shown());
+            draftQuotes=[]; readDraft(); render(); await pick(theirs,"checkout page");
+            DATA.relay.at++; DATA.relay.question=null;
+            DATA.relay.chat.push({id:11,at:DATA.time,from:"user",kind:"message",text:"Two",place:"panel",
+              quote:[{id:2,text:"checkout",from:"manager",at:DATA.time},{id:3,text:"Please",from:"user",at:DATA.time}]});
+            await load(); out.push(find("message-11").all().filter(n=>n.matches(".quote")).length,Boolean(find("quote-11-1")));
+            answer=[true,{message:"Ok"}]; await press("edit-11"); out.push(shown());
+            await press("relay-send"); out.push(sent.at(-1)[1].quote,shown());''', "tr")
+        self.assertEqual(out[:6], [3, "Bunlar?", ["Please", "keep"], 2, ["Please"], 1])
+        self.assertEqual(out[6:10], [10, 2, True, 3])  # With the card about the edit.
+        self.assertEqual(out[10:], [[dict(id=2, text="checkout"), dict(id=3, text="Please")], 0])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
     def test_question_and_user_quotes_draft_close_and_now(self):
         out = self.run_page('''go("chat"); const pill=find("relay-quote"), field=find("relay-text");
             select($(".ask p").firstChild,"faturalarını"); out.push(pill.textContent); select(null); out.push(pill.hidden);
             select($(".ask p").firstChild,"faturalarını"); await press("relay-quote");
-            out.push(draftQuote.id,$(".box .quote b").textContent);
-            listeners.keydown({key:"Escape",target:field}); out.push(draftQuote,Object.keys(stored).length);
+            out.push(draftQuotes[0].id,$(".box .quote b").textContent);
+            listeners.keydown({key:"Escape",target:field}); out.push(draftQuotes.length,Object.keys(stored).length);
             const mine=find("message-3").all().find(n=>n.hasAttribute("data-message"));
             select(mine,"Please"); await press("relay-quote"); out.push($(".box .quote b").textContent);
-            await press("remove-quote"); out.push(draftQuote);
+            await press("remove-quote"); out.push(draftQuotes.length);
             select(mine,"Please"); await press("relay-quote");
             select($(".ask p"),"😀 ".repeat(499)+"word"); await press("relay-quote");
-            out.push(document.querySelectorAll(".box .quote").length,Array.from(draftQuote.text).length,draftQuote.text.slice(-1));
-            answer=[true,{message:"Ok"}]; await press("option-10-0"); out.push(sent[0][1].quote.id);
+            const long=draftQuotes.at(-1).text;
+            out.push(document.querySelectorAll(".box .quote").length,Array.from(long).length,long.slice(-1));
+            answer=[true,{message:"Ok"}]; await press("option-10-0"); out.push(sent[0][1].quote.map(quote=>quote.id));
             DATA.relay.at++; DATA.relay.question=null; await load();
             for (const key of ["relay-send","relay-now"]) {
               select(mine,"Please"); await press("relay-quote");
@@ -680,9 +711,9 @@ class RelayPanelTests(unittest.TestCase):
             out.push(sent.slice(1).map(pair=>pair[1]));''', "tr")
         self.assertEqual(out[:3], ["Alıntıla", True, 10])
         self.assertTrue(out[3].startswith("Yönetici · "))
-        self.assertEqual(out[4:6], [None, 0])
+        self.assertEqual(out[4:6], [0, 0])
         self.assertTrue(out[6].startswith("Sen · "))
-        self.assertEqual(out[7:12], [None, 1, 998, "…", 10])
+        self.assertEqual(out[7:12], [0, 2, 998, "…", [3, 10]])
         self.assertEqual(out[12], [dict(action="say", text="Bak", now=now, quote=dict(id=3, text="Please"))
                                    for now in (False, True)])
 
@@ -808,7 +839,7 @@ class RelayPanelTests(unittest.TestCase):
             out.push(find("relay-models").textContent);
             for (const key of ["relay-models","relay-asks"]) {
               await press(key); fit(); out.push($(".sheet").hidden,document.documentElement.style.props["--room"]);
-              listeners.keydown({key:"Escape",target:document.activeElement}); out.push($(".sheet").hidden,draftQuote.text);
+              listeners.keydown({key:"Escape",target:document.activeElement}); out.push($(".sheet").hidden,draftQuotes[0].text);
             }''')
         self.assertEqual(out, ["Astra 6.3 · High", "Opus 5.6 · X High"] + [False, "504px", True, "invoice"] * 2)
 

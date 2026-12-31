@@ -150,13 +150,21 @@ def expired(login):
     return _number(_read(login), "expired", 0)
 
 
+def failed(login):
+    """When the last question about this account got no answer, or 0."""
+    return _number(_read(login), "failed", 0)
+
+
 def note(login, value, *, tried=None, sign_in=None):
     """Remember how the question went without waiting for another panel."""
     with suppress(OSError):
         _path(login).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with suppress(OSError), file_mutex(_path(login).with_suffix(".lock"), timeout_sec=0):
         provider, data = login.partition("|")[0], _read(login)
-        data.pop("expired", None)
+        for key in ("expired", "failed"):
+            data.pop(key, None)
+        if value is None:
+            data["failed"] = time.time()
         if sign_in:
             data["expired"] = time.time()
         if sign_in == "expired":  # Nobody refused anything. A look at the sign-in costs no question, so look again soon.

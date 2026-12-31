@@ -183,6 +183,56 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(self.calls()[-1][:2], ["codex", ""])
         self.assertIn("one more", self.calls()[-1][2])
 
+    def test_every_new_manager_gets_the_uos_guide_of_its_model(self):
+        (self.ws / ".orchestration/project-profile.md").write_text("Short answers only.", encoding="utf-8")
+        self.steps("quota", "quota", reply(), reply())
+        self.post("start here", place="chat")
+        for _ in range(3):
+            self.tick("handover" if not self.calls() else None)
+        self.go_on()
+        calls = self.calls()
+        self.assertEqual([c[0] for c in calls], ["codex", "claude", "agy", "agy"])
+        for call, title in zip(calls, ("# Astra main loop", "# Opus main loop", "# Neon main loop")):
+            rules = call[2].split("Project data (JSON)")[0]
+            self.assertTrue(rules.index(title) < rules.index("## The hard rules") < rules.index("You manage this project."))
+            self.assertIn("project_profile", rules)
+            self.assertIn("Short answers only.", call[2])
+            self.assertNotIn("manager_lock.py", rules)
+        self.assertNotIn("main loop", calls[3][2])  # The same session knows it already.
+
+    def test_the_guide_fits_the_model_and_is_found_beside_another_clients_skills(self):
+        for model, title in (("gpt-6.2-sol", "Sol"), ("gpt-6.1-terra", "Sol"), ("claude-sonnet-5-6", "Opus"),
+                             ("claude-fable-5-2", "Mythos/Fable"), ("gemini-4-hydrogen", "Neon")):
+            self.assertIn(f"# {title} main loop", relay.guide(self.ws, model))
+        self.assertEqual(relay.guide(self.ws, "other"), "")
+        with patch.object(relay, "__file__", str(self.ws / ".claude/skills/uos-benchmarks/scripts/relay.py")):
+            self.assertEqual(relay.guide(self.ws, "gpt-6.3-astra"), "")  # The relay works without it.
+            path = self.ws / ".agents/skills/uos-astra/SKILL.md"
+            path.parent.mkdir(parents=True)
+            path.write_text("---\nname: uos-astra\n---\n\n# Mine\n\n## Running a session\n\nLocks\n", encoding="utf-8")
+            text = relay.guide(self.ws, "gpt-6.3-astra")
+            self.assertIn("# Mine", text)
+            self.assertNotIn("Locks", text)
+
+    def test_messages_reach_every_client_again_after_a_quota_handover(self):
+        path = store._path(self.ws, "interactive.json")
+        for row in self.pools:
+            with self.subTest(client=row["client"]):
+                manager = {key: row[key] for key in ("pool", "model", "effort", "label")}
+                client = {"agy": "antigravity"}.get(row["client"], row["client"])
+                store.save_state(self.ws, phase="finished", manager=dict(manager, label="other"), first=manager)
+                store.write_file(path, dict(client=client, session="s", home="h", manager=manager, open=True, failure="quota",
+                                            delivered=store.interactive(self.ws).get("delivered", 0)))
+                self.watcher = relay.Watcher(self.ws, "en")
+                with patch.object(self.watcher, "send_panel"), patch.object(self.watcher, "quota", return_value=10):
+                    self.tick("back")
+                    row = self.post("hello", place="panel")
+                    self.tick()
+                state, turn = store.state(self.ws), store.interactive(self.ws)
+                self.assertEqual((state["phase"], state["manager"]), ("watching", manager))
+                self.assertEqual([r["id"] for r in store.inbox(self.ws, turn)], [row["id"]])
+                store.write_file(path, dict(turn, delivered=row["id"]))
+
     def commands(self):
         """Record what each turn starts. The recorder stands between the relay and the fake client."""
         seen = []
@@ -393,6 +443,10 @@ class RelayTests(unittest.TestCase):
         self.tick()
         answer, = self.prompt_data()["messages"]
         self.assertEqual(answer["quote"]["original"], {k: old[k] for k in ("from", "at", "text")})
+        row = self.post("Both", quote=[dict(id=old["id"], text="blue"), dict(id=question, text="color")])
+        self.watcher.prompt([row], "session")
+        found = json.loads(self.watcher.prompt([row], "session").split("Project data (JSON)\n", 1)[1])["messages"][0]["quote"]
+        self.assertEqual([(part["id"], "text" in part["original"]) for part in found], [(old["id"], True), (question, True)])
         self.assertEqual(answer["to"], question)
 
     def test_work_question_allows_actions_news_and_panel_messages_then_waits(self):

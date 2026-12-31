@@ -8,8 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- **A guide for new users.** The panel shows three first steps, one at a time: sign in, introduce your project, give your first job. Each has the link or the text you need, and the panel goes on by itself. After that it suggests one feature a day at most, when it fits your work. You can hide the steps and turn off the suggestions. **Guide** in Settings shows everything again.
+- **A guide for new users.** The panel shows three first steps, one at a time: sign in, introduce your project, give your first job. Each has the link or the text you need, and the panel goes on by itself. After that it suggests one feature a day at most, when it fits your work. If you already use UOS, you do not see the steps. You can hide them and turn off the suggestions. **Guide** in Settings shows everything again.
 - **Help with the phone.** The panel links to Tailscale and says where to tap on iPhone and Android. Your phone shows its own remaining steps after pairing. `uos doctor` also checks the phone connection.
+
+- **Several quotes in one message.** Each passage you select and quote in the chat now joins the ones before it, up to ten. Remove any of them with ×. Before, a new quote replaced the last one.
 
 ### Changed
 
@@ -18,9 +20,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **Your chat gets your panel messages again after a handover.** When another manager had worked in between, Claude Code no longer listened, so a message from the panel waited forever. After a handover because of quota, this also held back messages in Codex and Antigravity. If nothing listens in Claude Code, the panel now says what to do.
+- **A manager that takes over gets the UOS guide of its model.** Before, it only had the short relay rules. It also gets your project profile.
 - **Approvals from the panel.** An approval you write in the panel or on your phone now counts in an idle Claude Code chat, as if you had typed it there. Claude Code needs to load the new module of UOS for this. Where it does not, for example in an older version, the panel asks you to give approvals in the app.
 - **"The work is finished" after every answer.** A manager that took over no longer says this after small talk or a question, and no longer asks each time who should manage. It asks once when it has done work, or when it took over because your quota ran out.
-- **Old quota readings.** The panel says why a reading stays old and what helps. When the terminal sign-in of Claude has expired, it asks you to open `claude` in a terminal, and it notices the new sign-in after about half a minute instead of up to eight minutes. When a project has old Codex rows but no list of its Codex accounts, it names the accounts that are signed in on this computer. UOS adds none of them by itself.
+- **Old quota readings.** The panel says why a reading stays old and what helps, for Claude, Codex and Antigravity. When the terminal sign-in of Claude has expired, it asks you to open `claude` in a terminal, and it notices the new sign-in after about half a minute instead of up to eight minutes. When a project has old Codex rows but no list of its Codex accounts, it names the accounts that are signed in on this computer. UOS adds none of them by itself.
 - **Automatic updates.** A skill you changed before UOS first recorded the install is no longer overwritten. UOS compares such an install with the signed release first. If it differs, UOS leaves it alone and tells you.
 
 ## [4.8.1] - 2026-12-30

@@ -574,7 +574,7 @@ class RelayHookTests(unittest.TestCase):
     def test_parallel_hooks_claim_in_order_only_in_the_managing_chat(self):
         self.enable()
         self.call("user-prompt-submit", prompt="hello")
-        self.panel("first", quote=dict(id=1, text="hello"))
+        self.panel("first", quote=[dict(id=1, text="hello"), dict(id=1, text="ello")])
         self.panel("second", now=True)
         for fields in (dict(session_id="other"), dict(agent_id="child")):
             self.assertEqual(self.call("post-tool-use", **fields), (0, "", ""))
@@ -587,7 +587,7 @@ class RelayHookTests(unittest.TestCase):
             list(pool.map(offer, range(8)))
         text, = sent
         self.assertLess(text.index("first"), text.index("second"))
-        self.assertIn("Quoted passage: hello", text)
+        self.assertIn("Quoted passage: hello\n\nQuoted passage: ello\n\nfirst", text)
         self.assertIn("user wrote in the UOS panel", text)
         self.assertEqual(self.call("stop", last_assistant_message="all done"), (0, "", ""))
         self.assertEqual(store.state(self.root)["read"], 3)
@@ -695,8 +695,6 @@ class RelayHookTests(unittest.TestCase):
                 self.assertEqual(self.call("wait"), (0, "", ""))
             with patch.object(store, "process_alive", return_value=False):
                 self.assertEqual(self.call("wait"), (0, "", ""))
-            store.save_state(self.root, phase="running")
-            self.assertEqual(self.call("wait"), (0, "", ""))
             store.set_enabled(self.root, False)
             self.assertEqual(self.call("wait"), (0, "", ""))
             self.assertNotEqual(store.delivery(self.root)["delivered"], 3)
@@ -729,6 +727,54 @@ class RelayHookTests(unittest.TestCase):
         self.assertEqual(len(store.chat(self.root)), before)  # The panel shows the message already.
         turn = store.interactive(self.root)
         self.assertTrue(turn["open"] and turn["panel"] and not turn["sent"])
+
+    def test_claude_still_listens_when_the_user_comes_back_from_another_manager(self):
+        self.enable()
+        path = store._path(self.root, "interactive.json")
+
+        def off():
+            store.set_enabled(self.root, False)
+
+        def on():
+            store.set_enabled(self.root, True)
+            store.save_state(self.root, phase="watching")
+
+        def quota():
+            store.save_state(self.root, phase="running")
+            store.write_file(path, dict(store.interactive(self.root), failure="quota", open=True))
+
+        def back():
+            store.save_state(self.root, phase="watching")
+            store.write_file(path, dict(store.interactive(self.root), failure=None, open=False))
+        for name, leave, come in (
+                ("asked", lambda: store.save_state(self.root, phase="running"),
+                 lambda: store.save_state(self.root, phase="watching")), ("off", off, on), ("quota", quota, back)):
+            with self.subTest(name), patch.object(hook, "_relay_client_command", return_value=os.getpid()):
+                self.call("user-prompt-submit", prompt="go")
+                self.call("stop")
+                steps = [leave, lambda: None, come, lambda: self.panel("hello " + name)]
+                with patch("time.sleep", side_effect=lambda _: steps.pop(0)()):
+                    self.assertEqual(json.loads(self.call("wait", module=True)[1]), {"text": "hello " + name})
+                self.assertFalse(steps)
+                self.call("user-prompt-submit", prompt="hello " + name)
+
+    def test_the_panel_says_when_nothing_listens_in_claude(self):
+        self.enable()
+        with patch.object(hook, "_relay_client_command", return_value=os.getpid()):
+            self.call("user-prompt-submit", prompt="go")
+            self.call("stop")
+            path = store._path(self.root, "interactive.json")
+            for fields, expected in ((dict(waiter="a", listener=12345), "write"), (dict(waiter="a", listener=os.getpid()), "wake"),
+                                     (dict(waiter="a", listener=None, module=12345), "write"), (dict(waiter="a"), "wake"),
+                                     (dict(waiter=None), "write")):
+                turn = {key: value for key, value in store.interactive(self.root).items() if key not in ("listener", "module")}
+                store.write_file(path, dict(turn, **fields))
+                with patch.object(store, "process_alive", side_effect=lambda pid: pid != 12345):
+                    self.assertEqual(store.delivery(self.root)["wait"], expected, fields)
+            self.panel("waiting")
+            # What the panel then promises: the next message in the chat brings this one along.
+            self.call("user-prompt-submit", prompt="hi")
+            self.assertIn("waiting", self.call("stop")[1])
 
     def test_claude_hook_waits_again_after_the_module_is_gone(self):
         self.enable()

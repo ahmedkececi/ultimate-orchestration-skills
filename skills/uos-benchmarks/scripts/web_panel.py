@@ -33,10 +33,10 @@ import todo
 
 try:
     import relay_state
-    from relay_state import check_quote
+    from relay_state import check_quote, quotes
     from relay_publish import WORDS as PUBLISH_WORDS
 except ModuleNotFoundError:  # The panel also works without the relay. Then it has no Managers and no Chat.
-    relay_state, check_quote, PUBLISH_WORDS = None, None, {}
+    relay_state, check_quote, quotes, PUBLISH_WORDS = None, None, None, {}
 
 
 LIVE = 1  # Seconds between two readings while the page is visible.
@@ -93,6 +93,7 @@ class DemoRelay:
         "Allow": "İzin ver", "No": "Hayır", "By e-mail": "E-postayla", "As a download": "İndirerek", "Both": "İkisi de",
         "This is only an example. A real manager would answer here.":
             "Bu yalnızca bir örnek. Gerçek bir yönetici burada yanıt verirdi.",
+        "Quote up to 10 passages in one message.": "Bir mesajda en çok 10 alıntı yap.",
         "Choose a message to quote.": "Alıntılamak için bir mesaj seç.",
         "Choose one of your own messages to edit.": "Düzenlemek için kendi mesajlarından birini seç.",
         "Context refreshed. The manager goes on from its handover note.":
@@ -203,11 +204,11 @@ class DemoRelay:
         if "quote" in fields:
             from receipt import redact
 
-            quote = fields["quote"]
-            source = self.originals(ws, {quote["id"]}).get(quote["id"])
-            if not source or source["kind"] not in ("message", "question", "answer"):
+            cited = [dict(quote, text=redact(quote["text"])) for quote in quotes(fields)]
+            sources = self.originals(ws, {quote["id"] for quote in cited})
+            if any(sources.get(quote["id"], {}).get("kind") not in ("message", "question", "answer") for quote in cited):
                 raise self.RelayError("Choose a message to quote.")
-            fields["quote"] = dict(quote, text=redact(quote["text"]))
+            fields["quote"] = cited if len(cited) > 1 else cited[0]
         if "edit" in fields:
             source = self.originals(ws, {fields["edit"]}).get(fields["edit"], {})
             if (source.get("from"), source.get("kind")) != ("user", "message"):
@@ -424,6 +425,7 @@ class Reader:
         self.last, self.due, self.pause, self.took = None, 0.0, LIVE, 0.0
         self.branch_read = float("-inf"), ""
         self.starter, self.started, self.starts = None, 0.0, 0
+        self.new, self.quota_read = not demo, False
         if demo:
             self.samples = {
                 "The checkout page is being built now.": "Ödeme sayfası şu an yapılıyor.",
@@ -500,17 +502,31 @@ class Reader:
         return todo.panel_action(self.workspace, action, text if action == "add" else number, client)
 
     def guide(self):
-        """What a new user has done already. The page shows the next step from this."""
+        """What a new user has done already. The page shows the next step from this.
+
+        A person is new once per computer. An update or another project does not start the steps again."""
         if self.demo:
             return None
         folder, phone = self.workspace / ".orchestration", False
+        self.quota_read |= "quota" not in self.screen.processes  # Later readings of the quota change nothing here.
+        records = [folder / name for name in ("units.jsonl", "orchestration-checkpoint.md", "orchestration-ledger.md")]
+        with suppress(OSError, ValueError, AttributeError):  # An older Python has no relay.
+            records.append(relay_state.folder(self.workspace) / "chat.jsonl")
+        job = any(path.is_file() and path.stat().st_size for path in records)
+        if self.new:
+            saved = dashboard.load_settings()
+            known = saved.get("guide")
+            state = "done" if job or known == "done" or (known is None and saved["seen"]) else "new"
+            if state == "done" != known and "new" in (known, self.screen.settings.get("guide")):
+                dashboard.save_settings(dict(saved, guide=state))  # The first job. Otherwise closing the panel saves it.
+            self.screen.settings["guide"] = state
+            self.new = state == "new"
         with suppress(*dashboard.BROKEN):
             import phone_link
 
             phone = bool(phone_link.devices())
-        log = folder / "units.jsonl"
-        return {"reading": "quota" in self.screen.processes, "profile": (folder / "project-profile.md").is_file(),
-                "job": log.is_file() and log.stat().st_size > 0, "phone": phone}
+        return {"new": self.new, "reading": not self.quota_read, "profile": (folder / "project-profile.md").is_file(),
+                "job": job, "phone": phone}
 
     def relay_word(self, text):
         return RELAY_WORDS.get(text) or self.relay.WORDS.get(text) or PUBLISH_WORDS.get(text, text)
@@ -582,15 +598,20 @@ class Reader:
     def messages(self, rows):
         messages = [self.message(row) for row in rows]
         sources = {row["id"]: row for row in rows}
-        missing = {row["quote"]["id"] for row in rows if "quote" in row} - sources.keys()
+        missing = {quote["id"] for row in rows if "quote" in row for quote in quotes(row)} - sources.keys()
         if missing:
             sources.update(self.relay.originals(self.workspace, missing))
         for row, message in zip(rows, messages):
             if "quote" in row:
-                source = sources.get(row["quote"]["id"])
-                message["quote"] = {key: row["quote"][key] for key in ("id", "text")}
-                if source:
-                    message["source"] = {key: source[key] for key in ("from", "at")}
+                cited = [{key: quote[key] for key in ("id", "text")} for quote in quotes(row)]
+                about = [{key: sources[quote["id"]][key] for key in ("from", "at")} if quote["id"] in sources else {}
+                         for quote in cited]
+                if len(cited) > 1:
+                    message["quote"] = [dict(quote, **source) for quote, source in zip(cited, about)]
+                else:  # A page that was open during an update knows only this form.
+                    message["quote"] = cited[0]
+                    if about[0]:
+                        message["source"] = about[0]
         return messages
 
     def message(self, row):
@@ -760,7 +781,7 @@ def check_relay(action, fields):
         if not check_quote:
             raise ValueError
         check_quote(fields["quote"])
-        kinds = dict(kinds, quote=dict)
+        kinds = dict(kinds, quote=type(fields["quote"]))
     if fields.keys() != kinds.keys() or any(type(fields[key]) is not kind for key, kind in kinds.items()):
         raise ValueError
     if (fields.get("mode", "ask") not in ("ask", "auto", "full") or fields.get("step", 1) not in (-1, 1)
@@ -950,7 +971,7 @@ class Handler(BaseHTTPRequestHandler):
                 reader.last_used = time.monotonic()
 
     def panel_action(self, reader, relay):
-        fields = self.read_json(20 if relay else 2)
+        fields = self.read_json(64 if relay else 2)  # A message with ten quoted passages.
         if fields is None:
             return
         try:

@@ -113,6 +113,8 @@ EN = {
     "no logins": "No Claude, Codex or Gemini login found on this computer. Sign in to one of them. The panel looks again.",
     "sign-in": "The terminal sign-in of {a} has expired, so its quota cannot be read. Open “claude” in a terminal and send a short message.",
     "sign-in own": "The terminal sign-in of {a} has expired, so its quota cannot be read. Open “claude” with this account in a terminal and send a short message.",
+    "no answer codex": "The last question about the quota of {a} got no answer. If this stays so, run “codex login” with this account in a terminal.",
+    "no answer gemini": "The last question about the quota of {a} got no answer. If this stays so, run “agy login” in a terminal or open Antigravity.",
     "no list": "UOS cannot read {a} again, because this project has no list of its Codex accounts.",
     "not listed": "UOS does not read {a} again, because it is not on this project's list of Codex accounts.",
     "add seats": "Signed in on this computer: {a}. To use them here, tell your manager: “Add my Codex accounts to this project.”",
@@ -192,6 +194,8 @@ TR = {
     "no logins": "Bu bilgisayarda Claude, Codex veya Gemini girişi bulunamadı. Birinde oturum aç, panel yeniden bakar.",
     "sign-in": "{a} girişinin terminaldeki süresi dolmuş, bu yüzden kotası okunamıyor. Terminalde “claude” yazıp kısa bir mesaj gönder.",
     "sign-in own": "{a} girişinin terminaldeki süresi dolmuş, bu yüzden kotası okunamıyor. Terminalde “claude” programını bu hesapla açıp kısa bir mesaj gönder.",
+    "no answer codex": "{a} kotası son sorulduğunda yanıt gelmedi. Böyle kalırsa terminalde bu hesapla “codex login” çalıştır.",
+    "no answer gemini": "{a} kotası son sorulduğunda yanıt gelmedi. Böyle kalırsa terminalde “agy login” çalıştır veya Antigravity’yi aç.",
     "no list": "UOS şu hesapları yeniden okuyamıyor, çünkü bu projenin Codex hesap listesi yok: {a}.",
     "not listed": "UOS şu hesapları artık okumuyor, çünkü bu projenin Codex hesap listesinde değiller: {a}.",
     "add seats": "Bu bilgisayarda oturumu açık olanlar: {a}. Burada kullanmak için yöneticine “Codex hesaplarımı bu projeye ekle” yaz.",
@@ -356,6 +360,8 @@ def load_settings():
     try:
         data = json.loads(settings_path().read_text(encoding="utf-8"))
         found = {"notify": data.get("notify") is True, "seen": dict(data.get("seen") or {})}
+        if data.get("guide") in ("new", "done"):
+            found["guide"] = data["guide"]
         return dict(found, lang=data["lang"]) if data.get("lang") in ("en", "tr") else found
     except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         return {"notify": False, "seen": {}}
@@ -424,6 +430,10 @@ def why_old(account, ws=None, listed=None):
             return "sign-in own" if entry and entry.get("home") else "sign-in"
     if account["provider"] == "codex" and key != "codex" and key not in (listed or ()):
         return "no list" if listed is None else "not listed"
+    if account["provider"] in ("codex", "gemini") and (ws or key == account["provider"]):
+        login = unit.login_of(ws, key)
+        if login and live_quota.failed(login) > stamp:
+            return "no answer " + account["provider"]
     return None
 
 
@@ -841,10 +851,12 @@ class Dashboard:
         return f"{self.t('away')} {self.counts(done, waiting)}." if done else ""
 
     def remember(self, now):
-        saved = load_settings()["seen"]
+        saved = load_settings()
         for ws in self.workspaces:
-            saved[shared_quota._digest(str(ws))] = lanes.format_iso_utc(now)
-        self.settings["seen"] = saved
+            saved["seen"][shared_quota._digest(str(ws))] = lanes.format_iso_utc(now)
+        self.settings["seen"] = saved["seen"]
+        if saved.get("guide") == "done":  # Another panel may have seen it.
+            self.settings["guide"] = "done"
         save_settings(self.settings)
 
     def start(self, name, script, *extra):
@@ -1591,7 +1603,7 @@ class Dashboard:
         found = defaultdict(list)
         for account in self.data["groups"].get(provider, ()):
             if account.get("why"):
-                label = [] if provider == "codex" else [self.label(provider)]
+                label = [] if provider == "codex" and account["name"] else [self.label(provider)]
                 found[account["why"]].append(" ".join(label + [account["name"]] * bool(account["name"])))
         lines = [self.t(why, a=", ".join(names)) for why, names in found.items()]
         if "no list" in found and self.data.get("seats"):

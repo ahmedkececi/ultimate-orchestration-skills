@@ -231,6 +231,8 @@ div.chat { display:flex; flex-direction:column; flex:1; min-height:0; width:100%
 .mine .quote { width:100%; min-height:44px; margin-bottom:7px; border-radius:0; white-space:pre-wrap }
 .box .quote { position:relative; background:var(--hover); border-radius:0 12px 12px 0; padding:8px 44px 8px 10px; margin:0 6px 11px }
 .box .quote span { display:block; max-height:4.2em; overflow:auto; white-space:pre-wrap }
+.quotes { max-height:32dvh; overflow:auto }
+.quotes .quote + .quote { margin-top:-5px }
 .quote .icon { position:absolute; top:0; right:0; font-size:20px }
 .flow [data-marked] { border-radius:12px; background:color-mix(in srgb,var(--focus) 18%,transparent) }
 .flow .mine[data-marked] > .text { box-shadow:0 0 0 2px var(--focus) }
@@ -443,6 +445,7 @@ svg.sign { fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:roun
   .composer { margin-bottom:4px }
   .box { padding-block:2px }
   .box .quote { margin:0 }
+  .quotes { max-height:44px }
   .box .quote span { max-height:1.4em }
   .box textarea { max-height:44px }
   [data-typing] :is(.barline,.chat .top) { display:none }
@@ -584,17 +587,20 @@ let previousScroll = 0, previousKey, copied = "";
 let reordering = false, todoMenu = null;
 let todoDraft = "", todoAsk = null, todoSending = false, todoFeedback = "";
 let relaySending = false, relayMore = false, relayQuota = false, relayModes = false, askFull = false;
-let relayDraft = "", draftFor = null, draftQuote = null, draftEdit = null, draftBefore = "";
+let relayDraft = "", draftFor = null, draftQuotes = [], draftEdit = null, draftBefore = "";
 // A tapped notice can load another project into this window. This window keeps an unsent text for each project.
 const draftKey = () => "uos-draft-"+(phone ? current : request.prefix || location.pathname);
 function readDraft() {
-  try { [relayDraft,draftFor,draftQuote=null,draftEdit=null,draftBefore=""] = JSON.parse(sessionStorage.getItem(draftKey())) || ["",null] } catch {}
+  try {
+    [relayDraft,draftFor,draftQuotes,draftEdit=null,draftBefore=""] = JSON.parse(sessionStorage.getItem(draftKey())) || ["",null];
+    draftQuotes = [].concat(draftQuotes || []);  // Before v4.9 a draft had one quote.
+  } catch {}
 }
 function keepDraft(text) {
   relayDraft = text;
   try {
-    if (draftEdit) sessionStorage.setItem(draftKey(),JSON.stringify([text,draftFor,draftQuote,draftEdit,draftBefore]));
-    else if (text || draftQuote) sessionStorage.setItem(draftKey(),JSON.stringify(draftQuote ? [text,draftFor,draftQuote] : [text,draftFor]));
+    if (draftEdit) sessionStorage.setItem(draftKey(),JSON.stringify([text,draftFor,draftQuotes,draftEdit,draftBefore]));
+    else if (text || draftQuotes.length) sessionStorage.setItem(draftKey(),JSON.stringify(draftQuotes.length ? [text,draftFor,draftQuotes] : [text,draftFor]));
     else sessionStorage.removeItem(draftKey());
   } catch {}
 }
@@ -788,7 +794,7 @@ function firstSteps() {
         "Aynı sohbete ne istediğini kendi cümlelerinle yaz. Küçük bir işle başla. Örnek:")),
       el("pre","",job),div("controls",copyButton(job))]}];
 }
-const starting = () => Boolean(data.guide) && !phone && !data.guide.reading && !seen("start") && firstSteps().some(step=>!step.done);
+const starting = () => Boolean(data.guide?.new) && !phone && !data.guide.reading && !seen("start") && firstSteps().some(step=>!step.done);
 // Codex uses $ for skills.
 const skill = text => (data.groups.codex && !data.groups.claude ? "$" : "/")+text;
 function tips() {
@@ -1739,8 +1745,8 @@ function chatSelection() {
   const selection = window.getSelection();
   if (selection?.rangeCount && !selection.isCollapsed && elementOf(selection.anchorNode)?.closest(".flow")) return selection;
 }
-function setQuote(quote) {
-  draftQuote = quote;
+function setQuotes(quotes) {
+  draftQuotes = quotes;
   if (!relayDraft.trim()) draftFor = asked();
   keepDraft(relayDraft);
   render();
@@ -1751,7 +1757,7 @@ function setEdit(row) {
   if (row && !draftEdit) draftBefore = relayDraft;
   const text = row ? translated(row) : draftBefore;
   draftEdit = row && {id:row.id,at:row.at};
-  draftQuote = row?.quote ? {...row.quote,from:row.source?.from,at:row.source?.at} : null;
+  draftQuotes = quotesOf(row);
   draftFor = asked();
   keepDraft(text);
   render();
@@ -1773,7 +1779,9 @@ const quoteButton = button("relay-quote",()=>{
   picking = false;
   quoteButton.hidden = true;
   window.getSelection()?.removeAllRanges();
-  setQuote(selectedQuote);
+  const {id,text} = selectedQuote;
+  if (draftQuotes.length>=10) return toast(local("Quote up to 10 passages in one message.","Bir mesajda en çok 10 alıntı yap."),true);
+  setQuotes(draftQuotes.some(quote=>quote.id===id && quote.text===text) ? draftQuotes : [...draftQuotes,selectedQuote]);
 }, "quote-action",sign("M4 12c0-3.6 1.9-6 5.2-7l.8 1.7C8.2 7.5 7.3 8.7 7.2 10H10v7H4zm10 0c0-3.6 1.9-6 5.2-7l.8 1.7c-1.8.8-2.7 2-2.8 3.3H20v7h-6z"),span(""));
 quoteButton.hidden = true;
 
@@ -1812,12 +1820,14 @@ function passage(node, row) {
   node.setAttribute("data-from",row.from);
   return node;
 }
-function quoteCard(quote, source, reply) {
-  const who = source?.from==="user" ? local("You","Sen") : local("Manager","Yönetici");
-  const title = el("b","",source ? who+" · "+clock(source.at,true) : local("Quote","Alıntı"));
-  const text = span("",sample(quote.text));
-  if (reply) return button("quote-"+reply,()=>showOriginal(quote.id),"quote",title,text);
-  const close = button("remove-quote",()=>setQuote(null),"icon","×");
+const quotesOf = row => [].concat(row?.quote || []).map(quote=>({...row.source,...quote}));
+// Without a reply it is part of the message that the user still writes.
+function quoteCard(quote, i, reply) {
+  const who = quote.from==="user" ? local("You","Sen") : local("Manager","Yönetici");
+  const title = el("b","",quote.at ? who+" · "+clock(quote.at,true) : local("Quote","Alıntı"));
+  const text = span("",sample(quote.text)), nth = i ? "-"+i : "";
+  if (reply) return button("quote-"+reply+nth,()=>showOriginal(quote.id),"quote",title,text);
+  const close = button("remove-quote"+nth,()=>setQuotes(draftQuotes.filter(other=>other!==quote)),"icon","×");
   close.setAttribute("aria-label",local("Remove quote","Alıntıyı kaldır"));
   return div("quote",title,text,close);
 }
@@ -1828,8 +1838,9 @@ function deliveryState(row) {
     busy:local("the chat is working","sohbet çalışıyor"),
     quota:local("the chat ran out of quota","sohbetin kotası bitti"),
     wake:local("reaching Claude Code","Claude Code'a bağlanıyor"),
+    write:local("write once in your Claude Code chat, then it reads this too","Claude Code'daki sohbetine bir kez yaz, bunu da okur"),
     queue:local("Codex has yet to open it","Codex henüz açmadı"),
-    antigravity:local("can’t reach the open Antigravity chat","açık Antigravity sohbetine ulaşılamıyor"),
+    antigravity:local("can’t reach the open Antigravity chat. Write once there, then it reads this too","açık Antigravity sohbetine ulaşılamıyor. Orada bir kez yaz, bunu da okur"),
     client:local("the app could not start","uygulama başlatılamadı"),
     version:local("this Antigravity version can’t reopen the chat","bu Antigravity sürümü sohbeti yeniden açamıyor"),
     uncertain:local("delivery couldn’t be confirmed","iletildiği doğrulanamadı"),
@@ -1861,7 +1872,7 @@ function messageRow(row, before) {
   if (quiet) about.push(clock(row.at));
   else if (mine) about.push(row.place==="chat" ? local("in your own chat","kendi sohbetinde") : deliveryState(row));
   const text = row.kind==="control" ? [controlWord(row.text)] : mine || quiet ? inline(translated(row)) : markdown(translated(row));
-  const body = row.quote ? div("text",quoteCard(row.quote,row.source,row.id),passage(span("",...text),row)) : div("text",...text);
+  const body = row.quote ? div("text",...quotesOf(row).map((quote,i)=>quoteCard(quote,i,row.id)),passage(span("",...text),row)) : div("text",...text);
   if (!quiet && !row.quote) passage(body,row);
   const node = div("message "+(quiet ? "notice" : mine ? "mine" : "theirs"),
     !quiet && (!before || seconds(before,row.at)>600) ? el("small","when",clock(row.at)) : null,
@@ -1988,13 +1999,14 @@ function sendText(now=false) {
   sendChat(question!==null ? {action:"answer",to:question,text} : {action:"say",text,now:now || Boolean(draftEdit) && data.relay.phase==="running"},sent);
 }
 function sendChat(fields, sent) {
-  const quote = draftQuote, edit = fields.action==="say" ? draftEdit : null;
+  const quotes = draftQuotes, edit = fields.action==="say" ? draftEdit : null;
   if (edit) fields.edit = edit.id;
-  if (quote) fields.quote = {id:quote.id,text:quote.text};
+  const cited = quotes.map(({id,text})=>({id,text}));
+  if (cited.length) fields.quote = cited.length>1 ? cited : cited[0];
   changeRelay(fields,()=>{
     toEnd = true;
-    if (draftQuote!==quote || edit && draftEdit!==edit || sent!==undefined && relayDraft!==sent) return;
-    draftQuote = null;
+    if (draftQuotes!==quotes || edit && draftEdit!==edit || sent!==undefined && relayDraft!==sent) return;
+    draftQuotes = [];
     if (sent===undefined) return keepDraft(relayDraft);
     const next = edit ? draftBefore : "";
     if (edit) [draftEdit,draftBefore] = [null,""];
@@ -2143,12 +2155,12 @@ function chat() {
   panel.hidden = !relayQuota && !relayModes;
   panel.setAttribute("role","dialog");
   panel.setAttribute("aria-label",relayModes ? local("When should it ask you?","Sana ne zaman sorsun?") : model.title);
-  const card = draftQuote ? quoteCard(draftQuote,draftQuote) : div("");
-  card.hidden = !draftQuote;
+  const cards = div("quotes",...draftQuotes.map((quote,i)=>quoteCard(quote,i)));
+  cards.hidden = !draftQuotes.length;
   const edits = draftEdit ? editCard() : div("");
   edits.hidden = !draftEdit;
-  const composer = div(typed(),panel,div("box",edits,card,field,div("bar",model,ring,asks,span("end",interrupt,hold,send))));
-  composer.hidden = off && !relayDraft && !draftQuote && !draftEdit;
+  const composer = div(typed(),panel,div("box",edits,cards,field,div("bar",model,ring,asks,span("end",interrupt,hold,send))));
+  composer.hidden = off && !relayDraft && !draftQuotes.length && !draftEdit;
   const flow = div("flow",log,live,ask);
   flow.tabIndex = 0;
   // The button floats above the message box and takes no row of its own.
@@ -2377,7 +2389,7 @@ document.addEventListener("keydown",event=>{
   else if (key==="Escape" && (relayQuota || relayModes)) focusKey(closeSheet());
   else if (key==="Escape" && askFull) { askFull=false; render(); focusKey("mode-full") }
   else if (key==="Escape" && tab==="chat" && draftEdit) setEdit(null);
-  else if (key==="Escape" && tab==="chat" && draftQuote) setQuote(null);
+  else if (key==="Escape" && tab==="chat" && draftQuotes.length) setQuotes(draftQuotes.slice(0,-1));
   else if (key==="Escape" && (editing || reordering || todoMenu!==null || relayMore)) {
     editing=todoMenu=null;
     reordering=relayMore=false;
