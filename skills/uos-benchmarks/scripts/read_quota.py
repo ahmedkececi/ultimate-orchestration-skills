@@ -1550,7 +1550,15 @@ def _read_claude_account(home, now):
         if err.kind not in ("auth_missing", "auth_expired"):
             raise
     _renew_claude_login(home)
-    return read_claude(now, **options)
+    try:
+        reading = read_claude(now, **options)
+    except QuotaError as err:
+        if err.kind == "auth_expired":
+            err.kind = "auth_not_renewed"
+        raise
+    if "sign_in" in reading:
+        reading["sign_in"] = "not_renewed"
+    return reading
 
 
 def read_account(workspace, key, now):

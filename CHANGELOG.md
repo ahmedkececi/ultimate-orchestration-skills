@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- **Old quota readings.** The panel says why a reading stays old and what helps. When the terminal sign-in of Claude has expired, it asks you to open `claude` in a terminal, and it notices the new sign-in after about half a minute instead of up to eight minutes. When a project has old Codex rows but no list of its Codex accounts, it names the accounts that are signed in on this computer. UOS adds none of them by itself.
+- **Automatic updates.** A skill you changed before UOS first recorded the install is no longer overwritten. UOS compares such an install with the signed release first. If it differs, UOS leaves it alone and tells you.
+
 ## [4.8.1] - 2026-12-30
 
 This release only fixes errors. You do not need to do anything. Projects and records from older versions keep working.

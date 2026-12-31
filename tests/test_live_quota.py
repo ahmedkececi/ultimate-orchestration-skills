@@ -640,6 +640,14 @@ os._exit(17)
                 stamp = live_quota.lanes.format_iso_precise(datetime.now(timezone.utc))
                 live_quota.paced(login, lambda: {"five_hour_pct": 1, "weekly_pct": 2, "source_time": stamp})
                 self.assertEqual(live_quota.expired(login), 0)
+            waits = []
+            for _ in range(3):  # Here each look starts Claude Code to renew the sign-in, so the pause still grows.
+                with self.assertRaises(read_quota.QuotaError):
+                    live_quota.paced("claude|own|", Mock(side_effect=read_quota.QuotaError("x", kind="auth_not_renewed")))
+                self.assertEqual(live_quota.expired("claude|own|"), clock[0])
+                waits.append(live_quota._read("claude|own|")["wait"])
+                clock[0] += 500
+            self.assertEqual(waits, [120, 240, 480])
 
     def test_only_a_quick_network_failure_gives_back_the_question(self):
         for elapsed in (1, 2, 12):

@@ -333,7 +333,7 @@ class DashboardTests(unittest.TestCase):
         live_quota.publish(login, {"source_time": base.READ})
         self.assertNotIn("expired", self.text(self.screen(now=later), now=later))
         with patch.object(live_quota.time, "time", return_value=later.timestamp()):
-            live_quota.note(login, None, expired=True)
+            live_quota.note(login, None, sign_in="expired")
         self.assertNotIn("expired", self.text(self.screen()))  # The reading is still fresh.
         for tab in ("1", "2"):
             screen = self.screen(now=later)

@@ -966,6 +966,13 @@ class ClaudeQuotaTests(unittest.TestCase):
             "fetchedAtMs": (self.now_ts - 9 * 3600) * 1000, "utilization": {"five_hour": {"utilization": 7}}}}))
         reading = read_quota.read_claude(self.now_dt, **options)
         self.assertEqual((reading["origin"], reading["sign_in"]), ("claude_json_cache", "expired"))
+        with patch.object(read_quota, "_renew_claude_login") as renew:
+            named = read_quota._read_claude_account(self.root, self.now_dt)
+            self.assertEqual(named["sign_in"], "not_renewed")
+            self.claude_json.unlink()
+            with self.assertRaises(read_quota.QuotaError) as caught:
+                read_quota._read_claude_account(self.root, self.now_dt)
+        self.assertEqual((caught.exception.kind, renew.call_count), ("auth_not_renewed", 2))
         self._write_creds()
         opener = MagicMock()
         opener.open.return_value.__enter__.return_value = self._mock_response({"five_hour": {"utilization": 8}})
