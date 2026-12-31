@@ -65,7 +65,7 @@ async function listen($: EngineInterface) {
   const argv = ['-I', '-B', scripts(env.CLAUDE_PLUGIN_ROOT) + 'orchestration_hook.py', '--client', 'claude', '--event', 'wait']
   let window: number | undefined
   try { window = (await $.session.usage()).context.window } catch {} // The message matters more than the size of the context.
-  const input = JSON.stringify({ session_id: await $.session.id(), cwd: await $.session.cwd(), module: true, window })
+  const input = JSON.stringify({ session_id: await $.session.id(), cwd: await $.session.cwd(), module: true, tune: true, window })
   for (const python of ['python3', 'python']) {
     try {
       let out = ''

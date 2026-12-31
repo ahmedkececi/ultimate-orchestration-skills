@@ -741,11 +741,18 @@ class RelayHookTests(unittest.TestCase):
             path.write_text("".join(json.dumps(row) + "\n" for row in (
                 dict(type="assistant", message=dict(role="assistant", model="claude-opus-5-6", content=[dict(type="text", text="ok")],
                                                     usage=dict(input_tokens=1000, cache_read_input_tokens=40000))),
-                dict(type="assistant", isSidechain=True, message=dict(role="assistant", usage=dict(input_tokens=7))))), encoding="utf-8")
+                dict(type="assistant", isSidechain=True, message=dict(role="assistant", usage=dict(input_tokens=7))),
+                dict(type="assistant", message=dict(role="assistant", model="<synthetic>", usage=dict(input_tokens=0))))), encoding="utf-8")
             self.call("stop", transcript_path=str(path))
             self.assertFalse(store.delivery(self.root)["tunable"])  # Only the module can tell Claude.
             with self.assertRaises(store.RelayError):
                 store.tune(self.root, "effort", "low")
+
+            def old(_):
+                self.assertFalse(store.delivery(self.root)["tunable"])
+                raise KeyboardInterrupt
+            with patch("time.sleep", side_effect=old), self.assertRaises(KeyboardInterrupt):
+                self.call("wait", module=True)
 
             def pause(_):
                 store.tune(self.root, "model", "claude-fable-5-2")
@@ -754,7 +761,7 @@ class RelayHookTests(unittest.TestCase):
                     with self.assertRaises(store.RelayError):
                         store.tune(self.root, name, value)
             with patch("time.sleep", side_effect=pause):
-                told = self.call("wait", module=True, window=200000)[1]
+                told = self.call("wait", module=True, tune=True, window=200000)[1]
         self.assertEqual(json.loads(told), {"want": {"model": "claude-fable-5-2", "effort": "low"}})
         shown = store.delivery(self.root)
         self.assertEqual([shown[key] for key in ("model", "effort", "want", "context")],

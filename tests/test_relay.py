@@ -1197,7 +1197,9 @@ class RelayTests(unittest.TestCase):
 
     def test_the_panel_sets_the_model_of_the_users_own_chat(self):
         _, sent = self.antigravity()
-        self.desktop("antigravity", home=str(Path.home().resolve()), knock=True, model="gemini-4-neon-high", context=[5000, None])
+        path = self.ws / "t.jsonl"
+        path.write_text(json.dumps(dict(type="PLANNER_RESPONSE", source="MODEL", input_tokens=1000, cache_read_tokens=4000)) + "\n")
+        self.desktop("antigravity", home=str(Path.home().resolve()), knock=True, model="gemini-4-neon-high", transcript=str(path))
         self.assertEqual(store.delivery(self.ws)["context"], [5000, runners.AGY_WINDOW])
         self.tick()
         store.tune(self.ws, "effort", "low")

@@ -705,7 +705,7 @@ def tunable(turn):
     """Can UOS change the model of the user's own chat? Codex lets no other program change a chat that is open."""
     if not turn.get("session") or not turn.get("model"):
         return False
-    return bool(turn.get("module") if turn["client"] == "claude" else
+    return bool(turn.get("module") and turn.get("tunes") if turn["client"] == "claude" else
                 turn.get("desktop") if turn["client"] == "antigravity" else False) or process_alive(turn.get("pid")) is False
 
 
@@ -745,12 +745,14 @@ def delivery(ws):
         reason = "unknown" if alive is None else "write" if alive and turn["client"] == "claude" else None
     # Only the hook listens, so Claude reads a message as a note. hooks/panel.ts may need a moment to take over.
     note = reason == "wake" and not turn.get("module") and time.time() - turn.get("waits", 0) > 5
-    used, window = turn.get("context") or (None, None)
-    if used and turn["client"] == "antigravity":
-        from runners import AGY_WINDOW as window
+    from hook_events import _relay_transcript, read_context
+
+    desk = turn.get("client") == "antigravity"
+    used, window, _ = read_context(str(_relay_transcript(turn.get("transcript")) or ""), desk)
+    window = window or (runners.AGY_WINDOW if desk else turn.get("window"))
     return dict(client=turn.get("client"), delivered=turn.get("delivered", 0), wait=reason,
                 background=bool(turn.get("background")), **_mind(turn), note=note, want=turn.get("want") or {},
-                tunable=tunable(turn), context=[used, window or turn.get("window")] if used else None)
+                tunable=tunable(turn), context=[used, window] if used else None)
 
 
 def chat(ws, after=0, limit=200, *, before=None):

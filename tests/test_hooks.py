@@ -1554,7 +1554,7 @@ class HookConfigFilesTests(unittest.TestCase):
               }
               console.log(JSON.stringify(out));
             })();''')
-        sent = {"session_id": "s1", "cwd": "/work", "module": True, "window": 200000}
+        sent = {"session_id": "s1", "cwd": "/work", "module": True, "tune": True, "window": 200000}
         plugin = ["python3", "/plugin/skills/uos-benchmarks/scripts/orchestration_hook.py", sent]
         copy = "C:\\x\\uos-benchmarks/scripts/orchestration_hook.py"
         self.assertEqual(out, [

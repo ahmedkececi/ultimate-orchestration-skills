@@ -2240,9 +2240,6 @@ def mirror(store, root, turn, last=None):
                         turn["sandbox"] = policy.get("type") if isinstance(policy, dict) else policy
                         turn.update(model=row["payload"].get("model"), effort=row["payload"].get("effort"),
                                     reviewer=row["payload"].get("approvals_reviewer"))
-                    usage = None if row.get("isSidechain") else _assistant_usage(raw, turn["client"] == "antigravity")
-                    if usage:
-                        turn["context"] = usage
                     if not first:
                         back = _rewound(store, turn, stream, pos, row)
                         if back:
@@ -2420,6 +2417,7 @@ def _wait_for_panel(root, payload):
                     return 0
                 if not module and turn.get("waiter") and store.process_alive(turn.get("module")):
                     return 0
+                turn["tunes"] = payload.get("tune") is True  # A module that is still loaded from before an update cannot.
                 if type(payload.get("window")) is int:
                     turn["window"] = payload["window"]
                 turn.update(waiter=ticket, listener=os.getpid(), pid=pid, module=os.getpid() if module else None, waits=time.time())
@@ -2428,7 +2426,7 @@ def _wait_for_panel(root, payload):
                 return 0
             previous = stamp
             if not turn.get("open") and not turn.get("background"):
-                want = store.tuned(turn) if module else None
+                want = store.tuned(turn) if turn.get("tunes") else None
                 if want:  # The module tells Claude and then waits again.
                     turn["waiter"] = None
                     store.write_file(path, turn)
@@ -3021,9 +3019,9 @@ def _assistant_usage(line, antigravity=False):
     if antigravity and row.get("type") == "PLANNER_RESPONSE" and row.get("source") in (None, "MODEL"):
         usage = row
         optional = ("cache_read_tokens",)
-    elif row.get("type") == "assistant":
+    elif row.get("type") == "assistant" and not row.get("isSidechain"):
         msg = row.get("message")
-        usage = msg.get("usage") if isinstance(msg, dict) else None
+        usage = msg.get("usage") if isinstance(msg, dict) and msg.get("model") != "<synthetic>" else None
         optional = OPTIONAL_USAGE_TOKEN_KEYS
     else:
         return None
