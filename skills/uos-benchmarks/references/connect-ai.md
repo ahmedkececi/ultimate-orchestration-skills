@@ -1,5 +1,31 @@
 # Connect a model
 
+## From the computer
+
+In the panel, open **Accounts → Add with an API key**. Choose a provider or enter a trusted
+address. That server receives the key to list models. Pick models or type exact names.
+Use Claude Code for Anthropic Messages or Codex for Responses. Install the matching app first.
+GLM needs a typed name. For a Qwen workspace, use its own address. Gemini API is left out
+because these workers need Messages or Responses, which the Gemini API does not provide.
+
+Set a total USD or token limit. Enter missing prices in USD per million tokens. Check the
+estimate before **Try it**. Each selected model runs a paid trial. Even failures can cost money.
+Only after all pass does the account appear. Spending is UOS's estimate for this account.
+Set a hard cap at the provider. Ask your coordinator to show you the proposed project profile
+change and wait for your approval before allowing paid work.
+
+**New key** replaces the key without a paid test. **Remove** deletes the account and its key.
+Do this on the computer. Keys stay in the login Keychain on macOS, in a file protected by
+Windows DPAPI for your user, or in the Linux key store through `secret-tool`. Without that tool,
+the panel warns before using an unencrypted private file (0600). Store failures stop the operation.
+Remove the account before moving the project. The key is tied to this computer, project path and card.
+
+Sandboxed workers get a temporary local address and job token. They never receive the key or
+its storage name. A program running as your user could still ask the system key store directly
+or read your private files. Use trusted projects and providers.
+
+## From the command line
+
 Run from the project root. Set `S` to the installed `uos-benchmarks/scripts` directory.
 Use a pool name per connection and a trusted server and workspace. Keep keys in environment variables.
 Never put a key value in a command, prompt, profile or file. UOS recognises common key prefixes and
@@ -56,6 +82,33 @@ candidate, publishable data and low stakes. Restricted work needs a score, `--da
 on the card and `"restricted_data":true` in the profile. Keep private files out of publishable workspaces.
 
 # Model bağlama
+
+## Bilgisayardan
+
+Panelde **Hesaplar → API anahtarıyla ekle** seçeneğini aç. Sağlayıcı seç veya güvendiğin
+adresi gir. Model listesini almak için anahtar bu sunucuya gönderilir. Modelleri seç veya
+tam adlarını yaz. Anthropic Messages için Claude Code, Responses için Codex kurulu olmalı.
+GLM için adı elle yaz. Qwen çalışma alanın varsa kendi adresini kullan. Gemini API bu iki
+biçimi desteklemediği için listede yok.
+
+Toplam dolar veya token sınırı koy. Eksik fiyatları milyon token başına dolar olarak gir.
+**Dene** düğmesine basmadan önce tahmini incele. Her model ayrı denenir. Başarısız denemeler
+bile ücretli olabilir. Hepsi geçince hesap görünür. Harcama UOS'un bu hesap için tahminidir.
+Kesin sınırı sağlayıcıda ayarla. Ücretli işler için yöneticinden proje profilinde yapacağı
+değişikliği göstermesini ve onayını beklemesini iste.
+
+**Yeni anahtar** ücretli deneme yapmadan anahtarı değiştirir. **Kaldır** hesabı ve anahtarı siler.
+Bu işlemler yalnızca bilgisayarda yapılır. Anahtar macOS'te oturum anahtar zincirinde,
+Windows'ta kullanıcıya özel DPAPI ile şifrelenmiş dosyada, Linux'ta `secret-tool` ile sistemin
+anahtar deposunda saklanır. Linux'ta bu araç yoksa panel şifresiz özel dosya (0600) kullanmadan
+önce uyarır. Depo hatasında işlem durur. Anahtar bu bilgisayara, proje yoluna ve bağlantıya
+bağlıdır. Projeyi taşımadan önce hesabı kaldır.
+
+Yalıtılmış ortamda çalışan işçilere geçici bir yerel adres ve işe özel erişim kodu verilir.
+Anahtar ve depodaki adı verilmez. Aynı kullanıcıyla çalışan bir program yine de sistemin
+anahtar deposuna başvurabilir veya özel dosyalarını okuyabilir. Güvendiğin projeleri ve sağlayıcıları kullan.
+
+## Komut satırından
 
 Proje kökünde çalışın. `S` değişkenini kurulu `uos-benchmarks/scripts` dizinine ayarlayın.
 Her bağlantıya havuz adı verin. Güvendiğiniz sunucuyu ve çalışma alanını kullanın. Anahtarı ortamda saklayın.

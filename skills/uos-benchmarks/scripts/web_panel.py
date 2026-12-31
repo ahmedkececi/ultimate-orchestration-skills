@@ -24,6 +24,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import api_accounts
 from catalogs import _configure_stdio
 import dashboard
 import manager_lock
@@ -749,7 +750,11 @@ class Reader:
                 row["ending"] = bool(week["pct"] is not None and week["pct"] + week["held"] <= 80
                                      and week["reset"] and dashboard.ends_soon(week["reset"].isoformat(), now))
                 groups[provider].append(row)
-        return {"demo": self.demo, "samples": self.samples if self.demo else None,
+        api = None
+        if not self.demo:
+            with suppress(*dashboard.BROKEN):
+                api = api_accounts.snapshot(self.workspace)
+        return {"demo": self.demo, "samples": self.samples if self.demo else None, "api": api,
                 "project": "Sample shop" if self.demo else screen.workspaces[0].name,
                 "time": now.isoformat(), "groups": groups, "hints": self.hints(), "reasons": self.reasons(), "managers": screen.data["managers"],
                 "old": dashboard.OLD, "full": dashboard.FULL,
@@ -934,12 +939,15 @@ class Handler(BaseHTTPRequestHandler):
         reader = server.reader
         relay = path == server.path + "relay" and reader is not None and reader.relay is not None
         phone = path == server.path + "phone" and reader is not None and not reader.demo
-        other = self.other("(relay|todo|phone)", path)
-        if not relay and not phone and not other and (path != server.path + "todo" or reader is None):
+        api = path == server.path + "api" and reader is not None and not reader.demo
+        other = self.other("(relay|todo|phone|api)", path) if reader and not reader.demo else None
+        if not relay and not phone and not api and not other and (path != server.path + "todo" or reader is None):
             return self.answer(405, "This request is not allowed.", "Bu isteğe izin verilmiyor.")
         if not self.local_host() or self.headers.get_all("Origin") != ["http://" + self.headers["Host"]]:
             return self.answer(403, "This page cannot make that change.", "Bu sayfa o değişikliği yapamaz.")
         choices = server.projects() if other else {}
+        if api or other and other[2] == "api" and other[1] in choices:
+            return self.api_action(choices[other[1]] if other else reader.workspace)
         if other and (other[2] != "phone" or other[1] not in choices):
             return self.project(choices, *other.groups())
         if phone or other:
@@ -951,6 +959,23 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200 if result is not None else 400, json.dumps(result).encode(), "application/json")
             return
         self.panel_action(reader, relay)
+
+    def api_action(self, workspace):
+        fields = self.read_json(16)
+        if fields is None:
+            return
+        self.server.used = time.monotonic()
+        try:
+            result = api_accounts.action(workspace, fields, self.server.api_drafts)
+        except Exception:
+            # Provider, key store and client diagnostics must never reach the page or a traceback.
+            if fields.get("action") == "try":
+                return self.answer(400, "Could not add the account. Check the client, key, models, limit and key storage. Trials may have cost money.",
+                                   "Hesap eklenemedi. Uygulamayı, anahtarı, modelleri, sınırı ve anahtar deposunu kontrol et. Denemeler ücretli olabilir.")
+            return self.answer(400, "Check the details and key storage. Start again after 10 minutes.",
+                               "Bilgileri ve anahtar deposunu kontrol et. 10 dakika geçtiyse baştan başla.")
+        self.server.changed.set()
+        self.reply(200, json.dumps(result, allow_nan=False).encode(), "application/json")
 
     def read_json(self, most):
         if self.headers.get_all("Content-Type") != ["application/json"]:
@@ -1069,6 +1094,7 @@ def with_projects(state, choices):
 
 class Server(Projects):
     def __init__(self, port, reader=None):
+        self.api_drafts = {}
         self.page = Path(__file__).with_suffix(".html").read_bytes()
         self.path = self.root = "/" + secrets.token_urlsafe(32) + "/"
         if reader and not reader.demo:
@@ -1080,6 +1106,11 @@ class Server(Projects):
         self.reader = reader
         self.changed = threading.Event()
         super().__init__(("127.0.0.1", port), Handler)
+
+    def service_actions(self):
+        for token, draft in self.api_drafts.copy().items():
+            if draft["expires"] <= time.monotonic():
+                self.api_drafts.pop(token, None)
 
     def pause(self, seconds):
         seconds = seconds if time.monotonic() - self.looked < REST - 1 else REST

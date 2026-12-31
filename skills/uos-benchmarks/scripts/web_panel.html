@@ -169,6 +169,11 @@ nav .pill.warn { background:#f5c768; color:#1d1503; font-size:.6875rem; text-ali
 .intro { padding-block:10px }
 .intro > * + * { margin-top:12px }
 .devices h2 { margin-bottom:9px }
+.api { overflow-wrap:anywhere }
+.api input:not([type=checkbox]),.api select { display:block; width:100%; margin-top:5px }
+.api-list { max-height:32vh; overflow:auto }
+.api-list input { min-width:20px; cursor:pointer }
+.api button:disabled { opacity:.55 }
 .devices .setting { padding-block:10px }
 .devices .setting + .pairing { border-top:1px solid var(--rule); margin-top:6px; padding-top:16px }
 .devices .controls { font-size:.8125rem }
@@ -404,7 +409,7 @@ svg.sign { fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:roun
   .handover > :nth-child(2) { border-left:none; border-top:1px solid var(--rule); padding:8px 0 5px; margin-top:6px }
   .managers > * + * { margin-top:6px }
   .manager { grid-template-columns:12px minmax(0,1fr) 46px; gap:0 8px; padding:7px 0; min-height:74px }
-  .manager .edit { display:flex; margin:-10px 0 -8px 18px; font-size:.8125rem; color:var(--ink); width:calc(100% - 18px) }
+  .manager .edit { display:flex; margin:-10px 0 -8px 18px; padding-block:10px 8px; font-size:.8125rem; color:var(--ink); width:calc(100% - 18px) }
   .manager .edit .mobile-model { display:inline }
   .manager .limits { display:grid; grid-template-columns:minmax(0,1fr); gap:6px }
   .manager .limits select { grid-column:1; margin:0 }
@@ -539,7 +544,9 @@ function section(title, rows, detail="") {
   return el("section","",el("h2","",title,detail ? el("small","",detail) : null),div("card",...rows));
 }
 async function request(route, options={}) {
-  const controller=new AbortController(), timeout=setTimeout(()=>controller.abort(),route==="phone" ? 30000 : 6000);
+  const controller=new AbortController();
+  // A paid trial can take 90 seconds per model. A browser timeout could invite a second charge.
+  const timeout=route==="api" ? null : setTimeout(()=>controller.abort(),route==="phone" ? 30000 : 6000);
   try {
     if (request.prefix && !route.startsWith("/")) route=request.prefix+route;
     const response=await fetch(route,{cache:"no-store",signal:controller.signal,redirect:"error",...options});
@@ -728,11 +735,182 @@ function accountRow(a) {
   node.key = "account-"+a.key;
   return node;
 }
+let apiForm=null, apiDraft="";
+const apiTitle = () => local("Add with an API key","API anahtarıyla ekle");
+const apiAvailable = () => !phone && !data.demo && data.api;
+function apiLink() {
+  if (!apiAvailable()) return null;
+  const accounts=data.api.accounts;
+  return div("",accounts.length ? button("api-accounts",()=>go("api"),"line caption",
+    span("",local("API accounts","API hesapları"),span("note",accounts.map(a=>a.name).join(", "))),chevron()) : null,
+    button("add-api",()=>{go("api"); openApi()},"line caption",apiTitle(),chevron()));
+}
+function cancelApi() {
+  if (apiDraft) post("api",{action:"cancel",draft:apiDraft}).catch(()=>{});
+  apiForm=null;
+  apiDraft="";
+}
+function apiPage() {
+  const nodes=[subhead(t("accounts"),"accounts-back",()=>go("general"),t("general"))];
+  if (apiForm) return [...nodes,apiForm];
+  nodes.push(button("add-api",()=>openApi(),"big primary",apiTitle()));
+  for (const account of data.api.accounts) {
+    const {pool,name,address,models,spent,limit}=account;
+    const amount = n => n.toLocaleString(lang,{maximumFractionDigits:9});
+    const unit=account.unit==="tokens" ? local("tokens","token") : "USD";
+    const spend = spent==null ? local("Usage unavailable","Kullanım bilgisi yok") :
+      local("Estimated spending","Tahmini harcama")+" · "+amount(spent)+" / "+amount(limit)+" "+unit;
+    nodes.push(div("card stack api",el("h2","",name),div("note",address+" · "+pool),div("",models.join(", ")),
+      div("dim",spend),div("controls",button("replace-"+pool,()=>openApi(account),"big",local("New key","Yeni anahtar")),
+        button("remove-"+pool,()=>openApi(account,true),"big bad",local("Remove","Kaldır")))));
+  }
+  nodes.push(div("note",local("To use a model for paid work, ask your coordinator to add it to the project profile with your approval.",
+    "Ücretli işlerde kullanmak için yöneticinden modeli senin onayınla proje profiline eklemesini iste.")));
+  return nodes;
+}
+function openApi(account=null, remove=false) {
+  const box=apiForm=div("card stack api"), step=div("stack"), status=div("note");
+  box.key="api-editor";
+  status.setAttribute("role","status");
+  const cancel=button("cancel-api",()=>{cancelApi(); render()},"big",local("Cancel","Vazgeç"));
+  const store=account?.store || data.api.store;
+  const title=remove ? local("Remove account and delete its key?","Hesap ve anahtarı silinsin mi?") :
+    account ? local("New key","Yeni anahtar") : apiTitle();
+  box.append(div("caption",el("h2","",title),cancel),step,status);
+  function field(label,type="text") {
+    const input=el("input");
+    input.type=type;
+    input.autocomplete="off";
+    input.setAttribute("aria-label",label);
+    if (type==="number") input.step="any";
+    step.append(el("label","",label,input));
+    return input;
+  }
+  function next(text,fn) {
+    step.append(button("api-next",fn,"big primary",text));
+  }
+  async function send(fields,done) {
+    const busy=fields.action==="try";
+    const controls=Array.from(box.querySelectorAll("button,input,select"));
+    controls.forEach(node=>node.disabled=true);
+    status.textContent=busy ? local("Trying each model…","Modeller deneniyor…") : local("Please wait…","Lütfen bekle…");
+    try {
+      const pending=post("api",fields);
+      delete fields.key;
+      const [response,result]=await pending;
+      if (apiForm!==box) return;
+      if (!response.ok) {
+        status.textContent=result?.message || retry();
+        if (busy) { apiDraft=""; step.replaceChildren() }
+        return;
+      }
+      status.textContent="";
+      done(result);
+    } catch {
+      status.textContent=busy ? local("Check your accounts and spending before trying again.","Tekrar denemeden önce hesaplarını ve harcamanı kontrol et.") : retry();
+    } finally {
+      controls.forEach(node=>node.disabled=false);
+    }
+  }
+  function saved() {
+    apiDraft="";
+    apiForm=null;
+    render();
+    toast(remove ? local("Account and key removed.","Hesap ve anahtar silindi.") : local("Saved.","Kaydedildi."));
+  }
+  if (account) step.append(el("b","",account.name),div("dim",account.address));
+  if (remove) {
+    next(local("Delete both","İkisini de sil"),()=>send({action:"remove",pool:account.pool},saved));
+  } else {
+    let provider, address, runner;
+    if (!account) {
+      const providers=data.api.providers, info=div("note",providers.DeepSeek), custom=div("stack");
+      provider=picker("api-provider","DeepSeek",[...Object.keys(providers).map(p=>[p,p]),["custom",local("Another address","Başka adres")]],
+        local("Provider","Sağlayıcı"),p=>{
+          info.textContent=providers[p] || "";
+          custom.hidden=p!=="custom";
+          key.value="";
+        });
+      step.append(provider,info,custom);
+      address=el("input");
+      address.placeholder=local("HTTPS address","HTTPS adresi");
+      runner=picker("api-runner","claude",[["claude","Claude · Messages"],["codex","Codex · Responses"]],
+        local("App","Uygulama"),()=>{});
+      custom.append(el("label","",local("Server address","Sunucu adresi"),address),runner);
+      custom.hidden=true;
+    }
+    const key=field(local("API key","API anahtarı"),"password");
+    if (store==="file") step.append(div("warn",local("No system key store found. UOS will save this key unencrypted in a private file only you can read (0600).",
+      "Sistem anahtar deposu bulunamadı. UOS anahtarı yalnızca senin okuyabildiğin özel bir dosyada şifresiz saklayacak (0600).")));
+    if (!account) step.append(div("note",local("Only use a trusted address. It receives the key to list models. No trial yet.",
+      "Yalnızca güvendiğin bir adres kullan. Model listesi için anahtar bu adrese gider. Deneme henüz başlamaz.")));
+    next(account ? local("Save key","Anahtarı kaydet") : local("Choose models","Modelleri seç"),()=>{
+      const value=key.value.trim();
+      key.value="";
+      if (account) send({action:"replace",pool:account.pool,key:value,store},saved);
+      else send({action:"models",provider:provider.value,address:address.value,runner:runner.value,key:value},choose);
+    });
+  }
+  function choose({draft,models}) {
+    apiDraft=draft;
+    step.replaceChildren();
+    const list=div("api-list");
+    for (const model of models) {
+      const check=el("input");
+      check.type="checkbox";
+      check.value=model;
+      list.append(el("label","label",check,model));
+    }
+    step.append(models.length ? list : div("note",local("No list available. Enter the model name.","Liste alınamadı. Model adını yaz.")));
+    const manual=field(local("Model names, separated by commas","Model adlarını virgülle ayır"));
+    const limit=field(local("Total spending limit","Toplam harcama sınırı"),"number");
+    const unit=picker("api-unit","USD",[["USD","USD"],["tokens",local("Tokens","Token")]],local("Unit","Birim"),()=>{});
+    step.append(unit);
+    next(local("Check cost","Ücreti gör"),()=>{
+      const selected=Array.from(list.querySelectorAll(":checked"),node=>node.value);
+      const names=[...new Set([...selected,...manual.value.split(",").map(m=>m.trim()).filter(Boolean)])];
+      if (!names.length || !(limit.valueAsNumber>0) || unit.value==="tokens" && !Number.isInteger(limit.valueAsNumber)) {
+        status.textContent=local("Choose a model and set a limit. Use whole numbers for tokens.",
+          "Model seç ve sınır belirle. Token için tam sayı gir.");
+        return;
+      }
+      review({action:"review",draft,models:names,limit:limit.valueAsNumber,unit:unit.value},Array.from(step.childNodes));
+    });
+  }
+  function review(fields,selection) {
+    send(fields,result=>{
+      const unit=fields.unit==="tokens" ? local("tokens","token") : "USD";
+      if (result.low) {
+        status.textContent=local("Limit too low for the estimate","Tahmin için sınır çok düşük")+" · "+result.estimate+" "+unit;
+        return;
+      }
+      step.replaceChildren();
+      if (result.missing) {
+        step.append(div("note",local("Enter your provider’s prices in USD per million tokens. Or go back and choose a token limit.",
+          "Sağlayıcının bir milyon token için dolar fiyatlarını gir. İstersen geri dönüp token sınırı seç.")));
+        const rates=result.missing.map(model=>{
+          step.append(el("b","",model));
+          return [model,field(local("Input","Giriş"),"number"),field(local("Output","Çıkış"),"number")];
+        });
+        next(local("Check cost","Ücreti gör"),()=>review({...fields,prices:Object.fromEntries(rates.map(([m,i,o])=>
+          [m,{input_usd:i.valueAsNumber,output_usd:o.valueAsNumber}]))},selection));
+      } else {
+        step.append(div("",fields.models.join(", ")),div("dim",local("Total limit","Toplam sınır")+" · "+fields.limit+" "+unit),
+          el("b","",local("Paid trials for all selected models. Estimated total","Seçilen modeller için ücretli deneme. Tahmini toplam")+" · "+result.estimate+" "+unit),
+          div("warn",local("Actual charges can be higher, even if a trial fails. Set a firm limit with your provider.",
+            "Deneme başarısız olsa bile ücret daha yüksek olabilir. Kesin sınırı sağlayıcında ayarla.")));
+        next(local("Try it","Dene"),()=>send({action:"try",draft:fields.draft,quote:result.quote,store},saved));
+      }
+      step.append(button("api-back",()=>{step.replaceChildren(...selection); status.textContent=""},"big",local("Back","Geri")));
+    });
+  }
+  render();
+}
 function accounts() {
   const group = data.groups[tab];
   return [subhead(t("accounts"),"accounts-back",()=>go("general"),t("general")),
     div("summary",el("h2","",t("quota")),data.advice[lang][tab],...reasons(tab)),
-    div("card",quotaRow(tab,group,true),...group.map(accountRow)),...jobs(tab)];
+    div("card",quotaRow(tab,group,true),...group.map(accountRow),apiLink()),...jobs(tab)];
 }
 function overview() {
   const groups = Object.entries(data.groups), running = data.jobs.filter(j=>j.kind==="running");
@@ -743,7 +921,7 @@ function overview() {
       waiting ? span("warn"," · ",local(waiting+" waiting for you",waiting+" iş seni bekliyor")) : null),
     groups.length && data.hints[lang] && !starting() ? div("",data.hints[lang]) : null,data.away[lang] || null);
   const quota = div("card quota",div("dim",t("quota")),groups.length ? null : empty(data.hints[lang]),
-    ...groups.flatMap(([p,g])=>[quotaRow(p,g),...reasons(p)]),...data.unread.map(word=>div("warn",t(word))));
+    ...groups.flatMap(([p,g])=>[quotaRow(p,g),...reasons(p)]),...data.unread.map(word=>div("warn",t(word))),apiLink());
   const budgets = data.budgets.length ? div("card budgets",el("h2","",local("API budget left","Kalan API bütçesi")),...data.budgets.map(budgetRow)) : null;
   const quick = div("card quick",button("running",()=>go("jobs"),"caption dim",local("Running jobs","Çalışan işler"),chevron()),
     ...running.slice(0,4).map(job=>jobRow(job,true)),running.length ? null : empty(data.jobs.length ? local("No jobs running.","Çalışan iş yok.") : t("no units")),
@@ -2385,7 +2563,7 @@ function focusKey(key, fallback) {
   (found || $("nav [aria-current]"))?.focus({preventScroll:true});
 }
 const tabs = () => ["general",...(data.relay ? ["chat","managers"] : []),"jobs","spend"];
-const shortcuts = () => [...tabs(),...Object.keys(data.groups),"todo","settings",phone ? "welcome" : "guide"];
+const shortcuts = () => [...tabs(),...Object.keys(data.groups),"todo","settings",phone ? "welcome" : "guide",...(apiAvailable() ? ["api"] : [])];
 const activeTab = () => tabs().includes(tab) ? tab : ["settings","guide"].includes(tab) && tabs().includes(returnTab) ? returnTab : "general";
 const linkedTab = () => {
   const key = location.hash.slice(1).toLowerCase();
@@ -2393,6 +2571,7 @@ const linkedTab = () => {
 };
 let returnTab="general", reading=0, received=0, clockTimer;
 function go(next,order=false) {
+  if (tab==="api" && next!=="api") cancelApi();
   if (next==="settings" && !["settings","guide"].includes(tab)) returnTab=tab;
   tab=next;
   if (tab==="settings" && !phone && !data.demo) managePhone();
@@ -2452,8 +2631,8 @@ function render() {
   const body = opened!==null ? details() : tab==="spend" ? spending() : tab==="jobs" ? jobs() :
     tab==="todo" ? [subhead(t("todo"),"todo-back",()=>go("general"),t("general")),todoSection()] :
     tab==="chat" ? chat() : tab==="managers" ? managers() : tab==="settings" ? settings() : tab==="guide" ? guide() : tab==="welcome" ? welcome() :
-    tab==="general" ? overview() : accounts();
-  $("main").className=opened!==null ? "details" : data.groups[tab] ? "accounts" : tab;
+    tab==="general" ? overview() : tab==="api" ? apiPage() : accounts();
+  $("main").className=opened!==null ? "details" : data.groups[tab] || tab==="api" ? "accounts" : tab;
   // A reader at the end of the chat stays there. For all others the message on top keeps its place.
   const top=node=>node.getBoundingClientRect().top, textTop=node=>top(node.querySelector(".text") || node);
   const before=$(".flow"), end=atEnd(), length=before && hiddenPart(before);

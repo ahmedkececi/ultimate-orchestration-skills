@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import re
+import secrets
 import shlex
 import stat
 import subprocess
@@ -19,7 +20,9 @@ from urllib.parse import urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import api_bridge
 import resolve_lanes as lanes
+import secret_store
 import shared_quota
 from benchmarks import price_text
 from catalogs import (PRICE_UNIT, RATE_FIELDS, _configure_stdio, official_url, registry, safe_output, valid_url,
@@ -183,6 +186,57 @@ def load(ws):
 def digest(card):
     config = {k: v for k, v in card.items() if k not in ("trials", "listed_prices", *NAMES)}
     return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+
+
+def panel_card(card):
+    # A valid, unused variable name keeps older readers compatible and fails closed there.
+    return bool(re.fullmatch(r"UOS_PANEL_[0-9a-f]{16}", card.get("key_env") or ""))
+
+
+def binding_path(ws, pool):
+    identity = hashlib.sha256(f"{ws.resolve()}\0{pool}".encode()).hexdigest()
+    return secret_store.folder(ws) / (identity + ".json")
+
+
+def binding(ws, pool, card):
+    path = binding_path(ws, pool)
+    shared_quota._exists(path)
+    entry = read(path)
+    if entry.get("digest") != digest(card):
+        raise ValueError("API account missing or changed. Check it in the panel.")
+    return entry
+
+
+def save_key(ws, pool, card, key, store):
+    path = binding_path(ws, pool)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if shared_quota._exists(path):
+        raise ValueError("Account already exists.")
+    name = secrets.token_hex(24)
+    secret_store.save(name, key, store=store)
+    try:
+        shared_quota.write_file(path, dict(name=name, digest=digest(card), store=store))
+    except Exception:
+        secret_store.delete(name, store=store)
+        raise
+
+
+def remove_key(ws, pool, card):
+    if panel_card(card):
+        entry = binding(ws, pool, card)
+        secret_store.delete(entry["name"], store=entry["store"])
+        binding_path(ws, pool).unlink()
+
+
+def key_for(ws, pool, card):
+    if panel_card(card):
+        entry = binding(ws, pool, card)
+        return secret_store.load(entry["name"], store=entry["store"])
+    if card["key_env"]:
+        key = os.getenv(card["key_env"])
+        if not key:
+            raise ValueError("Key missing. Set the card's environment variable.")
+        return key
 
 
 def ai_name(card):
@@ -595,17 +649,15 @@ def result(runner, output):
     return ok, message if isinstance(message, str) else "", tokens
 
 
-def launch(ws, pool, card, model, prompt, effort=None, unit=None, size=None):
+def launch(ws, pool, card, model, prompt, effort=None, unit=None, size=None, *, trial_key=None):
     now = datetime.now(timezone.utc)
     month = now.strftime("%Y-%m")
-    key = os.getenv(card["key_env"]) if card["key_env"] else None
-    if card["key_env"] and not key:
-        raise ValueError("Key missing. Set the card's environment variable.")
+    key = trial_key if trial_key is not None else key_for(ws, pool, card)
     check_limit(ws, pool, card, now)
-    with TemporaryDirectory(dir=ws / ".orchestration") as tmp:
+    with TemporaryDirectory(dir=ws / ".orchestration") as tmp, api_bridge.worker(card, key) as (local, token):
         home = Path(tmp) / "home"
         home.mkdir()
-        cmd, env = client(card, model, home, key, effort)
+        cmd, env = client(local, model, home, token, effort)
         clean = {"PATH": env["PATH"], "HOME": str(home)}
         cwd = ws
         if unit is None:
@@ -651,15 +703,20 @@ def launch(ws, pool, card, model, prompt, effort=None, unit=None, size=None):
             raise ValueError("Content check failed. Choose a model that follows the file request.")
 
 
-def trial(ws, pool, card, model, yes):
+def trial(ws, pool, card, model, yes, *, trial_key=None):
     if model not in card["models"]:
         raise ValueError("Add the exact model ID to the card first.")
     if budget_kind(card):
         label = "USD" if card["limit"] == "money" else "tokens"
-        print(f"Trial estimate: {estimate(card, model):f} {label}. Set a limit at the provider.", flush=True)
+        if trial_key is None:
+            print(f"Trial estimate: {estimate(card, model):f} {label}. Set a limit at the provider.", flush=True)
         if not yes:
             raise ValueError("Review the estimate and repeat with --yes.")
     record = dict(date=datetime.now(timezone.utc).date().isoformat(), digest=digest(card), passed=False)
+    if trial_key is not None:
+        launch(ws, pool, card, model, TRIAL_PROMPT, trial_key=trial_key)
+        card["trials"][model] = dict(record, passed=True)
+        return
     try:
         launch(ws, pool, card, model, TRIAL_PROMPT)
         record["passed"] = True
@@ -684,7 +741,7 @@ def run(ws, uid, prompt):
         card = load(ws).get(pool)
         if not card or digest(card) != snap.get("connection") or not approved(card, model):
             raise ValueError("Card or trial changed. Repeat the trial and reserve a new unit.")
-        if card["key_env"] and not os.getenv(card["key_env"]):
+        if card["key_env"] and not panel_card(card) and not os.getenv(card["key_env"]):
             raise ValueError("Set the key variable before starting.")
         state[lanes.PENDING_KEY][uid]["started_at"] = lanes.format_iso_precise(datetime.now(timezone.utc))
         lanes._write_json_atomic(path, state)
@@ -710,7 +767,7 @@ def model_prices(values):
     return prices
 
 
-def use_listed_prices(ws, card):
+def use_listed_prices(ws, card, *, partial=False):
     from spend import load_prices
 
     base = card["base_url"]
@@ -725,20 +782,21 @@ def use_listed_prices(ws, card):
         if "input" not in row or not row.get("url"):
             continue
         source = row["url"]
+        matched = host == urlsplit(source).hostname or (host == "api.z.ai" and urlsplit(source).hostname == "docs.z.ai")
         for pid, provider in providers.items():
             runtime = provider.get("runtime", {})
             endpoint = runtime.get("entrypoint", "") if runtime.get("mode") == "api" else ""
             if official_url(source, provider) and (
                 official_url(base, provider) or host in (API_HOSTS.get(pid), urlsplit(endpoint).hostname)
             ):
+                matched = True
                 break
-        else:
-            if host != urlsplit(source).hostname:
-                hints.append(f"{model}: maker price {price_text(row)} {PRICE_UNIT}.")
-                continue
+        if not matched:
+            hints.append(f"{model}: maker price {price_text(row)} {PRICE_UNIT}.")
+            continue
         rates[model] = {field: row[key] for field, key in zip(PRICES, RATE_FIELDS) if key in row}
         sources[model] = source
-    if hints:
+    if hints and not partial:
         raise ValueError("Give the endpoint's prices. " + " ".join(hints))
     if sources:
         card.update(model_prices=rates, listed_prices=sources)
@@ -826,11 +884,14 @@ def main(argv=None):
             with state_lock(path):
                 cards = add_names(load(ws))
                 if args.command == "remove":
+                    remove_key(ws, pool, cards[pool])
                     del cards[pool]
                 elif args.command == "rename":
                     rename(cards, pool, args.name.strip())
                 else:
                     old = cards.get(pool, {})
+                    if panel_card(old):
+                        raise ValueError("Remove the API account in the panel before replacing it.")
                     card = dict(runner=args.runner, base_url=args.base_url.rstrip("/"), models=args.model,
                                 key_env=None if args.key_env == "none" else args.key_env, data_class=args.data_class,
                                 limit=args.limit, trials={})

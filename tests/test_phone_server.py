@@ -98,6 +98,15 @@ class PhoneTests(unittest.TestCase):
         self.assertEqual(self.http("/pair", fields=fields)[0], 403)
         return cookie.split(";")[0]
 
+    def test_paired_phone_cannot_manage_api_keys(self):
+        self.serve()
+        cookie = self.pair()
+        path = f"/p/{link.project_id(self.ws)}/api"
+        with patch.object(app.web_panel.api_accounts, "action") as action:
+            for kind in ("models", "replace", "try", "remove"):
+                self.assertEqual(self.http(path, cookie, {"action": kind, "key": "invented"})[0], 404)
+            action.assert_not_called()
+
     def test_wrong_guesses_only_lock_out_the_sender(self):
         self.serve()
         fields = dict(secret=link.pair_start(self.ws), name="Phone")
@@ -606,6 +615,33 @@ class PageTests(unittest.TestCase):
             location.replace=path=>sent.push(path);
             """ + setup + "\n" + code + "\nawait tick(); await tick();\n" + checks)
 
+    def test_api_key_clears_before_reply_and_cost_precedes_trial(self):
+        self.page("""
+            DATA.api={providers:{DeepSeek:"provider.example"},accounts:[],store:"file"};
+            Node.prototype.querySelectorAll=function(s){return this.all().filter(n=>n.matches(s))};
+            Node.prototype.replaceChildren=function(...nodes){this.textContent="";this.append(...nodes)};
+        """, """
+            await press("add-api");
+            assert.ok(text().includes("0600"));
+            const password=body.all().find(n=>n.type==="password");
+            password.value="invented";
+            answer=[true,{draft:"ticket",models:[]}];
+            find("api-next").onclick();
+            assert.ok(!password.value);
+            await tick();
+            assert.ok(sent[0][0]==="api" && sent[0][1].key==="invented");
+            body.all().find(n=>n.type==="text").value="demo";
+            body.all().find(n=>n.type==="number").valueAsNumber=8;
+            answer=[true,{quote:"reviewed",estimate:"0.015"}];
+            await press("api-next");
+            assert.ok(text().includes("Paid trials") && text().includes("0.015"));
+            assert.ok(sent.length===2 && sent[1][1].action==="review");
+            answer=[true,{}];
+            await press("api-next");
+            assert.ok(sent[2][1].action==="try" && !JSON.stringify(sent.slice(1)).includes("invented"));
+            assert.ok(!JSON.stringify(stored).includes("invented"));
+        """)
+
     def test_desktop_token_leaves_history_and_survives_reload(self):
         for reload in (False, True):
             self.page("""
@@ -639,6 +675,7 @@ class PageTests(unittest.TestCase):
     def test_chat_project_switch_and_permission_only_on_tap(self):
         self.page("""
             document.documentElement.setAttribute("data-phone","");
+            DATA.api={providers:{DeepSeek:"provider.example"},accounts:[],store:"file"};
             location.search="?chat=0123456789abcdef";
             const Notification=window.Notification={permission:"default",requestPermission:async()=>{sent.push("tap");return "granted"}};
             window.PushManager={};
@@ -655,6 +692,8 @@ class PageTests(unittest.TestCase):
             assert(sent.includes("/p/0123456789abcdef/data"));
             assert(!sent.includes("tap"));
             assert(!find("notices"));
+            go("general");
+            assert(!find("add-api") && !shortcuts().includes("api"));
             go("settings");
             assert(find("notices"));
             await press("notices");

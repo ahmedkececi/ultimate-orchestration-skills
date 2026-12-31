@@ -142,7 +142,9 @@ class ConnectionTests(unittest.TestCase):
         self.assertNotIn(KEY, str(cmd))
         self.assertNotIn("wrong", env.values())
         self.assertNotIn("LAB_KEY", env)
-        self.assertEqual(env["ANTHROPIC_AUTH_TOKEN"], KEY)
+        self.assertNotIn(KEY, str(env))
+        self.assertRegex(env["ANTHROPIC_BASE_URL"], r"^http://127\.0\.0\.1:\d+$")
+        self.assertTrue(env["ANTHROPIC_AUTH_TOKEN"])
         self.assertEqual(env["ANTHROPIC_SMALL_FAST_MODEL"], MODEL)
         self.assertNotEqual(env["HOME"], os.environ["HOME"])
         if Path(kwargs["cwd"]) != self.ws:
