@@ -767,6 +767,70 @@ class PageTests(unittest.TestCase):
             assert(text().includes("open its panel once"));
         """)
 
+    def test_a_new_user_sees_one_step_at_a_time_and_then_one_suggestion_a_day(self):
+        self.page("""
+            DATA.guide={reading:false,profile:false,job:false,phone:false};
+            const groups=DATA.groups; DATA.groups={};
+            DATA.relay.enabled=false; DATA.relay.phase="off";
+            const jar={};
+            Object.defineProperty(document,"cookie",{get:()=>Object.entries(jar).map(row=>row.join("=")).join("; "),
+              set:line=>{const [key,value]=line.split(";")[0].split("="); jar[key]=value}});
+            let written; navigator.clipboard={writeText:async value=>{written=value}};
+        """, """
+            assert(text().includes("0 / 3") && text().includes("Sign in to one AI app"));
+            assert(text().includes("One is enough") && !text().includes("Open a new chat in this project"));
+            data.guide.reading=true; render(); assert(!text().includes("0 / 3")); data.guide.reading=false;
+            data.groups=groups; render();
+            assert(text().includes("1 / 3") && text().includes("Open a new chat in this project"));
+            const copies=body.all().filter(n=>n.key?.startsWith("copy-"));
+            assert.equal(copies.length,Object.keys(groups).length);
+            await press(copies[0].key);
+            assert(written.startsWith("/uos-opus Set up UOS"));
+            assert(text().includes("Copied"));
+            data.guide.profile=true; render();
+            assert(text().includes("2 / 3") && text().includes("Start small"));
+            await press("guide-hide");
+            assert(!text().includes("2 / 3"));
+            assert(text().includes("Suggestion"));
+            data.guide.job=true; render();
+            assert(text().includes("Go on when your quota ends") && !text().includes("Manage from your phone"));
+            await press("tip-later");
+            assert(!text().includes("Suggestion"));  // Not two on one day.
+            assert.equal(jar.uos_seen,"start.relay");
+            jar.uos_tip=1; render();
+            assert(text().includes("Suggestion") && !text().includes("Go on when your quota ends"));
+            jar.uos_tips="off"; render();
+            assert(!text().includes("Suggestion"));
+            go("settings"); await press("open-guide");
+            for (const words of ["What you can do","Go on when your quota ends","Manage from your phone","All features"]) assert(text().includes(words));
+            await press("tips"); assert.match(document.cookie,/uos_tips=on/);
+            lang="tr"; render(); assert(text().includes("Neler yapabilirsin")); lang="en";
+            await press("guide-back"); assert.equal(tab,"settings");
+            go("guide"); listeners.keydown({key:"Escape",target:body,preventDefault(){}}); assert.equal(tab,"settings");
+            data.guide=null; go("general"); assert(!text().includes("Suggestion"));
+        """)
+
+    def test_a_new_phone_starts_with_its_own_steps_until_they_are_done(self):
+        for android, relay, search, starts in ((False, False, "", True), (True, False, "", True), (False, True, "", False),
+                                               (False, False, "?chat=0123456789abcdef", False)):
+            with self.subTest(android=android, relay=relay, search=search):
+                self.page(f"""
+                    document.documentElement.setAttribute("data-phone","");
+                    location.search="{search}";
+                    navigator.userAgent={'"Android"' if android else '"iPhone"'};
+                    navigator.standalone=false;
+                    DATA.relay.enabled={str(relay).lower()};
+                    fetch=async route=>reply(200,route==="/projects"?{{"0123456789abcdef":"Shop"}}:structuredClone(DATA));
+                """, f"""
+                    assert.equal(tab,{'"welcome"' if starts else '"chat"'});
+                    if (tab==="welcome") {{
+                      assert(text().includes("Your phone is connected") && text().includes("Turn on automatic handover"));
+                      assert(!find("open-guide"));
+                      data.relay.enabled=true; render(); assert(text().includes("Your phone is ready"));
+                      await press("welcome-done"); assert.equal(tab,"chat"); assert.match(document.cookie,/uos_seen=welcome/);
+                    }}
+                """)
+
     def test_desktop_approval_link_and_steps_in_both_languages(self):
         self.page("""
             const approval="https://login.tailscale.com/f/serve?node=example";
@@ -781,7 +845,7 @@ class PageTests(unittest.TestCase):
             assert(text().includes("Onayla"));
             answer=[true,{ready:true,shared:true,devices:[{id:"a",name:"iPhone",installed:true,notices:true}]}];
             await managePhone();
-            assert.equal((text().match(/✓/g)||[]).length,4);
+            assert.equal((text().match(/✓/g)||[]).length,5);
             assert(find("remove-a"));
         """)
 

@@ -499,6 +499,19 @@ class Reader:
                 client = None
         return todo.panel_action(self.workspace, action, text if action == "add" else number, client)
 
+    def guide(self):
+        """What a new user has done already. The page shows the next step from this."""
+        if self.demo:
+            return None
+        folder, phone = self.workspace / ".orchestration", False
+        with suppress(*dashboard.BROKEN):
+            import phone_link
+
+            phone = bool(phone_link.devices())
+        log = folder / "units.jsonl"
+        return {"reading": "quota" in self.screen.processes, "profile": (folder / "project-profile.md").is_file(),
+                "job": log.is_file() and log.stat().st_size > 0, "phone": phone}
+
     def relay_word(self, text):
         return RELAY_WORDS.get(text) or self.relay.WORDS.get(text) or PUBLISH_WORDS.get(text, text)
 
@@ -700,7 +713,7 @@ class Reader:
                 "budgets": [{"name": row["label"], **{key: row[key] for key in ("spent", "limit", "unit", "pct", "period")}}
                             for row in screen.data["budgets"]],
                 "queue": screen.data["queue"], "unread": screen.data["unread"],
-                "away": self.away, "spend": spending(screen, self.demo), "todo": self.todo_snapshot(),
+                "guide": self.guide(), "away": self.away, "spend": spending(screen, self.demo), "todo": self.todo_snapshot(),
                 "relay": self.relay_snapshot()}
 
 

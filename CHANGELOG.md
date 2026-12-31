@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **A guide for new users.** The panel shows three first steps, one at a time: sign in, introduce your project, give your first job. Each has the link or the text you need, and the panel goes on by itself. After that it suggests one feature a day at most, when it fits your work. You can hide the steps and turn off the suggestions. **Guide** in Settings shows everything again.
+- **Help with the phone.** The panel links to Tailscale and says where to tap on iPhone and Android. Your phone shows its own remaining steps after pairing. `uos doctor` also checks the phone connection.
+
 ### Changed
 
 - **All projects in one panel.** Tap the project name at the top left to change projects, now also in the panel on the computer. A project joins the list when you open its panel once. Your phone shows it too, without a new QR code or a second icon. If you want to choose the projects for the phone yourself, turn off "Add projects automatically" under Connected phones in Settings.

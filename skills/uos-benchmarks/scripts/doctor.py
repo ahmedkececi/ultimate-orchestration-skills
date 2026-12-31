@@ -25,6 +25,7 @@ import manager_lock
 import orchestration_hook
 import read_quota
 import resolve_lanes as lanes
+from state_lock import file_mutex
 from uos import HERE, command_language
 
 
@@ -326,6 +327,27 @@ def check_files(workspace, add, say):
                         f"{rel}:{number} konumundaki anahtarı kaldır ve gerçekse yenile."))
 
 
+def check_phone(add, say):
+    import phone_link
+
+    file, lock = (phone_link.config_dir() / name for name in ("phone.json", "phone-server.lock"))
+    try:
+        if not file.is_file() or not phone_link._read(file)["devices"]:
+            return add("ok", say("No phone is paired. The panel pairs one under Settings.",
+                                 "Bağlı telefon yok. Panelde Ayarlar’dan bağlayabilirsin."))
+        phone_link.status()
+        if lock.is_file():  # This check changes nothing, so it does not create the file.
+            with file_mutex(lock, timeout_sec=0):
+                pass  # Nobody holds it, so the server is off.
+    except TimeoutError:
+        return add("ok", say("The phone connection is on.", "Telefon bağlantısı açık."))
+    except phone_link.PhoneError as exc:
+        return add("note", say("Your phone cannot connect.", "Telefonun bağlanamıyor."), say(exc.text(), exc.text("tr")))
+    add("note", say("The phone connection is off.", "Telefon bağlantısı kapalı."),
+        say("Open the panel with uos. To start it with your chat, change this under Settings.",
+            "Paneli uos ile aç. Sohbetinle birlikte başlaması için Ayarlar’dan seç."))
+
+
 def checks(workspace, add, say):
     now = datetime.now(timezone.utc)
     try:
@@ -371,6 +393,7 @@ def checks(workspace, add, say):
     check_hooks(workspace, add, say)
     check_lock(workspace, now, add, say)
     check_files(workspace, add, say)
+    check_phone(add, say)
     update = check_updates.check_for_updates(workspace, cached_only=True)
     if update["update_available"]:
         latest = update["latest_version"]

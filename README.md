@@ -73,7 +73,7 @@ $uos-sol Set up UOS here. Show me the accounts, allowed files and checks before 
 
 Sign in through the client yourself. Approve only the accounts and files you want, and mark private files. UOS does not recognise them by itself. Your rules are saved in `.orchestration/project-profile.md`, local usage in `.orchestration/provider-state.json`.
 
-**Set up `uos`.** If you used the plugin or `npx`, open `/uos-panel` once in chat (`$uos-panel` in Codex). Keep the panel link private. Then `uos why --role coding --unit-size m` shows which model has room for a medium task. If something looks wrong, run `uos doctor`. If the terminal cannot find `uos`, ask the chat to [check your command path](examples/live-panel.md#open-it).
+**Set up `uos`.** If you used the plugin or `npx`, open `/uos-panel` once in chat (`$uos-panel` in Codex). Keep the panel link private. The panel shows your next step, and **Guide** in its settings lists what else you can do. Then `uos why --role coding --unit-size m` shows which model has room for a medium task. If something looks wrong, run `uos doctor`. If the terminal cannot find `uos`, ask the chat to [check your command path](examples/live-panel.md#open-it).
 
 **Give it a real task.** Pick a failing test in your project. Try this in the same chat.
 

@@ -213,6 +213,7 @@ class WebPanelTests(unittest.TestCase):
         self.assertNotIn(name, page)
         self.assertIn("textContent", page)
         page = page.replace("http://www.w3.org/2000/svg", "")  # The name of a format. Nothing is loaded from there.
+        page = re.sub(r'away\("https://[^"]+"', "", page)  # Links for the user to open. Nothing is loaded from there either.
         self.assertNotRegex(page, r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|https?://|(?:src|href)=['\"]//")
         _, headers, body = self.request(self.path + "data")
         self.assertEqual(headers.get_content_type(), "application/json")
@@ -234,6 +235,21 @@ class WebPanelTests(unittest.TestCase):
         self.assertEqual(len(data["groups"]["codex"]), 6)
         self.assertEqual(len(data["spend"]["daily"]), 30)
         self.assertTrue(any(job["checks"] and job["cost"] and job["files"] for job in data["jobs"]))
+
+    def test_the_guide_follows_what_the_user_has_done(self):
+        folder = self.ws / ".orchestration"
+        reader = web_panel.Reader(self.ws, False)
+        (folder / "project-profile.md").unlink(missing_ok=True)
+        (folder / "units.jsonl").unlink(missing_ok=True)
+        with patch("phone_link.devices", return_value=[]):
+            self.assertEqual(reader.guide(), dict(reading=False, profile=False, job=False, phone=False))
+        (folder / "project-profile.md").touch()
+        self.log_unit("first", finish=None)
+        with patch("phone_link.devices", return_value=[{"id": "a", "name": "Phone"}]):
+            self.assertEqual(reader.guide(), dict(reading=False, profile=True, job=True, phone=True))
+        with patch("phone_link.devices", side_effect=ValueError):
+            self.assertFalse(reader.guide()["phone"])
+        self.assertIsNone(web_panel.Reader(None, True).guide())
 
     def test_browser_opens_once_unless_disabled(self):
         for extra in ([], ["--no-open"]):

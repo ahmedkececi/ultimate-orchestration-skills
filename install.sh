@@ -789,6 +789,7 @@ fi
 if [ "$ROLLBACK" -eq 0 ] && [ -n "$STARTER_CMD" ]; then
   printf '\nDone! Open your client in this project root and paste:\n'
   printf '  %s Check my installed CLIs (claude, codex, agy) and sign-in status, guide me through installing or signing in to the ones I want to use, set up .orchestration/ if missing, and wait for me to give you a task to delegate.\n' "$STARTER_CMD"
+  printf '\nThen type uos in the project. The panel shows your next step.\n'
 elif [ "$ROLLBACK" -eq 0 ]; then
   printf '\nDone! Usage for the installed skills:\n'
   for skill in $SKILLS; do

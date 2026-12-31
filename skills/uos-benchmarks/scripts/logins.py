@@ -215,6 +215,8 @@ def main(argv=None):
         except (OSError, ValueError, RuntimeError) as error:
             parser.exit(1, f"Logins failed: {error}\n")
         print("Added: " + (", ".join(added) or "nothing. The project needs no list or already has one."))
+        print("When the setup is done, tell the user in one sentence, in their language, that /uos-panel ($uos-panel in Codex) "
+              "opens the panel and that it shows the next step there.")
         return 0
     now = datetime.now(timezone.utc)
     for name, login in names.items():

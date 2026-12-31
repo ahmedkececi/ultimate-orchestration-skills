@@ -29,7 +29,7 @@ HTTPS_PORT = 17443  # Keep the same origin even when the local panel changes por
 APPROVAL = re.compile(r"https://(?:login|console|controlplane)\.tailscale\.com/[^\s<>\"'\\]+")
 UNSAFE = "UOS cannot safely open the phone settings."
 WORDS = {
-    "Install Tailscale on this computer.": "Bu bilgisayara Tailscale kur.",
+    "Install Tailscale on this computer. {0}": "Bu bilgisayara Tailscale kur. {0}",
     "Open Tailscale and sign in.": "Tailscale'i aç ve giriş yap.",
     "Approve this computer in Tailscale.": "Tailscale'de bu bilgisayarı onayla.",
     "Open Tailscale and connect.": "Tailscale'i aç ve bağlan.",
@@ -75,7 +75,7 @@ def tailscale():
     for path in paths:
         if path.is_file() and os.access(path, os.X_OK):
             return str(path)
-    raise PhoneError("Install Tailscale on this computer.")
+    raise PhoneError("Install Tailscale on this computer. {0}", "https://tailscale.com/download")
 
 
 def _run(program, *args):

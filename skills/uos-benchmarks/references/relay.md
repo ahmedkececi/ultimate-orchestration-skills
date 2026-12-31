@@ -73,7 +73,7 @@ The panel becomes an app on your phone, with notices. It uses [Tailscale](https:
 2. On the computer open **Settings**, then **Connected phones**. Choose **Show QR** and scan it with the phone’s camera.
 3. Add the page to the home screen and open UOS there. If it asks for a code, choose **Get a code** beside your phone on the computer. On your phone, open **Settings** and tap **Turn on notices**. Choose the project here if you have several.
 
-You do this once. A paired phone controls every project where the relay is on or that you shared. It can approve a push or release and turn on **Full access**. Its cookie lasts one year and renews on use. When Tailscale Serve supplies a login, UOS links the phone to that login at pairing or on its next visit. Remove a phone in the same place. After a restart of the computer, open the panel or start the relay once.
+You do this once. A paired phone controls every project in its list. A project joins when you open its panel or turn on its relay, unless you turn off **Add projects automatically**. It can approve a push or release and turn on **Full access**. Its cookie lasts one year and renews on use. When Tailscale Serve supplies a login, UOS links the phone to that login at pairing or on its next visit. Remove a phone in the same place. After a restart of the computer, open the panel or start the relay once, or turn on **Start with my chat**.
 
 ## What is stored and sent
 
@@ -158,7 +158,7 @@ Panel, telefonunda bildirim gönderen bir uygulama olur. Kendi cihazların aras�
 2. Bilgisayarda **Ayarlar**’ı aç. **Bağlı telefonlar** bölümünde **QR göster**’i seç ve kodu telefonun kamerasıyla okut.
 3. Sayfayı ana ekrana ekle ve UOS’u oradan aç. Kod isterse bilgisayarda telefonunun yanındaki **Kod al**’ı seç. Telefonda **Ayarlar**’ı açıp **Bildirimleri aç**’a dokun. Birden fazla proje varsa buradan seçebilirsin.
 
-Bunu bir kez yaparsın. Eşleşen telefon, devrin açık olduğu veya paylaştığın tüm projeleri yönetir. Yükleme ve yayın izni verebilir, **Tam yetki**'yi açabilir. Telefonun çerezi bir yıl geçerlidir ve her kullanımda yenilenir. Tailscale Serve hesap bilgisini iletirse UOS telefonu eşleşirken veya ilk ziyarette o hesaba bağlar. Telefonu aynı yerden kaldırabilirsin. Bilgisayar yeniden başlarsa paneli bir kez aç veya devri başlat.
+Bunu bir kez yaparsın. Eşleşen telefon, listesindeki tüm projeleri yönetir. Bir projenin panelini veya devrini açınca proje listeye girer. İstemezsen **Projeleri otomatik ekle**'yi kapat. Yükleme ve yayın izni verebilir, **Tam yetki**'yi açabilir. Telefonun çerezi bir yıl geçerlidir ve her kullanımda yenilenir. Tailscale Serve hesap bilgisini iletirse UOS telefonu eşleşirken veya ilk ziyarette o hesaba bağlar. Telefonu aynı yerden kaldırabilirsin. Bilgisayar yeniden başlarsa paneli bir kez aç, devri başlat veya **Sohbetimle birlikte başlat** ayarını aç.
 
 ## Neler saklanır ve gönderilir
 

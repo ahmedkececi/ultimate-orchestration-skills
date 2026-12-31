@@ -18,6 +18,29 @@ import resolve_lanes as lanes
 
 
 class DoctorTests(unittest.TestCase):
+    def test_the_phone_connection_is_checked_only_when_a_phone_is_paired(self):
+        import phone_link
+
+        rows = []
+        say, add = lambda en, tr: en, lambda *row: rows.append(row)
+        folder = self.root / "config"
+        with patch.object(phone_link, "config_dir", return_value=folder), patch.object(phone_link, "status") as status:
+            doctor.check_phone(add, say)
+            self.assertFalse(folder.exists())
+            status.assert_not_called()
+            folder.mkdir()
+            with patch.object(phone_link, "_read", return_value={"devices": [{}]}):
+                (folder / "phone.json").touch()
+                doctor.check_phone(add, say)
+                (folder / "phone-server.lock").touch()
+                doctor.check_phone(add, say)
+                with doctor.file_mutex(folder / "phone-server.lock", timeout_sec=0):
+                    doctor.check_phone(add, say)
+                status.side_effect = phone_link.PhoneError("Install Tailscale on this computer. {0}", "https://tailscale.com/download")
+                doctor.check_phone(add, say)
+        self.assertEqual([row[0] for row in rows], ["ok", "note", "note", "ok", "note"])
+        self.assertIn("https://tailscale.com/download", rows[-1][2])
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

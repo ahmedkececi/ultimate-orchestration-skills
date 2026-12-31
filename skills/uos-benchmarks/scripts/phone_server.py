@@ -34,7 +34,7 @@ HEAD = b"""<link rel="manifest" href="/manifest.webmanifest">
 
 
 def error(exc):
-    approval = link.APPROVAL.search(exc.text())
+    approval = re.search(r"https://\S+", exc.text())  # A page that solves the problem.
     return {"error": {lang: exc.text(lang) for lang in ("en", "tr")},
             "approval": approval[0] if approval else None}
 

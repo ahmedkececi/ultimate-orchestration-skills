@@ -73,7 +73,7 @@ $uos-sol Bu projede UOS ayarlarını yap. Profili kaydetmeden önce hesapları, 
 
 Oturumu kullandığın araçta kendin aç. Yalnızca istediğin hesaplara ve dosyalara izin ver, özel dosyaları işaretle. UOS onları kendiliğinden tanımaz. Kuralların `.orchestration/project-profile.md` dosyasına, yerel kota bilgisi `.orchestration/provider-state.json` dosyasına kaydedilir.
 
-**`uos` komutunu hazırla.** Eklenti veya `npx` ile kurduysan sohbette bir kez `/uos-panel` aç (Codex’te `$uos-panel`). Panel bağlantısını paylaşma. Sonra `uos why --role coding --unit-size m` orta büyüklükte bir iş için hangi modelde yer olduğunu gösterir. Bir sorun varsa `uos doctor` çalıştır. Terminal `uos` komutunu bulamıyorsa sohbette [komutun bulunduğu klasörü kontrol etmesini](examples/live-panel.md#paneli-açma) iste.
+**`uos` komutunu hazırla.** Eklenti veya `npx` ile kurduysan sohbette bir kez `/uos-panel` aç (Codex’te `$uos-panel`). Panel bağlantısını paylaşma. Panel sıradaki adımını gösterir, ayarlarındaki **Rehber** de başka neler yapabileceğini anlatır. Sonra `uos why --role coding --unit-size m` orta büyüklükte bir iş için hangi modelde yer olduğunu gösterir. Bir sorun varsa `uos doctor` çalıştır. Terminal `uos` komutunu bulamıyorsa sohbette [komutun bulunduğu klasörü kontrol etmesini](examples/live-panel.md#paneli-açma) iste.
 
 **İlk işi ver.** Projende başarısız olan bir test seç. Aynı sohbette şöyle yazabilirsin.
 

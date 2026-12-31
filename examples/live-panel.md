@@ -69,6 +69,7 @@ Tabs are at the top on a computer and at the bottom on a phone. They hide while 
 - In **To-do**, choose **Start** beside a task. Open **•••** to finish or drop it.
 - Switch between the list and board in **Jobs**. Open a job for files, checks, tokens and estimated cost.
 - Open **Settings** with the sliders button to change the language or choose System, Light or Dark. The browser remembers both choices in cookies. Pair a phone here on the computer. On your phone you can turn on notices.
+- New here? **General** shows your next step, one at a time. **Guide** in Settings lists what you can do, with the text to copy.
 - Change projects with the name at the top left, on the computer and on the phone. A project joins the list when you open its panel once. To choose the projects for the phone yourself, turn off **Add projects automatically** in Settings.
 - Turn on **Start with my chat** in Settings to use your phone without opening the panel first. The phone connection then starts when you open a chat in a project with UOS.
 
@@ -192,6 +193,7 @@ Sekmeler bilgisayarda üstte, telefonda altta durur. Telefonda yazarken gizlenir
 - **Yapılacaklar** bölümünde görevin yanındaki **Başlat**’ı seç. Bitirmek veya bırakmak için **•••** menüsünü aç.
 - **İşler**’i liste veya pano olarak görebilirsin. Dosyalar, kontroller, token ve tahmini maliyet için işi aç.
 - Dil ve görünüm için sağ üstteki düğmeyle **Ayarlar**’ı aç. Sistem, Açık veya Koyu seçebilirsin. Tarayıcı iki tercihini de çerezlerde saklar. Bilgisayardan telefonunu burada bağla. Telefonda bildirimleri açabilirsin.
+- Yeni misin? **Genel** sayfası sıradaki adımını tek tek gösterir. Ayarlar'daki **Rehber** yapabileceklerini, kopyalayacağın metinle birlikte listeler.
 - Bilgisayarda ve telefonda sol üstteki addan proje değiştir. Bir projenin panelini bir kez açınca proje listeye girer. Telefondaki projeleri kendin seçmek istersen Ayarlar'da **Projeleri otomatik ekle**'yi kapat.
 - Telefonu paneli açmadan kullanmak için Ayarlar'da **Sohbetimle birlikte başlat**'ı aç. UOS'lu bir projede sohbet açınca telefon bağlantısı da başlar.
 

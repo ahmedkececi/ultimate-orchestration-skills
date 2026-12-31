@@ -28,7 +28,7 @@ body { display:flex; flex-direction:column; overflow:hidden; position:relative; 
 body > * { flex:none }
 main { flex:1; min-height:0; overflow:auto; padding:20px max(24px, (100% - 1120px)/2) 32px }
 main > * + *, .stack > * + * { margin-top:14px }
-main:is(.details,.accounts,.settings,.todo,.spend) { padding-inline:max(24px,(100% - 760px)/2) }
+main:is(.details,.accounts,.settings,.todo,.spend,.guide,.welcome) { padding-inline:max(24px,(100% - 760px)/2) }
 button,select,input,summary { min-height:44px; min-width:44px; font:inherit; color:inherit; cursor:pointer }
 button { padding:0; background:none; border:0; border-radius:12px; text-align:left; overflow-wrap:anywhere }
 select,input { background:transparent; border:1px solid var(--edge); border-radius:12px; padding:6px 10px; max-width:100% }
@@ -92,6 +92,17 @@ nav .pill.warn { background:#f5c768; color:#1d1503; font-size:.6875rem; text-ali
 .back,.edit { color:var(--dim); font-size:.875rem; gap:4px }
 .overview { display:grid; grid-template-columns:1.6fr 1fr; align-items:start; gap:16px }
 .no-hint { display:none }
+.card.starter { padding-block:16px; margin-bottom:16px }
+.starter > .caption { margin-bottom:6px }
+.starter .steps-list { list-style:none; padding:0; margin:0 }
+.starter .steps-list li { padding-block:7px; color:var(--dim) }
+.starter .steps-list li[aria-current] { color:var(--ink) }
+.starter .steps-list p { margin-block:4px 10px; color:var(--dim) }
+.starter pre,.tip pre { white-space:pre-wrap; margin-block:0 10px }
+.starter .controls { flex-wrap:wrap }
+.starter a.big { display:inline-block; min-height:44px; line-height:30px; border-radius:12px }
+.tip { padding-block:14px }
+.tip p { margin-block:4px 10px; color:var(--dim) }
 .no-hint+.summary { grid-column:1/-1 }
 .budgets .budget:last-child { padding-bottom:2px }
 .summary { color:var(--dim); padding-inline:4px; font-size:.8125rem; line-height:1.55 }
@@ -362,7 +373,7 @@ svg.sign { fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:roun
   [data-typing] nav,body:has(div.chat) .barline { display:none }
   body:has(.subhead) .barline { display:flex; padding-block:8px 0 }
   body:has(.subhead) :is(.brand,#settings) { display:none }
-  main,main:is(.details,.accounts,.settings,.todo,.spend) { padding:0 14px 22px }
+  main,main:is(.details,.accounts,.settings,.todo,.spend,.guide,.welcome) { padding:0 14px 22px }
   main > * + *, .stack > * + * { margin-top:12px }
   main:has(.chat) { padding:0 }
   body:has(header[hidden]) main { padding-top:20px; padding-bottom:calc(22px + env(safe-area-inset-bottom)) }
@@ -607,7 +618,7 @@ const usd = v => price(v,true);
 const pct = v => local(number(v) + "%", "%" + number(v));
 const t = (word, values={}) => (data.words[lang][word] || word).replace(/\{(\w+)\}/g, (_, k) => values[k]);
 const label = p => ({claude:"Claude", codex:"Codex", gemini:"Gemini", chat:local("Chat","Sohbet"),
-  managers:local("Managers","Yöneticiler"), settings:local("Settings","Ayarlar")})[p] || t(p);
+  managers:local("Managers","Yöneticiler"), settings:local("Settings","Ayarlar"), guide:local("Guide","Rehber")})[p] || t(p);
 const name = a => a.name || t("main");
 const sample = text => data.demo && lang==="tr" && data.samples?.[text] || text;
 const sum = values => values.reduce((a,b) => a + b, 0);
@@ -715,7 +726,7 @@ function overview() {
     div("",local(running.length+(running.length===1 ? " job running" : " jobs running"),running.length+" iş çalışıyor"),
       late ? span("warn"," · ",local(late+" late",late+" iş gecikti")) : null,
       waiting ? span("warn"," · ",local(waiting+" waiting for you",waiting+" iş seni bekliyor")) : null),
-    groups.length && data.hints[lang] ? div("",data.hints[lang]) : null,data.away[lang] || null);
+    groups.length && data.hints[lang] && !starting() ? div("",data.hints[lang]) : null,data.away[lang] || null);
   const quota = div("card quota",div("dim",t("quota")),groups.length ? null : empty(data.hints[lang]),
     ...groups.flatMap(([p,g])=>[quotaRow(p,g),...reasons(p)]),...data.unread.map(word=>div("warn",t(word))));
   const budgets = data.budgets.length ? div("card budgets",el("h2","",local("API budget left","Kalan API bütçesi")),...data.budgets.map(budgetRow)) : null;
@@ -725,7 +736,146 @@ function overview() {
   const relay = data.relay, next = relay?.candidates?.find(r=>r.pool===relay.following);
   const manager = relay && !relay.error ? button("current-manager",()=>go("managers"),"card caption",
     span("",el("b","",relayNow()[0]),next ? span("note",local("Next account","Sıradaki hesap")+" · "+next.label) : null),chevron()) : null;
-  return [div("overview",relayHint(),summary,div("stack",quota,budgets),div("stack",quick,todoSection(),manager))];
+  return [guideCard(),div("overview",relayHint(),summary,div("stack",quota,budgets),div("stack",quick,todoSection(),manager))].filter(Boolean);
+}
+
+// The guide. A new user sees one step at a time. Suggestions come later, one a day and only when they fit.
+const seen = key => (document.cookie.match(/(?:^|; )uos_seen=([\w.]*)/)?.[1] || "").split(".").includes(key);
+function see(key) {
+  const old = document.cookie.match(/(?:^|; )uos_seen=([\w.]*)/)?.[1];
+  if (!seen(key)) keep("uos_seen",[old,key].filter(Boolean).join("."));
+  render();
+}
+const tipsOff = () => /(?:^|; )uos_tips=off(?:;|$)/.test(document.cookie);
+function copyButton(text, caption, cls="big primary") {
+  return button("copy-"+text,()=>navigator.clipboard?.writeText(text).then(()=>{copied=text; render()},()=>{}),cls,
+    copied===text ? local("Copied","Kopyalandı") : caption || local("Copy","Kopyala"));
+}
+function away(url, text, cls="big") {
+  const node = el("a",cls,text);
+  node.href = url;
+  node.target = "_blank";
+  node.rel = "noopener noreferrer";
+  return node;
+}
+// Only the first open step shows its details.
+function stepList(steps) {
+  const next = steps.findIndex(step=>!step.done);
+  return el("ol","steps-list",...steps.map((step,i)=>{
+    const node = el("li","",step.done ? span("good","✓ ") : i+1+". ",i===next ? el("b","",step.title) : step.title,...(i===next ? step.inside : []));
+    if (i===next) node.setAttribute("aria-current","step");
+    return node;
+  }));
+}
+const starters = {claude:["Claude Code","/uos-opus"], codex:["Codex","$uos-sol"], gemini:["Antigravity","/uos-neon"]};
+function firstSteps() {
+  const setup = local("Set up UOS for this project. Show me the accounts, the files you may change and the checks before you save the profile. Wait for me before you start any work.",
+    "Bu projede UOS ayarlarını yap. Profili kaydetmeden önce hesapları, erişim izni verilecek dosyaları ve kontrolleri bana göster. İşe başlamak için benden haber bekle.");
+  const job = local("Find one small bug in this project. Give the fix to a suitable model with UOS. Then show me what changed and the result of the test.",
+    "Bu projede küçük bir hata bul. Düzeltmeyi UOS ile uygun bir modele ver. Bitince neyin değiştiğini ve testin sonucunu göster.");
+  return [
+    {done:Object.keys(data.groups).length>0, title:local("Sign in to one AI app","Bir yapay zekâ uygulamasında oturum aç"), inside:[
+      el("p","",local("One is enough. Install it and sign in. This page goes on by itself.","Biri yeter. Kur ve oturum aç. Bu sayfa kendiliğinden ilerler.")),
+      div("controls",away("https://code.claude.com/docs/en/setup","Claude Code"),away("https://github.com/openai/codex#readme","Codex"),
+        away("https://antigravity.google/docs/install/?tab=cli","Antigravity"))]},
+    {done:data.guide.profile, title:local("Introduce your project","Projeni tanıt"), inside:[
+      el("p","",local("Open a new chat in this project and paste this. Your manager asks a few questions and sets everything up.",
+        "Bu projede yeni bir sohbet aç ve bunu yapıştır. Yöneticin birkaç soru sorar ve gerisini hazırlar.")),
+      el("pre","",setup),div("controls",...Object.keys(data.groups).filter(p=>starters[p]).map(p=>
+        copyButton(starters[p][1]+" "+setup,copied===starters[p][1]+" "+setup ? null : local("Copy for ","Kopyala: ")+starters[p][0])))]},
+    {done:data.guide.job, title:local("Give your first job","İlk işini ver"), inside:[
+      el("p","",local("Write in the same chat what you want, in your own words. Start small. For example:",
+        "Aynı sohbete ne istediğini kendi cümlelerinle yaz. Küçük bir işle başla. Örnek:")),
+      el("pre","",job),div("controls",copyButton(job))]}];
+}
+const starting = () => Boolean(data.guide) && !phone && !data.guide.reading && !seen("start") && firstSteps().some(step=>!step.done);
+// Codex uses $ for skills.
+const skill = text => (data.groups.codex && !data.groups.claude ? "$" : "/")+text;
+function tips() {
+  const accounts = Object.entries(data.groups).flatMap(([p,g])=>g.map(a=>[p,a])), low = accounts.find(([,a])=>a.used>=80);
+  const {open,closed} = data.todo, phones = data.guide?.phone, find = local(
+    "Find all AI accounts on this computer and ask me which ones you may use in this project.",
+    "Bu bilgisayardaki bütün yapay zekâ hesaplarını bul ve bu projede hangilerini kullanabileceğini bana sor.");
+  const visit = (page,text) => cls => button("tip-go-"+page,()=>go(page),cls,text);
+  return [
+    {key:"relay", fits:data.relay && !data.relay.error && !data.relay.enabled && data.relay.candidates.length>1, title:local("Go on when your quota ends","Kotan bitince iş durmasın"),
+      text:local("Turn on automatic handover. The next AI then goes on where yours stopped.","Otomatik devri aç. Sıradaki yapay zekâ kaldığın yerden devam eder."),
+      act:visit("managers",local("Open Managers","Yöneticiler’i aç"))},
+    {key:"protect", fits:low, title:local("Save the account that runs low","Azalan kotanı koru"),
+      text:local("Write this in the chat. The account then gets only the work that no other account can do.","Bunu sohbete yaz. O hesaba yalnızca başka hesabın yapamayacağı işler gider."),
+      copy:skill("uos-protect "+({codex:"chatgpt",gemini:"gemini"}[low?.[0]] || "claude"))},
+    {key:"overnight", fits:open.length>2, title:local("Let your list run overnight","Listen gece çalışsın"),
+      text:local("Write this in the chat before you leave. Your manager works through the to-do list and reports in the morning.",
+        "Ayrılmadan önce bunu sohbete yaz. Yöneticin yapılacaklar listesini sırayla yapar, sabah rapor verir."),copy:skill("uos-overnight")},
+    {key:"phone", fits:!phones, title:local("Manage from your phone","Telefonundan yönet"),
+      text:local("Pair it once with a QR code. Then write to your manager and answer its questions from anywhere.",
+        "QR koduyla bir kez eşleştir. Sonra yöneticine her yerden yaz, sorularını yanıtla."),act:visit("settings",local("Pair a phone","Telefon bağla"))},
+    {key:"second", fits:accounts.length===1, title:local("Add a second account","İkinci bir hesap ekle"),
+      text:local("If you have another subscription, sign in to it. Then write this in the chat. New work goes to the account with room.",
+        "Başka bir aboneliğin varsa onda da oturum aç, sonra bunu sohbete yaz. Yeni işler kotası olan hesaba gider."),copy:find},
+    {key:"todo", fits:!open.length && !closed.length, title:local("Write down what comes next","Aklına geleni listeye yaz"),
+      text:local("Add it to the to-do list. Choose Start and your manager takes it.","Yapılacaklar’a ekle. Başlat’ı seçince yöneticin o işi alır."),
+      act:visit("todo",local("Open the list","Listeyi aç"))},
+    {key:"awake", fits:phones, title:local("Leave the computer without worry","Bilgisayarın başından rahatça ayrıl"),
+      text:local("Write this in the chat before you go. The computer stays awake for 12 hours, so your messages from the phone arrive.",
+        "Ayrılırken bunu sohbete yaz. Bilgisayar 12 saat uyanık kalır, telefondan yazdıkların ulaşır."),copy:skill("uos-awake")},
+    {key:"memory", fits:data.jobs.length>4, title:local("Do not explain the same thing twice","Aynı şeyi iki kez anlatma"),
+      text:local("Write this in the chat. UOS finds your corrections and decisions and asks before it notes them.",
+        "Bunu sohbete yaz. UOS düzeltmelerini ve kararlarını bulur, sana sorup proje notlarına ekler."),copy:skill("uos-memory")}];
+}
+function tipRow(tip, later) {
+  const cls = later ? "big primary" : "big";
+  return div("tip",el("b","",tip.title),el("p","",tip.text),tip.copy ? el("pre","",tip.copy) : null,
+    div("controls",tip.copy ? copyButton(tip.copy,null,cls) : tip.act(cls),later));
+}
+function guideCard() {
+  if (!data.guide || phone || data.guide.reading) return null;
+  if (starting()) {
+    const steps = firstSteps();
+    return div("card starter",div("caption",el("h2","",local("Get started","Başlangıç")),
+      span("dim",steps.filter(step=>step.done).length+" / "+steps.length)),stepList(steps),
+      button("guide-hide",()=>see("start"),"dim",local("Hide. You find it in Settings.","Gizle. Ayarlar’da bulursun.")));
+  }
+  if (tipsOff() || Date.now()-(document.cookie.match(/(?:^|; )uos_tip=(\d+)/)?.[1] || 0)<72e6) return null;
+  const tip = tips().find(row=>row.fits && !seen(row.key));
+  return tip ? div("card starter",div("dim",local("Suggestion","Öneri")),tipRow(tip,button("tip-later",()=>{
+    keep("uos_tip",Date.now());
+    see(tip.key);
+  },"big",local("Got it","Anladım")))) : null;
+}
+function guide() {
+  const steps = data.guide && firstSteps(), title = local("Show a suggestion now and then","Ara sıra öneri göster");
+  return [subhead(label("guide"),"guide-back",()=>go("settings"),label("settings")),
+    steps ? div("card starter",el("h2","",local("Get started","Başlangıç")),stepList(steps)) : null,
+    section(local("What you can do","Neler yapabilirsin"),[...tips().filter(tip=>tip.key!=="relay" || data.relay).map(tip=>tipRow(tip)),
+      div("tip",away("https://github.com/ahmedkececi/ultimate-orchestration-skills/blob/main/docs/features"+local("",".tr")+".md",
+        local("All features","Bütün özellikler")))]),
+    div("card",setting(title,local("At most one a day, on the General page.","Genel sayfasında, günde en çok bir tane."),toggle("tips",!tipsOff(),title,()=>{
+      keep("uos_tips",tipsOff() ? "on" : "off");
+      render();
+    })))].filter(Boolean);
+}
+// The first page on a phone, until each step is done or the user goes on.
+function phoneSteps() {
+  const android = /Android/.test(navigator.userAgent), steps = [{done:Boolean(installed), title:local("Put UOS on your home screen","UOS’u ana ekrana ekle"), inside:[
+    el("p","",android ? local("Open the ⋮ menu, choose Add to Home screen or Install app, then open the UOS icon.",
+      "⋮ menüsünü aç, Ana ekrana ekle veya Uygulamayı yükle’yi seç, sonra UOS simgesini aç.")
+      : local("Tap the Share button, choose Add to Home Screen, then open the UOS icon.",
+        "Paylaş düğmesine dokun, Ana Ekrana Ekle’yi seç, sonra UOS simgesini aç.")),
+    el("p","",local("If it asks for a code, choose Get a code beside your phone in Settings on the computer.",
+      "Kod isterse bilgisayarda Ayarlar’ı aç ve telefonunun yanındaki Kod al’ı seç."))]}];
+  if ("Notification" in window && "PushManager" in window && navigator.serviceWorker && Notification.permission!=="denied") steps.push({done:subscribed || Notification.permission==="granted",
+    title:local("Turn on notices","Bildirimleri aç"), inside:[el("p","",local("You hear when your manager asks something or finishes.","Yöneticin bir şey sorunca veya işi bitirince haberin olur.")),
+      div("controls",button("welcome-notices",()=>notices(true),"big primary",pushBusy ? "…" : local("Turn on notices","Bildirimleri aç"))),pushError ? div("warn",pushError) : null]});
+  if (data.relay && !data.relay.error) steps.push({done:data.relay.enabled, title:local("Turn on automatic handover","Otomatik devri aç"), inside:[
+    el("p","",local("You need it to write to your manager from here.","Yöneticine buradan yazabilmen için gerekir.")),
+    div("controls",button("welcome-relay",()=>go("managers"),"big primary",local("Open Managers","Yöneticiler’i aç")))]});
+  return steps;
+}
+function welcome() {
+  const steps = phoneSteps(), ready = steps.every(step=>step.done);
+  return [title(ready ? local("Your phone is ready","Telefonun hazır") : local("Your phone is connected","Telefonun bağlandı")),div("card starter",stepList(steps),
+    button("welcome-done",()=>{see("welcome"); go("chat")},ready ? "big primary" : "dim",ready ? local("Open the chat","Sohbeti aç") : local("Go on without this","Bunsuz devam et")))];
 }
 
 const accountOf = job => Object.values(data.groups).flat().find(a=>a.key===job.account);
@@ -1206,6 +1356,7 @@ const icons = {
   general:"M4 11.5 12 5l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5h-5v5H5a1 1 0 0 1-1-1z",
   chat:"M5 5h14a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 16h-7l-4.5 4v-4H5A1.5 1.5 0 0 1 3.5 14.5v-8A1.5 1.5 0 0 1 5 5z",
   managers:"M12 4v4M12 16v4M5 8h14v8H5zM9 12h.1M15 12h.1",
+  guide:"M12 6c-2-1.6-5-2-8-1.6V18c3-.4 6 0 8 1.6 2-1.6 5-2 8-1.6V4.4C17 4 14 4.4 12 6zM12 6v13.6",
   jobs:"M9 6h11M9 12h11M9 18h11M4 6h.1M4 12h.1M4 18h.1",
   spend:"M5 20V11M12 20V4M19 20v-6",
   settings:"M4 7h9M17 7h3M4 17h3M11 17h9M15 4.8v4.4M9 14.8v4.4",
@@ -1335,13 +1486,22 @@ async function managePhone(action="status", id, on) {
 function phoneSettings() {
   const {devices=[],ready,shared,auto,start,serving,svg,code,error,approval}=phones;
   const last=svg || code ? null : devices.at(-1);
-  const step=(done,en,tr)=>el("li","",done ? span("good","✓ ") : null,local(en,tr));
-  const steps=el("ol","",
-    step(ready,"Install Tailscale on this computer and your phone. Sign in to both with the same account.",
-               "Bu bilgisayara ve telefona Tailscale kur. İkisinde de aynı hesapla giriş yap."),
-    step(last,"Scan the QR with your phone’s camera.","QR kodunu telefonun kamerasıyla okut."),
-    step(last?.installed,"Add to Home Screen and open UOS.","Ana ekrana ekle ve UOS’u aç."),
-    step(last?.notices,"Turn on notices.","Bildirimleri aç."));
+  const step=(done,en,tr,...inside)=>({done,title:local(en,tr),inside});
+  const steps=div("starter",stepList([
+    step(ready,"Install Tailscale on this computer and your phone","Bu bilgisayara ve telefona Tailscale kur",
+      el("p","",local("It connects your own devices privately and is free for personal use. Sign in to both with the same account.",
+        "Kendi cihazlarını özel olarak bağlar, kişisel kullanımda ücretsizdir. İkisinde de aynı hesapla giriş yap.")),
+      div("controls",away("https://tailscale.com/download",local("Get Tailscale","Tailscale’i indir")))),
+    step(last,"Scan the QR with your phone’s camera","QR kodunu telefonun kamerasıyla okut",
+      el("p","",local("Choose Show QR above.","Yukarıdaki QR göster’i seç."))),
+    step(last?.installed,"Add it to the home screen and open UOS there","Ana ekrana ekle ve UOS’u oradan aç",
+      el("p","",local("iPhone: the Share button, then Add to Home Screen. Android: the ⋮ menu, then Add to Home screen or Install app.",
+        "iPhone: Paylaş düğmesi, sonra Ana Ekrana Ekle. Android: ⋮ menüsü, sonra Ana ekrana ekle veya Uygulamayı yükle."))),
+    step(last?.notices,"Turn on notices on the phone","Telefonda bildirimleri aç",
+      el("p","",local("Open Settings in UOS on your phone.","Telefondaki UOS’ta Ayarlar’ı aç."))),
+    ...(data.relay && !data.relay.error ? [step(data.relay.enabled,"Turn on automatic handover","Otomatik devri aç",
+      el("p","",local("You need it to write to your manager from the phone.","Telefondan yöneticine yazabilmen için gerekir.")),
+      div("controls",button("phone-relay",()=>go("managers"),"big",local("Open Managers","Yöneticiler’i aç"))))] : [])]));
   const act=(key,en,tr,cls="")=>button("phone-"+key,()=>managePhone(key),"big "+cls,local(en,tr));
   const actions=div("controls",act("pair","Show QR","QR göster","primary"));
   if (devices.length && !shared) actions.append(act("share","Add this project","Bu projeyi ekle"));
@@ -1414,6 +1574,7 @@ function settings() {
       keep("uos_theme",theme);
       appearance();
     })));
+  if (!phone) list.append(row("guide",label("guide"),button("open-guide",()=>go("guide"),"big",local("Open","Aç"))));
   const nodes = [subhead(label("settings"),"settings-back",()=>go(returnTab),label(returnTab)),list];
   if (phone) {
     const info = [];
@@ -2104,15 +2265,15 @@ function focusKey(key, fallback) {
   (found || $("nav [aria-current]"))?.focus({preventScroll:true});
 }
 const tabs = () => ["general",...(data.relay ? ["chat","managers"] : []),"jobs","spend"];
-const shortcuts = () => [...tabs(),...Object.keys(data.groups),"todo","settings"];
-const activeTab = () => tabs().includes(tab) ? tab : tab==="settings" && tabs().includes(returnTab) ? returnTab : "general";
+const shortcuts = () => [...tabs(),...Object.keys(data.groups),"todo","settings",phone ? "welcome" : "guide"];
+const activeTab = () => tabs().includes(tab) ? tab : ["settings","guide"].includes(tab) && tabs().includes(returnTab) ? returnTab : "general";
 const linkedTab = () => {
   const key = location.hash.slice(1).toLowerCase();
   return ({overview:"general",units:"jobs",spending:"spend",relay:"managers","to-do":"todo"})[key] || key;
 };
 let returnTab="general", reading=0, received=0, clockTimer;
 function go(next,order=false) {
-  if (next==="settings" && tab!=="settings") returnTab=tab;
+  if (next==="settings" && !["settings","guide"].includes(tab)) returnTab=tab;
   tab=next;
   if (tab==="settings" && !phone && !data.demo) managePhone();
   opened=todoAsk=todoMenu=editing=null;
@@ -2123,7 +2284,7 @@ function go(next,order=false) {
   root.removeAttribute("data-typing");
   render();
   if (tab!=="chat") $("main").scrollTop=0;
-  focusKey(tab==="settings" ? "settings-back" : data.groups[tab] ? "accounts-back" : tab==="todo" ? "todo-back" : "tab-"+tab);
+  focusKey(["settings","guide"].includes(tab) ? tab+"-back" : data.groups[tab] ? "accounts-back" : tab==="todo" ? "todo-back" : "tab-"+tab);
 }
 // Only a new snapshot restarts the eight seconds. A successful poll can return the same marks.
 function tickClock() {
@@ -2170,7 +2331,7 @@ function render() {
   }));
   const body = opened!==null ? details() : tab==="spend" ? spending() : tab==="jobs" ? jobs() :
     tab==="todo" ? [subhead(t("todo"),"todo-back",()=>go("general"),t("general")),todoSection()] :
-    tab==="chat" ? chat() : tab==="managers" ? managers() : tab==="settings" ? settings() :
+    tab==="chat" ? chat() : tab==="managers" ? managers() : tab==="settings" ? settings() : tab==="guide" ? guide() : tab==="welcome" ? welcome() :
     tab==="general" ? overview() : accounts();
   $("main").className=opened!==null ? "details" : data.groups[tab] ? "accounts" : tab;
   // A reader at the end of the chat stays there. For all others the message on top keeps its place.
@@ -2222,7 +2383,7 @@ document.addEventListener("keydown",event=>{
     reordering=relayMore=false;
     render();
   }
-  else if (key==="Escape" && !list.includes(tab)) go(tab==="settings" ? returnTab : "general");
+  else if (key==="Escape" && !list.includes(tab)) go(tab==="settings" ? returnTab : tab==="guide" ? "settings" : "general");
   else if (event.target.matches(".composer textarea") && key==="Enter" && !event.shiftKey && !event.isComposing
            && matchMedia("(pointer:fine)").matches) {
     event.preventDefault();
@@ -2269,7 +2430,9 @@ async function load() {
       }
       marks=next.marks || {};
       if (next.relay) rememberChat(next.relay.chat);
+      const first=!data;
       data={...data,...next};  // Parts that did not change are not sent again.
+      if (first && phone && !location.search && !seen("welcome") && phoneSteps().some(step=>!step.done)) tab="welcome";
       followReply();
       for (const job of data.jobs) if (job.since) job.elapsed=seconds(job.since,data.time);
     } else problem=response.status===503 ? "invalid" : "offline";

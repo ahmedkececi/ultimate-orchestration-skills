@@ -97,7 +97,9 @@ class LoginTests(unittest.TestCase):
         state = self.ws / ".orchestration" / "provider-state.json"
         state.parent.mkdir()
         state.write_text('{"codex": {"status": "up", "five_hour_pct": 5}}')
-        self.assertEqual(logins.main(["--workspace", str(self.ws), "--add", "--skip", "claude:lab"]), 0)
+        with patch("builtins.print") as output:
+            self.assertEqual(logins.main(["--workspace", str(self.ws), "--add", "--skip", "claude:lab"]), 0)
+        self.assertIn("/uos-panel", output.call_args.args[0])  # The manager then shows a new user the panel.
         homes = codex_pool.load_config(state.parent / "codex-pool.json")["homes"]
         self.assertEqual([(home["name"], home["tier"]) for home in homes], [("main", "personal"), ("work", "business")])
         self.assertEqual(Path(homes[1]["path"]), self.home / ".codex-work")
