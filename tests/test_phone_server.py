@@ -223,17 +223,82 @@ class PhoneTests(unittest.TestCase):
         first = self.serve()
         cookie = self.pair()
         with patch.object(app, "launch") as start, patch.object(app, "running", return_value=False):
+            with link.store() as data:
+                data["auto"] = False
             app.start(self.second)
             self.assertNotIn(self.second, app.projects().values())
             app.web_panel.relay_state.set_enabled(self.second, True)
             app.start(self.second)
-            self.assertEqual(start.call_count, 2)
+            self.assertNotIn(self.second, app.projects().values())
+            with link.store() as data:
+                data["auto"] = True
+            app.start(self.second)
+            self.assertEqual(start.call_count, 3)
         second = self.serve()
         self.assertNotEqual(first.server_port, second.server_port)
         self.assertEqual(self.calls[-1][-1], "http://127.0.0.1:" + str(second.server_port))
         self.assertIn(link.project_id(self.second), json.loads(self.http("/projects", cookie)[2]))
-        app.web_panel.relay_state.set_enabled(self.second, False)
-        self.assertNotIn(self.second, app.projects().values())
+
+    def test_opening_a_panel_puts_the_project_on_the_phone_unless_turned_off(self):
+        plain = self.root / "plain"
+        plain.mkdir()
+        app.start(self.ws)  # Also before the first phone.
+        app.start(plain)
+        self.assertEqual(app.projects(), {link.project_id(self.ws): self.ws})
+        self.serve()
+        cookie = self.pair()
+        self.assertIs(app.manage(self.ws, {"action": "status"})["auto"], True)
+        app.web_panel.relay_state.set_enabled(self.second, True)
+        with link.store() as data:
+            link.remember(data, self.second, False)  # As written by v4.8.1.
+        self.assertIn(self.second, app.projects().values())
+        self.assertIsNone(app.manage(self.ws, {"action": "auto"}))
+        self.assertIsNone(app.manage(self.ws, {"action": "auto", "on": 0}))
+        result = app.manage(self.ws, {"action": "auto", "on": False})
+        self.assertEqual((result["auto"], result["shared"]), (False, True))
+        self.assertIn(self.second, app.projects().values())  # Nothing disappears from the phone.
+        third = self.root / "deep/shop"
+        (third / ".orchestration").mkdir(parents=True)
+        app.start(third)
+        self.assertNotIn(third, app.projects().values())
+        self.assertIn(third, app.projects(phone=False).values())
+        self.assertFalse(app.manage(third, {"action": "status"})["shared"])
+        self.assertTrue(app.manage(third, {"action": "auto", "on": True})["shared"])
+        names = json.loads(self.http("/projects", cookie)[2])
+        self.assertCountEqual(names.values(), [self.root.name + "/shop", "other", "deep/shop"])
+
+    def test_the_panel_on_the_computer_changes_projects_in_place(self):
+        app.start(self.second)
+        reader = app.web_panel.Reader(self.ws, False)
+        desktop = self.serve(app.web_panel.Server(0, reader))
+        self.addCleanup(desktop.stop_readers)
+        a, b = map(link.project_id, (self.ws, self.second))
+        host = f"127.0.0.1:{self.port_number}"
+        own, other = desktop.path, desktop.root + f"p/{b}/"
+        self.assertEqual(own, desktop.root + f"p/{a}/")
+        self.assertEqual(desktop.projects(), {a: self.ws, b: self.second})
+        self.assertEqual(self.http(other, host=host)[2].count(b"<main>"), 1)
+        data = json.loads(self.http(other + "data", host=host)[2])
+        self.assertEqual((data["project"], data["projects"]), ("other", {a: "shop", b: "other"}))
+        item = {"action": "add", "text": "Only here"}
+
+        def send(path, fields, origin="http://" + host):
+            return self.http(path, fields=fields, host=host, origin=origin)[0]
+
+        self.assertEqual(send(other + "todo", item, ""), 403)
+        self.assertEqual(send(other + "todo", item), 200)
+        opened = json.loads(self.http(other + "data", host=host)[2])["todo"]["open"]
+        self.assertEqual([row["text"] for row in opened], ["Only here"])
+        self.assertFalse(reader.read()["todo"]["open"])
+        self.assertEqual(list(desktop.readers), [self.second])  # The own project has its one reader.
+        unknown = desktop.root + "p/" + "0" * 16 + "/"
+        self.assertEqual(send(unknown + "todo", item), 404)
+        self.assertEqual(send(unknown + "phone", {"action": "status"}), 404)
+        self.assertEqual(self.http(unknown + "data", host=host)[0], 404)
+        self.assertEqual(self.http("/p/" + b + "/data", host=host)[0], 404)  # Never without the token.
+        self.assertEqual(self.http(other + "data", host="other.invalid")[0], 403)
+        self.assertEqual(send(other + "phone", {"action": "auto", "on": False}), 200)
+        self.assertEqual(self.http(other + "history?before=2", host=host)[0], 200)
 
     def test_a_slow_project_does_not_hold_up_another(self):
         self.serve()
@@ -629,6 +694,34 @@ class PageTests(unittest.TestCase):
             flowTop=0; listeners.scroll({target:$(".flow")}); await tick();
             assert.equal(sent.at(-1),"/p/0123456789abcdef/history?before=3");
             assert(find("message-2"));
+        """)
+
+    def test_desktop_project_switch_keeps_the_page_and_the_setting_is_a_switch(self):
+        self.page("""
+            const token="/"+"a".repeat(43)+"/";
+            location.pathname=token+"p/0123456789abcdef/";
+            location.hash="";
+            DATA.projects={"0123456789abcdef":"Shop","aaaaaaaaaaaaaaaa":"Book"};
+            const original=fetch;
+            fetch=async(route,options)=>original(route.split("/").at(-1),options);
+            answer=[true,{ready:true,shared:false,auto:false,devices:[{id:"a",name:"iPhone"}]}];
+        """, """
+            assert.equal(stored["uos-panel"],token+"p/0123456789abcdef/");
+            assert.equal(find("project").value,"0123456789abcdef");
+            go("settings"); await tick(); await tick();
+            assert(find("phone-share"));
+            assert(!text().includes("open its panel once"));
+            assert.equal(find("phone-auto").getAttribute("aria-checked"),"false");
+            await press("phone-auto");
+            assert.deepEqual(sent.at(-1),["phone",{action:"auto",on:true}]);
+            go("chat");
+            find("project").oninput({target:{value:"0123456789abcdef"}});
+            assert.equal(sent.at(-1)[0],"phone");
+            find("project").oninput({target:{value:"aaaaaaaaaaaaaaaa"}});
+            assert.equal(sent.at(-1),token+"p/aaaaaaaaaaaaaaaa/#chat");
+            data.projects=choices={"0123456789abcdef":"Shop"};
+            go("settings");
+            assert(text().includes("open its panel once"));
         """)
 
     def test_desktop_approval_link_and_steps_in_both_languages(self):

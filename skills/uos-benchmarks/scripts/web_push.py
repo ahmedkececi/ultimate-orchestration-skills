@@ -200,20 +200,31 @@ def send(device_id):
     return status is not None and 200 <= status < 300
 
 
-def project_rows():
-    with store() as data:
-        return data.get("projects", {})
-
-
-def available(rows):
+def known(data):
+    """All projects of this computer that still exist. The panel on the computer lists them."""
     found = {}
-    for key, row in rows.items():
+    for key, row in data.get("projects", {}).items():
         ws = Path(row["path"])
         with suppress(OSError, ValueError):
-            if (ws.is_absolute() and ws.is_dir() and ws.resolve() == ws and project_id(ws) == key
-                    and (row["connected"] or relay_state.settings(ws)["enabled"])):
+            if ws.is_absolute() and ws.is_dir() and ws.resolve() == ws and project_id(ws) == key:
                 found[key] = ws
     return found
+
+
+def available(data):
+    """The projects that a paired phone can open."""
+    found = {}
+    for key, ws in known(data).items():
+        with suppress(OSError, ValueError):
+            if data["projects"][key]["connected"] or data.get("auto", True) and relay_state.settings(ws)["enabled"]:
+                found[key] = ws
+    return found
+
+
+def names(choices):
+    """Names for a list. Two folders with the same name also show the folder around them."""
+    seen = [ws.name for ws in choices.values()]
+    return {key: ws.name if seen.count(ws.name) == 1 else f"{ws.parent.name}/{ws.name}" for key, ws in choices.items()}
 
 
 def _save(notices, notice, closed=()):
@@ -238,9 +249,9 @@ def _notices(device, allowed):
 
 
 def take(device_id):
-    rows = project_rows()
-    choices = available(rows)
-    gone = rows.keys() - choices.keys()
+    with store() as data:
+        choices = available(data)
+        gone = data.get("projects", {}).keys() - choices.keys()
     saved = []
     with store() as data:
         for device in data["devices"]:
@@ -289,7 +300,7 @@ def deliver(title, body, at, question=0, *, cwd=None):
         pending = {row["question"] for device in data["devices"]
                    for row in (device.get("notices", {}).get(project), device.get("notice"))
                    if row and row.get("project") == project and row.get("question")}
-    choices = available(rows)
+    choices = available(data)
     ws = choices.get(project)
     if ws:
         title = ws.name

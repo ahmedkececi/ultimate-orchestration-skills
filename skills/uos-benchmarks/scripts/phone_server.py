@@ -2,7 +2,6 @@
 
 import argparse
 from contextlib import ExitStack, suppress
-from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -77,17 +76,17 @@ def launch(wait=False):
 
 
 def start(ws):
-    """Called when opening the computer panel or starting a relay. Never require Tailscale for either."""
+    """Called when opening the computer panel or starting a relay. Never require Tailscale for either.
+
+    This also puts the project on the list, so that nobody has to add it by hand."""
     with suppress(OSError, ValueError, subprocess.SubprocessError):
         ws = Path(ws).resolve()
         enabled = False
         with suppress(OSError, ValueError):
             enabled = web_panel.relay_state and web_panel.relay_state.settings(ws)["enabled"]
-        if not enabled and not (link.config_dir() / "phone.json").is_file():
-            return
         with link.store() as data:
-            if enabled:
-                link.remember(data, ws, False)
+            if enabled or (ws / ".orchestration").is_dir():
+                link.remember(data, ws, data.get("auto", True))
             needed = bool(data["devices"] or data.get("serve"))
         if needed and not running():
             launch()
@@ -103,10 +102,12 @@ def disconnect():
 def manage(ws, fields):
     """Desktop only. Never return hashes, push endpoints or file names."""
     action = fields.get("action")
-    if action not in ("status", "pair", "code", "share", "remove", "off"):
+    if action not in ("status", "pair", "code", "share", "auto", "remove", "off"):
         return None
     device = action in ("remove", "code")
-    if fields.keys() != ({"action", "id"} if device else {"action"}):
+    if fields.keys() != ({"action", "id"} if device else {"action", "on"} if action == "auto" else {"action"}):
+        return None
+    if action == "auto" and type(fields["on"]) is not bool:
         return None
     if device and not re.fullmatch("[0-9a-f]{32}", str(fields["id"])):
         return None
@@ -118,7 +119,8 @@ def manage(ws, fields):
                     data["devices"] = [d for d in data["devices"] if action == "remove" and d["id"] != fields["id"]]
                     if not data["devices"]:
                         data.pop("pair", None)
-                        data["projects"] = {k: v for k, v in data.get("projects", {}).items() if not v["connected"]}
+                        for row in data.get("projects", {}).values():  # The panel on the computer still lists them.
+                            row["connected"] = False
                 if not data["devices"]:
                     disconnect()
             elif action in ("pair", "code"):
@@ -128,10 +130,16 @@ def manage(ws, fields):
                     if not data["devices"]:
                         return None
                     link.remember(data, ws, True)
+            elif action == "auto":
+                with link.store() as data:
+                    # What the phone shows now stays. This project joins at once.
+                    for shown in [*web_push.available(data).values(), *([ws] if fields["on"] else [])]:
+                        link.remember(data, shown, True)
+                    data["auto"] = fields["on"]
         with link.store() as data:
             result.update(devices=[dict(id=d["id"], name=d["name"], installed=d.get("installed", False),
                                         notices=bool(d.get("endpoint"))) for d in data["devices"]],
-                          pending=pending(data), serving=bool(data.get("serve")))
+                          pending=pending(data), serving=bool(data.get("serve")), auto=data.get("auto", True))
         result["shared"] = ws in projects().values()
         # Pairing must let Serve ask for HTTPS consent. On other visits also
         # recover if the computer started up before Tailscale was ready.
@@ -154,8 +162,9 @@ def manage(ws, fields):
     return result
 
 
-def projects():
-    return web_push.available(web_push.project_rows())
+def projects(phone=True):
+    with link.store() as data:
+        return (web_push.available if phone else web_push.known)(data)
 
 
 class Handler(web_panel.Handler):
@@ -239,7 +248,7 @@ class Handler(web_panel.Handler):
     def private(self, path, post, device):
         if not post:
             if path == "/projects":
-                return self.json({k: ws.name for k, ws in projects().items()})
+                return self.json(web_push.names(projects()))
             if path == "/push":
                 return self.json({"key": web_push.public_key()})
             if path == "/notice":
@@ -265,39 +274,13 @@ class Handler(web_panel.Handler):
         route = re.fullmatch(r"/p/([0-9a-f]{16})/(relay|todo|data|" + web_panel.HISTORY + ")", path)
         if not route or post != (route[2] in ("relay", "todo")):
             return self.reply(404)
-        choices = projects()
-        ws = choices.get(route[1])
-        if ws is None:
-            return self.reply(404)
-        with self.server.lock:
-            if ws not in self.server.readers:
-                self.server.readers[ws] = web_panel.Reader(ws, False)
-            reader = self.server.readers[ws]
-            reader.users += 1
-        try:
-            if post:
-                return self.panel_action(reader, route[2] == "relay")
-            if route[3]:
-                return self.send_history(reader, route[3])
-            if "X-UOS-Chat" in self.headers:
-                return self.wait_chat(reader)
-            state = reader.read()
-            if not state:
-                return self.json(state, 503)
-            state = dict(state, projects={k: path.name for k, path in choices.items()})
-            self.send_state(state, web_panel.parts(state))
-        finally:
-            with self.server.lock:
-                reader.users -= 1
-                reader.last_used = time.monotonic()
+        self.project(projects(), *route.groups())
 
 
-class Server(ThreadingHTTPServer):
+class Server(web_panel.Projects):
     allow_reuse_address = False
 
     def __init__(self, port=0):
-        self.lock = threading.Lock()
-        self.readers = {}
         self.changed = threading.Event()
         page = (HERE / "web_panel.html").read_bytes().replace(b"<!-- app -->", HEAD)
         self.page = page.replace(b'<html lang="en">', b'<html lang="en" data-phone>')
@@ -307,14 +290,6 @@ class Server(ThreadingHTTPServer):
         for icon in ICONS:
             self.assets[icon["src"]] = ((HERE / icon["src"][1:]).read_bytes(), "image/png")
         super().__init__(("127.0.0.1", port), Handler)
-
-    def expire_readers(self):
-        cutoff = time.monotonic() - 300
-        with self.lock:
-            idle = [ws for ws, reader in self.readers.items() if not reader.users and reader.last_used < cutoff]
-            retired = [self.readers.pop(ws) for ws in idle]
-        for reader in retired:
-            reader.screen.stop()
 
 
 def run():
@@ -355,9 +330,7 @@ def run():
                 disconnect()
                 owner.close()
                 break
-        for reader in list(server.readers.values()):
-            with reader.read_lock:
-                reader.screen.stop()
+        server.stop_readers()
 
 
 if __name__ == "__main__":

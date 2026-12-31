@@ -68,7 +68,8 @@ Tabs are at the top on a computer and at the bottom on a phone. They hide while 
 - Tap a manager’s question to open it in **Chat**. In **Managers**, choose **Change order** to show or hide the arrows. These two tabs appear when the relay is available.
 - In **To-do**, choose **Start** beside a task. Open **•••** to finish or drop it.
 - Switch between the list and board in **Jobs**. Open a job for files, checks, tokens and estimated cost.
-- Open **Settings** with the sliders button to change the language or choose System, Light or Dark. The browser remembers both choices in cookies. Pair a phone here on the computer. On your phone you can switch projects and turn on notices.
+- Open **Settings** with the sliders button to change the language or choose System, Light or Dark. The browser remembers both choices in cookies. Pair a phone here on the computer. On your phone you can turn on notices.
+- Change projects with the name at the top left, on the computer and on the phone. A project joins the list when you open its panel once. To choose the projects for the phone yourself, turn off **Add projects automatically** in Settings.
 
 The clock follows the server’s time. If the connection drops or eight seconds pass without a new reading, **Last update** shows the time of the last reading.
 
@@ -189,7 +190,8 @@ Sekmeler bilgisayarda üstte, telefonda altta durur. Telefonda yazarken gizlenir
 - Yöneticinin sorusuna dokununca **Sohbet** o soruda açılır. **Yöneticiler** sayfasında okları göstermek veya gizlemek için **Sırayı değiştir**’i seç. Bu iki sekme devir özelliği varsa görünür.
 - **Yapılacaklar** bölümünde görevin yanındaki **Başlat**’ı seç. Bitirmek veya bırakmak için **•••** menüsünü aç.
 - **İşler**’i liste veya pano olarak görebilirsin. Dosyalar, kontroller, token ve tahmini maliyet için işi aç.
-- Dil ve görünüm için sağ üstteki düğmeyle **Ayarlar**’ı aç. Sistem, Açık veya Koyu seçebilirsin. Tarayıcı iki tercihini de çerezlerde saklar. Bilgisayardan telefonunu burada bağla. Telefonda proje değiştirebilir ve bildirimleri açabilirsin.
+- Dil ve görünüm için sağ üstteki düğmeyle **Ayarlar**’ı aç. Sistem, Açık veya Koyu seçebilirsin. Tarayıcı iki tercihini de çerezlerde saklar. Bilgisayardan telefonunu burada bağla. Telefonda bildirimleri açabilirsin.
+- Bilgisayarda ve telefonda sol üstteki addan proje değiştir. Bir projenin panelini bir kez açınca proje listeye girer. Telefondaki projeleri kendin seçmek istersen Ayarlar'da **Projeleri otomatik ekle**'yi kapat.
 
 Saat sunucunun saatine göre işler. Bağlantı kesilirse veya sekiz saniye boyunca yeni ölçüm gelmezse **Son güncelleme** son ölçümün saatini gösterir.
 

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- **All projects in one panel.** Tap the project name at the top left to change projects, now also in the panel on the computer. A project joins the list when you open its panel once. Your phone shows it too, without a new QR code or a second icon. If you want to choose the projects for the phone yourself, turn off "Add projects automatically" under Connected phones in Settings.
+
 ### Fixed
 
 - **Approvals from the panel.** An approval you write in the panel or on your phone now counts in an idle Claude Code chat, as if you had typed it there. Claude Code needs to load the new module of UOS for this. Where it does not, for example in an older version, the panel asks you to give approvals in the app.

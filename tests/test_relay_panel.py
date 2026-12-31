@@ -261,6 +261,7 @@ class RelayPanelTests(unittest.TestCase):
         handler = unittest.mock.Mock(headers={"X-UOS-Chat": "7"})
         key = "a" * 16
         reader = web_panel.Reader(self.ws, False)
+        handler.project = lambda *args: web_panel.Handler.project(handler, *args)
         handler.server.lock = web_panel.threading.Lock()
         handler.server.readers = {self.ws: reader}
         with patch.object(phone_server, "projects", return_value={key: self.ws}):

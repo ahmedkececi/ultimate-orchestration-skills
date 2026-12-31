@@ -457,7 +457,7 @@ const $ = selector => document.querySelector(selector);
 const phone = document.documentElement.hasAttribute("data-phone");
 if (!phone) {
   try {
-    if (/^\/[\w-]{43}\/$/.test(location.pathname)) {
+    if (/^\/[\w-]{43}\/(p\/[0-9a-f]{16}\/)?$/.test(location.pathname)) {
       request.prefix = location.pathname;
       sessionStorage.setItem("uos-panel",request.prefix);
       history.replaceState(null,"","/panel/"+location.hash);
@@ -1309,13 +1309,13 @@ function managers() {
   return nodes;
 }
 let phones={}, phoneBusy="", phoneRead=0;
-async function managePhone(action="status", id) {
+async function managePhone(action="status", id, on) {
   if (phoneBusy && (phoneBusy!=="status" || action==="status")) return;
   const read=++phoneRead;
   phoneBusy=action;
   if (action!=="status") render();
   try {
-    const [response,next]=await post("phone",{action,id});
+    const [response,next]=await post("phone",{action,id,on});
     if (read!==phoneRead) return;
     if (!response.ok) throw Error();
     if (action==="status" && next.pending) Object.assign(next,{code:phones.code,svg:phones.svg});
@@ -1333,7 +1333,7 @@ async function managePhone(action="status", id) {
   }
 }
 function phoneSettings() {
-  const {devices=[],ready,shared,serving,svg,code,error,approval}=phones;
+  const {devices=[],ready,shared,auto,serving,svg,code,error,approval}=phones;
   const last=svg || code ? null : devices.at(-1);
   const step=(done,en,tr)=>el("li","",done ? span("good","✓ ") : null,local(en,tr));
   const steps=el("ol","",
@@ -1364,19 +1364,28 @@ function phoneSettings() {
   if (svg || code) box.append(div("dim",local("Use once within 5 minutes.","5 dakika içinde bir kez kullan.")));
   box.append(devices.length ? foldable("phone-steps","choice",[local("Connection steps","Bağlantı adımları")],[steps]) : steps);
   box.append(el("p","dim",local(
-    "Every paired phone can open and control all connected projects and projects with the relay on. It can also allow uploads. After restarting the computer, open the panel or start the relay. UOS does not start at login.",
-    "Eşleşen her telefon bağlı projelerin ve devrin açık olduğu projelerin hepsini açıp yönetebilir, yükleme izni de verebilir. Bilgisayar yeniden başlayınca paneli aç veya devri başlat. UOS oturum açınca kendiliğinden başlamaz.")));
+    "Every paired phone can open and control all projects in its list at the top left. It can also allow uploads. After restarting the computer, open the panel or start the relay. UOS does not start at login.",
+    "Eşleşen her telefon, sol üstteki listesinde duran bütün projeleri açıp yönetebilir, yükleme izni de verebilir. Bilgisayar yeniden başlayınca paneli aç veya devri başlat. UOS oturum açınca kendiliğinden başlamaz.")));
   const rows=devices.map(d=>setting(d.name,[d.installed ? local("Home Screen","Ana ekran") : local("Browser","Tarayıcı"),
     d.notices ? local("Notices on","Bildirimler açık") : local("Notices off","Bildirimler kapalı")].join(" · "),
     div("controls",d.installed ? null : button("code-"+d.id,()=>managePhone("code",d.id),"big",local("Get a code","Kod al")),
       button("remove-"+d.id,()=>managePhone("remove",d.id),"big",local("Remove","Kaldır")))));
+  if (auto!==undefined) rows.push(setting(local("Add projects automatically","Projeleri otomatik ekle"),
+    local("A project joins the phone's list when you open its panel or turn on its relay.",
+          "Bir projenin panelini veya devrini açınca proje telefondaki listeye girer."),
+    toggle("phone-auto",auto,local("Add projects automatically","Projeleri otomatik ekle"),()=>managePhone("auto",undefined,!auto))));
   if (serving || devices.length) box.append(act("off","Turn off phone access","Telefon erişimini kapat","bad"));
   return div("card devices",el("h2","",local("Connected phones","Bağlı telefonlar")),...rows,box);
 }
 
-let choices={}, current="", subscribed=false, pushBusy=false, pushError="";
+// On the computer the address names the project.
+const address = () => request.prefix || location.pathname;
+let choices={}, current=address().match(/\/p\/([0-9a-f]{16})\/$/)?.[1] || "", subscribed=false, pushBusy=false, pushError="";
 function chooseProject(id) {
-  if (id!==current) location.replace("/?chat="+id);
+  if (id===current) return;
+  if (phone) return location.replace("/?chat="+id);
+  keep("uos_lang",lang);
+  location.replace(address().replace(/p\/[0-9a-f]{16}\/$/,"")+"p/"+id+"/#"+tab);
 }
 function projectPicker(key) {
   const projects = Object.entries(choices), name = local("Project","Proje");
@@ -1388,6 +1397,8 @@ function settings() {
   const language = local("Language","Dil"), look = local("Appearance","Görünüm"), alerts = local("Notices","Bildirimler");
   const list = div("card preferences",
     row("project",local("Project","Proje"),projectPicker("settings-project")),
+    data.demo || Object.keys(choices).length>1 ? null : div("dim",local("To see another project here, open its panel once on the computer.",
+      "Başka bir projeyi burada görmek için bilgisayarda onun panelini bir kez aç.")),
     row("language",language,picker("language",lang,[["en","English"],["tr","Türkçe"]],language,id=>{
       lang=id;
       keep("uos_lang",lang);

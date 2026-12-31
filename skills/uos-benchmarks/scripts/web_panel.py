@@ -827,10 +827,12 @@ class Handler(BaseHTTPRequestHandler):
         server = self.server
         if not self.local_host():
             return self.reply(403)
-        if time.monotonic() - server.used > REST - 1:
-            server.changed.set()  # Someone looks again.
         server.used = time.monotonic()
         path = self.requestline.split()[1]  # BaseHTTPRequestHandler collapses leading slashes.
+        if path.startswith(server.path):
+            if server.used - server.looked > REST - 1:
+                server.changed.set()  # Someone looks again.
+            server.looked = server.used
         if path in (server.path, "/panel/"):
             nonce = secrets.token_urlsafe(24)
             self.reply(200, server.page.replace(b"NONCE", nonce.encode()), "text/html", nonce)
@@ -842,8 +844,19 @@ class Handler(BaseHTTPRequestHandler):
             self.send_state(*server.state)
         elif match := re.fullmatch(re.escape(server.path) + HISTORY, path):
             self.send_history(server.reader, match[1])
+        elif match := self.other("(|data|" + HISTORY + ")", path):
+            if match[2]:
+                self.project(server.projects(), *match.groups())
+            else:
+                nonce = secrets.token_urlsafe(24)
+                self.reply(200, server.page.replace(b"NONCE", nonce.encode()), "text/html", nonce)
         else:
             self.reply(404)
+
+    def other(self, routes, path):
+        """Match an address of a project that this panel was not opened for."""
+        server = self.server
+        return not path.startswith(server.path) and re.fullmatch(re.escape(server.root) + "p/([0-9a-f]{16})/" + routes, path)
 
     def local_host(self):
         hosts = self.headers.get_all("Host")
@@ -856,21 +869,26 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         server, path = self.server, self.requestline.split()[1]
-        relay = path == server.path + "relay" and server.reader is not None and server.reader.relay is not None
-        phone = path == server.path + "phone" and server.reader is not None and not server.reader.demo
-        if not relay and not phone and (path != server.path + "todo" or server.reader is None):
+        reader = server.reader
+        relay = path == server.path + "relay" and reader is not None and reader.relay is not None
+        phone = path == server.path + "phone" and reader is not None and not reader.demo
+        other = self.other("(relay|todo|phone)", path)
+        if not relay and not phone and not other and (path != server.path + "todo" or reader is None):
             return self.answer(405, "This request is not allowed.", "Bu isteğe izin verilmiyor.")
         if not self.local_host() or self.headers.get_all("Origin") != ["http://" + self.headers["Host"]]:
             return self.answer(403, "This page cannot make that change.", "Bu sayfa o değişikliği yapamaz.")
-        if phone:
+        choices = server.projects() if other else {}
+        if other and (other[2] != "phone" or other[1] not in choices):
+            return self.project(choices, *other.groups())
+        if phone or other:
             from phone_server import manage
 
             fields = self.read_json(2)
             if fields is not None:
-                result = manage(server.reader.workspace, fields)
+                result = manage(choices[other[1]] if other else reader.workspace, fields)
                 self.reply(200 if result is not None else 400, json.dumps(result).encode(), "application/json")
             return
-        self.panel_action(server.reader, relay)
+        self.panel_action(reader, relay)
 
     def read_json(self, most):
         if self.headers.get_all("Content-Type") != ["application/json"]:
@@ -890,6 +908,33 @@ class Handler(BaseHTTPRequestHandler):
             return fields
         except (OSError, ValueError, TypeError, RecursionError):
             self.answer(400, "The request could not be read.", "İstek okunamadı.")
+
+    def project(self, choices, key, route, before=None):
+        """Answer for one of several projects."""
+        ws = choices.get(key)
+        if ws is None:
+            return self.reply(404)
+        with self.server.lock:
+            if ws not in self.server.readers:
+                self.server.readers[ws] = Reader(ws, False)
+            reader = self.server.readers[ws]
+            reader.users += 1
+        try:
+            if route in ("relay", "todo"):
+                return self.panel_action(reader, route == "relay")
+            if before:
+                return self.send_history(reader, before)
+            if "X-UOS-Chat" in self.headers:
+                return self.wait_chat(reader)
+            state = reader.read()
+            if not state:
+                return self.reply(503, content_type="application/json")
+            state = with_projects(state, choices)
+            self.send_state(state, parts(state))
+        finally:
+            with self.server.lock:
+                reader.users -= 1
+                reader.last_used = time.monotonic()
 
     def panel_action(self, reader, relay):
         fields = self.read_json(20 if relay else 2)
@@ -932,20 +977,61 @@ class Handler(BaseHTTPRequestHandler):
         self.answer(code, word, reader.relay_word(word), *values, relay=reader.relay_snapshot())
 
 
-class Server(ThreadingHTTPServer):
+class Projects(ThreadingHTTPServer):
+    """A server that reads several projects, each only while someone looks at it."""
+
+    def __init__(self, *args):
+        self.lock = threading.Lock()
+        self.readers = {}
+        super().__init__(*args)
+
+    def expire_readers(self):
+        cutoff = time.monotonic() - 300
+        with self.lock:
+            idle = [ws for ws, reader in self.readers.items() if not reader.users and reader.last_used < cutoff]
+            retired = [self.readers.pop(ws) for ws in idle]
+        for reader in retired:
+            reader.screen.stop()
+
+    def stop_readers(self):
+        for reader in list(self.readers.values()):
+            with reader.read_lock:
+                reader.screen.stop()
+
+
+def with_projects(state, choices):
+    from web_push import names
+
+    return dict(state, projects=names(choices))
+
+
+class Server(Projects):
     def __init__(self, port, reader=None):
         self.page = Path(__file__).with_suffix(".html").read_bytes()
-        self.path = "/" + secrets.token_urlsafe(32) + "/"
+        self.path = self.root = "/" + secrets.token_urlsafe(32) + "/"
+        if reader and not reader.demo:
+            from phone_link import project_id
+
+            self.path += f"p/{project_id(reader.workspace)}/"
         self.state = None
-        self.used = time.monotonic()
+        self.used = self.looked = time.monotonic()  # Of any project, and of the one this panel was opened for.
         self.reader = reader
         self.changed = threading.Event()
         super().__init__(("127.0.0.1", port), Handler)
 
     def pause(self, seconds):
-        seconds = seconds if time.monotonic() - self.used < REST - 1 else REST
+        seconds = seconds if time.monotonic() - self.looked < REST - 1 else REST
         self.changed.wait(seconds - time.time() % 1)  # On the full second. The page asks a moment later.
         self.changed.clear()
+
+    def projects(self):
+        """The projects of this computer. The own one is always among them."""
+        from phone_server import projects
+
+        ws, choices = self.reader.workspace, {}
+        with suppress(*dashboard.BROKEN):
+            choices = projects(phone=False)
+        return {self.path.split("/")[-2]: ws, **choices}
 
     def publish(self, data):
         self.state = (data, parts(data)) if data else None
@@ -1000,7 +1086,8 @@ def main(argv=None):
             first = True
             while not args.until_closed or time.monotonic() - server.used < IDLE:
                 try:
-                    server.publish(reader.read(time.monotonic() - server.used < REST - 1))
+                    state = reader.read(time.monotonic() - server.looked < REST - 1)
+                    server.publish(state and not args.demo and with_projects(state, server.projects()) or state)
                 except dashboard.BROKEN:
                     server.publish(None)
                 if first:
@@ -1008,11 +1095,13 @@ def main(argv=None):
                     print(url, flush=True)
                     if not args.no_open:
                         webbrowser.open(url)
+                server.expire_readers()
                 server.pause(reader.pause)
         except KeyboardInterrupt:
             pass
         finally:
             server.shutdown()
+            server.stop_readers()
             reader.screen.stop()
 
 
