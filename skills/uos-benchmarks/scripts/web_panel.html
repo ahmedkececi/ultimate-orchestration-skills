@@ -173,7 +173,7 @@ nav .pill.warn { background:#f5c768; color:#1d1503; font-size:.6875rem; text-ali
 .api .stack { display:grid; gap:12px; justify-items:start } .api .stack[hidden] { display:none } .api .stack > :not(button) { width:100% } .api .stack > * + * { margin-top:0 }
 .api input:not([type=checkbox]),.api select { display:block; width:100%; margin-top:5px }
 .api-list { max-height:32vh; overflow:auto }
-.api-list input { min-width:20px; cursor:pointer }
+.api [type=checkbox] { min-width:20px; cursor:pointer }
 .api button:disabled { opacity:.55 }
 .devices .setting { padding-block:10px }
 .devices .setting + .pairing { border-top:1px solid var(--rule); margin-top:6px; padding-top:16px }
@@ -199,9 +199,9 @@ nav .pill.warn { background:#f5c768; color:#1d1503; font-size:.6875rem; text-ali
 .order-head { flex-wrap:wrap }
 .order-head p { flex-basis:100%; margin:0 }
 .check { gap:7px }
-.check .box { display:grid; place-items:center; width:18px; height:18px; border:1.5px solid currentColor; border-radius:5px }
+.check .tick { display:grid; place-items:center; width:18px; height:18px; border:1.5px solid currentColor; border-radius:5px }
 .check[aria-checked=true] { color:var(--ink) }
-.check[aria-checked=true] .box { background:var(--ink); color:var(--page) }
+.check[aria-checked=true] .tick { background:var(--ink); color:var(--page) }
 .check .sign { width:14px; height:14px }
 .manager .note { margin-left:18px }
 .manager.off strong,.rank { color:var(--dim) }
@@ -915,14 +915,15 @@ function openApi(account=null, remove=false) {
   function review(fields,selection,unpriced) {
     send(fields,result=>{
       const unit=fields.unit==="tokens" ? local("tokens","token") : "USD";
+      const estimate=Number(result.estimate).toLocaleString(lang,{maximumFractionDigits:9});
       if (result.low) {
-        status.textContent=local("Limit too low. UOS sets aside for one job","Sınır çok düşük. UOS tek bir iş için şunu ayırıyor")+" · "+result.estimate+" "+unit;
+        status.textContent=local("Limit too low. UOS sets aside for one job","Sınır çok düşük. UOS tek bir iş için şunu ayırıyor")+" · "+estimate+" "+unit;
         return;
       }
       if (result.missing) return unpriced(result.missing.join(", "));
       step.replaceChildren(div("",fields.models.join(", ")),div("dim",local("Limit in total","Toplam sınır")+" · "
           +(fields.limit===null ? local("none","yok") : fields.limit.toLocaleString(lang)+" "+unit)),
-        el("b","",local("Paid trials for all selected models. Estimated total","Seçilen modeller için ücretli deneme. Tahmini toplam")+" · "+result.estimate+" "+unit),
+        el("b","",local("Paid trials for all selected models. Estimated total","Seçilen modeller için ücretli deneme. Tahmini toplam")+" · "+estimate+" "+unit),
         div("warn",local("Actual charges can be higher, even if a trial fails. Set a firm limit with your provider.",
           "Deneme başarısız olsa bile ücret daha yüksek olabilir. Kesin sınırı sağlayıcında ayarla.")));
       next(local("Try it","Dene"),()=>send({action:"try",draft:fields.draft,quote:result.quote,store},saved));
@@ -1681,7 +1682,7 @@ function managers() {
   const order = button("reorder",()=>{reordering=!reordering; render()},"edit",sign(icons.order),local("Change order","Sırayı değiştir"));
   order.setAttribute("aria-expanded",reordering);
   const auto = relay.automatic, sort = button("automatic",()=>{reordering=false; changeRelay({action:"automatic",on:!auto})},"edit check",
-    span("box",auto ? sign("m5 12.5 4.5 4.5L19 7.5") : null),local("Automatic","Otomatik"));
+    span("tick",auto ? sign("m5 12.5 4.5 4.5L19 7.5") : null),local("Automatic","Otomatik"));
   sort.setAttribute("role","checkbox");
   sort.setAttribute("aria-checked",Boolean(auto));
   const head = div("caption order-head",el("h2","",local("Handover order","Devir sırası")),
