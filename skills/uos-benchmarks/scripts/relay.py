@@ -709,6 +709,7 @@ class Watcher:
         self.linked, self.helper_seen = False, (None, 0)
         self.asking = None
         self.settings = self.recheck = None
+        self.limits = store.handover_limits(ws)
         self.woke_at = None
         self.offset = time.time() - time.monotonic()
         if self.state["phase"] == "running" and not self.at_work():
@@ -1007,17 +1008,22 @@ class Watcher:
         avoid = self.data.setdefault("avoid", [])
         if old and old["pool"] not in avoid and self.state["phase"] != "waiting":
             avoid.append(old["pool"])
+        rows = store.candidates(self.ws)
         if target:
-            choice = next((r for r in store.candidates(self.ws) if r["pool"] == target["pool"] and r["on"]), {})
+            choice = next((r for r in rows if r["pool"] == target["pool"] and r["on"]), {})
             row = choice if choice.get("status") in ("ready", "unknown", "protected") else None
             until = choice.get("reset")
         else:
-            row, until = store.successor(self.ws, avoid=avoid)
-        if not row and not target and old and len(avoid) > 1:
-            # A full pass can outlast a reset. Start the order again and
-            # include earlier pools when finding the next reset.
-            self.data["avoid"] = [old["pool"]]
-            row, until = store.successor(self.ws, avoid=self.data["avoid"])
+            rule = self.limits.get(old["pool"], {}) if old and why == "quota" else {}
+            preferred = rule.get("target")
+            if preferred and preferred in avoid:
+                avoid.remove(preferred)
+            row, until = store.successor(self.ws, avoid=avoid, rows=rows, limits=self.limits, preferred=preferred)
+            if old and len(avoid) > 1 and (not row or store.at_limit(row, self.limits)):
+                # A full pass can outlast a reset. Look again before using a last resort.
+                self.data["avoid"] = [old["pool"]]
+                row, until = store.successor(self.ws, avoid=self.data["avoid"], rows=rows, limits=self.limits,
+                                             preferred=preferred)
         if not row:
             self.next_check = 0
             self.recheck = after(600)
@@ -1027,6 +1033,7 @@ class Watcher:
             return
 
         new = manager(row)
+        self.data["fallback"] = store.at_limit(row, self.limits)
         self.data.pop("effort", None)
         count = self.accepted()
         history, empty = self.state["handovers"], self.state["empty"]
@@ -1187,7 +1194,9 @@ class Watcher:
         work = project_data(self.ws)
         unfinished = (turn.get("open") or work["units"] or work["queue"] or note == "STATUS: open"
                       or any(row.get("place") == "panel" for row in rows))
-        if (pct >= 95 and (unfinished or not turn and note != "STATUS: finished")
+        pool = (self.state["manager"] or {}).get("pool")
+        limit = store.threshold(self.limits, pool) if store.settings(self.ws)["handover"] else 95
+        if (pct >= limit and (unfinished or not turn and note != "STATUS: finished")
                 or unfinished and turn.get("failure") == "quota"):
             self.takeover("quota")
         elif hung(self.ws, turn, woke_at=self.woke_at):
@@ -1548,6 +1557,18 @@ class Watcher:
                 return True
         return False
 
+    def cutoff(self, pct):
+        pool = self.state["manager"]["pool"]
+        limit = store.threshold(self.limits, pool)
+        if pct < limit:
+            self.data["fallback"] = False
+        elif self.data.get("fallback"):
+            # The last usable account can spend its reserve until another is ready.
+            other, _ = store.successor(self.ws, avoid=[pool], limits=self.limits)
+            if not other or store.at_limit(other, self.limits):
+                return 95
+        return limit
+
     def stop_turn(self):
         if self.interrupted(self.data["through"]) or self.slept():
             return True
@@ -1556,7 +1577,9 @@ class Watcher:
             with suppress(OSError, ValueError, read_quota.QuotaError, codex_pool.PoolError):
                 unit.keep_fresh(self.ws, pool, ask=False)
             pct = self.candidate().get("pct") or 0
-            if pct >= 95 or pct >= 90 and not self.data.get("warned"):
+            self.limits = store.handover_limits(self.ws)
+            limit = self.cutoff(pct)
+            if pct >= limit or pct >= limit - 5 and not self.data.get("warned"):
                 self.next_check = 0  # Re-read live quota before launching anything else.
                 return True
             self.next_check = time.monotonic() + 15
@@ -1605,7 +1628,7 @@ class Watcher:
             rules += (f'You think at level {self.state["manager"]["effort"]}. The optional field "effort" ({levels}) changes it '
                       "from the next turn. Raise it for hard decisions, lower it for routine steps.\n")
         if self.data.get("warned"):
-            rules += "Quota is at least 90%. Refresh the handover note. Start nothing new.\n"
+            rules += "The handover limit is close. Refresh the handover note. Start nothing new.\n"
         if self.data.get("repair"):
             rules += "Invalid reply. Correct it once. " + self.data["repair"] + "\n"
             data["git"] = git_status(self.ws)
@@ -1743,9 +1766,10 @@ class Watcher:
         with suppress(OSError, ValueError, read_quota.QuotaError, codex_pool.PoolError):
             self.measure(pool)
         row = next((row for row in store.candidates(self.ws) if row["pool"] == pool), {})
-        if waiting and (row.get("pct") is None or row["pct"] >= 90 or row["status"] in ("login", "missing")):
+        if waiting and (row.get("pct") is None or row["pct"] >= store.threshold(self.limits, pool) - 5
+                        or row["status"] in ("login", "missing")):
             return True
-        return (row["reset"] or True) if row.get("status") == "full" else False
+        return (row["reset"] or True) if row.get("status") == "full" or store.at_limit(row, self.limits) else False
 
     def adapt(self, effort):
         """Use the level that the manager chose for itself, if the user allows this."""
@@ -1837,6 +1861,9 @@ class Watcher:
             if self.settings and any(settings[key] != self.settings[key] for key in ("picked", "adapt")):
                 self.data.pop("effort", None)  # The user's newer choice wins.
             self.settings, self.recheck = settings, None
+        limits = store.handover_limits(self.ws)
+        if limits != self.limits:
+            self.limits, self.recheck, self.next_check = limits, None, 0
         self.slept()
         if store.end_full(self.ws):
             self.notice("Full access has ended. Uploading and publishing need your yes again.",
@@ -1921,12 +1948,13 @@ class Watcher:
             if pct is None:
                 self.save(phase="waiting", until=after(60), reason=OFFLINE)
                 return
-            if pct >= 95:
+            limit = self.cutoff(pct)
+            if pct >= limit:
                 self.takeover("quota")
                 return
-            if pct >= 90 and not self.data.get("warned"):
+            if pct >= limit - 5 and not self.data.get("warned"):
                 self.data.update(warned=True, ready=True)
-            elif pct < 90:
+            elif pct < limit - 5:
                 self.data["warned"] = False
         if self.data.get("asking"):
             # There is no trustworthy end to the prior read-only turn.

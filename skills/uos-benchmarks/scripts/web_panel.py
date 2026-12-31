@@ -33,10 +33,10 @@ import todo
 
 try:
     import relay_state
-    from relay_state import check_quote, quotes
+    from relay_state import change_limit, check_quote, order_snapshot, quotes, sort_order, successor
     from relay_publish import WORDS as PUBLISH_WORDS
 except ModuleNotFoundError:  # The panel also works without the relay. Then it has no Managers and no Chat.
-    relay_state, check_quote, quotes, PUBLISH_WORDS = None, None, None, {}
+    relay_state, check_quote, quotes, order_snapshot, PUBLISH_WORDS = None, None, None, None, {}
 
 
 LIVE = 1  # Seconds between two readings while the page is visible.
@@ -80,10 +80,10 @@ def utc(moment):
 class DemoRelay:
     """Invented managers and messages in memory, with the functions of relay_state that the panel uses."""
 
-    class RelayError(ValueError):
-        pass
+    RelayError = relay_state.RelayError if relay_state else ValueError
 
     WORDS = {
+        **(relay_state.WORDS if relay_state else {}),
         "Your own chat ran out of quota. Work goes on with Astra 6.3.":
             "Kendi sohbetinin kotası bitti. İşe Work hesabı Astra 6.3 ile devam ediyor.",
         "Hello, I read the handover note. The checkout page is being built now.":
@@ -105,6 +105,7 @@ class DemoRelay:
 
     def __init__(self):
         now = datetime.now(timezone.utc)
+        self.limits = {}
         astra, opus = ["gpt-6.3-astra", "gpt-6.2-sol"], ["claude-opus-5-6", "claude-fable-5-2"]
         levels = ["low", "medium", "high", "xhigh", "max"]
         self.rows = [dict(pool=pool, label=label, client=client, model=models[0], effort="high", models=models,
@@ -158,9 +159,8 @@ class DemoRelay:
         return {"read": len(self.chat), "beat": utc(datetime.now(timezone.utc)), "phase": self.data["phase"]}
 
     def snapshot(self, ws):
-        ready = [row for row in self.rows if row["on"] and row["status"] == "ready" and row is not self.data["manager"]]
-        return deepcopy(dict(self.data, candidates=self.rows, question=self.question, approval=self.approval,
-                             following=ready[0]["pool"] if ready else None, chat=self.chat[-200:]))
+        order = order_snapshot(self.rows, self.limits, self.data["manager"], self.data["handover"])
+        return deepcopy(dict(self.data, **order, question=self.question, approval=self.approval, chat=self.chat[-200:]))
 
     def originals(self, ws, ids):
         return {row["id"]: row for row in self.chat if row["id"] in ids}
@@ -191,6 +191,12 @@ class DemoRelay:
         place = max(0, self.rows.index(row) + step)
         self.rows.remove(row)
         self.rows.insert(place, row)
+
+    def automatic(self, ws):
+        sort_order(self.rows, self.limits)
+
+    def set_limit(self, ws, pool, limit, target):
+        change_limit(self.rows, self.limits, pool, limit, target)
 
     def switch(self, ws, pool, on):
         self.row(pool)["on"] = on
@@ -238,8 +244,11 @@ class DemoRelay:
             self.data["context"] = None
             self.add("system", "notice", "Context refreshed. The manager goes on from its handover note.")
         elif text == "handover":
-            ready = [row for row in self.rows if row["on"] and row["status"] == "ready" and row is not self.data["manager"]]
-            self.data.update(phase="running", manager=(ready or self.rows)[0])
+            row, _ = successor(ws, avoid=[self.data["manager"]["pool"]], rows=self.rows, limits=self.limits)
+            if not row:
+                self.data.update(phase="waiting")
+                return
+            self.data.update(phase="running", manager=row)
             self.add("system", "notice", self.data["manager"]["label"] + " is managing the project now.")
         else:
             self.data["phase"] = {"back": "watching", "stop": "stopped", "resume": "running"}.get(text, self.data["phase"])
@@ -427,7 +436,7 @@ class Reader:
         self.away = {}
         self.seen = {}
         self.words = {"en": page_words("en", dashboard.EN), "tr": page_words("tr", dashboard.TR)}
-        self.relay = DemoRelay() if demo else relay_state
+        self.relay = DemoRelay() if demo and order_snapshot else relay_state
         self.relay_lock = threading.Lock()
         self.read_lock = threading.Lock()
         self.users, self.last_used = 0, time.monotonic()
@@ -662,8 +671,8 @@ class Reader:
                     raise relay.RelayError("The branch has changed. Look again.")
                 relay.set_mode(ws, fields["mode"], branch=branch or None)
                 return "Saved.",
-            if action in ("adapt", "refresh", "tune", "move", "use", "model", "effort", "fast"):
-                change = {"move": relay.move, "use": relay.switch,
+            if action in ("adapt", "refresh", "tune", "move", "automatic", "limit", "use", "model", "effort", "fast"):
+                change = {"move": relay.move, "automatic": relay.automatic, "limit": relay.set_limit, "use": relay.switch,
                           "model": relay.choose_model, "effort": relay.choose_effort, "fast": relay.set_fast, "tune": relay.tune,
                           "adapt": relay.set_adapt, "refresh": relay.set_refresh}[action]
                 change(ws, *fields.values())
@@ -755,11 +764,12 @@ class Reader:
                 "relay": self.relay_snapshot()}
 
 
-RELAY_ROW = ("pool", "label", "client", "model", "effort", "efforts", "recommended", "fast", "status", "pct", "on")
+RELAY_ROW = ("pool", "label", "client", "model", "effort", "efforts", "recommended", "fast", "status", "pct", "on", "limit", "target")
 TODO_FIELDS = {"add": {"text"}, "done": {"number"}, "drop": {"number"}, "start": {"number"},
                "open": {"number", "client"}}
 CONTROLS = ("handover", "pause", "resume", "stop", "back", "stay", "fresh")
 RELAY_FIELDS = {"on": {}, "chat": {}, "off": {}, "mode": {"mode": str, "branch": str}, "move": {"pool": str, "step": int},
+                "automatic": {}, "limit": {"pool": str, "limit": int, "target": str},
                 "use": {"pool": str, "on": bool}, "model": {"pool": str, "model": str},
                 "effort": {"pool": str, "effort": str}, "fast": {"pool": str, "on": bool}, "adapt": {"on": bool},
                 "tune": {"name": str, "value": str}, "refresh": {"on": bool},

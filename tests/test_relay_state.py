@@ -466,6 +466,73 @@ class RelayTests(unittest.TestCase):
             with self.assertRaises(relay.RelayError):
                 call[0](ws, *call[1:])
 
+    def test_automatic_uses_the_tighter_window_once_and_keeps_choices(self):
+        self.claude()
+        self.install("agy")
+        (self.home / "daemon").mkdir()
+        for name in ("one", "two", "off"):
+            self.codex(name)
+        soon, later = stamp(40), stamp(200)
+        self.quotas({"codex-one": {"five_hour_pct": 1, "five_hour_resets_at": stamp(1),
+                                   "weekly_pct": 76, "weekly_resets_at": later},
+                     "codex-two": {"weekly_pct": 19, "weekly_resets_at": soon},
+                     "claude": {"five_hour_pct": 25, "five_hour_resets_at": soon},
+                     "gemini": {"weekly_pct": 1}, "codex-off": {"five_hour_pct": 0, "five_hour_resets_at": stamp(2)}})
+        relay.switch(self.ws, "codex:off", False)
+        relay.choose_model(self.ws, "codex:two", "gpt-6.2-sol")
+        relay.choose_effort(self.ws, "codex:two", "low")
+        relay.set_fast(self.ws, "codex:two", True)
+        before = {r["pool"]: r for r in relay.settings(self.ws)["order"]}
+        relay.automatic(self.ws)
+        rows = self.rows()
+        self.assertEqual(list(rows), ["codex:two", "claude", "codex:one", "gemini", "codex:off"])
+        self.assertEqual((rows["codex:one"]["pct"], rows["codex:one"]["reset"]), (76, later))
+        self.assertEqual({r["pool"]: r for r in relay.settings(self.ws)["order"]}, before)
+        relay.move(self.ws, "claude", -1)
+        self.quotas({"gemini": {"weekly_pct": 0, "weekly_resets_at": stamp(1)}})
+        self.assertEqual(list(self.rows())[:2], ["claude", "codex:two"])
+
+    def test_automatic_keeps_unavailable_accounts_in_groups(self):
+        rows = [dict(pool=name, status=status, on=name != "off", pct=pct, reset=stamp(minutes))
+                for name, status, pct, minutes in (
+                    ("off", "ready", 0, 1), ("unknown", "unknown", None, 1), ("out", "login", 0, 2),
+                    ("closed", "closed", 0, 1), ("protected", "protected", 1, 1), ("full", "full", 99, 1),
+                    ("low", "ready", 85, 1), ("limit", "ready", 50, 2), ("ready", "ready", 41, 50))]
+        relay.sort_order(rows, {"limit": {"limit": 50}})
+        self.assertEqual([r["pool"] for r in rows],
+                         ["ready", "low", "limit", "full", "protected", "closed", "out", "unknown", "off"])
+
+    def test_automatic_breaks_ties_and_does_not_guess_a_weekly_renewal(self):
+        soon = stamp(2)
+        quota = {"five_hour_pct": 2, "five_hour_resets_at": soon, "weekly_pct": 60}
+        used, reset = relay._quota([quota], "claude", datetime.now(timezone.utc))
+        self.assertEqual((used, reset), (60, None))
+        rows = [dict(pool=pool, status="ready", pct=pct, on=True, reset=when)
+                for pool, pct, when in (("d", 60, None), ("c", 5, None), ("b", 40, soon), ("a", 40, soon))]
+        relay.sort_order(rows, {})
+        self.assertEqual([row["pool"] for row in rows], ["a", "b", "c", "d"])
+
+    def test_limits_are_separate_validated_and_cleared_per_account(self):
+        self.claude()
+        self.codex("one")
+        self.codex("two")
+        relay.set_enabled(self.ws, True)
+        path = relay.folder(self.ws) / "settings.json"
+        before = path.read_bytes()
+        relay.save_state(self.ws, manager=dict(pool="claude", label="Claude", model="claude-opus-5-6", effort="high"))
+        self.quotas({"codex-one": {"weekly_pct": 5}, "codex-two": {"weekly_pct": 50}})
+        relay.set_limit(self.ws, "claude", 15, "codex:two")
+        self.assertEqual(relay.snapshot(self.ws)["following"], "codex:two")
+        relay.set_limit(self.ws, "codex:two", 50)
+        self.assertEqual(relay.snapshot(self.ws)["following"], "codex:one")
+        for pool, limit, target in (("claude", 0, "codex:one"), ("claude", 5, "claude"), ("missing", 5, ""),
+                                    ("claude", 15, "missing"), ("claude", 5.0, ""), ("claude", 25, "")):
+            with self.assertRaises(relay.RelayError):
+                relay.set_limit(self.ws, pool, limit, target)
+        relay.set_limit(self.ws, "codex:two", 0)
+        self.assertEqual(relay.handover_limits(self.ws), {"claude": {"limit": 15, "target": "codex:two"}})
+        self.assertEqual(path.read_bytes(), before)
+
     def test_the_default_login_keeps_its_place_when_the_project_names_it(self):
         home = self.codex()
         short, long = ("codex", home, True), ("codex:main", home, True)
@@ -547,6 +614,17 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(relay.successor(self.ws, avoid=["codex:b"]), (None, later))
         self.quotas({"codex": {"weekly_pct": 97, "weekly_resets_at": later}})
         self.assertEqual(relay.successor(self.ws), (None, later))
+
+    def test_early_handover_keeps_the_remaining_quota_visible_until_a_real_refusal(self):
+        self.codex("one")
+        self.quotas({"codex-one": {"weekly_pct": 85, "source_time": stamp(-2)}})
+        relay.set_limit(self.ws, "codex:one", 15)
+        relay.save_state(self.ws, handovers=[{"from": "codex:one", "to": "claude", "at": stamp(-1),
+                                              "why": "quota", "accepted": 0}])
+        self.assertEqual(self.rows()["codex:one"]["pct"], 85)
+        unit.append_event(self.ws / unit.LOG, "job", "started", account="codex-one",
+                          run={"kind": "quota", "ended": stamp(-1)})
+        self.assertEqual(self.rows()["codex:one"]["status"], "full")
 
     def test_quota_refusal_overrides_an_assumed_zero(self):
         self.codex("a")

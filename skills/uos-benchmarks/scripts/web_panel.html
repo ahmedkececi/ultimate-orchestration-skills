@@ -187,7 +187,10 @@ nav .pill.warn { background:#f5c768; color:#1d1503; font-size:.6875rem; text-ali
 .queue { padding:0 15px }
 .manager { display:grid; grid-template-columns:34px 1fr 188px 174px 62px; align-items:center; gap:0 20px; min-height:74px; padding:9px 0 }
 .manager.titles { min-height:42px; font-weight:610 }
-.manager .edit { display:none }
+.manager .edit { margin:-6px 0 -7px 18px; font-size:.8125rem }
+.manager .edit .mobile-model { display:none }
+.manager .limits { grid-column:2/-1; margin:6px 0; max-width:100% }
+.order-head { flex-wrap:wrap }
 .manager .note { margin-left:18px }
 .manager.off strong,.rank { color:var(--dim) }
 .rank,.manager.titles > :last-child { text-align:center }
@@ -400,8 +403,11 @@ svg.sign { fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:roun
   .handover { display:block; padding:5px 16px }
   .handover > :nth-child(2) { border-left:none; border-top:1px solid var(--rule); padding:8px 0 5px; margin-top:6px }
   .managers > * + * { margin-top:6px }
-  .manager { grid-template-columns:12px 1fr 46px; gap:0 8px; padding:7px 0; min-height:74px }
+  .manager { grid-template-columns:12px minmax(0,1fr) 46px; gap:0 8px; padding:7px 0; min-height:74px }
   .manager .edit { display:flex; margin:-10px 0 -8px 18px; font-size:.8125rem; color:var(--ink); width:calc(100% - 18px) }
+  .manager .edit .mobile-model { display:inline }
+  .manager .limits { display:grid; grid-template-columns:minmax(0,1fr); gap:6px }
+  .manager .limits select { grid-column:1; margin:0 }
   .manager .switch { grid-area:1/3 }
   .manager.titles,.manager:not(:has([aria-expanded=true])) select { display:none }
   .manager select { grid-column:2/-1; margin-top:6px; font-size:max(16px,1rem) }
@@ -1328,6 +1334,19 @@ function picker(key, value, items, title, change) {
   node.oninput = event => change(event.target.value);
   return node;
 }
+function handoverLimit(row, rows) {
+  const {pool,limit} = row, title = local("Hand over when","Devret"), to = local("To","Devralan");
+  const target = rows.some(r=>r.pool===row.target) ? row.target : "";
+  const left = [5,10,15,20,30,50].map(n=>[n,pct(n)+local(" left"," kalınca")]);
+  const choices = rows.filter(r=>r.pool!==pool).map(r=>[r.pool,r.label]);
+  const save = (limit,target) => changeRelay({action:"limit",pool,limit,target});
+  return div("controls limits",span("dim",title),
+    picker("limit-"+pool,limit,[[0,local("None (default 5%)","Yok (varsayılan %5)")],...left],title+" · "+row.label,
+      value=>save(Number(value),Number(value) ? target : "")),
+    limit ? span("dim",to) : null,
+    limit ? picker("target-"+pool,target,[["",local("Next in order","Sıradaki")],...choices],to+" · "+row.label,
+      value=>save(limit,value)) : null);
+}
 function managerRow(row, i, rows) {
   const [client,shade] = {claude:["Claude","claude"],codex:["Codex","codex"],agy:["Antigravity","gemini"]}[row.client] || [row.client,"other"];
   const {pool,on} = row, manages = data.relay.phase==="running" && data.relay.manager?.pool===pool;
@@ -1342,10 +1361,13 @@ function managerRow(row, i, rows) {
     return node;
   };
   const model = row.models.find(([id])=>id===row.model)?.[1];
+  const target = rows.find(r=>r.pool===row.target);
+  const limit = row.limit ? local("Hand over at "+pct(row.limit)+" left",pct(row.limit)+" kalınca devret")
+    +(target ? " → "+target.label : "") : local("Handover limit","Devir sınırı");
   const edit = button("edit-"+pool,()=>{
     editing=editing===pool ? null : pool;
     render();
-  },"edit",[model,levelName(row.effort)].join(" · "),chevron());
+  },"edit",span("",span("mobile-model",model," · ",levelName(row.effort)," · "),limit),chevron());
   edit.setAttribute("aria-expanded",editing===pool);
   edit.setAttribute("aria-label",row.label+" · "+edit.textContent);
   const node = div("manager"+(on ? "" : " off"),span("rank",on ? rows.slice(0,i+1).filter(r=>r.on).length : "–"),
@@ -1355,6 +1377,7 @@ function managerRow(row, i, rows) {
         : row.status==="full" ? span("pill bad",local("Full","Dolu")) : null),
       span("note",client," · ",span(on ? tone : "",managerStatus(row))),edit),
     choice,level,toggle("use-"+pool,on,row.label,()=>changeRelay({action:"use",pool,on:!on})),
+    editing===pool ? handoverLimit(row,rows) : null,
     reordering ? span("tools",step(-1,"↑",local("Move up","Yukarı al")),step(1,"↓",local("Move down","Aşağı al"))) : null);
   node.key = "manager-"+pool;
   return node;
@@ -1449,13 +1472,21 @@ function approvalCard(row) {
 }
 const relayError = title => [div("summary",el("h1","",title)),div("line warn",data.relay.error[lang])];
 let editing = null;
+function sortedOrder() {
+  const first = data.relay.candidates?.[0];
+  if (!first?.on) return toast(local("All accounts are off.","Tüm hesaplar kapalı."));
+  const time = first.reset && first.status==="ready" ? duration(seconds(Date.now(),first.reset)) : "";
+  toast(first.label+" · "+managerStatus(first)+(time ? local(", renews in "+time,", "+time+" sonra yenilenir") : ""));
+}
 function managers() {
   const relay = data.relay, heading = label("managers");
   if (relay.error) return relayError(heading);
   const {enabled,handover:automatic,candidates} = relay, nodes = [title(heading)];
   const order = button("reorder",()=>{reordering=!reordering; render()},"edit",sign(icons.order),local("Change order","Sırayı değiştir"));
   order.setAttribute("aria-expanded",reordering);
-  const head = div("caption",el("h2","",local("Handover order","Devir sırası")),candidates.length>1 ? order : null);
+  const sort = button("automatic",()=>changeRelay({action:"automatic"},sortedOrder),"edit",local("Automatic","Otomatik"));
+  const head = div("caption order-head",el("h2","",local("Handover order","Devir sırası")),
+    candidates.length>1 ? div("controls",sort,order) : null);
   const headings = ["#",local("Account and quota","Hesap ve kota"),"Model",local("Thinking level","Düşünme seviyesi"),local("On","Açık")];
   const columns = div("manager titles dim",...headings.map(text=>span("",text)));
   const list = div("card queue",...(candidates.length ? [columns,...candidates.map(managerRow)] : [empty(local(

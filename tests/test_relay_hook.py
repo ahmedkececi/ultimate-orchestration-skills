@@ -266,17 +266,26 @@ class RelayHookTests(unittest.TestCase):
         self.enable()
         quota = self.root / hook.WORKSPACE_STATE
         quota.write_text(json.dumps({"codex": {"five_hour_pct": 99}, "claude": {"weekly_pct": 89}}))
-        self.assertNotIn("90%", self.call("user-prompt-submit", prompt="check this")[1])
+        self.assertNotIn("Start no new work", self.call("user-prompt-submit", prompt="check this")[1])
         quota.write_text(json.dumps({"claude": {"weekly_pct": 91}}))
         _, out, _ = self.call("pre-tool-use", tool_name="Read", tool_input={"file_path": "readme"})
         self.assertIn("relay.py note", json.loads(out)["systemMessage"])
         self.assertIn("Start no new work", out)
-        self.assertNotIn("90%", self.call("user-prompt-submit", prompt="check again")[1])
+        self.assertNotIn("Start no new work", self.call("user-prompt-submit", prompt="check again")[1])
         store.set_enabled(self.root, True, handover=False)  # Nobody takes over, so there is nothing to prepare.
         quota.write_text(json.dumps({"claude": {"weekly_pct": 92, "weekly_resets_at": "2099-01-01T00:00:00Z"}}))
         self.assertNotIn("Start no new work", self.call("user-prompt-submit", prompt="check this too")[1])
         store.set_enabled(self.root, True)
         self.assertIn("Start no new work", self.call("user-prompt-submit", prompt="and this")[1])
+
+    def test_quota_warning_comes_before_the_users_own_limit(self):
+        self.enable()
+        quota = self.root / hook.WORKSPACE_STATE
+        quota.write_text(json.dumps({"claude": {"weekly_pct": 81}}))
+        self.call("user-prompt-submit", prompt="check this")
+        pool = store.interactive(self.root)["manager"]["pool"]
+        store.write_file(store.folder(self.root) / "limits.json", {pool: {"limit": 15, "target": ""}})
+        self.assertIn("Start no new work", self.call("user-prompt-submit", prompt="check again")[1])
 
     def test_named_codex_pool_uses_the_launch_home(self):
         self.enable()

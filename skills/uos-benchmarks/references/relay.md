@@ -22,6 +22,12 @@ The terminal panel has a simpler Managers page: you can switch handover on or of
 
 Before pushing, UOS runs your Git `pre-push` hook with a limit of five minutes. If the outgoing work changed the hook folder, review it and push by hand. UOS looks for the usual `filter=lfs` setting in committed `.gitattributes` files. It can miss custom rules. If that setting is present and the hook is missing, install Git LFS and push by hand.
 
+## Handover order
+
+**Automatic** sorts ready accounts once by soonest renewal, then most quota left, using whichever quota has less left (short or weekly). Next come accounts with 20% or less left or at their limit, then full, protected, closed and signed-out accounts, followed by those with unknown quota. Switched-off accounts stay off and come last. You can still move accounts with **Change order**.
+
+Tap **Handover limit** on an account. With **None**, UOS hands over at 5% left to the next account in order. You can choose another percentage and a specific account. For example, if is1 hands over to is4 at 15% and is4 cannot work, UOS follows the order. It uses an account at its own limit only as a last resort.
+
 ## Continue the same chat from your phone
 
 With **Write to your chat from here** on, write once in the app chat that manages the project. **Chat** shows its name, the latest answer and each new answer. You can leave your desk and keep writing here, including replies to a quote. **Hand over now** is for switching to another account.
@@ -65,7 +71,7 @@ The same sheet shows the quota left in every account.
 
 ## What happens
 
-- With 10% of the quota left, your manager saves a handover note and starts nothing new. With 5% left, at a limit message or when it hangs, the next manager in your order takes over. If you stop the chat yourself, nothing takes over.
+- Automatic handover applies to your own chat and to the manager that takes over. Five points before the limit (normally at 10% left), the manager is asked to refresh the note and start nothing new. UOS also hands over if the app reports a quota limit or hangs. If you stop the chat yourself, nothing takes over.
 - A long command, a subagent or an open permission question does not count as a hang in Claude Code and Codex.
 - **Hand over now** does it at once.
 - In **Chat** you see what each manager says and can write to it. The steps in between are one line that opens. Your old chat only reads until you take the project back.
@@ -122,6 +128,12 @@ Terminal panelinde daha sade bir Yöneticiler sayfası var: devri açıp kapatab
 
 UOS yüklemeden önce Git `pre-push` kancanı çalıştırır ve en fazla beş dakika bekler. Yüklenecek iş kanca klasörünü değiştirdiyse değişiklikleri inceleyip elle yükle. UOS, Git'e kaydedilen `.gitattributes` dosyalarında yaygın `filter=lfs` ayarını arar. Özel kuralları gözden kaçırabilir. Bu ayar varsa ve kanca yoksa Git LFS'i kurup elle yükle.
 
+## Devir sırası
+
+**Otomatik**, kısa süreli ve haftalık kotalardan daha az kalanı esas alıp hazır hesapları bir kez sıralar, önce kotası en erken yenilene, eşitlikte en çok kotası kalana öncelik verir. Ardından %20 veya daha az kotası kalan ya da devir sınırına ulaşan hesaplar gelir. Onları dolu, korumalı, kapalı, oturumu kapalı ve kotası bilinmeyen hesaplar izler. Senin kapattığın hesaplar kapalı kalır ve en sona gider. **Sırayı değiştir** ile hesapları yine taşıyabilirsin.
+
+Hesabın **Devir sınırı** seçeneğine dokun. **Yok** seçiliyken %5 kalınca sıradaki hesap devralır. Başka bir yüzde ve devralacak hesabı seçebilirsin. Örneğin is1'e %15 kalınca is4 devralacaksa ve o anda is4 çalışamıyorsa UOS sırayı izler. Kendi sınırına ulaşan bir hesabı yalnızca başka hesap çalışamıyorsa kullanır.
+
 ## Aynı sohbete telefondan devam etmek
 
 **Sohbetine buradan yaz** açıkken uygulamada projeyi yöneten sohbete bir kez yaz. **Sohbet** ekranında uygulamanın adını, son yanıtı ve yeni yanıtları görürsün. Masadan kalkınca buradan yazmaya devam edebilir, bir bölümü alıntılayıp yanıtlayabilirsin. Başka bir hesaba geçmek için **Şimdi devret** seçeneğini kullan.
@@ -165,7 +177,7 @@ Aynı yerde her hesabın kalan kotasını da görürsün.
 
 ## Neler olur
 
-- Kotan yüzde 10’a düşünce yöneticin devir notunu kaydeder ve yeni işe başlamaz. Yüzde 5 kalınca, limit mesajında veya takıldığında sıradaki yönetici devralır. Sohbeti sen durdurduysan kimse devralmaz.
+- Otomatik devir hem kendi sohbetin hem de devralan yönetici için geçerlidir. Sınıra beş puan kala (normalde %10 kalınca) UOS yöneticiden devir notunu yenilemesini ve yeni işe başlamamasını ister. Uygulama kota uyarısı verirse veya takılırsa da iş devredilir. Sohbeti sen durdurduysan kimse devralmaz.
 - Claude Code ve Codex'te uzun süren bir komut, çalışan bir alt ajan veya açık kalan bir izin sorusu takılma sayılmaz.
 - **Şimdi devret** bunu hemen yapar.
 - **Sohbet** sekmesinde her yöneticinin yazdıklarını görür, ona yazabilirsin. Aradaki adımlar tek satırdır, dokununca açılır. Projeyi geri alana kadar eski sohbetin yalnızca okur.

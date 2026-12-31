@@ -1962,8 +1962,81 @@ sys.exit(hook.main(["--client", sys.argv[2], "--event", "permission-request"]))
         self.watcher.next_check = 0
         self.assertEqual(self.tick()["manager"]["label"], "Three")
 
+    def test_chat_target_and_high_manager_limit_with_five_point_warning(self):
+        self.interactive()
+        store.set_limit(self.ws, "codex", 15, "gemini")
+        store.set_limit(self.ws, "gemini", 50, "claude")
+        self.pools[0]["pct"] = 84
+        self.assertEqual(self.tick()["phase"], "watching")
+        self.pools[0]["pct"] = 85
+        self.watcher.next_check = 0
+        self.assertEqual(self.tick()["manager"]["pool"], "gemini")
+        self.steps(dict(reply(), question=QUESTION), reply())
+        self.pools[2]["pct"] = 44
+        self.tick()
+        self.assertNotIn("Start nothing new", self.calls()[-1][2])
+        self.pools[2]["pct"] = 45
+        self.watcher.next_check = 0
+        self.assertTrue(self.watcher.stop_turn())
+        self.tick()
+        self.assertIn("Refresh the handover note. Start nothing new", self.calls()[-1][2])
+        self.pools[2]["pct"] = 50
+        self.watcher.next_check = 0
+        self.assertTrue(self.watcher.stop_turn())
+        self.assertEqual(self.tick()["manager"]["pool"], "claude")
+
+    def test_quota_target_falls_back_to_order_and_manual_handover_uses_order(self):
+        self.interactive()
+        store.set_limit(self.ws, "codex", 20, "gemini")
+        store.set_limit(self.ws, "gemini", 30)
+        self.pools[0]["pct"] = 80
+        for changes in (dict(status="full"), dict(status="login"), dict(status="closed"), dict(on=False), dict(pct=70)):
+            with self.subTest(changes=changes):
+                self.pools[2].update(dict(dict(status="ready", pct=10, on=True), **changes))
+                self.watcher.next_check = 0
+                self.assertEqual(self.tick()["manager"]["pool"], "claude")
+                self.tick("back")
+                self.watcher.data["back"] = False
+                self.watcher.save(empty=0)
+        self.pools[2].update(status="ready", pct=10)
+        self.assertEqual(self.tick("handover")["manager"]["pool"], "claude")
+
+    def test_changing_the_limit_while_working_can_return_to_a_renewed_account(self):
+        self.interactive()
+        self.pools[0]["pct"] = 95
+        self.assertEqual(self.tick()["manager"]["pool"], "claude")
+        self.pools[1]["pct"] = 70
+        self.steps(dict(reply(), question=QUESTION))
+        self.tick()
+        self.pools[0]["pct"] = 0
+        store.set_limit(self.ws, "claude", 30, "codex")
+        self.assertEqual(self.tick()["manager"]["pool"], "codex")
+
+    def test_last_resort_works_without_switching_back_until_an_account_recovers(self):
+        self.interactive()
+        store.set_limit(self.ws, "codex", 15, "claude")
+        store.set_limit(self.ws, "claude", 20, "codex")
+        self.pools[0]["pct"] = 85
+        self.pools[1]["pct"] = 81
+        self.pools[2]["on"] = False
+        first = self.tick()
+        self.assertEqual(first["manager"]["pool"], "claude")
+        self.steps(dict(reply(), question=QUESTION))
+        self.assertEqual(self.tick()["generation"], first["generation"])
+        self.assertNotIn("Start nothing new", self.calls()[-1][2])
+        self.watcher.next_check = 0
+        self.assertEqual(self.tick()["generation"], first["generation"])
+        self.pools[2]["on"] = True
+        self.watcher.next_check = 0
+        self.assertEqual(self.tick()["manager"]["pool"], "gemini")
+
     def test_without_handover_the_chat_waits_for_its_own_quota(self):
         store.set_enabled(self.ws, True, handover=False)
+        store.set_limit(self.ws, "codex", 50, "gemini")
+        self.interactive()
+        self.pools[0]["pct"] = 50
+        self.assertEqual(self.tick()["phase"], "watching")
+        self.watcher.next_check = 0
         self.interactive(open=False, failure="quota")
         self.post("go on", place="panel")
         self.pools[0]["pct"] = 96

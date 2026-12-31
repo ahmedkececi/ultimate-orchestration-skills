@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **Handover order.** In Managers, **Automatic** sorts accounts once by quota and renewal time. You can still move them and choose how much quota to leave on each account and who takes over.
 - **A guide for new users.** The panel shows three first steps, one at a time: sign in, introduce your project, give your first job. Each has the link or the text you need, and the panel goes on by itself. After that it suggests one feature a day at most, when it fits your work. If you already use UOS, you do not see the steps. You can hide them and turn off the suggestions. **Guide** in Settings shows everything again.
 - **Setup that knows your project.** In an existing project, your manager now looks at the files first, without changing anything. It tells you briefly what it found and proposes the allowed files and checks, so you only correct them. In a new project it asks what you want to build and makes a plan with you. It does not open files that look private.
 - **Help with the phone.** The panel links to Tailscale and says where to tap on iPhone and Android. Your phone shows its own remaining steps after pairing. `uos doctor` also checks the phone connection.
