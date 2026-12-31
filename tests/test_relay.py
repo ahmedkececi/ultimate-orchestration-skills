@@ -1366,6 +1366,10 @@ class RelayTests(unittest.TestCase):
         self.assertLess(len(text.encode()), 48 * 1024)
         self.assertIn("Message 119", text)
         self.assertIn("uos-opus", text)
+        note = json.loads(text.split("Project data (JSON)\n", 1)[1])["note"]  # It can name a manager of an earlier day.
+        self.assertEqual(note["text"], "n" * 6000)
+        self.assertRegex(note["saved"], r"^\d{4}-\d\d-\d\dT.*Z$")
+        self.assertIn("This chat manages the project now", text)
 
     def test_the_same_choice_counts_again_after_another_one(self):
         self.desktop("codex", model="gpt-6.2-sol", effort="high", prompt=4)

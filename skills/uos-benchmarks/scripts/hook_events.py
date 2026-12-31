@@ -47,6 +47,7 @@ EVENTS = ("pre-tool-use", "permission-request", "post-tool-use", "session-start"
           "user-prompt-submit", "stop", "wait")
 PERMISSION_WAIT = 600
 WORKSPACE_STATE = Path(".orchestration") / "provider-state.json"  # Same path as resolve_lanes.WORKSPACE_STATE.
+QUOTA_NEWS, QUOTA_WAIT = 300, 4  # Seconds until the figures in a chat count as old, and how long a message waits for new ones.
 CHECKPOINT_REL = Path(".orchestration") / "orchestration-checkpoint.md"
 REJECTS_REL = Path(".orchestration") / "target-rejects.json"
 CHECKPOINT_BUDGET_BYTES = 8 * 1024
@@ -2896,6 +2897,60 @@ def _pool_summary(key, entry):
     return f"{key}({status}, 5h:{hours}, wk:{week}, obs:{obs})"
 
 
+def _ask_quota(root, key):
+    """A program of its own can finish and save the reading when the provider takes longer than a message may wait."""
+    import subprocess
+
+    import auto_update
+
+    code = "import sys; sys.path.insert(0, sys.argv[1]); import unit; unit.keep_fresh(unit.Path(sys.argv[2]), sys.argv[3])"
+    child = subprocess.Popen([sys.executable, "-I", "-B", "-c", code, str(Path(__file__).resolve().parent), str(root), key],
+                             cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             **auto_update.DETACHED)
+    with suppress(subprocess.TimeoutExpired):
+        child.wait(QUOTA_WAIT)
+
+
+def _quota_news(client, payload, root):
+    """A chat keeps the figures it once got. After five minutes, tell it the present ones along with the next message."""
+    session = payload.get("conversationId" if client == "antigravity" else "session_id")
+    state = root / WORKSPACE_STATE
+    if not session or not state.is_file() or not _manager_session(client, payload):
+        return None
+    import time
+    from datetime import datetime, timezone
+
+    import live_quota
+    import relay_state as store
+
+    seen, start = f"told|{root}|{session}", time.time()
+    if 0 <= start - live_quota._number(live_quota._read(seen), "at", 0) < QUOTA_NEWS:
+        return None
+    key = store.login(_relay_manager(store, root, client, payload)["pool"]).replace("codex:", "codex-", 1)
+
+    def read():
+        entry = store.read_quota.load_state(state).get(key)
+        entry = dict(entry) if isinstance(entry, dict) else {}
+        at = store.lanes._quota_time(entry.get("observed_at"))
+        return entry, at is not None and time.time() - at.timestamp() < QUOTA_NEWS
+
+    entry, fresh = read()
+    if not fresh:
+        _ask_quota(root, key)
+        entry, fresh = read()
+    live_quota._write(seen, {"at": time.time()})
+    if not entry:
+        return None
+    now = datetime.now(timezone.utc)
+    for window in ("five_hour", "weekly"):
+        found = store.lanes._quota_observation(entry, window)
+        reset, source = map(store.lanes._quota_time, (found["resets_at"], found["source_time"]))
+        if reset and reset <= now and (source is None or source < reset):
+            entry[window + "_pct"] = None  # This allowance has started again since the reading.
+    text = f"Quota at {now.astimezone():%H:%M} local time: {_pool_summary(key, entry)}. This replaces older figures in this chat."
+    return text if fresh else text + " No newer reading was available, so do not call it current."
+
+
 def build_session_summary(workspace, correction=None, notice=None, backlog=None):
     """Build a lean startup summary wrapped in untrusted data delimiters and capped at 9600 UTF-8 bytes."""
     orch_dir = Path(workspace) / ".orchestration"
@@ -3381,7 +3436,10 @@ def _handle(client, event, workspace, argv):
             with suppress(Exception):
                 return _wait_for_panel(relay_root, payload)
         return 0
-    sent = False
+    sent, news = False, None
+    if event == "user-prompt-submit" and not payload.get("invocationNum"):
+        with suppress(Exception):
+            news = _quota_news(client, payload, relay_root)
 
     def stop_output(*parts):
         return {"decision": "continue" if client == "antigravity" else "block",
@@ -3389,6 +3447,7 @@ def _handle(client, event, workspace, argv):
 
     def send(text, warning):
         nonlocal sent
+        warning = "\n\n".join(filter(None, (warning, news)))
         if event == "stop":
             output = stop_output(text, warning, reminder, backlog)
         elif client == "antigravity":
@@ -3445,8 +3504,8 @@ def _handle(client, event, workspace, argv):
     if event == "user-prompt-submit":
         warning = build_context_warning(payload, antigravity=client == "antigravity", client=client)
         backlog = _todo_notice(client, event, payload, workspace)
-        message = "\n\n".join(filter(None, (quota, warning, backlog)))
-        if quota and native_prompt:
+        message = "\n\n".join(filter(None, (quota, news, warning, backlog)))
+        if (quota or news) and native_prompt:
             return emit_session_start(client, message)
         if message and native_prompt:
             print(json.dumps({"injectSteps": [{"ephemeralMessage": message}]}))

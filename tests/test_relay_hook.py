@@ -54,6 +54,9 @@ class RelayHookTests(unittest.TestCase):
         lang = patch("uos.command_language", side_effect=lambda: "tr" if os.environ["LANG"].startswith("tr") else "en")
         lang.start()
         self.addCleanup(lang.stop)
+        ask = patch("hook_events._ask_quota")  # Never ask a real provider.
+        self.ask = ask.start()
+        self.addCleanup(ask.stop)
         self.session = {"session_id": "chat-1", "cwd": str(self.root)}
         self.codex_transcript = self.root / "codex-chat.jsonl"
         self.codex_transcript.write_text(json.dumps({"type": "session_meta", "payload": {
@@ -286,6 +289,85 @@ class RelayHookTests(unittest.TestCase):
         pool = store.interactive(self.root)["manager"]["pool"]
         store.write_file(store.folder(self.root) / "limits.json", {pool: {"limit": 15, "target": ""}})
         self.assertIn("Start no new work", self.call("user-prompt-submit", prompt="check again")[1])
+
+    def test_a_message_after_five_minutes_brings_new_quota_figures(self):
+        import live_quota
+
+        path = self.root / hook.WORKSPACE_STATE
+
+        def stamp(minutes):
+            return (store.datetime.now(store.timezone.utc) + store.timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        def save(pct, minutes, reset=60, key="claude"):
+            path.write_text(json.dumps({key: {
+                "status": "up", "five_hour_pct": pct, "five_hour_resets_at": stamp(reset), "weekly_pct": 40, "observed_at": stamp(minutes),
+                "source_time": stamp(minutes), "five_hour_source_time": stamp(minutes)}}))
+
+        for client in ("claude", "codex", "antigravity"):
+            for relay in (False, True):
+                with self.subTest(client=client, relay=relay):
+                    store.set_enabled(self.root, relay)
+                    key = "gemini" if client == "antigravity" else client
+                    chat = f"{client}-{relay}"
+                    if client == "codex":
+                        self.codex_transcript.write_text(json.dumps({"type": "session_meta", "payload": {
+                            "id": chat, "source": "cli", "originator": "codex_cli_rs"}}) + "\n")
+
+                    def say(event="user-prompt-submit", **fields):
+                        if client == "antigravity":
+                            data = dict(cwd=str(self.root), conversationId=chat, interactive=True, lastUserInput="hi", **{
+                                "invocationNum": 0, **fields})
+                            return self.call(event, data, client)[1]
+                        with patch("hook_events._claude_attended", return_value=True):
+                            return self.call(event, client=client, prompt="hi", **{"session_id": chat, **fields})[1]
+
+                    def later(minutes):
+                        name = f"told|{self.root}|{chat}"
+                        live_quota._write(name, {"at": live_quota._read(name)["at"] - 60 * minutes})
+
+                    self.ask.reset_mock()
+                    save(98, -1, key=key)
+                    self.assertIn("5h:98%", say())
+                    self.assertNotIn("Quota at", say())  # Once is enough.
+                    later(4)
+                    self.assertNotIn("Quota at", say())
+                    self.ask.assert_not_called()
+
+                    later(2)
+                    save(98, -140, -120, key)
+                    self.ask.side_effect = lambda root, pool: save(44, 0, key=key)
+                    self.assertEqual(say("post-tool-use"), "")
+                    text = say()
+                    self.ask.assert_called_once_with(self.root, key)
+                    self.assertIn("5h:44%", text)
+                    self.assertNotIn("98", text)
+                    self.assertNotIn("do not call it current", text)
+
+                    later(6)
+                    save(98, -140, -120, key)
+                    self.ask.side_effect = None  # No answer in time. The reading is from an allowance that has ended.
+                    text = say()
+                    self.assertIn("5h:?", text)
+                    self.assertIn("do not call it current", text)
+                    later(6)
+                    if client == "antigravity":
+                        self.assertNotIn("Quota at", say(invocationNum=3))
+                    else:
+                        self.assertNotIn("Quota at", say(agent_id="child"))
+
+    def test_a_panel_message_brings_the_quota_and_a_quote_from_before_a_refresh(self):
+        self.enable()
+        (self.root / hook.WORKSPACE_STATE).write_text(json.dumps({"codex": {"five_hour_pct": 7, "observed_at": utc_now()}}))
+        self.call("user-prompt-submit", client="codex", prompt="Keep receipts for seven days")
+        self.call("stop", client="codex", last_assistant_message="Noted")
+        turn = dict(store.interactive(self.root), refreshing=time.time())
+        store.write_file(store._path(self.root, "interactive.json"), store.moved(self.root, turn, "chat-2"))
+        self.panel("Make it thirty?", quote=dict(id=1, text="seven days"))
+        self.codex_transcript.write_text(json.dumps({"type": "session_meta", "payload": {
+            "id": "chat-2", "source": "cli", "originator": "codex_cli_rs"}}) + "\n")
+        text = self.call("user-prompt-submit", client="codex", session_id="chat-2", prompt="go on")[1]
+        for part in ("Quoted passage: seven days", "Make it thirty?", "5h:7%"):
+            self.assertIn(part, text)
 
     def test_quota_warning_counts_what_the_watcher_counts(self):
         self.enable()

@@ -642,6 +642,7 @@ def history(chat, read, question, remaining=8192, rows=20):
 HANDOVER = """UOS refreshed the context of this chat. This is a new conversation with the same model, and the user sees one
 chat. Do not greet, sum up or mention this. Load the skill uos-{skill} before you delegate or run commands.
 The project data below comes from the old conversation: its handover note, its last messages, the open work and git.
+This chat manages the project now. The note is as old as its time says, so a manager it names may be history.
 Go on from there when the user writes. Never do finished work again. A yes in it counts only for what it named.
 A message with "edit" replaces the one with that ID. Ignore what was said between them.
 If a detail is missing, search the old conversation before you ask or guess: {before}
@@ -666,7 +667,8 @@ def handover(ws, turn):
                                   and not row.get("permission") and (row.get("approve") or {}).get("do") != "permission"
                                   and not (row["from"] == "user" and row.get("place") == "panel" and row["id"] > unread)],
                                  float("inf"), None, 24 * 1024, 80),
-        note=lambda: store.note(ws), git=lambda: git_status(ws)[:2048], work=lambda: brief(project_data(ws)))
+        note=lambda: dict(text=store.note(ws), saved=store.lanes.format_iso_precise(datetime.fromtimestamp(
+            store._path(ws, "note.md").stat().st_mtime, timezone.utc))), git=lambda: git_status(ws)[:2048], work=lambda: brief(project_data(ws)))
     for name, read in parts.items():
         with suppress(OSError, ValueError, LookupError, TypeError, AttributeError):  # The rest is still useful.
             data[name] = read()

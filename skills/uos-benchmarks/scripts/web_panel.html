@@ -209,7 +209,8 @@ nav .pill.warn { background:#f5c768; color:#1d1503; font-size:.6875rem; text-ali
 main:has(.chat) { display:flex; flex-direction:column; padding-block:0; overflow:hidden }
 div.chat { display:flex; flex-direction:column; flex:1; min-height:0; width:100%; max-width:720px; margin-inline:auto }
 .chat .top { flex:none; border-bottom:1px solid var(--rule); max-height:35%; overflow:auto }
-.flow { flex:1; min-height:0; display:flex; flex-direction:column; overflow-y:auto; overflow-anchor:none; overscroll-behavior:contain; padding-bottom:10px }
+.flow { flex:1; min-height:0; display:flex; flex-direction:column; overflow-y:auto; overflow-anchor:none; overscroll-behavior:contain;
+  margin-inline:-20px; padding:0 20px 10px /* room for the scrollbar beside the text */ }
 .flow > * { flex:none }
 .head { display:flex; align-items:center; gap:10px; padding:14px 0 }
 .head > div { flex:1 }
@@ -428,7 +429,7 @@ svg.sign { fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:roun
   .head { padding:8px 10px 12px 18px }
   .head .dot { width:10px; height:10px }
   .more { padding-inline:14px }
-  .flow { padding:0 16px 12px }
+  .flow { margin:0; padding:0 16px 12px }
   .log { padding:12px 0; gap:12px }
   .composer { margin:0 12px 10px }
   .chip { font-size:.75rem; padding:4px 9px; gap:5px }
