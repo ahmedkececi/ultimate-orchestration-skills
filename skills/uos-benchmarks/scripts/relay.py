@@ -1751,6 +1751,8 @@ class Watcher:
                 data["open_question" if self.work_question(rows) else "answered_question"] = question
         if not session:
             rules = guide(self.ws, self.state["manager"]["model"], runner) + RULES + "\n"
+            if store.settings(self.ws)["lang"] == "tr":  # The user has perhaps not written anything yet.
+                rules += "Write in Turkish until the user writes in another language.\n"
             approved = profile(self.ws)
             if approved:
                 rules += PROFILE
