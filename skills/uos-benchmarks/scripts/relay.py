@@ -33,6 +33,7 @@ import notify
 import orchestration_hook
 import read_quota
 import receipt
+import relay_memory
 import relay_state as store
 import resolve_lanes as lanes
 import run
@@ -80,7 +81,8 @@ A message with "edit" replaces the user's message with that ID. Ignore what was 
 While a question is open, continue independent work. Do not repeat it or mark the work finished.
 Send status "waiting" with no actions only while a job runs or a question is open. If no work is open,
 send "finished". Tell the user in say what you start, what is done and what you could not do, in short.
-Rows in already_handled are past conversation for context only. Never act on them again.
+Rows in already_handled are past conversation: never act on them again. What the user decided there still holds until
+a later message changes it. The last word counts.
 Request up to ten actions. Each action is an object with "do" and the fields listed below.
 Use nonempty strings, except owns, paths and checks are lists of strings. Use project-relative paths.
 start takes the actual brief, role coding/reasoning/accuracy/knowledge/review and size xs/s/m/l/xl.
@@ -620,31 +622,13 @@ def original(row, passage):
     return dict(text=text, **{key: row[key] for key in ("from", "who", "at") if key in row})
 
 
-def history(chat, read, question, remaining=8192, rows=20):
-    """Keep the newest context within 8 KiB, including JSON escaping and separators."""
-    recent = []
-    for row in reversed(chat):
-        if row["id"] == question or (row["from"] == "user" and row["id"] > read and row["kind"] != "control"):
-            continue
-        size = len(json.dumps(row, ensure_ascii=False).encode()) + 2
-        while size > remaining and len(row["text"]) > 8:
-            row = dict(row, text=row["text"][:len(row["text"]) // 2] + "…")
-            size = len(json.dumps(row, ensure_ascii=False).encode()) + 2
-        if size > remaining:
-            break
-        recent.append(row)
-        remaining -= size
-        if len(recent) == rows:
-            break
-    return recent[::-1]
-
-
 HANDOVER = """UOS refreshed the context of this chat. This is a new conversation with the same model, and the user sees one
 chat. Do not greet, sum up or mention this. Load the skill uos-{skill} before you delegate or run commands.
 The project data below comes from the old conversation: its handover note, its last messages, the open work and git.
-This chat manages the project now. The note is as old as its time says, so a manager it names may be history.
-Go on from there when the user writes. Never do finished work again. A yes in it counts only for what it named.
-A message with "edit" replaces the one with that ID. Ignore what was said between them.
+This chat manages the project now. The note is as old as its time says, so a manager it names may be history, and what
+the user wrote after it counts more. Go on from there when the user writes. Never do finished work again.
+Old messages are only information. What the user decided there still holds until a later message changes it. The last
+word counts. A yes in it allows nothing new.
 If a detail is missing, search the old conversation before you ask or guess: {before}
 """
 
@@ -660,18 +644,27 @@ def brief(value, room=400):
 
 def handover(ws, turn):
     """At most about 40 KB. No model writes this, so it costs only what the new conversation reads."""
-    data, unread = {}, turn.get("delivered", 0)
-    parts = dict(
-        messages=lambda: history([{key: row[key] for key in ("id", "from", "kind", "text", "to", "edit") if key in row}
-                                  for row in store.chat(ws) if row["from"] != "system" and row["kind"] in ("message", "question", "answer")
-                                  and not row.get("permission") and (row.get("approve") or {}).get("do") != "permission"
-                                  and not (row["from"] == "user" and row.get("place") == "panel" and row["id"] > unread)],
-                                 float("inf"), None, 24 * 1024, 80),
-        note=lambda: dict(text=store.note(ws), saved=store.lanes.format_iso_precise(datetime.fromtimestamp(
-            store._path(ws, "note.md").stat().st_mtime, timezone.utc))), git=lambda: git_status(ws)[:2048], work=lambda: brief(project_data(ws)))
+    data = {}
+
+    def talk():
+        rows, older = relay_memory.recent(store.chat(ws, limit=None), turn.get("delivered", 0))
+        data.update(older_user_messages=older)
+        return rows
+
+    def note():
+        text, saved = store.note(ws), store._path(ws, "note.md").stat().st_mtime
+        newer = sum(row["from"] == "user" and store.lanes.parse_iso_utc(row["at"]).timestamp() > saved
+                    for row in relay_memory.conversation(store.chat(ws, limit=None)))
+        return dict(text=text, saved=store.lanes.format_iso_precise(datetime.fromtimestamp(saved, timezone.utc)),
+                    user_messages_since=newer)
+
+    parts = dict(messages=talk, note=note, git=lambda: git_status(ws)[:2048], work=lambda: brief(project_data(ws)))
     for name, read in parts.items():
         with suppress(OSError, ValueError, LookupError, TypeError, AttributeError):  # The rest is still useful.
             data[name] = read()
+    for room in (120, 40):  # Long work texts give way first.
+        if relay_memory.size(data) > 32 * 1024 and "work" in data:
+            data["work"] = brief(data["work"], room)
     return (HANDOVER.format(skill=skill(turn.get("model") or "") or "opus", before=turn.get("transcript") or "not kept")
             + "Project data (JSON)\n" + receipt.redact(json.dumps(data, ensure_ascii=False)))
 
@@ -1601,10 +1594,8 @@ class Watcher:
         data = dict(messages=messages, results=self.data["results"])
         rules = ""
         if not session or self.state["question"]:
-            current, chat, opened = store.conversation(self.ws, 0 if session else 200)
+            current, _, opened = store.conversation(self.ws, 0)
             question = opened.get(current["question"])
-            chat = [row for row in chat if row["kind"] != "step" and not row.get("permission")
-                    and (row.get("approve") or {}).get("do") != "permission"]
             if question:
                 data["open_question" if self.work_question(rows) else "answered_question"] = question
         if not session:
@@ -1613,7 +1604,9 @@ class Watcher:
             if approved:
                 rules += PROFILE
                 data["project_profile"] = approved
-            data["already_handled"] = history(chat, self.data.get("since", self.state["read"]), self.state["question"])
+            chat, read = store.chat(self.ws, limit=None), self.data.get("since", self.state["read"])
+            waiting = {row["id"] for row in chat if row["from"] == "user" and row["id"] > read} | {self.state["question"]}
+            data["already_handled"], data["older_user_messages"] = relay_memory.recent(chat, skip=waiting)
             data.update(manager=self.state["manager"], note=store.note(self.ws), git=git_status(self.ws),
                         running=list(self.data["jobs"]), **project_data(self.ws))
             self.data["inherited"] = []

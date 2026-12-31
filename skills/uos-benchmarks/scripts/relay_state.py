@@ -853,7 +853,7 @@ def delivery(ws):
 
 
 def chat(ws, after=0, limit=200, *, before=None):
-    if not _number(after) or not _number(limit) or before is not None and not _number(before):
+    if not _number(after) or limit is not None and not _number(limit) or before is not None and not _number(before):
         raise RelayError("Check the message and try again.")
     with _locked(ws):
         rows = deque(maxlen=limit)

@@ -392,18 +392,21 @@ class RelayTests(unittest.TestCase):
             worker.kill()
             worker.wait()
 
-    def test_new_session_history_limits_rows_and_utf8_bytes(self):
+    def test_a_new_session_gets_the_users_messages_and_a_small_history(self):
+        self.post("Use port 4417.")
         for i in range(24):
-            store.post(self.ws, "manager", "message", str(i))
+            store.post(self.ws, "manager", "message", f"{i} " + 'Ö"\\' * 2000)
         self.steps(reply(), reply())
         self.tick("handover")
-        history = self.prompt_data()["already_handled"]
-        self.assertEqual(history, store.chat(self.ws, limit=20))
-        store.post(self.ws, "manager", "message", 'Ö"\\' * 4000)
-        self.tick("handover")
-        history = self.prompt_data()["already_handled"]
-        self.assertLessEqual(len(json.dumps(history, ensure_ascii=False).encode()), 8192)
-        self.assertTrue(any(row["text"].startswith('Ö"\\') for row in history))
+        self.tick("fresh")
+        self.post("go on")
+        self.tick()
+        data = self.prompt_data()
+        history = data["already_handled"]
+        self.assertIn("Use port 4417.", [row["text"] for row in history])
+        self.assertNotIn("go on", [row["text"] for row in history])
+        self.assertEqual(data["older_user_messages"], 0)
+        self.assertLessEqual(len(json.dumps(history, ensure_ascii=False).encode()), 14 * 1024)
 
     def test_restart_delivers_a_waiting_quote_even_outside_recent_history(self):
         self.steps(reply(), reply())
@@ -1363,8 +1366,9 @@ class RelayTests(unittest.TestCase):
         with patch.object(relay, "project_data", return_value=dict(units=[dict(id=str(n), brief="b" * 5000) for n in range(90)])), \
                 patch.object(relay, "git_status", return_value="g" * 8000):
             text = relay.handover(self.ws, dict(model="claude-opus-5-6", transcript="old", delivered=0))
-        self.assertLess(len(text.encode()), 48 * 1024)
+        self.assertLess(len(text.encode()), 36 * 1024)
         self.assertIn("Message 119", text)
+        self.assertGreater(json.loads(text.split("Project data (JSON)\n", 1)[1])["older_user_messages"], 100)
         self.assertIn("uos-opus", text)
         note = json.loads(text.split("Project data (JSON)\n", 1)[1])["note"]  # It can name a manager of an earlier day.
         self.assertEqual(note["text"], "n" * 6000)
