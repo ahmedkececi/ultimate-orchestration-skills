@@ -619,7 +619,7 @@ class Reader:
         return messages
 
     def message(self, row):
-        fields = {key: row[key] for key in ("id", "at", "from", "who", "kind", "text", "options", "to", "place", "edit",
+        fields = {key: row[key] for key in ("id", "at", "from", "who", "kind", "text", "options", "to", "place", "edit", "after",
                                         "do", "ok", "detail", "lines", "approve") if key in row}
         if row["from"] != "user" or row["kind"] == "answer" or self.demo and row.get("tr"):
             fields["tr"] = {text: self.relay_word(text) for text in (row["text"], *(row.get("options") or ()))}

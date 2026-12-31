@@ -638,10 +638,13 @@ def edit_note(ws, rows):
         for row in rows for old in [_edited(ws, row, turn)] if old)
 
 
-def amend(ws, number, old):
-    """Under the state lock. The user went back in the app, so this message takes the place of an older one."""
+def amend(ws, number, old, after):
+    """Under the state lock. The user went back in the app, so this message takes the place of an older one.
+
+    "after" is the last message in front of it that the app still shows. An edit made in the panel has no such field.
+    """
     path = _path(ws, "chat.jsonl")
-    rows = [dict(row, edit=old) if row["id"] == number and "edit" not in row else row for row, _ in _chat(path)]
+    rows = [dict(row, edit=old, after=after) if row["id"] == number and "edit" not in row else row for row, _ in _chat(path)]
     write_atomic(path, "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), newline="\n")
 
 

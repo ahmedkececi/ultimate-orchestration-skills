@@ -1999,6 +1999,11 @@ def _prompt_text(client, row):
             return None
         found = re.search(r"<USER_REQUEST>\n?(.*?)\n?</USER_REQUEST>", content, re.S)
         return found[1] if found else content
+    if client == "codex":
+        item = row.get("payload") or {}
+        if row.get("type") != "response_item" or item.get("type") != "message" or item.get("role") != "user":
+            return None
+        return "\n".join(b.get("text", "") for b in item.get("content", []) if b.get("type") == "input_text")
     content = (row.get("message") or {}).get("content")
     if row.get("type") != "user" or row.get("isMeta") or not _main_chat(client, row):
         return None
@@ -2051,32 +2056,52 @@ def _rewound(store, turn, stream, pos, row):
     return (None, replaced) if replaced and (client == "antigravity" or not link) else None
 
 
-def _branched(store, turn, origin):
-    """The last answer that a new copy of the user's previous chat took over. Going back in the app can open such a copy."""
-    client, (line, before) = turn["client"], origin  # A copy of a copy can still name the first chat.
-    path = _relay_transcript(turn.get("transcript"))
-    if not path:
+def _branched(store, root, turn, done):
+    """The user's chat went on in another file: a copy up to an earlier message, or the chat they left before.
+
+    Return the last answer in front of the new message, or None as long as the app has not written that message.
+    """
+    client, (line, before, number) = turn["client"], turn["origin"]
+    path, old = _relay_transcript(turn.get("transcript")), _relay_transcript(before)
+    prompt = next((row["text"] for row, _ in store._chat(store._path(root, "chat.jsonl")) if row["id"] == number), None)
+    if not path or prompt is None:
         return None
-    if client == "claude":
+
+    def last(path, session, stays=lambda row: True):
         with path.open("rb") as stream:
             for row in _rows_before(stream, stream.seek(0, os.SEEK_END)):
-                answer = _answer(store, turn, row)
-                if isinstance(answer, str) and answer.strip():
-                    return answer if row.get("requestSessionId") in line and turn["session"] not in line else None
+                if stays(row):
+                    answer = _answer(store, dict(turn, session=session, sent=[]), row)
+                    if isinstance(answer, str) and answer.strip():
+                        return answer, row
+
+    found = []
+
+    def in_front(row):
+        if found:
+            return True
+        text = _prompt_text(client, row)
+        if isinstance(text, str) and text.strip() and (done or _shown(store, text).strip() == prompt):
+            found.append(row)
+        return False
+
+    kept = last(path, turn["session"], in_front)
+    if not found:
+        return None
+    if turn["session"] in line and kept:
+        return kept[0]
+    if client == "claude" and kept and old and kept[1].get("uuid"):  # A copy keeps the marks of its rows.
+        with old.open("rb") as stream:
+            return kept[0] if any(row.get("uuid") == kept[1]["uuid"] for row in _rows_before(
+                stream, stream.seek(0, os.SEEK_END))) else ""
     if client == "codex":  # The new file only says how much of the old one still counts.
         with path.open("rb") as stream:
             base = json.loads(stream.readline())["payload"].get("history_base") or {}
-        path = _relay_transcript(before)
-        if not path or base.get("thread_id") not in line:
-            return None
-        with path.open("rb") as stream:
-            for row in _rows_before(stream, stream.seek(0, os.SEEK_END)):
-                if row.get("ordinal", 0) < base["end_ordinal_exclusive"]:
-                    answer = _answer(store, dict(turn, session=line[-1], sent=[]), row)
-                    if isinstance(answer, str) and answer.strip():
-                        return answer
-        return turn.get("base")  # The user went back twice. This file holds nothing older.
-    return None
+        if base.get("thread_id") in line:
+            end = base["end_ordinal_exclusive"]
+            kept = old and last(old, base["thread_id"], lambda row: row.get("ordinal", 0) < end)
+            return kept[0] if kept else turn.get("base") or ""  # After going back twice, the old file can hold nothing older.
+    return ""
 
 
 def _fold(store, root, number, answer, replaced=None):
@@ -2093,10 +2118,10 @@ def _fold(store, root, number, answer, replaced=None):
             elif answer is not None and first is None:
                 first = row["id"]
     if first:
-        store.amend(root, number, first)
+        store.amend(root, number, first, start)
 
 
-def _fold_later(store, root, turn):
+def _fold_later(store, root, turn, done=False):
     """The transcript may name the message before or after the panel has it."""
     text, answer, replaced = turn.get("back") or (None, None, None)
     if text:
@@ -2105,6 +2130,13 @@ def _fold_later(store, root, turn):
         if number and number >= turn.get("prompt", 0):
             turn.pop("back")
             _fold(store, root, number, answer, replaced)
+    if len(turn.get("origin") or ()) == 3:
+        answer = _branched(store, root, turn, done)
+        if answer:
+            turn.update(base=answer, line=turn["origin"][0][-20:])
+            _fold(store, root, turn["origin"][2], answer)
+        if answer is not None or done:
+            turn.pop("origin")
 
 
 def mirror(store, root, turn, last=None):
@@ -2179,7 +2211,7 @@ def mirror(store, root, turn, last=None):
         turn["last"] = digest(last)
         turn["late"] = (late + [turn["last"]])[-32:]
     turn["offset"] = offset
-    _fold_later(store, root, turn)
+    _fold_later(store, root, turn, isinstance(last, str) or not turn.get("open"))
 
 
 def _relay_failure(error):
@@ -2649,13 +2681,10 @@ def _relay_event(client, event, payload, root, cwd=None, *, send=None, continuin
                     row = store.post(root, "user", "message", _truncate_utf8_bytes(store.redact(prompt), 16 * 1024),
                                      place="chat", _held=True)
                     turn["prompt"] = row["id"]
-                    origin = turn.pop("origin", None)
+                    if len(turn.get("origin") or ()) == 2:
+                        turn["origin"].append(row["id"])
                     with suppress(Exception):
                         _fold_later(store, root, turn)
-                        turn["base"] = _branched(store, turn, origin) if origin else turn.get("base")
-                        if origin and turn["base"]:
-                            turn["line"] = origin[0][-20:]
-                            _fold(store, root, row["id"], turn["base"])
                 turn.update(open=True, stopped=False, failure=None, at=store.utc_now(), turn_id=payload.get("turn_id"),
                             waiter=None, last=None, last_event_at=None, wait=None)
             if event == "stop" and turn.get("open"):

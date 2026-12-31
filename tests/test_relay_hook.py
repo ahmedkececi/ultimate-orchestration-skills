@@ -813,12 +813,29 @@ class RelayHookTests(unittest.TestCase):
         copy = self.root / "chat-2.jsonl"  # The app can also open a copy up to that answer.
         for uuid, text in (("a1", "first"), ("a4", "fourth")):
             row(uuid, None, "assistant", text, "chat-2", copy, "2026-01-01T00:00:00Z", requestSessionId="chat-1")
-        turn(6, "a4", "five again", "sixth", "chat-2", copy)
+        written = copy.read_text(encoding="utf-8")
+        copy.unlink()  # The app can write it after the hook has run.
+        self.call("user-prompt-submit", prompt="five again", session_id="chat-2", transcript_path=str(copy))
+        self.assertEqual(len(self.folded()), 1)
+        copy.write_text(written, encoding="utf-8")
+        row("u6", "a4", "user", "five again", "chat-2", copy)
+        row("a6", "u6", "assistant", "sixth", "chat-2", copy)
+        self.call("stop", last_assistant_message="sixth", session_id="chat-2", transcript_path=str(copy))
         self.assertEqual(self.folded()[1:], [("five again", "five")])
         turn(7, "a6", "seven", "seventh", "chat-2", copy)
-        turn(8, "a5", "eight", "eighth")  # Back in the first chat. That is no rewind.
-        self.assertEqual(len(self.folded()), 2)
+        turn(8, "a5", "eight", "eighth")  # The user undid it in the app, so the first chat goes on.
+        self.assertEqual(self.folded()[2:], [("eight", "five again")])
+        turn(9, "a7", "nine", "ninth", "chat-2", copy)  # And did it once more.
+        self.assertEqual(self.folded()[3:], [("nine", "eight")])
+        rows = {r["text"]: r for r in store.chat(self.root)}
+        self.assertEqual([rows[text]["after"] for text in ("eight", "nine")], [rows["fifth"]["id"], rows["seventh"]["id"]])
         self.assertEqual([r["text"] for r in store.chat(self.root)].count("fourth"), 1)
+
+        other = self.root / "chat-3.jsonl"  # A chat of its own replaces nothing.
+        turn(10, None, "ten", "tenth", "chat-3", other)
+        turn(11, "a10", "eleven", "eleventh", "chat-3", other)
+        turn(12, "a9", "twelve", "twelfth", "chat-2", copy)
+        self.assertEqual(len(self.folded()), 4)
 
     def test_going_back_in_codex_folds_the_panel(self):
         self.enable()
@@ -828,6 +845,8 @@ class RelayHookTests(unittest.TestCase):
         def turn(file, prompt, answer):
             self.call("user-prompt-submit", client="codex", prompt=prompt, transcript_path=str(file))
             with file.open("a") as stream:
+                print(json.dumps(dict(type="response_item", ordinal=next(count), payload=dict(type="message", role="user", content=[
+                    dict(type="input_text", text=prompt)]))), file=stream)
                 print(json.dumps(dict(type="event_msg", ordinal=next(count), payload=dict(type="agent_message", message=answer))),
                       file=stream)
             self.call("stop", client="codex", transcript_path=str(file), last_assistant_message=answer)
@@ -837,12 +856,14 @@ class RelayHookTests(unittest.TestCase):
                 thread_id="chat-1", end_ordinal_exclusive=end)))) + "\n")
         for n in ("one", "two", "three"):
             turn(files[0], n, "answer " + n)
-        back(files[1], 2)
+        back(files[1], 3)
         turn(files[1], "two again", "answer four")
         self.assertEqual(self.folded(), [("two again", "two")])
-        back(files[2], 2)  # Nothing of the second file is left.
+        back(files[2], 3)  # Nothing of the second file is left.
         turn(files[2], "two once more", "answer five")
         self.assertEqual(self.folded()[1:], [("two once more", "two")])
+        turn(files[1], "go on", "answer six")  # The user undid the last step in the app.
+        self.assertEqual(self.folded()[2:], [("go on", "two once more")])
 
     def test_going_back_in_antigravity_folds_the_panel(self):
         self.enable()

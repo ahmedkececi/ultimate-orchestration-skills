@@ -663,11 +663,20 @@ class RelayPanelTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
     def test_an_answer_can_hold_a_table(self):
-        out = self.run_page(r'''const nodes=markdown("Quota\n| Pool | Week |\n|---|:-:|\n| **Claude** | 5 \\| 6 |\n| Codex | |\nDone [a.txt](a.txt) [b](c)\n| no table |");
+        out = self.run_page(r'''const nodes=markdown("Quota\n| Pool | Week |\n|---|:-:|\n| **Claude** | 5 \\| 6 |\n| Codex | |\nDone **`a` b** [a.txt](a.txt) [b](c)\n| no table |");
             out.push(nodes.map(node=>node.nodeName), nodes[1].firstChild.childNodes.map(row=>row.childNodes.map(cell=>cell.nodeName+":"+cell.textContent)),
               nodes[2].textContent);''')
         self.assertEqual(out, [["P", "DIV", "P"], [["TH:Pool", "TH:Week"], ["TD:Claude", "TD:5 | 6"], ["TD:Codex", "TD:"]],
-                               "Done a.txt [b](c)\n| no table |"])
+                               "Done a b a.txt [b](c)\n| no table |"])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_the_chat_shows_what_the_app_shows_after_an_undone_rewind(self):
+        out = self.run_page('''const rows=[1,2,3,4,5,6,7,8].map(id=>({id,at:DATA.time,from:id%2 ? "user" : "manager",kind:"message",text:"t"+id,place:"chat"}));
+            const shown=count=>messageRows(rows.slice(0,count)).map(node=>node.number || node.lastChild.childNodes.length+" folded");
+            Object.assign(rows[4],{edit:1,after:0}); out.push(shown(6));
+            Object.assign(rows[6],{edit:5,after:4}); out.push(shown(8));
+            rows.push({...rows[0],id:9,edit:7,place:"panel"}); out.push(shown(9));''')
+        self.assertEqual(out, [["4 folded", 5, 6], [1, 2, 3, 4, "2 folded", 7, 8], [1, 2, 3, 4, "4 folded", 9]])
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
     def test_every_quote_joins_the_ones_before_it(self):

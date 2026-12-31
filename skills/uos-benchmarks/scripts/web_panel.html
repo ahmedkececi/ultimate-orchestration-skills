@@ -1677,7 +1677,7 @@ async function openPhone() {
 
 // Only the marks that the managers use. Everything stays text, links too.
 const inline = text => text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/).map((part,i)=>
-  i%2===0 ? part.replace(/\[([^\]\n]+)\]\(\1\)/g,"$1") : part[0]==="`" ? el("code","",part.slice(1,-1)) : el("strong","",part.slice(2,-2)));
+  i%2===0 ? part.replace(/\[([^\]\n]+)\]\(\1\)/g,"$1") : part[0]==="`" ? el("code","",part.slice(1,-1)) : el("strong","",...inline(part.slice(2,-2))));
 function markdown(text) {
   const nodes = [];
   let words = [], list = null, code = null, table = null;
@@ -1876,7 +1876,6 @@ function editedRow(nodes, id) {
   const count = nodes.filter(node=>node.number).length;
   const node = foldable("edited-"+id,"message steps edited",[sign("M4 20l4-1L19 8l-3-3L5 16z"),
     span("",local("Edited · "+count+(count===1 ? " earlier message" : " earlier messages"),"Düzenlendi · önceki "+count+" mesaj"))],[div("inside",...nodes)]);
-  node.edited = nodes;
   return node;
 }
 function messageRow(row, before) {
@@ -1911,25 +1910,36 @@ function messageRow(row, before) {
   return node;
 }
 function messageRows(rows) {
-  const nodes = [];
-  let steps = [], before = null;
+  let nodes = [], steps = [], before = null, outer, end;
   const flush = () => {
     if (steps.length) nodes.push(stepsRow(steps,before || steps[0].at));
     if (steps.length) before = steps.at(-1).at;
     steps = [];
   };
-  for (const row of rows) {
+  // What came after an edited message is over. It stays readable behind one line. A later message can bring it back:
+  // the user can also undo going back in the app. Then "after" names the last message that the app still shows.
+  const ids = new Map(rows.map(row=>[row.id,row])), folds = new Map();
+  const start = row => "after" in row || !ids.get(row.edit)?.edit ? row.edit : start(ids.get(row.edit));
+  for (let i=rows.length-1; i>0; i--) {
+    const first = rows[i].edit ? rows.findIndex(row=>row.id>=start(rows[i])) : i;
+    if (first<i) folds.set(first,i);
+    i = first;
+  }
+  for (const [i,row] of rows.entries()) {
+    if (i===end) {
+      flush();
+      outer.push(editedRow(nodes,row.id));
+      nodes = outer;
+    }
+    if (folds.has(i)) {
+      flush();
+      [outer,nodes,end] = [nodes,[],folds.get(i)];
+    }
     if (row.kind==="step") {
       steps.push(row);
       continue;
     }
     flush();
-    if (row.edit) {
-      // What came after the edited message is over. It stays readable behind one line.
-      const start = nodes.findIndex(node=>node.number>=row.edit), old = start<0 ? [] : nodes.splice(start);
-      if (nodes.at(-1)?.edited) old.unshift(...nodes.pop().edited);
-      if (old.length) nodes.push(editedRow(old,row.id));
-    }
     nodes.push(messageRow(row,before));
     nodes.at(-1).number = row.id;
     before = row.at;
