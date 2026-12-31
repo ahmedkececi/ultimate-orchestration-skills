@@ -61,7 +61,7 @@ REASONS = {
     "off": "automatic updates are off",
     "unsigned": "this version has no signing key",
     "tools": "sh or ssh-keygen is missing" + (". Install Git for Windows" if os.name == "nt" else ""),
-    "edited": "installed skill files were changed by hand",
+    "edited": "installed skill files are not the released ones, for example after a change by hand",
     "failed": "this release did not install or run here",
 }
 
@@ -151,6 +151,26 @@ def record(version, skills=SKILLS, names=None):
     return {"version": version, "sha256": fingerprint(skills, names, hashes), "skills": names, "hashes": hashes}
 
 
+def _texts(folder):
+    """Its text files with the same line ends everywhere. Git can rewrite those, and nobody edits an icon by hand."""
+    found = {}
+    for path in sorted(folder.rglob("*")):
+        if "__pycache__" not in path.parts and path.name != ".DS_Store" and path.is_file():
+            data = path.read_bytes()
+            if b"\0" not in data:
+                found[path.relative_to(folder).as_posix()] = data.replace(b"\r\n", b"\n")
+    return found
+
+
+def _unverified(version, skills=SKILLS):
+    """The record of an install that UOS did not make itself. An edit can be older than the first session, so only
+    skills that still equal their local source count as original. The next download compares the others."""
+    hashes = {}
+    fingerprint(skills, None, hashes)
+    return {"version": version, "sha256": fingerprint(skills, []), "skills": [],
+            "hashes": {name: digest for name, digest in hashes.items() if _original(skills, name, digest)}}
+
+
 def _native(path):
     """A path that install.sh wrote. In Git for Windows it has the form /c/folder."""
     if os.name != "nt" or not path.startswith("/") or not (found := tools()):
@@ -160,8 +180,8 @@ def _native(path):
     return Path(result.stdout.strip() or path)
 
 
-def _original(skills, name):
-    """The local source used by install.sh, if still available."""
+def _original(skills, name, digest):
+    """Whether a skill still equals a local source that install.sh used. A source can also be gone or newer by now."""
     backups = home(skills).parent / "by-target" / skills.name
     for manifest in sorted(backups.glob("[0-9]*/manifest"), reverse=True):
         lines = manifest.read_text(encoding="utf-8").splitlines()
@@ -169,14 +189,16 @@ def _original(skills, name):
             continue
         if _native(lines[0][7:]) == skills:
             source = _native(lines[1][7:]) / "skills"
-            if source.is_absolute() and source.resolve() != skills.resolve() and (source / name / "SKILL.md").is_file():
-                return fingerprint(source, [name])
-    return None
+            if (source.is_absolute() and source.resolve() != skills.resolve() and (source / name / "SKILL.md").is_file()
+                    and fingerprint(source, [name]) == digest):
+                return True
+    return False
 
 
 def edited(known, skills=SKILLS, pending=None):
+    """Whether a skill differs from its release. `pending` collects those that only a download can tell."""
     if known.get("version") != version_of(skills):
-        return False
+        known = {"sha256": fingerprint(skills, []), "skills": []}
     current = installed(skills)
     names = known.get("skills")
     if not isinstance(names, list):
@@ -195,11 +217,13 @@ def edited(known, skills=SKILLS, pending=None):
         digest = fingerprint(skills, [name])
         if name == "uos-panel" and digest == PANEL_SHA256:
             continue
-        original = hashes.get(name) or _original(skills, name)
-        if original is None and pending is not None:
+        if name in hashes:
+            if hashes[name] != digest:
+                return True
+        elif not _original(skills, name, digest):
+            if pending is None:
+                return True
             pending.append(name)
-        elif original != digest:
-            return True
     return False
 
 
@@ -381,11 +405,13 @@ def stage(version, skills=SKILLS, signers=SIGNERS, fetch=download):
                 release = _release(version, signers, fetch, temporary)
                 if pending:
                     # Only the background download may need a second signed release for an older addition.
-                    source = release
-                    if fingerprint(skills, pending) != fingerprint(release / "skills", pending):
-                        source = _release(version_of(skills), signers, fetch, temporary)
-                    hashes = {n: fingerprint(source / "skills", [n]) for n in pending}
+                    source, here = release / "skills", {n: _texts(skills / n) for n in pending}
+                    if any(here[n] != _texts(source / n) for n in pending):
+                        source = _release(version_of(skills), signers, fetch, temporary) / "skills"
+                    hashes = {n: fingerprint(skills if here[n] == _texts(source / n) else source, [n]) for n in pending}
                     with _change_state(skills) as state:
+                        if state.get("fingerprint", {}).get("version") != version_of(skills):
+                            state["fingerprint"] = _unverified(version_of(skills), skills)
                         state["fingerprint"].setdefault("hashes", {}).update(hashes)
                     if edited(state["fingerprint"], skills):
                         return "edited"
@@ -488,7 +514,7 @@ def remember(workspace, skills=SKILLS):
             known.append(here)
         version = version_of(skills)
         if state.get("fingerprint", {}).get("version") != version:
-            state["fingerprint"] = record(version, skills)
+            state["fingerprint"] = _unverified(version, skills)
         elif known == state.get("workspaces"):
             return
         state["workspaces"] = known
@@ -790,7 +816,7 @@ def main(argv=None):
             with _change_state(SKILLS, timeout_sec=5) as state:
                 state["off"] = args.command == "off"
         state = load_state()
-        reason = blocker(state)
+        reason = blocker(state, pending=[])
         print(f"Installed: v{version_of()}")
         print(f"Automatic updates: {'no, ' + REASONS[reason] if reason else 'yes'}")
         if state.get("staged"):

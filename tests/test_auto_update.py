@@ -91,6 +91,12 @@ class AutoUpdateTests(unittest.TestCase):
         self.key_file = self.skills / "uos-benchmarks" / "references" / "release-signers"
         self.signers(self.key_file)
         auto_update.remember(self.project, self.skills)
+        self.trust()
+
+    def trust(self):
+        """As after an update by UOS itself."""
+        with auto_update._change_state(self.skills) as state:
+            state["fingerprint"] = auto_update.record(OLD, self.skills)
 
     def fetch(self, files=None):
         return lambda url: (files or self.files)[url.rsplit("/", 1)[1]]
@@ -199,7 +205,7 @@ class AutoUpdateTests(unittest.TestCase):
         path = self.add_neon()
         with path.open("a") as stream:
             stream.write("my own rule")
-        reason = self.stage()
+        reason = auto_update.stage(NEW, self.skills, self.key_file, self.both())
         self.hook()
         self.assertIn("my own rule", path.read_text(encoding="utf-8"))
         self.assertEqual(reason, "edited")
@@ -245,6 +251,45 @@ class AutoUpdateTests(unittest.TestCase):
         path.write_text("my own rule")
         self.assertIsNone(self.apply())
         self.assertEqual(path.read_text(), "my own rule")
+
+    def forget(self):
+        """A copied install before its first session: UOS has written down nothing about it yet."""
+        shutil.rmtree(auto_update.home(self.skills))
+
+    def both(self):
+        """Serve the release of the installed version too, as GitHub does."""
+        old = self.release(self.project.parent / "installed", OLD, lambda root: [
+            shutil.copy(self.skills / "uos-benchmarks" / name, root / "skills" / "uos-benchmarks" / name)
+            for name in ("scripts/auto_update.py", "references/release-signers")])
+        return lambda url: self.fetch(old if f"/v{OLD}/" in url else self.files)(url)
+
+    def test_an_edit_before_the_first_record_survives(self):
+        path, fetch = self.skills / "uos-sol" / "SKILL.md", self.both()
+        for first_session in (False, True):
+            with self.subTest(first_session=first_session):
+                self.forget()
+                with path.open("a", encoding="utf-8") as stream:
+                    stream.write("my own rule")
+                if first_session:  # The first session must not take the edited files as the original ones.
+                    auto_update.remember(self.project, self.skills)
+                self.assertIsNone(self.apply())
+                self.assertEqual(auto_update.stage(NEW, self.skills, self.key_file, fetch), "edited")
+                self.hook()
+                self.assertIn("my own rule", path.read_text(encoding="utf-8"))
+                self.assertEqual(self.version(), OLD)
+
+    def test_a_clean_copy_without_a_record_updates_by_itself(self):
+        self.forget()
+        status = [sys.executable, "-I", "-B", str(self.skills / "uos-benchmarks/scripts/auto_update.py"), "status"]
+        self.assertIn("Automatic updates: yes", subprocess.run(status, capture_output=True, text=True, check=True).stdout)
+        # Git on Windows can write a project's own copy with other line ends, and the main branch can have another icon.
+        path = self.skills / "uos-sol" / "SKILL.md"
+        path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+        (self.skills / "uos-benchmarks" / "scripts" / "uos-180.png").write_bytes(b"\x89PNG\0another icon")
+        auto_update.remember(self.project, self.skills)
+        self.assertIsNone(auto_update.stage(NEW, self.skills, self.key_file, self.both()))
+        self.hook()
+        self.assertEqual(self.version(), NEW)
 
     def test_an_edit_to_the_panel_missing_from_an_old_record_is_protected(self):
         old = [name for name in auto_update.installed(self.skills) if name != "uos-panel"]
@@ -322,6 +367,7 @@ class AutoUpdateTests(unittest.TestCase):
         shutil.rmtree(self.skills / "uos-memory")
         auto_update.save_state({}, self.skills)
         auto_update.remember(self.project, self.skills)
+        self.trust()
 
         def extra(root):
             shutil.copytree(root / "skills/uos-close", root / "skills/uos-extra")
