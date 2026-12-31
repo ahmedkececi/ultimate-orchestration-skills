@@ -656,11 +656,13 @@ def delivery(ws):
     if not reason and turn.get("client"):
         alive = process_alive(turn.get("pid"))  # Codex and Antigravity can be reached while they are open.
         reason = "unknown" if alive is None or alive and turn["client"] == "claude" else None
+    # Only the hook listens, so Claude reads a message as a note. hooks/panel.ts may need a moment to take over.
+    note = reason == "wake" and not turn.get("module") and time.time() - turn.get("waits", 0) > 5
     model, effort = turn.get("model"), turn.get("effort")
     if model and turn["client"] == "antigravity" and model.rpartition("-")[2] in EFFORTS:
         model, _, effort = model.rpartition("-")
     return dict(client=turn.get("client"), delivered=turn.get("delivered", 0), wait=reason,
-                background=bool(turn.get("background")), model=model, effort=effort)
+                background=bool(turn.get("background")), model=model, effort=effort, note=note)
 
 
 def chat(ws, after=0, limit=200, *, before=None):

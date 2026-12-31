@@ -1,0 +1,9 @@
+{
+  "name": "uos-benchmarks",
+  "description": "Passes messages from the UOS panel to an idle Claude Code chat as the user's own words.",
+  "author": {
+    "name": "Ahmed Kececi",
+    "url": "https://ahmedkececi.com"
+  },
+  "license": "MIT"
+}

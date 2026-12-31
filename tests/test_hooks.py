@@ -5,6 +5,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import stat
@@ -1446,6 +1447,48 @@ class HookConfigFilesTests(unittest.TestCase):
                     path.write_text(program)
                 result = subprocess.run([sys.executable, *command[1:]], capture_output=True)
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (code, b"", b""))
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_claude_module_submits_the_panel_message_for_the_plugin_and_for_a_copy(self):
+        skill = REPO_ROOT / "skills/uos-benchmarks"
+        for folder in (REPO_ROOT, skill):
+            self.assertTrue((folder / ".claude-plugin/plugin.json").is_file())
+            module, = json.loads((folder / "hooks/hooks.json").read_text())["modules"]
+            self.assertTrue((folder / "hooks" / module).is_file())
+        self.assertIn("panel(on, options)", (REPO_ROOT / "hooks/quota.ts").read_text())
+        source = (skill / "hooks/panel.ts").read_text(encoding="utf-8")
+        source = re.sub(r"^import type .*\n", "", source).replace("$: EngineInterface", "$").replace(": Register", "")
+        source = source.replace("export const", "const") + '''
+            const out = [];
+            const run = async (root, answers, e = {}) => {
+              const hooks = {}, log = [];
+              register((name, hook) => { hooks[name] = hook; });
+              const $ = {session: {id: async () => "s1", cwd: async () => "/work"}, prompt: {submit: async p => log.push(p)},
+                process: {hookEnv: async () => ({CLAUDE_PLUGIN_ROOT: root}), spawn: ({argv, input}) => {
+                  log.push([argv[0], argv[3], JSON.parse(input)]);
+                  const [code, ...parts] = answers.shift();
+                  if (code === null) throw Error("missing");
+                  const child = (async function* () { for (const text of parts) yield {stream: "stdout", text}; })();
+                  child.result = Promise.resolve({code});
+                  return child;
+                }}};
+              await hooks["turn.complete"]($, e, async () => ({}));
+              await new Promise(done => setTimeout(done, 20));
+              out.push(log);
+            };
+            (async () => {
+              await run("/plugin", [[0, '{"text": "Ye', 's"}']]);
+              await run("C:\\\\x\\\\uos-benchmarks", [[null], [0]]);
+              await run("/plugin", [[0]], {agentId: "a1"});
+              console.log(JSON.stringify(out));
+            })();'''
+        result = subprocess.run(["node", "-"], input=source, capture_output=True, encoding="utf-8", timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        sent = {"session_id": "s1", "cwd": "/work", "module": True}
+        copy = "C:\\x\\uos-benchmarks/scripts/orchestration_hook.py"
+        self.assertEqual(json.loads(result.stdout), [
+            [["python3", "/plugin/skills/uos-benchmarks/scripts/orchestration_hook.py", sent], {"text": "Yes", "asUser": True}],
+            [["python3", copy, sent], ["python", copy, sent]], []])
 
     def test_codex_windows_commands_pass_input_arguments_and_exit_status(self):
         hooks = json.loads((REPO_ROOT / "examples/hooks/codex-hooks.json").read_text())["hooks"]

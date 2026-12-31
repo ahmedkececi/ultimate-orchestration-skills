@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **Approvals from the panel.** An approval you write in the panel or on your phone now counts in an idle Claude Code chat, as if you had typed it there. Claude Code needs to load the new module of UOS for this. Where it does not, for example in an older version, the panel asks you to give approvals in the app.
 - **Old quota readings.** The panel says why a reading stays old and what helps. When the terminal sign-in of Claude has expired, it asks you to open `claude` in a terminal, and it notices the new sign-in after about half a minute instead of up to eight minutes. When a project has old Codex rows but no list of its Codex accounts, it names the accounts that are signed in on this computer. UOS adds none of them by itself.
 - **Automatic updates.** A skill you changed before UOS first recorded the install is no longer overwritten. UOS compares such an install with the signed release first. If it differs, UOS leaves it alone and tells you.
 

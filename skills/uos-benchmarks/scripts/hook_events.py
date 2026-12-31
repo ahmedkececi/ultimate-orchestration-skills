@@ -2153,13 +2153,19 @@ def _relay_warning(store, root, path, turn):
 
 
 def _wait_for_panel(root, payload):
-    """Claude runs this Stop hook asynchronously. Every exit except a real delivery is quiet."""
+    """Claude runs this Stop hook asynchronously. Every exit except a real delivery is quiet.
+
+    hooks/panel.ts runs it too and submits the message as the user's own. The hook can only pass on a note, so it
+    leaves the wait to the module where Claude Code loads one.
+    """
     if not _relay_settings_path(root).is_file() or os.environ.get("UOS_RELAY_TURN"):
         return 0
-    session = _relay_session("claude", payload)
+    module = payload.get("module") is True
+    session = payload.get("session_id") if module else _relay_session("claude", payload)
     if not session:
         return 0
     import relay_state as store
+    import time
 
     pid = _relay_client_command("claude", pid_only=True)
     if not pid:
@@ -2182,7 +2188,9 @@ def _wait_for_panel(root, payload):
                     or not store.settings(root)["enabled"] or store.state(root)["phase"] != "watching"):
                 return 0
             if previous is None:
-                turn.update(waiter=ticket, pid=pid)
+                if not module and turn.get("waiter") and store.process_alive(turn.get("module")):
+                    return 0
+                turn.update(waiter=ticket, pid=pid, module=os.getpid() if module else None, waits=time.time())
                 store.write_file(path, turn)
             elif turn.get("waiter") != ticket:
                 return 0
@@ -2190,17 +2198,22 @@ def _wait_for_panel(root, payload):
             if not turn.get("open") and not turn.get("background"):
                 rows = store.inbox(root, turn)
                 if rows and store.process_alive(pid):
-                    text = store.panel_text(root, rows)
+                    text = store.panel_text(root, rows, plain=module)
                     previous_turn = dict(turn)
                     turn.update(at=store.utc_now(), turn_id=None, last=None, waiter=None)
+                    if module:  # The prompt hook sees this text again and must know that the panel shows it already.
+                        turn["sent"] = [*turn.get("sent", ())[-7:], [store.digest(text), rows[-1]["id"]]]
                     store.delivered(turn, rows[-1]["id"])
                     store.write_file(path, turn)
                     try:
-                        print(text, file=sys.stderr, flush=True)
+                        if module:
+                            print(json.dumps({"text": text}), flush=True)
+                        else:
+                            print(text, file=sys.stderr, flush=True)
                     except Exception:
                         store.write_file(path, previous_turn)
                         return 0
-                    return 2
+                    return 0 if module else 2
     return 0
 
 

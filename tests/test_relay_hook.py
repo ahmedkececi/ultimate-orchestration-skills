@@ -701,6 +701,46 @@ class RelayHookTests(unittest.TestCase):
             self.assertEqual(self.call("wait"), (0, "", ""))
             self.assertNotEqual(store.delivery(self.root)["delivered"], 3)
 
+    def test_claude_module_hands_over_the_message_as_the_users_own(self):
+        self.enable()
+        with patch.object(hook, "_relay_client_command", return_value=os.getpid()):
+            self.call("user-prompt-submit", prompt="go")
+            self.call("stop")
+            waits = []
+
+            def pause(_):
+                if len(waits) < 2:
+                    waits.append(store.delivery(self.root)["note"])
+                    if len(waits) == 1:  # The hook listens alone at first, then the module takes over.
+                        with patch("time.time", return_value=time.time() + 6):
+                            waits.append(store.delivery(self.root)["note"])
+                        waits.append(self.call("wait", module=True))
+                elif len(waits) == 2:
+                    with patch("time.time", return_value=time.time() + 6):
+                        waits.append(store.delivery(self.root)["note"])
+                    waits.append(self.call("wait"))  # A hook that starts later leaves the wait to the module.
+                    self.panel("Yes, go on")
+            with patch("time.sleep", side_effect=pause):
+                self.assertEqual(self.call("wait"), (0, "", ""))
+            code, out, err = waits.pop()
+            self.assertEqual((waits, code, json.loads(out), err), ([False, True, False, (0, "", "")], 0, {"text": "Yes, go on"}, ""))
+            before = len(store.chat(self.root))
+            self.assertEqual(self.call("user-prompt-submit", prompt="Yes, go on")[1], "")
+        self.assertEqual(len(store.chat(self.root)), before)  # The panel shows the message already.
+        turn = store.interactive(self.root)
+        self.assertTrue(turn["open"] and turn["panel"] and not turn["sent"])
+
+    def test_claude_hook_waits_again_after_the_module_is_gone(self):
+        self.enable()
+        with patch.object(hook, "_relay_client_command", return_value=os.getpid()):
+            self.call("user-prompt-submit", prompt="go")
+            self.call("stop")
+            path = store._path(self.root, "interactive.json")
+            store.write_file(path, dict(store.interactive(self.root), waiter="old", module=12345))
+            with patch.object(store, "process_alive", side_effect=lambda pid: pid != 12345), patch(
+                    "time.sleep", side_effect=lambda _: self.panel("hello")):
+                self.assertEqual(self.call("wait"), (2, "", "The user wrote in the UOS panel:\nhello\n"))
+
     def test_claude_waiter_checks_new_mail_quickly_without_relocking_while_idle(self):
         self.enable()
         with patch.object(hook, "_relay_client_command", return_value=os.getpid()):

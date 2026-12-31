@@ -543,6 +543,16 @@ class RelayPanelTests(unittest.TestCase):
             self.assertIn(done, second)
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_panel_says_when_claude_takes_no_approval_from_it(self):
+        script = '''go("chat"); out.push(text());
+            DATA.relay.at++; DATA.relay.delivery.note=false; await load(); out.push(text());'''
+        for lang, note in (("en", "give approvals in Claude Code"), ("tr", "onayları Claude Code'da ver")):
+            first, second = self.run_page(script, lang, lambda relay: relay.update(
+                phase="watching", question=None, chat=[], delivery=dict(client="claude", delivered=0, wait="wake", note=True)))
+            self.assertIn(note, first)
+            self.assertNotIn(note, second)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
     def test_first_use_has_one_button(self):
         out = self.run_page('''go("managers"); out.push(text().includes("When your quota ends"),Boolean(find("mode-ask")));
             answer=[true,{message:"Turned on."}]; await press("relay-on"); out.push(sent,$("#toast").textContent);
