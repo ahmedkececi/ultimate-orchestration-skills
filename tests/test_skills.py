@@ -1155,7 +1155,9 @@ class SkillIntegrityTests(unittest.TestCase):
                 bootstrap_text = bootstrap_path.read_text(encoding="utf-8")
                 step2 = re.search(r"(?m)^2\.\s+\*\*Ask which pools to enable:\*\*.*$", bootstrap_text)
                 self.assertIsNotNone(step2, f"{preset} missing first-run bootstrap step 2")
-                self.assertIn("end-to-end", step2.group(0).lower())
+                self.assertIn("end-to-end", bootstrap_text[step2.start():bootstrap_text.index("\n3. ", step2.start())])
+                for part in ("Existing project:", "New or empty project:", "Never open files that look private"):
+                    self.assertIn(part, bootstrap_text)
 
     def test_overnight_manager_rule_and_update_smoke_checks(self):
         overnight_text = (SKILLS_DIR / "uos-overnight" / "SKILL.md").read_text(encoding="utf-8")

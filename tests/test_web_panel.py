@@ -243,12 +243,16 @@ class WebPanelTests(unittest.TestCase):
         with patch.object(web_panel.dashboard, "settings_path", return_value=settings):
             reader = web_panel.Reader(self.ws, False)
             with patch("phone_link.devices", return_value=[]):
-                self.assertEqual(reader.guide(), dict(new=True, reading=False, profile=False, job=False, phone=False))
+                self.assertEqual(reader.guide(), dict(new=True, empty=True, reading=False, profile=False, job=False, phone=False))
             reader.screen.remember(web_panel.datetime.now().astimezone())
             self.assertTrue(web_panel.Reader(self.ws, False).guide()["new"])  # Closing the panel does not end the steps.
             (folder / "project-profile.md").touch()
+            for name in (".claude", "CLAUDE.md", "README.md"):
+                (self.ws / name).touch()
+            self.assertTrue(reader.guide()["empty"])
+            (self.ws / "app.py").touch()
             with patch("phone_link.devices", return_value=[{"id": "a", "name": "Phone"}]):
-                self.assertEqual(reader.guide(), dict(new=True, reading=False, profile=True, job=False, phone=True))
+                self.assertEqual(reader.guide(), dict(new=True, empty=False, reading=False, profile=True, job=False, phone=True))
             with patch("phone_link.devices", side_effect=ValueError):
                 self.assertFalse(reader.guide()["phone"])
             (folder / "orchestration-checkpoint.md").write_text("Work")  # A manager may work without a unit log.

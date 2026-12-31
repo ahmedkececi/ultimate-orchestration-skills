@@ -775,9 +775,15 @@ function stepList(steps) {
 }
 const starters = {claude:["Claude Code","/uos-opus"], codex:["Codex","$uos-sol"], gemini:["Antigravity","/uos-neon"]};
 function firstSteps() {
-  const setup = local("Set up UOS for this project. Show me the accounts, the files you may change and the checks before you save the profile. Wait for me before you start any work.",
-    "Bu projede UOS ayarlarını yap. Profili kaydetmeden önce hesapları, erişim izni verilecek dosyaları ve kontrolleri bana göster. İşe başlamak için benden haber bekle.");
-  const job = local("Find one small bug in this project. Give the fix to a suitable model with UOS. Then show me what changed and the result of the test.",
+  const fresh = data.guide.empty;
+  const setup = local("Set up UOS for this project. "+(fresh ? "It is new, so ask me what I want to build. Then show me"
+      : "Look at the project first, without changing anything, and tell me briefly what you found. Then show me")
+      +" the accounts, the files you may change and the checks before you save the profile. Wait for me before you start any work.",
+    "Bu projede UOS ayarlarını yap. "+(fresh ? "Proje yeni, bana ne yapmak istediğimi sor."
+      : "Önce hiçbir şeyi değiştirmeden projeyi incele ve ne bulduğunu kısaca anlat.")
+      +" Profili kaydetmeden önce hesapları, erişim izni verilecek dosyaları ve kontrolleri bana göster. İşe başlamak için benden haber bekle.");
+  const job = fresh ? local("I want to make a plan for this project with you. Ask me what is still unclear. Then write the plan: the goal, what the first version can do, the steps in order and how we check each one. Start only when I approve it.",
+    "Bu proje için seninle bir plan yapmak istiyorum. Net olmayan yerleri bana sor. Sonra planı yaz: amaç, ilk sürümde neler olacağı, sırayla adımlar ve her adımı nasıl kontrol edeceğimiz. Ben onaylamadan işe başlama.") : local("Find one small bug in this project. Give the fix to a suitable model with UOS. Then show me what changed and the result of the test.",
     "Bu projede küçük bir hata bul. Düzeltmeyi UOS ile uygun bir modele ver. Bitince neyin değiştiğini ve testin sonucunu göster.");
   return [
     {done:Object.keys(data.groups).length>0, title:local("Sign in to one AI app","Bir yapay zekâ uygulamasında oturum aç"), inside:[
@@ -789,8 +795,10 @@ function firstSteps() {
         "Bu projede yeni bir sohbet aç ve bunu yapıştır. Yöneticin birkaç soru sorar ve gerisini hazırlar.")),
       el("pre","",setup),div("controls",...Object.keys(data.groups).filter(p=>starters[p]).map(p=>
         copyButton(starters[p][1]+" "+setup,copied===starters[p][1]+" "+setup ? null : local("Copy for ","Kopyala: ")+starters[p][0])))]},
-    {done:data.guide.job, title:local("Give your first job","İlk işini ver"), inside:[
-      el("p","",local("Write in the same chat what you want, in your own words. Start small. For example:",
+    {done:data.guide.job, title:fresh ? local("Make a plan together","Birlikte plan yapın") : local("Give your first job","İlk işini ver"), inside:[
+      el("p","",fresh ? local("Write in the same chat. Your manager plans the project with you and then hands out the work. For example:",
+        "Aynı sohbete yaz. Yöneticin projeyi seninle planlar, sonra işleri dağıtır. Örnek:")
+        : local("Write in the same chat what you want, in your own words. Start small. For example:",
         "Aynı sohbete ne istediğini kendi cümlelerinle yaz. Küçük bir işle başla. Örnek:")),
       el("pre","",job),div("controls",copyButton(job))]}];
 }

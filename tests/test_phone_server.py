@@ -785,10 +785,13 @@ class PageTests(unittest.TestCase):
             const copies=body.all().filter(n=>n.key?.startsWith("copy-"));
             assert.equal(copies.length,Object.keys(groups).length);
             await press(copies[0].key);
-            assert(written.startsWith("/uos-opus Set up UOS"));
+            assert(written.startsWith("/uos-opus Set up UOS") && written.includes("Look at the project first"));
             assert(text().includes("Copied"));
+            data.guide.empty=true; render(); assert(text().includes("ask me what I want to build")); data.guide.empty=false;
             data.guide.profile=true; render();
             assert(text().includes("2 / 3") && text().includes("Start small"));
+            data.guide.empty=true; render();
+            assert(text().includes("Make a plan together") && !text().includes("small bug")); data.guide.empty=false; render();
             data.guide.new=false; render(); assert(!text().includes("2 / 3")); data.guide.new=true; render();
             await press("guide-hide");
             assert(!text().includes("2 / 3"));

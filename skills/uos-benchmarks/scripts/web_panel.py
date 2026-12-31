@@ -42,6 +42,7 @@ except ModuleNotFoundError:  # The panel also works without the relay. Then it h
 LIVE = 1  # Seconds between two readings while the page is visible.
 REST = 5  # The same when nobody looks. Also the longest pause on a computer that needs long for a reading.
 RECHECK = 60  # Seconds. The facts of an ended unit change only when its files do.
+EMPTY = {"README", "LICENSE", "CLAUDE", "AGENTS", "GEMINI"}  # A project with nothing else has not begun yet.
 IDLE = 600  # Seconds without an open page. Browsers slow down hidden tabs, so this is not short.
 RELAY = Path(__file__).with_name("relay.py")
 BEAT = 180  # Seconds. An older sign of life means that the watcher does not run.
@@ -525,7 +526,10 @@ class Reader:
             import phone_link
 
             phone = bool(phone_link.devices())
-        return {"new": self.new, "reading": not self.quota_read, "profile": (folder / "project-profile.md").is_file(),
+        empty = False
+        with suppress(OSError):  # UOS and the clients only add hidden folders and instruction files.
+            empty = not any(path.name[0] != "." and path.stem.upper() not in EMPTY for path in self.workspace.iterdir())
+        return {"new": self.new, "empty": empty, "reading": not self.quota_read, "profile": (folder / "project-profile.md").is_file(),
                 "job": job, "phone": phone}
 
     def relay_word(self, text):
