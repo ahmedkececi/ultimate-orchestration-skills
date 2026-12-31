@@ -170,6 +170,15 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Bridge(ThreadingHTTPServer):
+    timeout = 1  # Fallback if the wakeup connection fails.
+
+    def serve(self):
+        while self.active:
+            self.handle_request()
+
+    def verify_request(self, request, client_address):
+        return self.active
+
     def handle_error(self, request, client_address):
         pass  # No tracebacks from untrusted requests or provider responses.
 
@@ -184,7 +193,7 @@ def worker(card, key):
         server.card, server.secret, server.token = card, key, token.encode()
         server.peers, server.refused, server.answered = set(), [], False
         server.active = True
-        thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
+        thread = threading.Thread(target=server.serve, daemon=True)
         thread.start()
         url = f"http://127.0.0.1:{server.server_port}"
         try:
@@ -195,5 +204,7 @@ def worker(card, key):
             for peer in server.peers.copy():
                 with suppress(OSError):
                     peer.shutdown(socket.SHUT_RDWR)
-            server.shutdown()
+            # Wake the accept loop immediately, including when no request was made.
+            with suppress(OSError):
+                socket.create_connection(server.server_address, timeout=0.1).close()
             thread.join()

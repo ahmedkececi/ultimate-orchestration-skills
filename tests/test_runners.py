@@ -223,6 +223,15 @@ class RunnerTests(unittest.TestCase):
         """, "agy")
         self.assertEqual(runners.run(spec, timeout=3, quiet_limit=0.1).message, "done")
 
+    def test_closed_pipes_still_wait_for_exit_and_respect_timeout(self):
+        spec = self.fake("""
+            import os, time
+            os.close(1)
+            os.close(2)
+            time.sleep(4)
+        """)
+        self.assertEqual(runners.run(spec, timeout=0.25).reason, "timeout")
+
     def test_quiet_timeout_stop_and_progress_without_newlines(self):
         spec = self.fake("import time; time.sleep(4)")
         quiet = runners.run(spec, timeout=3, quiet_limit=0.15)

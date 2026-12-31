@@ -866,8 +866,16 @@ class Handler(BaseHTTPRequestHandler):
             relay, ws = reader.relay, reader.workspace
             path = relay._path(ws, "chat.jsonl")
             before = relay.stamp(path)
-            if not relay.chat(ws, after=int(after), limit=1) and not relay.wait_for_change(path, before):
-                return self.reply(200, b"{}", "application/json")
+            at, rows = time.time(), relay.chat(ws)
+            if not rows or rows[-1]["id"] <= int(after):
+                if not relay.wait_for_change(path, before, interval=0.01):
+                    return self.reply(200, b"{}", "application/json")
+                at, rows = time.time(), relay.chat(ws)
+            # A plain answer needs no branch lookup or account discovery. Questions still need the full state.
+            if (self.headers.get("X-UOS-Chat-Only") == "1" and rows and rows[-1]["id"] == int(after) + 1
+                    and rows[-1]["from"] == "manager" and rows[-1]["kind"] == "message"):
+                body = dict(at=at, chat=reader.messages(rows))
+                return self.reply(200, json.dumps(body, allow_nan=False).encode(), "application/json")
             self.reply(200, json.dumps({"relay": reader.relay_snapshot()}, allow_nan=False).encode(), "application/json")
         except dashboard.BROKEN:
             self.reply(503)

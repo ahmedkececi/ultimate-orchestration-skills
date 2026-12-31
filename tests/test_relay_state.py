@@ -502,7 +502,11 @@ class RelayTests(unittest.TestCase):
     def test_api_status_uses_the_card_and_ledger(self):
         card = self.api()
         def row():
-            return self.rows()["api:lab"]
+            expected = self.rows()["api:lab"]
+            with patch.object(relay, "_accounts", side_effect=AssertionError):
+                selected, = relay.candidates(self.ws, only="api:lab")
+            self.assertEqual(dict(selected, place=expected["place"]), expected)
+            return selected
 
         self.assertEqual(row()["status"], "login")
         with patch.object(ai, "binding", return_value={}), patch.object(ai, "key_for", side_effect=AssertionError):
@@ -695,6 +699,7 @@ class RelayTests(unittest.TestCase):
             '"restricted_data_pools":["claude"]}\n```\n')
         self.quotas({"_pending": {"open": {"request": {"restricted_data": True}}}})
         self.assertEqual(self.rows()["codex:one"]["status"], "restricted")
+        self.assertEqual(relay.candidates(self.ws, only="codex:one")[0]["status"], "restricted")
         self.assertEqual(relay.successor(self.ws)[0]["pool"], "claude")
 
     def test_choices_exist_in_the_resolver_catalog(self):

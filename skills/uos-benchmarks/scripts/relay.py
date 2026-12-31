@@ -475,10 +475,12 @@ def watch_chat(ws, home, changed, done):
     """Keep following an open turn while the watcher waits on quota or a background client."""
     chat, journal = home / "chat.jsonl", home / "interactive.json"
     message, saved, transcript = store.stamp(chat), None, None
-    while not done.wait(0.03):
+    active_until = time.monotonic() + 60
+    while not done.wait(0.01 if time.monotonic() < active_until else 0.03):
         latest = store.stamp(chat)
         if latest != message:
             message = latest
+            active_until = time.monotonic() + 60
             changed.set()
         current = store.stamp(journal)
         with suppress(OSError, ValueError, RuntimeError):
@@ -999,7 +1001,7 @@ class Watcher:
             self.stop(reason)
             self.notice(*reason)
             return
-        pct = self.quota()
+        pct, _ = self.quota()
         if pct is None or pct >= 95:
             return
         with store._locked(self.ws):  # The quota is back. The failure would hold back every message to this chat.
@@ -1168,15 +1170,17 @@ class Watcher:
 
     def candidate(self):
         pool = self.state["manager"]["pool"]
-        return next((row for row in store.candidates(self.ws) if row["pool"] == pool), {})
+        return next((row for row in store.candidates(self.ws, only=pool) if row["pool"] == pool), {})
 
     def measure(self, pool):
         if pool and pool.startswith("api:"):
             return
-        home = next((home for name, home, _ in store._accounts(self.ws) if name == pool), None)
-        if pool and pool.startswith("codex") and home:  # The project need not list this login.
-            logins.read_paced(dict(pool="codex", name=pool.partition(":")[2], folder=str(home), own=True))
-        elif pool:
+        if pool and pool.startswith("codex"):  # The project need not list this login.
+            home = next((home for name, home, _ in store._accounts(self.ws) if name == pool), None)
+            if home:
+                logins.read_paced(dict(pool="codex", name=pool.partition(":")[2], folder=str(home), own=True))
+                return
+        if pool:
             unit.keep_fresh(self.ws, pool)
 
     def measure_all(self):
@@ -1193,7 +1197,8 @@ class Watcher:
         for thread in asking:
             thread.join(max(0, end - time.monotonic()))
 
-    def quota(self):
+    def quota(self, choice=None):
+        """Return the fresh reading and its account together for this launch."""
         current = self.state["manager"]
         pct = 0
         if current:
@@ -1202,14 +1207,16 @@ class Watcher:
             except read_quota.QuotaError as error:
                 if error.kind == "network_error":
                     self.next_check = time.monotonic() + 60
-                    return None
+                    return None, None
                 if error.kind in ("quota", "sentinel"):
                     pct = 100  # A fresh refusal takes precedence over the panel's cached reading.
             except (OSError, ValueError, codex_pool.PoolError):
                 pass
-            pct = pct or self.candidate().get("pct") or 0
+            if not pct:
+                choice = choice if choice is not None else self.candidate()
+                pct = choice.get("pct") or 0
         self.next_check = time.monotonic() + 15
-        return pct
+        return pct, choice
 
     def watching(self, rows):
         self.tune_codex()
@@ -1299,7 +1306,7 @@ class Watcher:
         if self.data.get("switch"):
             self.takeover(self.data["switch"], target=self.data.get("target"))
             return
-        pct = self.quota()
+        pct, _ = self.quota()
         if pct is None or self.slept():
             return
         turn = interactive(self.ws)
@@ -1723,7 +1730,7 @@ class Watcher:
             messages.append(dict(row, quote=found if len(found) > 1 else found[0]) if found else row)
         data = dict(messages=messages, results=self.data["results"])
         rules = ""
-        if not session or self.state["question"]:
+        if self.state["question"]:
             current, _, opened = store.conversation(self.ws, 0)
             question = opened.get(current["question"])
             if question:
@@ -1761,7 +1768,8 @@ class Watcher:
                       "The handover limit is close. Refresh the handover note. Start nothing new.\n")
         if self.data.get("repair"):
             rules += "Invalid reply. Correct it once. " + self.data["repair"] + "\n"
-            data["git"] = git_status(self.ws)
+            if "git" not in data:
+                data["git"] = git_status(self.ws)
         return rules + "Project data (JSON)\n" + receipt.redact(json.dumps(data, ensure_ascii=False))
 
     def run_manager(self, spec, identity, through):
@@ -1791,7 +1799,7 @@ class Watcher:
             return "quota", None
         with api_bridge.worker(card, key) as (local, token):
             options, env = connect_ai.client_options(local, model, Path(home), token)
-            spec.env.update(env, CI="true", UOS_RELAY_TURN="manager")
+            spec.env = dict(env, CI="true", UOS_RELAY_TURN="manager")
             if client == "codex":
                 spec.argv[-1:-1] = options  # Before stdin ("-").
             try:
@@ -1814,14 +1822,15 @@ class Watcher:
                     return "server", result
         return None, result
 
-    def client(self, rows, through, *, compact=False):
+    def client(self, rows, through, *, compact=False, choice=None):
         current = self.state["manager"]
-        choice = self.candidate()
+        api = store.api_manager(current)
+        if choice is None or api and self.api_changes() != self.api_stamp:
+            choice = self.candidate()
         why = unavailable(choice)
         if why:
             return why, None
         account, client = current["pool"], choice["client"]
-        api = store.api_manager(current)
         variable = {"codex": "CODEX_HOME", "claude": "CLAUDE_CONFIG_DIR", "agy": "HOME"}[client]
         if api:
             env = {variable: str(store.api_home(self.ws, account))}
@@ -1855,7 +1864,9 @@ class Watcher:
                                look=True, session=session, env=env, fast=choice["fast"] and not self.data.get("warned"))
         if compact:
             spec.argv.remove("--disable-slash-commands")
-        spec.env = run.worker_env(self.ws, client, subscription_env(self.ws, env if api else spec.env))
+        # API clients get a complete private environment from client_options, never the subscription's.
+        if not api:
+            spec.env = run.worker_env(self.ws, client, subscription_env(self.ws, spec.env))
         if spec.argv[0] == "agy":
             spec.argv[0] = read_quota.find_agy() or "agy"
         spec.argv[0] = codex_pool._resolve_codex_bin(spec.argv[0])
@@ -1915,8 +1926,9 @@ class Watcher:
         self.release()
         worked = self.data.pop("worked", False)
         done, summary = ("The work is finished.", "İş bitti."), message
-        self.data["later"] = not autonomous and self.own_chat_full()
-        self.record()
+        if worked:
+            self.data["later"] = not autonomous and self.own_chat_full()
+            self.record()
         if worked and not autonomous and not self.data["later"]:
             self.ask_return(message, *done)
             return
@@ -1938,6 +1950,10 @@ class Watcher:
         self.save(phase="finished", question=None, until=None)
         if summary or worked:
             notify.send("UOS", summary or self.say(*done))
+        if not worked:
+            # A plain reply doesn't depend on the original chat's quota. Check it after saving the finished turn.
+            self.data["later"] = not autonomous and self.own_chat_full()
+            self.record()
 
     @staticmethod
     def joined(message, texts):
@@ -1964,7 +1980,7 @@ class Watcher:
         pool = (self.state["first"] or {}).get("pool")
         with suppress(OSError, ValueError, read_quota.QuotaError, codex_pool.PoolError):
             self.measure(pool)
-        row = next((row for row in store.candidates(self.ws) if row["pool"] == pool), {})
+        row = next((row for row in store.candidates(self.ws, only=pool) if row["pool"] == pool), {})
         if waiting and (row.get("pct") is None or row["pct"] >= store.threshold(self.limits, pool) - 5
                         or row["status"] in ("login", "missing")):
             return True
@@ -1978,8 +1994,8 @@ class Watcher:
             self.data["effort"] = effort
             self.step("effort", effort, True, "")
 
-    def turn(self, rows, through):
-        kind, result = self.client(rows, through)
+    def turn(self, rows, through, choice=None):
+        kind, result = self.client(rows, through, choice=choice)
         if kind != "ok":
             self.failure(kind)
             return
@@ -2069,7 +2085,7 @@ class Watcher:
         if limits != self.limits:
             self.limits, self.recheck, self.next_check = limits, None, 0
         self.slept()
-        if store.end_full(self.ws):
+        if settings["mode"] == "full" and store.end_full(self.ws):
             self.notice("Full access has ended. Uploading and publishing need your yes again.",
                         "Tam yetki süresi doldu. Yükleme ve yayınlama için yine sana sorulacak.")
         if self.state["phase"] == "off":
@@ -2144,12 +2160,16 @@ class Watcher:
         return True
 
     def running(self, rows, through):
+        choice = None
         if store.api_manager(self.state["manager"]) and not self.data.get("switch") and time.monotonic() >= self.next_check:
-            why = unavailable(self.candidate())
+            choice = self.candidate()
+            why = unavailable(choice)
             if why:
                 self.takeover(why)
                 return
-        self.decide()
+        if self.data.get("approval"):
+            self.decide()
+            choice = None  # Approved work may have changed the account or its quota.
         if not due(self.state["until"]) and not (self.data.get("switch") and due(self.recheck)):
             return
         if self.data.get("switch"):
@@ -2159,7 +2179,7 @@ class Watcher:
         if self.state["phase"] == "waiting":
             self.save(phase="running", until=None, reason=None)
         if time.monotonic() >= self.next_check:
-            pct = self.quota()
+            pct, choice = self.quota(choice)
             if pct is None:
                 self.save(phase="waiting", until=after(60), reason=OFFLINE)
                 return
@@ -2177,12 +2197,13 @@ class Watcher:
             self.data.update(ready=True, asking=False)
         if "pending" in self.data:
             self.actions()
+            choice = None
         results = self.data["results"]
         waiting = (self.data["jobs"] or self.data.get("approval")) and all(
             r.get("ok") and (r.get("asked") or r["do"] in ("start", "resume", "review")) for r in results)
         if (self.data.get("ready") or rows or results and not waiting
                 or self.state["question"] and store.autonomous(self.ws)):
-            self.turn(rows, through)
+            self.turn(rows, through, choice)
 
 
 def hook_warning(ws, current):
@@ -2341,11 +2362,8 @@ def watch(ws, lang):
                             raise
                         time.sleep(pause)
                 hold(watcher.state["phase"] in ("running", "waiting"))
-                if watcher.state["manager"]:
-                    changed.wait(1)
-                    changed.clear()
-                else:
-                    time.sleep(1)
+                changed.wait(1)  # A first handover can arrive before there is a manager.
+                changed.clear()
         except (ValueError, manager_lock.LockError, OSError, subprocess.SubprocessError) as error:
             texts = ["The relay stopped. Please check the project.", "Devir durdu. Lütfen projeyi kontrol et."]
             with suppress(OSError, ValueError, manager_lock.LockError):
