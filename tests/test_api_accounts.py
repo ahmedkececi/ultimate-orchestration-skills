@@ -260,7 +260,7 @@ class Accounts(unittest.TestCase):
             try:
                 with client.getresponse() as reply:
                     result = reply.status, reply.read().count(b"content_block_start")
-            except TimeoutError:
+            except OSError:  # Python 3.9 has a name of its own for a timeout.
                 result = None
             count = local["unanswered"]()
         for _ in range(50):
