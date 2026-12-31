@@ -1495,7 +1495,7 @@ async function followReply() {
   const relay = data?.relay, last = relay?.chat?.at(-1);
   // The own chat takes a message within a minute. A manager that has taken over can work longer on the answer.
   const own = relay?.phase==="watching", waits = own ? last?.kind==="message" && last.id>relay.read && seconds(last.at,data.time)<=60 :
-    ["running","finished"].includes(relay?.phase) && ["message","answer","control"].includes(last?.kind) && seconds(last.at,data.time)<=600;
+    ["message","control",relay?.phase==="running" && "answer"].includes(last?.kind) && ["running","finished"].includes(relay?.phase) && relay.health!=="failed" && seconds(last.at,data.time)<=600;
   if (waitingForChat || tab!=="chat" || document.hidden || data?.demo || last?.place!=="panel" || !waits) return;
   waitingForChat = true;
   try {
@@ -1617,6 +1617,7 @@ function picker(key, value, items, title, change) {
 }
 const canManage = row => row.on && ["ready","unknown","protected"].includes(row.status)
   && data.relay.manager?.pool!==row.pool;
+const canLeave = () => data.relay.candidates.some(row=>row.on && row.pool!==data.relay.manager?.pool);
 function chooseManager() {
   const {phase,manager,candidates} = data.relay, own = phase==="watching", now = own ? "" : manager?.pool;
   const rows = candidates.filter(row=>row.pool===now || canManage(row)).map(row=>[row.pool,row.label]);
@@ -1782,7 +1783,7 @@ function managers() {
   sort.setAttribute("role","checkbox");
   sort.setAttribute("aria-checked",Boolean(auto));
   const head = div("caption order-head",el("h2","",local("Handover order","Devir sırası")),
-    rest.length>1 ? div("controls",sort,auto ? null : order) : null,
+    candidates.length>1 ? div("controls",sort,auto || rest.length<2 ? null : order) : null,
     auto ? el("p","note dim",local("At every handover UOS checks the quotas and hands over to the best account.",
       "UOS her devirde kotalara bakar ve o an en uygun hesaba devreder.")) : null);
   const headings = ["#",local("Account and quota","Hesap ve kota"),"Model",local("Thinking level","Düşünme seviyesi"),local("On","Açık")];
@@ -1806,7 +1807,7 @@ function managers() {
   const next = candidates.find(r=>r.pool===relay.following);
   if (enabled && ["watching","running","finished"].includes(relay.phase)) {
     const who = relay.phase!=="watching" ? relay.manager?.label : local("Your chat","Kendi sohbetin");
-    handover.append(div("setting",el("b","",[who,automatic && next?.label].filter(Boolean).join(" → ") || relayNow()[0]),control("handover")));
+    handover.append(div("setting",el("b","",[who,automatic && next?.label].filter(Boolean).join(" → ") || relayNow()[0]),canLeave() ? control("handover") : null));
   } else if (enabled) handover.append(div("dim",relayNow().join(" ")));
   nodes.push(chat,handover,relayWarnings());
   if (held) nodes.push(el("h2","",local("In use now","Şu an kullanılan")),div("card queue",managerRow(held,0,[held],candidates,true)));
@@ -2365,8 +2366,8 @@ function managerSettings() {
   if (context) {
     const limit = short(Math.round(context.limit/1000)*1000);
     nodes.push(...contextUse(div("line",span("note dim",local(`Refreshed by itself at ${limit}.`,`${limit} olunca kendiliğinden tazelenir.`)),
-        div("both",button("relay-fresh",()=>changeRelay({action:"control",text:"fresh"}),"pill",local("Refresh now","Şimdi tazele")),
-          row.client!=="claude" || !["running","finished"].includes(phase) || compacting ? null :
+        !["running","finished"].includes(phase) ? null : div("both",button("relay-fresh",()=>changeRelay({action:"control",text:"fresh"}),"pill",local("Refresh now","Şimdi tazele")),
+          row.client!=="claude" || compacting ? null :
             button("relay-compact",()=>changeRelay({action:"compact"}),"pill",local("Compact","Sıkıştır"))))),
       compacting ? el("p","note",local("Compacts when the present step is finished.","Şu anki adım bitince sıkıştırılır.")) : null);
   }
@@ -2527,7 +2528,7 @@ function chat() {
   options.setAttribute("aria-label",local("More","Seçenekler"));
   options.setAttribute("aria-expanded",relayMore);
   options.hidden = off;
-  const more = div("more",div("controls",...choices.map(control),button("chat-settings",()=>go("settings"),"big",label("settings"))),...jobs.map(job=>jobRow(job)));
+  const more = div("more",div("controls",...choices.filter(text=>text!=="handover" || canLeave()).map(control),button("chat-settings",()=>go("settings"),"big",label("settings"))),...jobs.map(job=>jobRow(job)));
   more.hidden = !relayMore || off;
   const top = div("top",div("head",dot,div("",title(headline.replace(/\.$/,"")),el("small","",detail)),
     span("chat-clock"),off ? button("relay-open",()=>changeRelay({action:"chat"}),"big primary",local("Turn on the chat","Yazışmayı aç")) : null,options),more,relayWarnings());

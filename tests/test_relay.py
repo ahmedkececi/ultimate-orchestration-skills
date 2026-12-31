@@ -450,14 +450,63 @@ class RelayTests(unittest.TestCase):
             with self.assertRaisesRegex(store.RelayError, "cannot take over now"):
                 store.manage(self.ws, pool)
         store.manage(self.ws, "gemini")  # Not the next one in order.
-        asked = store.chat(self.ws)[-1]
-        self.assertEqual((asked["kind"], asked["text"]), ("control", "handover"))  # Older versions read this too.
         self.assertEqual(self.tick()["manager"]["pool"], "gemini")
         self.pools[1]["on"] = True
-        self.assertIsNone(store.chosen(self.ws, asked["id"] + 1))
         self.assertEqual(self.tick("handover")["manager"]["pool"], "claude")  # A later request follows the order again.
-        (store.folder(self.ws) / "target.json").write_text("[]", encoding="utf-8")
-        self.assertIsNone(store.chosen(self.ws, asked["id"]))
+        with self.assertRaises(store.RelayError):
+            store.post(self.ws, "user", "message", "Hello", pool="gemini")
+
+    def test_the_last_choice_counts_and_a_lost_one_changes_nothing(self):
+        self.steps(DONE, DONE)
+        self.tick("handover")
+        store.manage(self.ws, "claude")
+        store.manage(self.ws, "gemini")
+        self.assertEqual(self.tick()["manager"]["pool"], "gemini")
+        self.assertEqual(len(store.state(self.ws)["handovers"]), 1)  # Not by way of the first choice.
+        store.manage(self.ws, "claude")
+        self.pools[1]["on"] = False  # Switched off before the watcher looked.
+        state = self.tick()
+        self.assertEqual((state["phase"], state["manager"]["pool"]), ("finished", "gemini"))
+        self.assertIn("Nothing has changed", store.chat(self.ws)[-1]["text"])
+
+    def test_a_choice_made_offline_is_kept_after_finished_work(self):
+        self.steps(DONE, DONE)
+        self.tick("handover")
+        store.manage(self.ws, "gemini")
+        with patch.object(relay, "network", return_value=False):
+            self.assertEqual(self.tick()["manager"]["pool"], "codex")
+        self.watcher.next_check = 0
+        self.assertEqual(self.tick()["manager"]["pool"], "gemini")
+
+    def test_an_older_watcher_or_a_relay_that_is_off_takes_no_choice(self):
+        self.steps(DONE)
+        self.tick("handover")
+        with patch.object(store, "file_mutex", side_effect=TimeoutError):
+            for call in (lambda: store.manage(self.ws, "claude"), lambda: store.compact(self.ws)):
+                with patch.object(store, "_locked", return_value=nullcontext()), self.assertRaisesRegex(store.RelayError, "older version"):
+                    call()
+        store.set_enabled(self.ws, False)
+        with self.assertRaisesRegex(store.RelayError, "Turn this on"):
+            store.manage(self.ws, "claude")
+
+    def test_compact_respects_the_limit_and_a_crash_asks_for_nothing(self):
+        self.steps(DONE, DONE)
+        self.tick("handover")
+        store.manage(self.ws, "claude")
+        self.tick()
+        store.compact(self.ws)
+        self.watcher.next_check = 0
+        with patch.object(self.watcher, "quota", return_value=97), patch.object(self.watcher, "client") as client:
+            self.tick()
+        client.assert_not_called()
+        self.assertFalse(store.snapshot(self.ws)["compacting"])
+        self.watcher.data.update(asking=True, compacts=True, ready=False)
+        store.save_state(self.ws, phase="running")
+        self.watcher.state = store.state(self.ws)
+        with patch.object(self.watcher, "turn") as turn:
+            self.tick()
+        turn.assert_not_called()
+        self.assertFalse(self.watcher.data["ready"])
 
     def test_a_full_context_is_refreshed_after_finished_work_too(self):
         self.steps(DONE)

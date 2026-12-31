@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import secrets
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -712,6 +713,8 @@ def launch(ws, pool, card, model, prompt, effort=None, unit=None, size=None, *, 
         options = dict(model=model, size=size, trial=unit is None)
         reserve(ws, pool, card, month, cmd, **options)
         try:
+            if os.name == "nt":  # npm installs a .cmd file, which Windows does not find by its bare name.
+                cmd[0] = shutil.which(cmd[0]) or cmd[0]
             proc = subprocess.run(cmd, input=prompt.encode(), env=env, cwd=cwd, capture_output=True,
                                   timeout=90 if unit is None else None)
         except (OSError, subprocess.TimeoutExpired) as error:

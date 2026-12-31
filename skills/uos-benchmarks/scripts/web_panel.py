@@ -200,9 +200,9 @@ class DemoRelay:
 
     def move(self, ws, pool, step):
         row = self.row(pool)
-        place = max(0, self.rows.index(row) + step)
-        self.rows.remove(row)
-        self.rows.insert(place, row)
+        index = self.rows.index(row)
+        place = max(0, min(len(self.rows) - 1, index + step))
+        self.rows[index], self.rows[place] = self.rows[place], row
 
     def set_automatic(self, ws, on):
         self.data["automatic"] = on

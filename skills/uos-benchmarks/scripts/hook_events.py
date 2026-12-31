@@ -2721,6 +2721,9 @@ def _relay_event(client, event, payload, root, cwd=None, *, send=None, continuin
                 if submitted:
                     store.post(root, "user", "message", _truncate_utf8_bytes(store.redact(prompt), 16 * 1024),
                                place="chat", _held=True)
+                if event == "stop" and same and turn.get("open"):  # It ends here also if the project comes back later.
+                    turn["open"] = False
+                    store.write_file(path, turn)
                 if event in ("stop", "session-end", "post-tool-use"):
                     return None, None
                 return refusal(state, turn) if event == "pre-tool-use" else _relay_owner_message(root, state), None

@@ -1019,6 +1019,14 @@ class Watcher:
             self.record()
             self.next_check = time.monotonic() + 60
             return
+        if target and target.get("chosen") and not any(
+                row["pool"] == target["pool"] and row["on"] and row["status"] in ("ready", "unknown", "protected")
+                for row in store.candidates(self.ws)):
+            self.data.update(switch=None, target=None)
+            self.record()
+            self.notice("The account you chose cannot take over now. Nothing has changed.",
+                        "Seçtiğin hesap şu an devralamıyor. Hiçbir şey değişmedi.")
+            return
         if self.state["phase"] == "watching":  # A chat without quota has to come back. A user who hands over has chosen.
             self.data["worked"] = why != "asked"
         self.claim()
@@ -1129,7 +1137,7 @@ class Watcher:
         elif action == "handover":
             if self.state["phase"] == "watching":
                 self.data.update(avoid=[], broken=[])  # The user starts over. Pools tried in an earlier relay count again.
-            self.takeover("asked", target=store.chosen(self.ws, row["id"]))
+            self.takeover("asked", target=dict(pool=row["pool"], chosen=True) if row.get("pool") else None)
         elif action == "resume" and prior == "watching":
             if self.state["phase"] != "watching":
                 self.save(phase="watching", reason=None)
@@ -1154,8 +1162,9 @@ class Watcher:
         """Claude Code shortens its own conversation. The user asked for it."""
         store.compacting(self.ws, self.state, done=True)
         pending = "since" in self.data
+        self.data["compacts"] = True  # If this stops in the middle, no work was asked for.
         kind, _ = self.client([], self.state["read"], compact=True)
-        self.data["asking"] = False
+        self.data.update(asking=False, compacts=False)
         if not pending:
             self.data.pop("since", None)
         self.record()
@@ -2092,9 +2101,12 @@ class Watcher:
                 self.state = store.reap_permission(self.ws)
         elif approval.get("id") != self.state["approval"]:  # A crash can come between the two files.
             self.save(approval=approval.get("id"))
+        last = max((row["id"] for row in chat if (row["kind"], row["text"]) == ("control", "handover")), default=0)
         for row in chat:
             if row["from"] != "user" or row.get("permission"):
                 continue
+            if (row["kind"], row["text"]) == ("control", "handover") and row["id"] < last:
+                continue  # The user has chosen again in the meantime.
             if row["kind"] == "answer" and row["to"] == approval.get("id"):
                 approval["yes"] = row["text"] == "Allow"
                 self.record()
@@ -2110,9 +2122,16 @@ class Watcher:
             rows = [row for row in rows if row["id"] > self.data["back"]]
         phase = self.state["phase"]
         if phase in ("running", "finished") and store.compacting(self.ws, self.state):
+            pct = self.quota() if time.monotonic() >= self.next_check else 0
+            if pct is not None and pct < self.cutoff(self.state["manager"]["pool"], pct):
+                self.compact()
+                return True
+            if pct is None:
+                return True
+            store.compacting(self.ws, self.state, done=True)  # A handover is due. It starts a fresh conversation anyway.
+        if phase in ("finished", "stopped") and self.data.get("switch"):  # The user asked while the network was away.
             if time.monotonic() >= self.next_check:
-                self.quota()
-            self.compact()
+                self.takeover(self.data["switch"], target=self.data.get("target"))
             return True
         if phase == "watching":
             self.watching(rows)
@@ -2174,7 +2193,7 @@ class Watcher:
         if self.data.get("asking"):
             # There is no trustworthy end to the prior read-only turn.
             self.save(session=None)
-            self.data.update(ready=True, asking=False)
+            self.data.update(ready=self.data.get("ready") or not self.data.pop("compacts", False), asking=False)
         if "pending" in self.data:
             self.actions()
         results = self.data["results"]
@@ -2283,7 +2302,7 @@ def replace_older(ws):
         if not auto_update.newer(mine, other) and (mine != other or store.built() <= store.watch_built(ws, pid)):
             return False
         beat = lanes._quota_time(current["beat"])
-        if (current["phase"] != "watching" or current["approval"] or turn.get("background") or store.waiting(turn)
+        if (current["phase"] not in ("watching", "finished") or current["approval"] or turn.get("background") or store.waiting(turn)
                 or not pid or not beat or datetime.now(timezone.utc) - beat >= timedelta(minutes=1)):
             return None
         if not owns_watch(ws, pid):
@@ -2306,7 +2325,8 @@ def take_watch(ws, stack):
                 time.sleep(1)
         with store._locked(ws):
             store._record(ws, "state", dict(store.state(ws), pid=os.getpid(), beat=receipt.utc_now()))
-            store.write_file(store._path(ws, "watch.json"), dict(pid=os.getpid(), version=auto_update.version_of(), built=store.built()))
+            store.write_file(store._path(ws, "watch.json"), dict(pid=os.getpid(), version=auto_update.version_of(), built=store.built(),
+                                                                  choices=True))
             store.publish_waiting(ws)
         return True
     return False

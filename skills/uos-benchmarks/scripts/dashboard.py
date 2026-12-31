@@ -1204,7 +1204,7 @@ class Dashboard:
                     if value != held:
                         passes = 0 <= at + by < len(pools) and pools[at + by] == held
                         self.relay_change(ws, relay_state.move, ws, value, by * 2 if passes else by)
-                elif row and key == " ":
+                elif row and key == " " and value != (view["manager"] or {}).get("pool"):
                     self.relay_change(ws, relay_state.switch, ws, value, not row["on"])
                 elif row and key == "enter":
                     models = row["models"]

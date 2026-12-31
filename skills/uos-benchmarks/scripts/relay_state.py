@@ -48,6 +48,9 @@ WORDS = {
     "Check the project accounts and limits.": "Projenin hesaplarını ve sınırlarını kontrol et.",
     "Choose an account from the list.": "Listeden bir hesap seç.",
     "This account cannot take over now. Turn it on or choose another one.": "Bu hesap şu an devralamaz. Hesabı aç veya başka birini seç.",
+    "Turn this on under Managers first.": "Önce Yöneticiler ekranında bunu aç.",
+    "The manager still runs an older version of UOS. Try again when its present work is finished.":
+        "Yönetici hâlâ UOS'un eski sürümüyle çalışıyor. Şu anki işi bitince yeniden dene.",
     "This account manages the project already.": "Projeyi zaten bu hesap yönetiyor.",
     "Only Claude Code can compact, and only once it has answered. Refresh instead.":
         "Yalnızca Claude Code sıkıştırabilir, o da en az bir cevap verdikten sonra. Bunun yerine tazele.",
@@ -331,12 +334,14 @@ def _message(sender, kind, text, fields):
     if (sender not in ("user", "manager", "system") or not _text(text)
             or kind not in ("message", "question", "answer", "notice", "control", "step")
             or fields.keys() - {"who", "options", "to", "now", "place", *(("tr",) if sender != "user" else ()),
+                                *(("pool",) if (kind, text) == ("control", "handover") else ()),
                                 *(("quote",) if sender == "user" and kind in ("message", "answer") else ()),
                                 *(("edit",) if (sender, kind) == ("user", "message") else ()),
                                 *(STEP if kind == "step" else ()), *(("approve",) if kind == "question" else ())}
             or not _text(fields.get("tr", text)) or not isinstance(fields.get("approve", {}), dict)
             or kind == "step" and (sender != "system" or type(fields.get("ok")) is not bool)
             or fields.get("place", "chat") not in ("chat", "panel")
+            or not _text(fields.get("pool", "any"))
             or fields.get("who") is not None and not _text(fields["who"])
             or type(fields.get("now", False)) is not bool
             or "edit" in fields and (not _number(fields["edit"]) or not fields["edit"])
@@ -968,8 +973,7 @@ def forget(ws):
             raise RelayError(FORGET_ON)
         files = [_path(ws, name) for name in ("chat.jsonl", "note.md", "interactive.json", "turn.json", "state.json",
                                          "grants.json", "watch.json", "sessions.json",
-                                         "decisions.json", "joined.json", "windows.json", "api-managers.json",
-                                         "target.json", "compact.json")]
+                                         "decisions.json", "joined.json", "windows.json", "api-managers.json", "compact.json")]
         for home in folder(ws).glob("api-*"):
             if re.fullmatch("api-[0-9a-f]{24}", home.name) and home.is_dir() and not home.is_symlink():
                 shutil.rmtree(home)
@@ -1372,7 +1376,10 @@ def _apply(ws, pool=None, *, step=None, model=None, effort=None, **flags):
             if automatic(ws):
                 raise RelayError(SORTED)
             target = max(0, min(len(rows) - 1, index + step))
-            rows.insert(target, rows.pop(index))
+            if abs(step) > 1:  # The account in between keeps its place.
+                rows[index], rows[target] = rows[target], rows[index]
+            else:
+                rows.insert(target, rows.pop(index))
         elif model is not None:
             if model not in row["models"]:
                 raise RelayError("Choose a model from the list.")
@@ -1418,17 +1425,30 @@ def move(ws, pool, step):
     _change(ws, pool, step=step)
 
 
+def _takes_choices(ws):
+    """Under the state lock. A watcher up to v4.8.1 would hand over to the next account in order instead."""
+    if not settings(ws)["enabled"]:
+        raise RelayError("Turn this on under Managers first.")
+    try:
+        with file_mutex(folder(ws) / WATCH_LOCK, timeout_sec=0):
+            return
+    except TimeoutError:
+        if not _wish(ws, "watch.json").get("choices"):
+            raise RelayError("The manager still runs an older version of UOS. "
+                             "Try again when its present work is finished.") from None
+
+
 def manage(ws, pool):
-    """Hand over to this account now. The request in the chat is the usual one, which older versions know too."""
+    """Hand over to this account now."""
     with _locked(ws):
+        _takes_choices(ws)
         current = state(ws)
         row = next((row for row in candidates(ws) if row["pool"] == pool), None)
         if not row or not row["on"] or row["status"] not in ("ready", "unknown", "protected"):
             raise RelayError("This account cannot take over now. Turn it on or choose another one.")
         if current["phase"] in ("running", "finished") and (current["manager"] or {}).get("pool") == pool:
             raise RelayError("This account manages the project already.")
-        asked = post(ws, "user", "control", "handover", place="panel", _held=True)
-        write_file(_path(ws, "target.json"), dict(id=asked["id"], pool=pool))
+        post(ws, "user", "control", "handover", place="panel", pool=pool, _held=True)
 
 
 def _wish(ws, name):
@@ -1439,15 +1459,10 @@ def _wish(ws, name):
     return {}
 
 
-def chosen(ws, number):
-    """The account that the user chose with this request, or None for the next one in order."""
-    data = _wish(ws, "target.json")
-    return dict(pool=data["pool"]) if data.get("id") == number and _text(data.get("pool")) else None
-
-
 def compact(ws):
     """Ask the manager that has taken over to shorten its conversation. Its next pause is soon enough."""
     with _locked(ws):
+        _takes_choices(ws)
         current = state(ws)
         pool = (current["manager"] or {}).get("pool")
         client = next((row["client"] for row in candidates(ws) if row["pool"] == pool), None)
