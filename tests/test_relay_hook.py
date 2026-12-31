@@ -51,7 +51,7 @@ class RelayHookTests(unittest.TestCase):
         env = patch.dict(os.environ, self.settings, clear=True)
         env.start()
         self.addCleanup(env.stop)
-        lang = patch("uos.command_language", side_effect=lambda: "tr" if os.environ["LANG"].startswith("tr") else "en")
+        lang = patch("uos.command_language", side_effect=lambda *_: "tr" if os.environ["LANG"].startswith("tr") else "en")
         lang.start()
         self.addCleanup(lang.stop)
         ask = patch("hook_events._ask_quota")  # Never ask a real provider.
