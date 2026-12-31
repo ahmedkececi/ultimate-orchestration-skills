@@ -1174,7 +1174,9 @@ def read_claude(
             digest = hashlib.sha256(str(cred_path.parent).encode("utf-8")).hexdigest()
             service = f"{CLAUDE_KEYCHAIN_SERVICE}-{digest[:8]}"
     token, plan, token_err = _claude_token_and_plan(cred_path, now, keychain_service=service)
-    live_error_kind = "auth_missing"
+    # The app renews only its own sign-in. The one of the terminal lasts until `claude` is used there again.
+    expired = bool(token_err and "expired" in token_err)
+    live_error_kind = "auth_expired" if expired else "auth_missing"
     live_reason = token_err
     fallback_notes = []
 
@@ -1199,6 +1201,8 @@ def read_claude(
         if origin in ("claude_json_cache", "codexbar_cache"):
             reading["cache_file"] = parsed["cache_file"]
         reading["warnings"] = warnings
+        if expired:
+            reading["sign_in"] = "expired"
         return reading
 
     if token is not None:
@@ -1543,7 +1547,7 @@ def _read_claude_account(home, now):
         if reading["origin"] == "oauth_api":
             return reading
     except QuotaError as err:
-        if err.kind != "auth_missing":
+        if err.kind not in ("auth_missing", "auth_expired"):
             raise
     _renew_claude_login(home)
     return read_claude(now, **options)

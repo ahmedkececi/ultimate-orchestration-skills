@@ -660,6 +660,10 @@ class Reader:
         return {lang: localized(self.screen, lang, words).hint()
                 for lang, words in (("en", dashboard.EN), ("tr", dashboard.TR))}
 
+    def reasons(self):
+        views = [localized(self.screen, lang, words) for lang, words in (("en", dashboard.EN), ("tr", dashboard.TR))]
+        return {view.lang: {provider: view.reasons(provider) for provider in self.screen.data["groups"]} for view in views}
+
     def snapshot(self, now):
         screen = self.screen
         if self.demo:
@@ -687,7 +691,7 @@ class Reader:
                 groups[provider].append(row)
         return {"demo": self.demo, "samples": self.samples if self.demo else None,
                 "project": "Sample shop" if self.demo else screen.workspaces[0].name,
-                "time": now.isoformat(), "groups": groups, "hints": self.hints(), "managers": screen.data["managers"],
+                "time": now.isoformat(), "groups": groups, "hints": self.hints(), "reasons": self.reasons(), "managers": screen.data["managers"],
                 "old": dashboard.OLD, "full": dashboard.FULL,
                 "advice": {"en": advice(screen, now, "en", dashboard.EN, "No recent quota readings."),
                            "tr": advice(screen, now, "tr", dashboard.TR, "Güncel kota ölçümü yok.")},

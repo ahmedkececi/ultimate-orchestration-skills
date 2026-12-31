@@ -111,6 +111,11 @@ EN = {
     "note done": "{u} is done: {r}", "note wait": "{u} is waiting for you", "d": "d", "h": "h", "m": "m", "s": "s",
     "days": "{n}d", "reading": "Reading your quota…",
     "no logins": "No Claude, Codex or Gemini login found on this computer. Sign in to one of them. The panel looks again.",
+    "sign-in": "The terminal sign-in of {a} has expired, so its quota cannot be read. Open “claude” in a terminal and send a short message.",
+    "sign-in own": "The terminal sign-in of {a} has expired, so its quota cannot be read. Open “claude” with this account in a terminal and send a short message.",
+    "no list": "UOS cannot read {a} again, because this project has no list of its Codex accounts.",
+    "not listed": "UOS does not read {a} again, because it is not on this project's list of Codex accounts.",
+    "add seats": "Signed in on this computer: {a}. To use them here, tell your manager: “Add my Codex accounts to this project.”",
     "not set up": "This project is not set up yet. Start the manager, for example with /uos-opus. It asks which accounts to use.",
     "no units": "No units yet. They appear here when the manager gives work to other models.",
     "not started": "start not confirmed", "per day": "{p} a day until the reset", "per rest": "{p} until the reset",
@@ -185,6 +190,11 @@ TR = {
     "note wait": "{u} seni bekliyor", "d": "g", "h": "sa", "m": "dk", "s": "sn", "days": "{n} gün",
     "reading": "Kotan okunuyor…",
     "no logins": "Bu bilgisayarda Claude, Codex veya Gemini girişi bulunamadı. Birinde oturum aç, panel yeniden bakar.",
+    "sign-in": "{a} girişinin terminaldeki süresi dolmuş, bu yüzden kotası okunamıyor. Terminalde “claude” yazıp kısa bir mesaj gönder.",
+    "sign-in own": "{a} girişinin terminaldeki süresi dolmuş, bu yüzden kotası okunamıyor. Terminalde “claude” programını bu hesapla açıp kısa bir mesaj gönder.",
+    "no list": "UOS şu hesapları yeniden okuyamıyor, çünkü bu projenin Codex hesap listesi yok: {a}.",
+    "not listed": "UOS şu hesapları artık okumuyor, çünkü bu projenin Codex hesap listesinde değiller: {a}.",
+    "add seats": "Bu bilgisayarda oturumu açık olanlar: {a}. Burada kullanmak için yöneticine “Codex hesaplarımı bu projeye ekle” yaz.",
     "not set up": "Bu proje henüz kurulmadı. Yöneticiyi başlat, örneğin /uos-opus ile. Hangi hesapları kullanacağını sorar.",
     "no units": "Henüz iş yok. Yönetici başka modellere iş verdikçe burada görünür.",
     "not started": "başlangıç onaylanmadı", "per day": "sıfırlanana kadar günde {p}", "per rest": "sıfırlanana kadar {p}",
@@ -401,6 +411,22 @@ def account_keys(ws, pools):
             yield "other", key, names.get(key, key), True
 
 
+def why_old(account, ws=None, listed=None):
+    """Why the reading of an account stays old, as the key of a sentence, or None. `listed` names the Codex accounts."""
+    stamp = newest(account)
+    if stamp and age_of(account) <= OLD:
+        return None
+    key = account["key"]
+    if account["provider"] == "claude" and (ws or key == "claude"):
+        login = unit.login_of(ws, key)
+        if login and live_quota.expired(login) > stamp:
+            entry = accounts.find(ws, key) if accounts.named(key) else None
+            return "sign-in own" if entry and entry.get("home") else "sign-in"
+    if account["provider"] == "codex" and key != "codex" and key not in (listed or ()):
+        return "no list" if listed is None else "not listed"
+    return None
+
+
 def collect(workspaces, now, unlisted=()):
     """Everything the screen shows, read from local files."""
     shared = panel.read_shared()
@@ -413,7 +439,8 @@ def collect(workspaces, now, unlisted=()):
         limits = panel.active_limits(ws / LIMITS_FILE, now)
         keys = list(account_keys(ws, pools))
         path = folder / "codex-pool.json"
-        seats = {"codex-" + home["name"].lower(): home["tier"] for home in load_config(path)["homes"]} if path.is_file() else {}
+        listed_seats = path.is_file()
+        seats = {"codex-" + home["name"].lower(): home["tier"] for home in load_config(path)["homes"]} if listed_seats else {}
         for _, key, _, _ in keys:
             pools.setdefault(key, {})
         others = panel.other_reservations(ws, shared, pools, now)
@@ -461,6 +488,7 @@ def collect(workspaces, now, unlisted=()):
                        "used": key in busy or (chosen and provider != "codex"),
                        "flag": "down" if entry.get("status") == "down" else "closed" if mode == "close"
                        else "protected" if mode else ""}
+            account["why"] = why_old(account, ws, seats if listed_seats else None)
             old = found.get((provider, key))
             if old is None or newest(account) > newest(old):
                 account["used"] |= bool(old and old["used"])
@@ -473,10 +501,16 @@ def collect(workspaces, now, unlisted=()):
             windows = {w: {**read_window(entry, w, now, provider), "held": 0} for w in WINDOWS}
             found[provider, key] = {"provider": provider, "key": key, "name": name, "seat": False, "rank": place,
                                     "windows": windows, "used": False, "flag": "", "unlisted": True}
+            if provider == "claude":
+                found[provider, key]["why"] = why_old(found[provider, key])
+    # Only an offer: the user decides which of these accounts the project may use.
+    seats = [login for login in logins.find() if login["pool"] == "codex"] if any(
+        account.get("why") == "no list" for account in found.values()) else []
     jobs.sort(key=lambda item: KINDS.index(item["kind"]))
     return {"groups": group_accounts(found, now), "jobs": jobs, "managers": managers,
             "budgets": list(budgets.values()), "queue": queue, "unread": sorted(set(unread)),
-            "projects": projects, "todo": tasks}
+            "projects": projects, "todo": tasks,
+            "seats": [login["name"] for login in seats] if len(seats) > 1 or any(login["own"] for login in seats) else []}
 
 
 def group_accounts(found, now):
@@ -1552,6 +1586,22 @@ class Dashboard:
             return self.t("reading" if "quota" in self.processes else "no logins")
         return self.t("not set up") if any(a.get("unlisted") for g in groups.values() for a in g) else ""
 
+    def reasons(self, provider):
+        """Why readings of this provider stay old, and what the user can do."""
+        found = defaultdict(list)
+        for account in self.data["groups"].get(provider, ()):
+            if account.get("why"):
+                label = [] if provider == "codex" else [self.label(provider)]
+                found[account["why"]].append(" ".join(label + [account["name"]] * bool(account["name"])))
+        lines = [self.t(why, a=", ".join(names)) for why, names in found.items()]
+        if "no list" in found and self.data.get("seats"):
+            lines.append(self.t("add seats", a=", ".join(self.t("main") if n == "main" else n for n in self.data["seats"])))
+        return lines
+
+    def reason_rows(self, *providers):
+        return [(line, None) for provider in providers for text in self.reasons(provider)
+                for line in wrap(Row().add(" ").add(text, "yellow"), self.width)]
+
     def share(self, group, now, at):
         """The line about the weekly quota per day, below the weekly bar if there is room."""
         found = daily(group, now)
@@ -1599,6 +1649,7 @@ class Dashboard:
             body.append((Row().add(" " + self.away, "white", bold=True), None))
         if self.hint():
             body += [(line, None) for line in wrap(Row().add(" " + self.hint(), "dim"), self.width)]
+        body += self.reason_rows(*self.data["groups"])
         body += [(Row().add(" " + self.t(word), "yellow"), None) for word in self.data["unread"]]
         body.append((Row(), None))
         lines, budgets = lines if len(lines) > 1 else [], self.budget_rows(size)
@@ -1678,6 +1729,7 @@ class Dashboard:
         group = self.data["groups"][self.tab]
         inner = self.width - 4
         body = [(line, None) for text in self.provider_advice(group, now) for line in wrap(text, self.width)]
+        body += self.reason_rows(self.tab)
         body.append((Row(), None))
 
         if len(group) > 1 and self.tab != "other":

@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_panel as base  # noqa: E402
 
 import dashboard
+import live_quota
 import notify
 import panel
 import shared_quota
@@ -325,6 +326,51 @@ class DashboardTests(unittest.TestCase):
         text = self.text(screen, 60)
         for part in ("Opus 5.6 - Night shift for all shop", "review due", "took"):
             self.assertIn(part, text)
+
+    def test_an_expired_sign_in_explains_an_old_reading(self):
+        later = NOW + timedelta(hours=1)
+        login = live_quota.login_name("claude")
+        live_quota.publish(login, {"source_time": base.READ})
+        self.assertNotIn("expired", self.text(self.screen(now=later), now=later))
+        with patch.object(live_quota.time, "time", return_value=later.timestamp()):
+            live_quota.note(login, None, expired=True)
+        self.assertNotIn("expired", self.text(self.screen()))  # The reading is still fresh.
+        for tab in ("1", "2"):
+            screen = self.screen(now=later)
+            screen.press(tab, later)
+            text = " ".join(self.text(screen, now=later).split())
+            self.assertIn("The terminal sign-in of Claude has expired", text)
+            self.assertIn("send a short message", text)
+        self.assertIn("Terminalde “claude” yazıp", " ".join(self.screen("tr", now=later).reasons("claude")))
+        self.pools["claude"] = reading(1, 2, at=(later + timedelta(minutes=1)).isoformat())
+        base.write(self.state, "provider-state.json", self.pools)
+        after = later + timedelta(hours=1)
+        self.assertEqual(self.screen(now=after).reasons("claude"), [])  # Renewed since then.
+
+    def test_old_codex_rows_without_a_list_are_explained_and_offered(self):
+        (self.state / "codex-pool.json").unlink()
+        base.write(self.state, "project-profile.md", "")
+        before = (self.state / "provider-state.json").read_bytes()
+        later = NOW + timedelta(days=8)
+        found = [{"pool": "codex", "name": name, "folder": str(self.root / name), "own": name != "main", "tier": "personal"}
+                 for name in ("main", "pc1", "pc2")]
+        with patch.object(dashboard.logins, "find", return_value=found):
+            self.assertEqual(self.screen().reasons("codex"), [])  # Another tool can keep these rows fresh.
+            screen = self.screen(now=later)
+            text = " ".join(self.text(screen, now=later).split())
+            self.assertIn("UOS cannot read pc1, pc2, pc3, private again", text)
+            self.assertIn("Signed in on this computer: main, pc1, pc2.", text)
+            self.assertIn("“Codex hesaplarımı bu projeye ekle”", " ".join(self.screen("tr", now=later).reasons("codex")))
+        with patch.object(dashboard.logins, "find", return_value=found[:1]):
+            self.assertEqual(len(self.screen(now=later).reasons("codex")), 1)  # Nothing to add.
+        self.assertFalse((self.state / "codex-pool.json").exists())
+        self.assertEqual((self.state / "provider-state.json").read_bytes(), before)
+
+    def test_an_old_row_that_left_the_codex_list_is_explained(self):
+        self.pools["codex-former"] = reading(5, 5)
+        base.write(self.state, "provider-state.json", self.pools)
+        reasons = self.screen(now=NOW + timedelta(days=8)).reasons("codex")
+        self.assertEqual(reasons, ["UOS does not read former again, because it is not on this project's list of Codex accounts."])
 
     def test_a_connection_is_not_a_codex_seat(self):
         base.write(self.state, "ai-connections.json", {"codex-gateway": base.connection(name="Office gateway")})

@@ -137,20 +137,29 @@ def _due(login, force=False):
         saved = min(BURST, _number(data, "saved", BURST) + max(0, now - _number(data, "counted", now)) / REFILL)
         # After a long pause without a question one is always allowed.
         needed = BURST - 1 if not soon else 1 if _number(data, "top", 0) >= 80 else 1 + SPARE
-        if not force and 0 <= elapsed < 2 * REFILL and saved < needed:
+        expired = "expired" in data  # Then Claude was not asked, only the sign-in was looked up.
+        if not force and not expired and 0 <= elapsed < 2 * REFILL and saved < needed:
             return False
-        data.update(saved=max(0, saved - 1), counted=now)
+        data.update(saved=saved if expired else max(0, saved - 1), counted=now)
     _write(login, {**data, "tried": now})
     return True
 
 
-def note(login, value, *, tried=None):
+def expired(login):
+    """When UOS last saw that the sign-in of this account has expired, or 0. A newer reading makes it history."""
+    return _number(_read(login), "expired", 0)
+
+
+def note(login, value, *, tried=None, expired=False):
     """Remember how the question went without waiting for another panel."""
     with suppress(OSError):
         _path(login).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with suppress(OSError), file_mutex(_path(login).with_suffix(".lock"), timeout_sec=0):
         provider, data = login.partition("|")[0], _read(login)
-        if value is None:
+        data.pop("expired", None)
+        if expired:  # Nobody refused anything. A look at the sign-in costs no question, so look again soon.
+            data.update(wait=AGAIN, expired=time.time())
+        elif value is None:
             first = REFUSED[provider]
             data.update(wait=min(4 * first, max(first, 2 * _number(data, "wait", 0))), saved=0)
         else:
@@ -329,14 +338,16 @@ def paced(login, read, local=None, current=None, project=None):
     if not due(login, project):
         return nearby(login, local)
     started = time.monotonic()
-    value = None
+    value, expired = None, False
     try:
         reading = read()
+        expired = reading.get("sign_in") == "expired"
         at = lanes._quota_time(reading.get("source_time"))
         if at and abs(datetime.now(timezone.utc) - at) < timedelta(seconds=60):
             value = [reading.get("five_hour_pct"), reading.get("weekly_pct")]
         return publish(login, reading) if not current or current() == login else None
     except read_quota.QuotaError as error:
+        expired = error.kind == "auth_expired"
         if error.kind == "network_error":
             with suppress(OSError), file_mutex(_path(login).with_suffix(".lock"), timeout_sec=0):
                 data = _read(login)
@@ -348,7 +359,7 @@ def paced(login, read, local=None, current=None, project=None):
         raise
     finally:
         if login:
-            note(login, value)
+            note(login, value, expired=expired)
 
 
 def hear_claude(info, login, current):

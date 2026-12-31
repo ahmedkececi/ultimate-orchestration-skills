@@ -7,7 +7,8 @@ import tempfile
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
+from contextlib import suppress
+from unittest.mock import Mock, patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "uos-benchmarks" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -620,6 +621,25 @@ os._exit(17)
         with patch.object(dashboard, "relay_logins", return_value=[login]):
             self.answer(1)
             self.assertEqual(dashboard.refresh([self.project("one")], now=False), ["codex-spare"])
+
+    def test_an_expired_sign_in_is_looked_up_again_soon(self):
+        old = {"five_hour_pct": 10, "weekly_pct": 20, "source_time": "2020-01-01T00:00:00Z", "sign_in": "expired"}
+        gone = read_quota.QuotaError("expired", kind="auth_expired")
+        clock = [time.time()]
+        with patch.object(time, "time", lambda: clock[0]), patch.object(live_quota, "activity", lambda login: clock[0]):
+            for name, answer in (("cached", old), ("nothing", gone)):
+                login, read = f"claude||{name}", Mock(side_effect=[answer] * 8)
+                for _ in range(8):  # No pause grows, and no saved question is lost.
+                    with suppress(read_quota.QuotaError):
+                        live_quota.paced(login, read)
+                    self.assertEqual(live_quota.expired(login), clock[0])
+                    clock[0] += 29
+                    self.assertFalse(live_quota.due(login))
+                    clock[0] += 1
+                self.assertEqual(read.call_count, 8)
+                stamp = live_quota.lanes.format_iso_precise(datetime.now(timezone.utc))
+                live_quota.paced(login, lambda: {"five_hour_pct": 1, "weekly_pct": 2, "source_time": stamp})
+                self.assertEqual(live_quota.expired(login), 0)
 
     def test_only_a_quick_network_failure_gives_back_the_question(self):
         for elapsed in (1, 2, 12):

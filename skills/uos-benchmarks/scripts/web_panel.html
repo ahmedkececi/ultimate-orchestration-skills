@@ -685,6 +685,8 @@ function quotaRow(p, group, combined=false) {
   row.title = group.filter(a=>a.used && a.name).map(a=>name(a)+" · "+t("in use")).join(", ");
   return row;
 }
+// Why a reading stays old, and what helps. A panel that is still open can meet an older server.
+const reasons = p => (data.reasons?.[lang][p] || []).map(text=>div("warn reason",text));
 const accountKey = key => key.replace(/:main$/,"").replace("codex:","codex-");
 function accountRow(a) {
   const candidates = data.relay?.candidates || [];
@@ -702,7 +704,7 @@ function accountRow(a) {
 function accounts() {
   const group = data.groups[tab];
   return [subhead(t("accounts"),"accounts-back",()=>go("general"),t("general")),
-    div("summary",el("h2","",t("quota")),data.advice[lang][tab]),
+    div("summary",el("h2","",t("quota")),data.advice[lang][tab],...reasons(tab)),
     div("card",quotaRow(tab,group,true),...group.map(accountRow)),...jobs(tab)];
 }
 function overview() {
@@ -714,7 +716,7 @@ function overview() {
       waiting ? span("warn"," · ",local(waiting+" waiting for you",waiting+" iş seni bekliyor")) : null),
     groups.length && data.hints[lang] ? div("",data.hints[lang]) : null,data.away[lang] || null);
   const quota = div("card quota",div("dim",t("quota")),groups.length ? null : empty(data.hints[lang]),
-    ...groups.map(([p,g])=>quotaRow(p,g)),...data.unread.map(word=>div("warn",t(word))));
+    ...groups.flatMap(([p,g])=>[quotaRow(p,g),...reasons(p)]),...data.unread.map(word=>div("warn",t(word))));
   const budgets = data.budgets.length ? div("card budgets",el("h2","",local("API budget left","Kalan API bütçesi")),...data.budgets.map(budgetRow)) : null;
   const quick = div("card quick",button("running",()=>go("jobs"),"caption dim",local("Running jobs","Çalışan işler"),chevron()),
     ...running.slice(0,4).map(job=>jobRow(job,true)),running.length ? null : empty(data.jobs.length ? local("No jobs running.","Çalışan iş yok.") : t("no units")),

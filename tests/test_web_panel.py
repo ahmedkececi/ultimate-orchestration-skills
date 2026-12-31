@@ -94,6 +94,17 @@ class WebPanelTests(unittest.TestCase):
         self.assertEqual(self.request(self.path + "todo")[0], 404)
         self.assertEqual(base.tree(self.root), before)
 
+    def test_the_page_gets_the_reasons_in_both_languages(self):
+        base.write(self.state, "provider-state.json", {"claude": {"status": "up"}})
+        self.serve(False)
+        reasons = {"en": "Because", "tr": "Çünkü"}
+        with patch.object(web_panel.dashboard.Dashboard, "reasons", lambda view, provider: [reasons[view.lang]]):
+            data = self.reader.snapshot(base.NOW)
+        self.assertEqual(set(data["reasons"]["en"]), set(data["groups"]))
+        self.assertTrue(data["groups"])
+        for lang, text in reasons.items():
+            self.assertEqual({row for rows in data["reasons"][lang].values() for row in rows}, {text})
+
     def test_todo_edits_only_the_page_project_and_shows_handoff(self):
         self.serve(False)
         other = self.root / "second"

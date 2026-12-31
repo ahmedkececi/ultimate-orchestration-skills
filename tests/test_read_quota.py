@@ -951,6 +951,26 @@ class ClaudeQuotaTests(unittest.TestCase):
         with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(cfg_dir)}):
             self.assertEqual(read_quota._resolve_claude_credentials_path(), cfg_dir / ".credentials.json")
 
+    def test_an_expired_claude_sign_in_is_told_apart(self):
+        options = dict(credentials_path=self.cred_path, claude_json_path=self.claude_json)
+
+        def kind():
+            with self.assertRaises(read_quota.QuotaError) as caught:
+                read_quota.read_claude(self.now_dt, **options)
+            return caught.exception.kind
+
+        self.assertEqual(kind(), "auth_missing")
+        self._write_creds(expires_ms=(self.now_ts - 60) * 1000)
+        self.assertEqual(kind(), "auth_expired")
+        self.claude_json.write_text(json.dumps({"cachedUsageUtilization": {
+            "fetchedAtMs": (self.now_ts - 9 * 3600) * 1000, "utilization": {"five_hour": {"utilization": 7}}}}))
+        reading = read_quota.read_claude(self.now_dt, **options)
+        self.assertEqual((reading["origin"], reading["sign_in"]), ("claude_json_cache", "expired"))
+        self._write_creds()
+        opener = MagicMock()
+        opener.open.return_value.__enter__.return_value = self._mock_response({"five_hour": {"utilization": 8}})
+        self.assertNotIn("sign_in", read_quota.read_claude(self.now_dt, http_opener=opener, **options))
+
     def test_claude_keychain_fallback_only_for_the_default_macos_login(self):
         self._write_creds()
         secret = self.cred_path.read_bytes()
