@@ -631,12 +631,14 @@ class PageTests(unittest.TestCase):
             await tick();
             assert.ok(sent[0][0]==="api" && sent[0][1].key==="invented");
             assert.ok(text().includes("did not accept the key"));
-            body.all().find(n=>n.type==="text").value="demo";
+            assert.ok(find("api-missing").hidden);  // Without a list, the field is open.
+            const [model,nickname]=body.all().filter(n=>n.type==="text");
+            model.value="demo"; nickname.value=" Mine ";
             const limit=body.all().find(n=>n.type==="number"), open=body.all().find(n=>n.type==="checkbox");
             limit.valueAsNumber=8;
             answer=[true,{missing:["demo"]}];
             await press("api-next");
-            assert.ok(sent[1][1].unit==="USD" && text().includes("No price found for demo"));
+            assert.ok(sent[1][1].unit==="USD" && sent[1][1].name==="Mine" && text().includes("No price found for demo"));
             limit.valueAsNumber=20000;
             answer=[true,{low:true,estimate:"12000"}];
             await press("api-next");

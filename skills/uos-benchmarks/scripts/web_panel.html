@@ -885,8 +885,14 @@ function openApi(account=null, remove=false) {
         "Sağlayıcı model listesi için anahtarı kabul etmedi. Vazgeçip anahtarı kontrol et veya sitesinde kullanım şartlarını kabul et. ")
       : answered===0 ? local("No server answered at this address. Check it. ","Bu adresten cevap gelmedi. Adresi kontrol et. ") : "")
       +local("No list available. Enter the exact model name, for example deepseek-v4.1-flash.","Liste alınamadı. Modelin tam adını yaz, örneğin deepseek-v4.1-flash.")));
-    const manual=field(models.length ? local("Not in the list? Type the names, separated by commas","Listede yoksa adını yaz, birden fazlaysa virgülle ayır") :
-      local("Model names, separated by commas","Model adı, birden fazlaysa virgülle ayır"));
+    const manual=field(local("Exact model name of the provider, separated by commas","Sağlayıcıdaki tam model adı, birden fazlaysa virgülle ayır"));
+    const typed=step.lastChild, missing=button("api-missing",()=>{typed.hidden=false; missing.hidden=true; manual.focus()},"note",
+      local("Not in the list?","Listede yok mu?"));
+    typed.hidden=models.length>0;
+    missing.hidden=!models.length;
+    step.insertBefore(missing,typed);
+    const nickname=field(local("Name of the account, only for you (optional)","Hesaba vereceğin ad, yalnızca sen görürsün (isteğe bağlı)"));
+    nickname.maxLength=24;
     const limit=field(local("Limit in total","Toplam sınır"),"number"), limitRow=step.lastChild;
     const unit=picker("api-unit",asked,[["USD","USD"],["tokens",local("Tokens","Token")]],local("Unit","Birim"),()=>{});
     const inTokens=span("note",local("Tokens. UOS does not know the prices of this address.","Token. UOS bu adresin fiyatlarını bilmiyor."));
@@ -911,7 +917,7 @@ function openApi(account=null, remove=false) {
           "Model seç ve sınır belirle. Token için tam sayı gir.");
         return;
       }
-      review({action:"review",draft,models:names,limit:open.checked ? null : most,unit:tokens ? "tokens" : "USD"},Array.from(step.childNodes),model=>{
+      review({action:"review",draft,models:names,name:nickname.value.trim(),limit:open.checked ? null : most,unit:tokens ? "tokens" : "USD"},Array.from(step.childNodes),model=>{
         asked="tokens";
         limit.value="";
         show();
@@ -928,8 +934,8 @@ function openApi(account=null, remove=false) {
         return;
       }
       if (result.missing) return unpriced(result.missing.join(", "));
-      step.replaceChildren(div("",result.models.join(", ")),result.unlisted.length ? div("warn",result.unlisted.join(", ")+" · "
-          +local("not in the provider's list. Go back if the name is wrong.","sağlayıcının listesinde yok. Ad yanlışsa geri dön.")) : "",div("dim",local("Limit in total","Toplam sınır")+" · "
+      step.replaceChildren(...(result.name ? [el("b","",result.name)] : []),div("",result.models.join(", ")),...(result.unlisted.length ? [div("warn",result.unlisted.join(", ")+" · "
+          +local("not in the provider's list. Go back if the name is wrong.","sağlayıcının listesinde yok. Ad yanlışsa geri dön."))] : []),div("dim",local("Limit in total","Toplam sınır")+" · "
           +(fields.limit===null ? local("none","yok") : fields.limit.toLocaleString(lang)+" "+unit)),
         el("b","",local("Paid trials for all selected models. Estimated total","Seçilen modeller için ücretli deneme. Tahmini toplam")+" · "+estimate+" "+unit),
         div("warn",local("Actual charges can be higher, even if a trial fails. Set a firm limit with your provider.",

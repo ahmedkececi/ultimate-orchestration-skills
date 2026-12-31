@@ -150,7 +150,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.refuse(reply.status if failed else 502, body,
                                        [(name, reply.headers[name]) for name in RETRY
                                         if re.fullmatch(r"[\w ,:.-]{1,40}", reply.headers.get(name, ""))])
-                started = True
+                started = server.answered = True
                 self.close_connection = True
                 self.send_response(reply.status)
                 stream = reply.getheader("Content-Type", "").startswith("text/event-stream")
@@ -182,13 +182,13 @@ def worker(card, key):
     token = secrets.token_urlsafe(32)
     with Bridge(("127.0.0.1", 0), Handler) as server:
         server.card, server.secret, server.token = card, key, token.encode()
-        server.peers, server.refused = set(), []
+        server.peers, server.refused, server.answered = set(), [], False
         server.active = True
         thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
         thread.start()
         url = f"http://127.0.0.1:{server.server_port}"
         try:
-            yield dict(card, base_url=url + ("/v1" if card["runner"] == "codex" else ""), refused=server.refused), token
+            yield dict(card, base_url=url + ("/v1" if card["runner"] == "codex" else ""), refused=server.refused, answered=lambda: server.answered), token
         finally:
             server.active = False
             server.secret = ""

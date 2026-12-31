@@ -280,6 +280,7 @@ class Accounts(unittest.TestCase):
         for runner, forms, base in (
                 ("claude", ("https://a.test/v1", "a.test", " https://a.test/v1/messages/ ", "https://a.test/v1/chat/completions"), "https://a.test"),
                 ("claude", ("https://a.test/anthropic/", "a.test/anthropic/v1"), "https://a.test/anthropic"),
+                ("claude", ("localhost:11434/v1", "http://localhost:11434"), "http://localhost:11434"),
                 ("codex", ("https://a.test/v1", "a.test/v1/responses", "https://a.test/v1/models"), "https://a.test/v1")):
             for form in forms:
                 self.assertEqual(api_accounts.tidy(form, runner), base)
@@ -298,6 +299,27 @@ class Accounts(unittest.TestCase):
         self.assertEqual((row["pool"], row["spent"], row["limit"]), (pool, 12000, ai.NO_LIMIT))
         self.assertEqual(self.reader.snapshot(panel.base.NOW)["api"]["accounts"][0]["limit"], ai.NO_LIMIT)
 
+    def test_a_refused_request_costs_nothing(self):
+        real = subprocess.run
+
+        def fake(command, **kwargs):
+            if command[0] != "claude":
+                return real(command, **kwargs)
+            env = kwargs["env"]
+            with call(env["ANTHROPIC_BASE_URL"], env["ANTHROPIC_AUTH_TOKEN"], model=env["ANTHROPIC_MODEL"]) as reply:
+                reply.read()
+            return subprocess.CompletedProcess(command, 1, b"{}", b"")
+
+        for status, spent in ((404, 0), (500, 5000)):  # Nobody knows what a server did before it broke.
+            self.provider.status = status
+            draft = self.draft()
+            quote = self.api("review", draft=draft, models=["one"], unit="tokens", limit=100000)["quote"]
+            pool = self.server.api_drafts[draft]["card"]["budget"]
+            with patch.object(subprocess, "run", side_effect=fake):
+                self.assertIn(f"({status}", self.api("try", 400, draft=draft, quote=quote, store="file")["message"])
+            ledger = ai.read(ai.budget_path(self.ws, dict(budget=pool)))
+            self.assertEqual(float(ledger["total"][pool]), spent)
+
     def test_a_model_that_fails_does_not_stop_the_others(self):
         draft = self.draft()
         fields = dict(draft=draft, unit="tokens", limit=100000)
@@ -308,15 +330,20 @@ class Accounts(unittest.TestCase):
             if model == "wrong":
                 raise ai.Refused(404, "model_not_found")
 
+        for name, code in (("bad\nname", 400), ("My DeepSeek", 200)):
+            review = self.api("review", code, models=["one", "two", "wrong"], name=name, **fields)
+        self.assertEqual(review["name"], "My DeepSeek")
         with patch.object(ai, "launch", side_effect=launch):
             result = self.api("try", draft=draft, quote=review["quote"], store="file")
         self.assertEqual((result["models"], [row["model"] for row in result["failed"]]), (["one", "two"], ["wrong"]))
         card = ai.load(self.ws)[result["pool"]]
+        self.assertEqual(self.reader.snapshot(panel.base.NOW)["api"]["accounts"][0]["name"], "My DeepSeek")
         self.assertEqual((card["models"], list(card["trials"])), (["one", "two"], ["one", "two"]))
         self.assertTrue(all(ai.approved(card, model) for model in card["models"]))
         self.assertEqual(ai.key_for(self.ws, result["pool"], card), self.key)
         draft = self.draft()
         fields["draft"] = draft
+        self.assertIn("another name", self.api("review", 400, models=["one"], name="my deepseek", **fields)["message"])
         quote = self.api("review", models=["one", "two"], **fields)["quote"]
         with patch.object(ai, "launch", side_effect=[None, ai.Refused(401, "unauthorized")]):
             self.api("try", 400, draft=draft, quote=quote, store="file")

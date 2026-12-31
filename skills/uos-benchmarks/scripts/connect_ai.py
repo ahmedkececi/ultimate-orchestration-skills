@@ -713,11 +713,14 @@ def launch(ws, pool, card, model, prompt, effort=None, unit=None, size=None, *, 
             ok, message, tokens = False, "", None
         if key and key in message:
             raise ValueError("Key found in the reply. Rotate it and check the server.")
+        refused = local.get("refused")
+        if not tokens and refused and refused[0] < 500 and not local["answered"]():
+            tokens = (0, 0)  # The provider did no work.
         if budget_kind(card) and tokens:
             charge(ws, pool, card, month, tokens, model=model, size=size, trial=unit is None)
         if proc.returncode or not ok:
-            if local.get("refused"):
-                raise Refused(*local["refused"])
+            if refused:
+                raise Refused(*refused)
             raise ValueError("Server response failed. Check the URL, key, API format and model.")
         if unit is not None:
             print(message)

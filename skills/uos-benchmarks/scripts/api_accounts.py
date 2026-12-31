@@ -47,6 +47,8 @@ KEY = ("Check the API key. It has no spaces and is not part of the address or a 
        "API anahtarını kontrol et. İçinde boşluk olmaz, adresin veya model adının parçası da olamaz.")
 MODELS = ("Check the model names. They have no spaces, for example deepseek-v4.1-flash.",
           "Model adlarını kontrol et. İçlerinde boşluk olmaz, örneğin deepseek-v4.1-flash.")
+NAME = ("Choose another name for the account. It is already used or has characters that UOS cannot show.",
+        "Hesap için başka bir ad seç. Bu ad kullanılıyor veya UOS'un gösteremediği karakterler içeriyor.")
 TRIAL = {  # By the start of the reason in connect_ai.py.
     "File missing": ("The model answered but did not use the file tools. Choose another model.",
                      "Model cevap verdi ama dosya araçlarını kullanmadı. Başka bir model seç."),
@@ -127,7 +129,7 @@ def tidy(address, runner):
     """People copy the address in many forms. The apps add the end of the path themselves."""
     address = address.strip().rstrip("/")
     if "://" not in address:
-        address = "https://" + address
+        address = ("http://" if ai.is_local(urlsplit("//" + address).hostname or "") else "https://") + address
     address = re.sub(r"/(?:chat/completions|responses|messages|models)$", "", address)
     return re.sub(r"/v1$", "", address) if runner == "claude" else address
 
@@ -162,6 +164,16 @@ def start(ws, fields, drafts):
     return dict(draft=token, models=models, status=status, unit="tokens" if provider in UNPRICED else "USD")
 
 
+def nickname(ws, card, name):
+    """The user's own name for the account. Without one, UOS shows names such as DeepSeek-1."""
+    pool = card["budget"]
+    if name:
+        try:
+            ai.rename({**ai.load(ws), pool: card}, pool, name)
+        except ValueError:
+            raise Problem(*NAME) from None
+
+
 def plain(name):
     return re.sub(r"[^a-z0-9]", "", name.lower())
 
@@ -176,6 +188,8 @@ def review(ws, draft, fields):
         ai.validate(card)
     except ValueError:
         raise Problem(*MODELS) from None
+    nickname(ws, card, fields.get("name", "").strip())  # Before anything costs money.
+    check_key(draft["key"], card)
     if fields["unit"] == "tokens":
         card["total_tokens"] = ai.NO_LIMIT if fields["limit"] is None else fields["limit"]
     elif fields["unit"] == "USD":
@@ -195,7 +209,7 @@ def review(ws, draft, fields):
         return dict(low=True, estimate=format(least, "f"))
     quote = secrets.token_urlsafe(24)
     draft["review"] = quote, card
-    return dict(quote=quote, estimate=format(estimate, "f"), models=card["models"],
+    return dict(quote=quote, estimate=format(estimate, "f"), models=card["models"], name=card.get("name", ""),
                 unlisted=[name for name in card["models"] if listed and name not in draft["listed"]])
 
 

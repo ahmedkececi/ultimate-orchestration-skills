@@ -4,7 +4,8 @@
 
 In the panel, open **Accounts → Add with an API key**. Choose a provider or enter a trusted
 address, with or without `https://` and `/v1`. That server receives the key to list models. Pick
-models or type exact names. Use Claude Code for Anthropic Messages or Codex for Responses. Install
+models. If one is missing, press **Not in the list?** and type its exact name. You can give the
+account a name of your own. Otherwise UOS calls it `DeepSeek-1`, for example. Use Claude Code for Anthropic Messages or Codex for Responses. Install
 the matching app first. EVREN wants you to accept its terms of use on its site before the first call.
 GLM needs a typed name. For a Qwen workspace, use its own address. Gemini API is left out
 because these workers need Messages or Responses, which the Gemini API does not provide.
@@ -90,7 +91,8 @@ on the card and `"restricted_data":true` in the profile. Keep private files out 
 
 Panelde **Hesaplar → API anahtarıyla ekle** seçeneğini aç. Sağlayıcı seç veya güvendiğin
 adresi gir. `https://` ve `/v1` kısımlarını yazman gerekmez. Model listesini almak için anahtar bu
-sunucuya gönderilir. Modelleri seç veya tam adlarını yaz. Anthropic Messages için Claude Code,
+sunucuya gönderilir. Modelleri seç. Biri eksikse **Listede yok mu?** yazısına
+basıp tam adını yaz. Hesaba kendi istediğin adı verebilirsin. Vermezsen UOS örneğin `DeepSeek-1` der. Anthropic Messages için Claude Code,
 Responses için Codex kurulu olmalı. EVREN'de önce kendi sitesinde kullanım şartlarını kabul et.
 GLM için adı elle yaz. Qwen çalışma alanın varsa kendi adresini kullan. Gemini API bu iki
 biçimi desteklemediği için listede yok.
