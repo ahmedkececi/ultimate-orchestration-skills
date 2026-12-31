@@ -1234,6 +1234,16 @@ def _candidates(ws):
         if old in saved and new in names:
             row = saved[old]
             saved = {new if key == old else key: row if key == old else value for key, value in saved.items() if key != new}
+    # A login that got a name in the project keeps the place and the choices of its old row.
+    homes = {}
+    for pool, home, _ in found:
+        if home:
+            homes.setdefault((pool.partition(":")[0], home.resolve()), pool)
+    for pool, home, _ in found:
+        new = homes[pool.partition(":")[0], home.resolve()] if home else pool
+        if new != pool and pool in saved and pool not in homes.values():
+            row = saved[pool]
+            saved = {new if key == pool else key: row if key == pool else value for key, value in saved.items() if key != new}
     # Keep the user's order across sign-outs.
     found.extend((key, None, False) for key in saved)
     rows, seen = {}, set()
