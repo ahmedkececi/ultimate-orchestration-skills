@@ -1523,6 +1523,10 @@ class RelayTests(unittest.TestCase):
                 self.assertTrue(relay.take_watch(self.ws, stack))
                 store.save_state(self.ws, pid=os.getpid(), beat=store.utc_now())
                 self.assertFalse(relay.replace_older(self.ws))  # The same version stays.
+                with patch.object(store, "built", return_value=store.built() + 1), \
+                        patch.object(relay, "owns_watch", return_value=True), patch.object(relay.os, "kill") as kill:
+                    self.assertTrue(relay.replace_older(self.ws))  # Unless its files are newer, as in a trial.
+                    kill.assert_called_once()
             old.wait(10)
 
     def test_antigravity_helper_stays_off_and_a_message_can_be_taken_back(self):
@@ -1910,7 +1914,7 @@ sys.exit(hook.main(["--client", sys.argv[2], "--event", "permission-request"]))
             self.interactive()
             self.watcher.next_check = 0
             self.tick()
-            takeover.assert_called_once_with("quota")
+            takeover.assert_called_once_with("quota", early=False)
 
     def test_watch_finished_chat_quota_error_sleep_and_stale_claim(self):
         self.interactive(open=False, failure="quota")
@@ -2019,6 +2023,9 @@ sys.exit(hook.main(["--client", sys.argv[2], "--event", "permission-request"]))
         self.pools[0]["pct"] = 85
         self.pools[1]["pct"] = 81
         self.pools[2]["on"] = False
+        self.assertEqual(self.tick()["phase"], "watching")  # Nobody has more quota left, so the chat goes on.
+        self.pools[0]["pct"] = 95
+        self.watcher.next_check = 0
         first = self.tick()
         self.assertEqual(first["manager"]["pool"], "claude")
         self.steps(dict(reply(), question=QUESTION))
@@ -2029,6 +2036,31 @@ sys.exit(hook.main(["--client", sys.argv[2], "--event", "permission-request"]))
         self.pools[2]["on"] = True
         self.watcher.next_check = 0
         self.assertEqual(self.tick()["manager"]["pool"], "gemini")
+
+    def test_a_limit_stops_nobody_without_a_successor_or_without_automatic_handover(self):
+        store.set_limit(self.ws, "claude", 50)
+        self.pools[1]["pct"] = 60
+        for changes in (dict(status="full", pct=100), dict(status="login")):
+            self.pools[0].update(changes)
+            self.pools[2].update(changes)
+            self.watcher.limits = store.handover_limits(self.ws)
+            self.assertEqual(self.watcher.cutoff("claude", 60), 95)
+        self.pools[2].update(status="ready", pct=10)
+        self.assertEqual(self.watcher.cutoff("claude", 60), 50)
+        store.set_enabled(self.ws, True, handover=False)
+        self.assertEqual(self.watcher.cutoff("claude", 60), 95)
+
+    def test_the_chosen_account_is_left_out_after_a_crash(self):
+        self.interactive()
+        store.set_limit(self.ws, "claude", 15, "codex")
+        self.tick()
+        self.watcher.takeover("crash")
+        self.assertEqual(store.state(self.ws)["manager"]["pool"], "claude")
+        self.pools[1]["pct"] = 86
+        self.tick()
+        current = store.state(self.ws)
+        self.assertEqual(current["manager"]["pool"], "gemini")
+        self.assertEqual(store._early(self.ws), [current["handovers"][-1]["at"]])
 
     def test_without_handover_the_chat_waits_for_its_own_quota(self):
         store.set_enabled(self.ws, True, handover=False)

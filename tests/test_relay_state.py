@@ -533,6 +533,19 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(relay.handover_limits(self.ws), {"claude": {"limit": 15, "target": "codex:two"}})
         self.assertEqual(path.read_bytes(), before)
 
+    def test_a_limit_stays_when_the_project_names_the_default_login(self):
+        row = dict(pct=86, on=True, status="ready", reset=None)
+        limits = {}
+        relay.change_limit([dict(row, pool="codex"), dict(row, pool="claude")], limits, "codex", 15, "claude")
+        relay.change_limit([dict(row, pool="codex"), dict(row, pool="claude")], limits, "claude", 10, "codex")
+        rows = [dict(row, pool="claude"), dict(row, pool="codex:main"), dict(row, pool="codex:work", pct=1)]
+        self.assertTrue(relay.at_limit(rows[1], limits))
+        shown = relay.order_snapshot(rows, limits, dict(pool="codex:main"), True)
+        self.assertEqual([(r["limit"], r["target"]) for r in shown["candidates"]], [(10, "codex:main"), (15, "claude"), (0, "")])
+        self.assertEqual(shown["following"], "claude")
+        relay.change_limit(rows, limits, "codex:main", 0, "")
+        self.assertEqual(list(limits), ["claude"])
+
     def test_the_default_login_keeps_its_place_when_the_project_names_it(self):
         home = self.codex()
         short, long = ("codex", home, True), ("codex:main", home, True)
@@ -619,8 +632,11 @@ class RelayTests(unittest.TestCase):
         self.codex("one")
         self.quotas({"codex-one": {"weekly_pct": 85, "source_time": stamp(-2)}})
         relay.set_limit(self.ws, "codex:one", 15)
-        relay.save_state(self.ws, handovers=[{"from": "codex:one", "to": "claude", "at": stamp(-1),
-                                              "why": "quota", "accepted": 0}])
+        hand = {"from": "codex:one", "to": "claude", "at": stamp(-1), "why": "quota", "accepted": 0}
+        relay.save_state(self.ws, handovers=[hand])
+        self.assertEqual(self.rows()["codex:one"]["status"], "full")
+        relay.record_early(self.ws, hand["at"])
+        relay.set_limit(self.ws, "codex:one", 5)  # A later choice does not turn it into a refusal.
         self.assertEqual(self.rows()["codex:one"]["pct"], 85)
         unit.append_event(self.ws / unit.LOG, "job", "started", account="codex-one",
                           run={"kind": "quota", "ended": stamp(-1)})

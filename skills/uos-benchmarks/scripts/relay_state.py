@@ -364,6 +364,17 @@ def watch_version(ws, pid):
     return running.get("version") if pid and running.get("pid") == pid else "4.8.0"
 
 
+def built():
+    """The newest change of the relay's own files. A trial can change them without a new version."""
+    return max(path.stat().st_mtime_ns for path in Path(__file__).parent.glob("*.py"))
+
+
+def watch_built(ws, pid):
+    path = _path(ws, "watch.json")
+    running = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    return running.get("built") or 0 if running.get("pid") == pid else 0
+
+
 def older_watch(ws):
     """Under the state lock. A v4.8.0 watcher puts panel messages on the command line."""
     try:
@@ -984,7 +995,7 @@ def _failures(ws, current):
     """A quota refusal can precede the first usage event of a turn."""
     import unit
 
-    failures = {}
+    failures, early = {}, _early(ws)
     for item in unit.load_units(safe_output(ws, unit.LOG)).values():
         run = item.get("run") or {}
         if run.get("kind") == "quota" and item.get("account"):
@@ -992,14 +1003,37 @@ def _failures(ws, current):
             if when:
                 key = item["account"]
                 failures[key] = max(failures.get(key, when), when)
-    handovers = {}
     for hand in current["handovers"]:
-        if hand["why"] == "quota":
+        if hand["why"] == "quota" and hand["at"] not in early:
             old = hand["from"]
             key = old["pool"] if isinstance(old, dict) else old
             when = lanes.parse_iso_utc(hand["at"])
-            handovers[key] = max(handovers.get(key, when), when)
-    return failures, handovers
+            failures[key] = max(failures.get(key, when), when)
+    return failures
+
+
+def _early(ws):
+    """Handovers at the user's own limit. The account did not refuse work, so it stays usable."""
+    try:
+        data = json.loads(_path(ws, "early.json").read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError, RecursionError):
+        return []
+
+
+def record_early(ws, at):
+    write_file(_path(ws, "early.json"), [*_early(ws), at][-50:])
+
+
+def quota_entries(pools, pool, model, account=None):
+    provider, _, name = pool.partition(":")
+    if account is None:
+        # Codex uses a dash for named seats in provider-state.json and the unit log.
+        account = pools.get(pool.replace("codex:", "codex-", 1), pools.get(pool, {}))
+    entries = [account, pools.get(pool + "/" + model if provider != "codex" and name else model, {})]
+    if provider == "codex" and name:
+        entries.append(pools.get("codex", {}))
+    return entries
 
 
 def _codex_reading(home, key, identity, now):
@@ -1038,8 +1072,7 @@ def _candidates(ws):
     restricted = any(item.get("request", {}).get("restricted_data") for item in raw.get("_pending", {}).values())
     permitted = {key[2] for key, lane in (authorized or {}).items() if not restricted or lane["restricted_data"]}
     limits = pool_limits.read_limits(ws, now)
-    failures, handovers = _failures(ws, current)
-    choices = handover_limits(ws) if handovers else {}
+    failures = _failures(ws, current)
     found = list(_accounts(ws))
     names = {pool for pool, _, _ in found}
     for provider in CLIENTS:
@@ -1080,17 +1113,10 @@ def _candidates(ws):
                     account = read_quota.apply_reading({key: dict(account)}, copy)[key]
                 except read_quota.QuotaError:
                     pass
-        model_key = model
-        if provider != "codex" and name:
-            model_key = pool + "/" + model_key
-        entries = [account, pools.get(model_key, {})]
-        if client == "codex" and name:
-            entries.append(pools.get("codex", {}))
+        entries = quota_entries(pools, pool, model, account)
         pct, reset = _quota(entries, provider, now)
         label = LABELS[provider] + (" · " + name if name else "")
-        # An early handover explained by the reading is not evidence of a quota refusal.
-        events = (failures,) if pct is not None and pct >= threshold(choices, pool) else (failures, handovers)
-        failed = max((log[k] for log in events for k in (key, pool, label) if k in log), default=None)
+        failed = max((failures[k] for k in (key, pool, label) if k in failures), default=None)
         if failed and failed <= now < failed + timedelta(minutes=15):
             # Rereading a pre-reset log is not evidence of a successful start.
             observations = [lanes._quota_observation(account, w) for w in lanes.QUOTA_WINDOWS]
@@ -1253,12 +1279,18 @@ def refreshes(ws):
     return False
 
 
+def login(pool):
+    """The default login is called "codex" until the project lists it as "codex:main"."""
+    pool = pool or ""
+    return pool[:-5] if pool.endswith(":main") else pool
+
+
 def handover_limits(ws):
-    """Keep per-account choices out of settings.json, which older versions read strictly."""
+    """Keep per-account choices out of settings.json, which older versions read strictly. Look them up with login()."""
     try:
         data = json.loads(_path(ws, "limits.json").read_text(encoding="utf-8"), object_pairs_hook=accounts._unique)
         if isinstance(data, dict):
-            return {pool: rule for pool, rule in data.items()
+            return {login(pool): rule for pool, rule in data.items()
                     if isinstance(rule, dict) and rule.keys() == {"limit", "target"}
                     and _number(rule["limit"]) and rule["limit"] in HANDOVER_LIMITS
                     and isinstance(rule["target"], str) and rule["target"] != pool}
@@ -1274,9 +1306,9 @@ def change_limit(rows, limits, pool, limit, target):
     if type(limit) is not int or limit not in (0, *HANDOVER_LIMITS) or not limit and target:
         raise RelayError("Choose a handover limit from the list.")
     if limit:
-        limits[pool] = dict(limit=limit, target=target)
+        limits[login(pool)] = dict(limit=limit, target=target)
     else:
-        limits.pop(pool, None)
+        limits.pop(login(pool), None)
 
 
 def set_limit(ws, pool, limit, target=""):
@@ -1287,7 +1319,7 @@ def set_limit(ws, pool, limit, target=""):
 
 
 def threshold(limits, pool):
-    return 100 - limits.get(pool, {}).get("limit", 5)
+    return 100 - limits.get(login(pool), {}).get("limit", 5)
 
 
 def at_limit(row, limits):
@@ -1321,7 +1353,7 @@ def successor(ws, *, avoid=(), rows=None, limits=None, preferred=""):
     available = [r for r in rows if r["status"] in ("ready", "unknown", "protected")
                  and (r["pct"] is None or r["pct"] < 90)]
     if available:
-        return min(available, key=lambda r: (at_limit(r, limits), r["pool"] != preferred,
+        return min(available, key=lambda r: (at_limit(r, limits), login(r["pool"]) != login(preferred),
                                              r["pct"] is None or r["status"] == "unknown", r["status"] == "protected")), None
     resets = (r["reset"] for r in rows if r["status"] == "full" and r["reset"])
     return None, min(resets, key=lanes.parse_iso_utc, default=None)
@@ -1341,9 +1373,13 @@ def conversation(ws, limit=200):
 
 def order_snapshot(rows, limits, manager, handover):
     pool = (manager or {}).get("pool")
-    preferred = limits.get(pool, {}).get("target") if handover else None
+    preferred = limits.get(login(pool), {}).get("target") if handover else None
     following, _ = successor(None, avoid=[pool], rows=rows, limits=limits, preferred=preferred)
-    choices = [dict(row, **limits.get(row["pool"], {"limit": 0, "target": ""})) for row in rows]
+    names = {login(row["pool"]): row["pool"] for row in rows}
+    choices = []
+    for row in rows:
+        rule = limits.get(login(row["pool"]), {"limit": 0, "target": ""})
+        choices.append(dict(row, limit=rule["limit"], target=names.get(login(rule["target"]), "")))
     return dict(candidates=choices, following=following and following["pool"])
 
 

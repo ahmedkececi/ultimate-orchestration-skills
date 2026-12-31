@@ -991,7 +991,7 @@ class Watcher:
                 turn.update(failure=None, open=False)
                 store.write_file(store._path(self.ws, "interactive.json"), turn)
 
-    def takeover(self, why, *, target=None):
+    def takeover(self, why, *, target=None, early=False):
         if why != "asked" and not store.settings(self.ws)["handover"]:
             self.alone()
             return
@@ -1008,16 +1008,19 @@ class Watcher:
         avoid = self.data.setdefault("avoid", [])
         if old and old["pool"] not in avoid and self.state["phase"] != "waiting":
             avoid.append(old["pool"])
+        broken = self.data.setdefault("broken", [])
+        if old and why in ("crash", "hang", "login") and old["pool"] not in broken:
+            broken.append(old["pool"])
         rows = store.candidates(self.ws)
         if target:
             choice = next((r for r in rows if r["pool"] == target["pool"] and r["on"]), {})
             row = choice if choice.get("status") in ("ready", "unknown", "protected") else None
             until = choice.get("reset")
         else:
-            rule = self.limits.get(old["pool"], {}) if old and why == "quota" else {}
+            rule = self.limits.get(store.login(old["pool"]), {}) if old and why == "quota" else {}
             preferred = rule.get("target")
-            if preferred and preferred in avoid:
-                avoid.remove(preferred)
+            if preferred and preferred not in broken:  # It handed over for its quota. That can be back.
+                avoid[:] = [pool for pool in avoid if store.login(pool) != store.login(preferred)]
             row, until = store.successor(self.ws, avoid=avoid, rows=rows, limits=self.limits, preferred=preferred)
             if old and len(avoid) > 1 and (not row or store.at_limit(row, self.limits)):
                 # A full pass can outlast a reset. Look again before using a last resort.
@@ -1027,13 +1030,12 @@ class Watcher:
         if not row:
             self.next_check = 0
             self.recheck = after(600)
-            self.data.update(switch=why, target=target, avoid=[])
+            self.data.update(switch=why, target=target, avoid=[], broken=[])
             self.record()
             self.save(phase="waiting", until=until or after(60), reason=None, session=None, question=self.work_question())
             return
 
         new = manager(row)
-        self.data["fallback"] = store.at_limit(row, self.limits)
         self.data.pop("effort", None)
         count = self.accepted()
         history, empty = self.state["handovers"], self.state["empty"]
@@ -1043,8 +1045,10 @@ class Watcher:
         elif changed or old and why in ("crash", "hang"):
             empty += 1
         if changed:
-            history = [*history, {"at": receipt.utc_now(), "from": old, "to": new,
-                                  "why": why, "accepted": count}][-50:]
+            at = receipt.utc_now()
+            if early:
+                store.record_early(self.ws, at)
+            history = [*history, {"at": at, "from": old, "to": new, "why": why, "accepted": count}][-50:]
         self.data.update(accepted=count, switch=None, target=None, warned=False, crashed=False, asking=False, idle=False,
                          retries=0, repair=None, ready=True, back=False)
         self.record()
@@ -1101,7 +1105,7 @@ class Watcher:
             self.save(question=None)
         elif action == "handover":
             if self.state["phase"] == "watching":
-                self.data["avoid"] = []  # The user starts over. Pools tried in an earlier relay count again.
+                self.data.update(avoid=[], broken=[])  # The user starts over. Pools tried in an earlier relay count again.
             self.takeover("asked")
         elif action == "resume" and prior == "watching":
             if self.state["phase"] != "watching":
@@ -1195,10 +1199,10 @@ class Watcher:
         unfinished = (turn.get("open") or work["units"] or work["queue"] or note == "STATUS: open"
                       or any(row.get("place") == "panel" for row in rows))
         pool = (self.state["manager"] or {}).get("pool")
-        limit = store.threshold(self.limits, pool) if store.settings(self.ws)["handover"] else 95
+        limit = self.cutoff(pool, pct)
         if (pct >= limit and (unfinished or not turn and note != "STATUS: finished")
                 or unfinished and turn.get("failure") == "quota"):
-            self.takeover("quota")
+            self.takeover("quota", early=pct < 95 and turn.get("failure") != "quota")
         elif hung(self.ws, turn, woke_at=self.woke_at):
             self.takeover("hang")
 
@@ -1557,14 +1561,13 @@ class Watcher:
                 return True
         return False
 
-    def cutoff(self, pct):
-        pool = self.state["manager"]["pool"]
+    def cutoff(self, pool, pct):
+        """The used quota at which to hand over. Before the normal 95% only if another account can go on."""
         limit = store.threshold(self.limits, pool)
-        if pct < limit:
-            self.data["fallback"] = False
-        elif self.data.get("fallback"):
-            # The last usable account can spend its reserve until another is ready.
-            other, _ = store.successor(self.ws, avoid=[pool], limits=self.limits)
+        if not store.settings(self.ws)["handover"]:
+            return 95
+        if limit <= pct < 95:
+            other, _ = store.successor(self.ws, avoid=[pool, *self.data.get("broken", [])], limits=self.limits)
             if not other or store.at_limit(other, self.limits):
                 return 95
         return limit
@@ -1578,7 +1581,7 @@ class Watcher:
                 unit.keep_fresh(self.ws, pool, ask=False)
             pct = self.candidate().get("pct") or 0
             self.limits = store.handover_limits(self.ws)
-            limit = self.cutoff(pct)
+            limit = self.cutoff(pool, pct)
             if pct >= limit or pct >= limit - 5 and not self.data.get("warned"):
                 self.next_check = 0  # Re-read live quota before launching anything else.
                 return True
@@ -1948,9 +1951,9 @@ class Watcher:
             if pct is None:
                 self.save(phase="waiting", until=after(60), reason=OFFLINE)
                 return
-            limit = self.cutoff(pct)
+            limit = self.cutoff(self.state["manager"]["pool"], pct)
             if pct >= limit:
-                self.takeover("quota")
+                self.takeover("quota", early=pct < 95)
                 return
             if pct >= limit - 5 and not self.data.get("warned"):
                 self.data.update(warned=True, ready=True)
@@ -2062,7 +2065,8 @@ def replace_older(ws):
     with store._locked(ws):  # It cannot be in the middle of a write now.
         current, turn = store.state(ws), store.interactive(ws)
         pid = current["pid"]
-        if not auto_update.newer(auto_update.version_of(), store.watch_version(ws, pid)):
+        mine, other = auto_update.version_of(), store.watch_version(ws, pid)
+        if not auto_update.newer(mine, other) and (mine != other or store.built() <= store.watch_built(ws, pid)):
             return False
         beat = lanes._quota_time(current["beat"])
         if (current["phase"] != "watching" or current["approval"] or turn.get("background") or store.waiting(turn)
@@ -2088,7 +2092,7 @@ def take_watch(ws, stack):
                 time.sleep(1)
         with store._locked(ws):
             store._record(ws, "state", dict(store.state(ws), pid=os.getpid(), beat=receipt.utc_now()))
-            store.write_file(store._path(ws, "watch.json"), dict(pid=os.getpid(), version=auto_update.version_of()))
+            store.write_file(store._path(ws, "watch.json"), dict(pid=os.getpid(), version=auto_update.version_of(), built=store.built()))
             store.publish_waiting(ws)
         return True
     return False

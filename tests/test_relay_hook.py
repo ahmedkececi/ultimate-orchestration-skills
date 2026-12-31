@@ -287,6 +287,16 @@ class RelayHookTests(unittest.TestCase):
         store.write_file(store.folder(self.root) / "limits.json", {pool: {"limit": 15, "target": ""}})
         self.assertIn("Start no new work", self.call("user-prompt-submit", prompt="check again")[1])
 
+    def test_quota_warning_counts_what_the_watcher_counts(self):
+        self.enable()
+        pools = {"codex-work": {"weekly_pct": 10}, "codex": {"weekly_pct": 81}, "gpt-6.3-astra": {"five_hour_pct": 3}}
+        now = store.datetime.now(store.timezone.utc)
+        self.assertEqual(store._quota(store.quota_entries(pools, "codex:work", "gpt-6.3-astra"), "codex", now)[0], 81)
+        (self.root / hook.WORKSPACE_STATE).write_text(json.dumps(pools))
+        store.write_file(store.folder(self.root) / "limits.json", {"codex:work": {"limit": 15, "target": ""}})
+        turn = dict(manager=dict(pool="codex:work", model="gpt-6.3-astra"))
+        self.assertTrue(hook._relay_warning(store, self.root, self.root / "turn.json", turn))
+
     def test_named_codex_pool_uses_the_launch_home(self):
         self.enable()
         wanted = self.root / "work"

@@ -170,6 +170,7 @@ nav .pill.warn { background:#f5c768; color:#1d1503; font-size:.6875rem; text-ali
 .intro > * + * { margin-top:12px }
 .devices h2 { margin-bottom:9px }
 .api { overflow-wrap:anywhere }
+.api .stack { display:grid; gap:12px; justify-items:start } .api .stack[hidden] { display:none } .api .stack > :not(button) { width:100% } .api .stack > * + * { margin-top:0 }
 .api input:not([type=checkbox]),.api select { display:block; width:100%; margin-top:5px }
 .api-list { max-height:32vh; overflow:auto }
 .api-list input { min-width:20px; cursor:pointer }
@@ -862,7 +863,8 @@ function openApi(account=null, remove=false) {
       list.append(el("label","label",check,model));
     }
     step.append(models.length ? list : div("note",local("No list available. Enter the model name.","Liste alınamadı. Model adını yaz.")));
-    const manual=field(local("Model names, separated by commas","Model adlarını virgülle ayır"));
+    const manual=field(models.length ? local("Not in the list? Type the names, separated by commas","Listede yoksa adını yaz, birden fazlaysa virgülle ayır") :
+      local("Model names, separated by commas","Model adı, birden fazlaysa virgülle ayır"));
     const limit=field(local("Total spending limit","Toplam harcama sınırı"),"number");
     const unit=picker("api-unit","USD",[["USD","USD"],["tokens",local("Tokens","Token")]],local("Unit","Birim"),()=>{});
     step.append(unit);
@@ -890,7 +892,7 @@ function openApi(account=null, remove=false) {
           "Sağlayıcının bir milyon token için dolar fiyatlarını gir. İstersen geri dönüp token sınırı seç.")));
         const rates=result.missing.map(model=>{
           step.append(el("b","",model));
-          return [model,field(local("Input","Giriş"),"number"),field(local("Output","Çıkış"),"number")];
+          return [model,field(local("Input price","Giriş fiyatı"),"number"),field(local("Output price","Çıkış fiyatı"),"number")];
         });
         next(local("Check cost","Ücreti gör"),()=>review({...fields,prices:Object.fromEntries(rates.map(([m,i,o])=>
           [m,{input_usd:i.valueAsNumber,output_usd:o.valueAsNumber}]))},selection));

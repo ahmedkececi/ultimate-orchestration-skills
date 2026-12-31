@@ -2364,14 +2364,11 @@ def _relay_warning(store, root, path, turn):
         return False
     current = turn["manager"]
     pool, model = current["pool"], current["model"]
-    provider, _, name = pool.partition(":")
+    provider = pool.partition(":")[0]
     data = store.read_quota.load_state(quota)
-    key = pool.replace("codex:", "codex-", 1)
-    model_key = model.removesuffix("-high") if provider == "gemini" else model
-    if name:
-        model_key = pool + "/" + model_key
-    pct, reset = store._quota([data.get(key, {}), data.get(model_key, {})], provider, datetime.now(timezone.utc))
-    warning = pct is not None and pct >= store.threshold(store.handover_limits(root), current["pool"]) - 5
+    model = model.removesuffix("-high") if provider == "gemini" else model
+    pct, reset = store._quota(store.quota_entries(data, pool, model), provider, datetime.now(timezone.utc))
+    warning = pct is not None and pct >= store.threshold(store.handover_limits(root), pool) - 5
     stamp = [pool, reset.isoformat() if reset else None] if warning else None
     if pct is None or turn.get("warned") == stamp:
         return False
