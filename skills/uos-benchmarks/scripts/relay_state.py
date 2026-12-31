@@ -710,6 +710,9 @@ def tunable(turn):
                 turn.get("held", 0) < time.time()) or process_alive(turn.get("pid")) is False
 
 
+BIG = ("fresh", "compact")
+
+
 def freshable(turn):
     """Can the user's own chat go on in a new conversation? Antigravity shortens its chats by itself."""
     if turn.get("client") == "claude":
@@ -724,12 +727,12 @@ def compactable(turn):
 def moved(ws, turn, session, **more):
     """The same chat goes on in a new conversation of its app. Caller holds the lock."""
     kept = ("client", "home", "manager", "delivered", "pid", "model", "effort", "fast", "window", "permission", "sandbox",
-            "warned", "tunes", "freshens", "freshened")
+            "policy", "reviewer", "warned", "tunes", "freshens", "freshened")
     if refreshing(turn):
         post(ws, "system", "notice", "Context refreshed. The chat goes on in a new conversation.",
              tr="Bağlam tazelendi. Sohbet yeni bir yazışmada kaldığı yerden sürüyor.", _held=True)
     return dict({key: turn[key] for key in kept if key in turn}, session=session, open=False, prompt=0, at=utc_now(), seen=utc_now(),
-                before=turn.get("transcript"), **more)
+                **more)
 
 
 def refreshing(turn):
@@ -775,9 +778,15 @@ def tune(ws, name, value):
         write_file(_path(ws, "interactive.json"), turn)
 
 
-def tuned(turn):
-    """Take the user's choice as the chat's own from now on. The caller tells the app."""
-    want = turn.pop("want", None)
+def tuned(turn, all=False):
+    """Take the user's choice as the chat's own from now on. The caller tells the app.
+
+    A refresh waits for running units, so it stays unless the caller does that too.
+    """
+    want = turn.pop("want", None) or {}
+    later = {} if all else {key: want.pop(key) for key in BIG if key in want}
+    if later:
+        turn["want"] = later
     turn.pop("asked", None)
     if want:
         mind = {key: want.get(key, value) for key, value in _mind(turn).items()}

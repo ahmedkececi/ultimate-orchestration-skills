@@ -1305,18 +1305,32 @@ class RelayTests(unittest.TestCase):
         self.desktop("codex", model="gpt-6.2-sol", effort="high", transcript=str(old), prompt=4, sandbox="workspace-write")
         self.tick()
         self.post("Use port 4417.", place="chat")
+        self.post("Not read yet.", place="panel")
         store.save_note(self.ws, "STATUS: open\nThe login page is next.")
         with patch.object(store, "process_alive", return_value=True), patch.object(relay, "at_work", return_value=True), \
                 patch.object(relay.live_quota, "codex_request", return_value=dict(id="next", path=str(new))) as ask:
             store.tune(self.ws, "effort", "low")
             store.tune(self.ws, "fresh", "now")
-            store.interactive(self.ws)
-            self.tick()
+            self.watcher.tune_codex()
             self.watcher.asking.join(10)
             self.assertEqual([call.args[1] for call in ask.call_args_list], ["thread/settings/update"])
             self.assertEqual(store.delivery(self.ws)["want"], {"fresh": "now"})  # A unit still runs.
             relay.at_work.return_value = False
-            self.tick()
+            path = store._path(self.ws, "interactive.json")
+            store.write_file(path, dict(store.interactive(self.ws), wait="uncertain"))
+            self.watcher.tune_codex()  # Codex may still open the last panel message in the old chat.
+            self.assertEqual(ask.call_count, 1)
+            store.write_file(path, dict(store.interactive(self.ws), wait=None))
+
+            def wrote(*args, **kwargs):  # The user goes on in the old window in the meantime.
+                store.write_file(path, dict(store.interactive(self.ws), prompt=5))
+                return dict(id="lost", path=str(new))
+            ask.side_effect = wrote
+            self.watcher.tune_codex()
+            self.watcher.asking.join(10)
+            self.assertEqual((store.interactive(self.ws)["session"], store.delivery(self.ws)["want"]), ("desk", {"fresh": "now"}))
+            ask.side_effect = None
+            self.watcher.tune_codex()
             self.watcher.asking.join(10)
         turn, call = store.interactive(self.ws), ask.call_args
         self.assertEqual((turn["session"], turn["transcript"], turn["model"], turn["effort"]), ("next", str(new), "gpt-6.2-sol", "low"))
@@ -1327,8 +1341,31 @@ class RelayTests(unittest.TestCase):
         text = item["content"][0]["text"]
         for part in ("uos-sol", "Use port 4417.", "The login page is next.", str(old)):
             self.assertIn(part, text)
+        self.assertNotIn("Not read yet.", text)
         self.assertEqual(store.chat(self.ws)[-1]["text"], "Context refreshed. The chat goes on in a new conversation.")
         self.assertEqual(store.delivery(self.ws)["want"], {})
+
+    def test_codex_gets_no_new_chat_when_its_permissions_are_unknown(self):
+        self.desktop("codex", model="gpt-6.2-sol", effort="high", prompt=4, sandbox="workspace-write")
+        self.tick()
+        with patch.object(store, "process_alive", return_value=True), patch.object(relay.live_quota, "codex_request") as ask:
+            store.tune(self.ws, "fresh", "now")
+            self.tick()
+            self.watcher.asking.join(10)
+            ask.assert_not_called()
+        self.assertIn("could not be refreshed", store.chat(self.ws)[-1]["text"])
+        self.assertEqual(store.interactive(self.ws)["session"], "desk")
+
+    def test_the_handover_stays_small(self):
+        for number in range(120):
+            self.post(f"Message {number} " + "ş" * 900, place="chat")
+        store.save_note(self.ws, "n" * 6000)
+        with patch.object(relay, "project_data", return_value=dict(units=[dict(id=str(n), brief="b" * 5000) for n in range(90)])), \
+                patch.object(relay, "git_status", return_value="g" * 8000):
+            text = relay.handover(self.ws, dict(model="claude-opus-5-6", transcript="old", delivered=0))
+        self.assertLess(len(text.encode()), 48 * 1024)
+        self.assertIn("Message 119", text)
+        self.assertIn("uos-opus", text)
 
     def test_the_same_choice_counts_again_after_another_one(self):
         self.desktop("codex", model="gpt-6.2-sol", effort="high", prompt=4)

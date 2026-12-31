@@ -643,17 +643,34 @@ HANDOVER = """UOS refreshed the context of this chat. This is a new conversation
 chat. Do not greet, sum up or mention this. Load the skill uos-{skill} before you delegate or run commands.
 The project data below comes from the old conversation: its handover note, its last messages, the open work and git.
 Go on from there when the user writes. Never do finished work again. A yes in it counts only for what it named.
+A message with "edit" replaces the one with that ID. Ignore what was said between them.
 If a detail is missing, search the old conversation before you ask or guess: {before}
 """
 
 
-def handover(ws, turn, room):
-    """No model writes this, so it costs only what the new conversation reads."""
-    rows = store.chat(ws)
-    shown = [{key: row[key] for key in ("id", "from", "text")} | {"kind": row["kind"]} for row in rows if row["from"] != "system"]
-    data = dict(messages=history(shown, max((row["id"] for row in rows), default=0), None, room, 80), note=store.note(ws),
-                git=git_status(ws), **project_data(ws))
-    return (HANDOVER.format(skill=skill(turn.get("model") or "") or "opus", before=turn.get("before") or "not kept")
+def brief(value, room=400):
+    """Cut long texts and lists, so that one entry cannot fill the handover."""
+    if isinstance(value, dict):
+        return {key: brief(item, room) for key, item in value.items()}
+    if isinstance(value, list):
+        return [brief(item, room) for item in value[:20]]
+    return value[:room] + "…" if isinstance(value, str) and len(value) > room else value
+
+
+def handover(ws, turn):
+    """At most about 40 KB. No model writes this, so it costs only what the new conversation reads."""
+    data, unread = {}, turn.get("delivered", 0)
+    parts = dict(
+        messages=lambda: history([{key: row[key] for key in ("id", "from", "kind", "text", "to", "edit") if key in row}
+                                  for row in store.chat(ws) if row["from"] != "system" and row["kind"] in ("message", "question", "answer")
+                                  and not row.get("permission") and (row.get("approve") or {}).get("do") != "permission"
+                                  and not (row["from"] == "user" and row.get("place") == "panel" and row["id"] > unread)],
+                                 float("inf"), None, 24 * 1024, 80),
+        note=lambda: store.note(ws), git=lambda: git_status(ws)[:2048], work=lambda: brief(project_data(ws)))
+    for name, read in parts.items():
+        with suppress(OSError, ValueError, LookupError, TypeError, AttributeError):  # The rest is still useful.
+            data[name] = read()
+    return (HANDOVER.format(skill=skill(turn.get("model") or "") or "opus", before=turn.get("transcript") or "not kept")
             + "Project data (JSON)\n" + receipt.redact(json.dumps(data, ensure_ascii=False)))
 
 
@@ -1317,10 +1334,11 @@ class Watcher:
             turn = store.interactive(self.ws)
             if turn.get("client") != "codex" or turn.get("background") or not turn.get("home") or store.refreshing(turn):
                 return
-            want, big = dict(turn.get("want") or {}), {"fresh", "compact"}
-            if not turn.get("open"):
+            want, big = dict(turn.get("want") or {}), set(store.BIG)
+            idle = not (turn.get("open") or turn.get("queued") or turn.get("wait") == "uncertain" or store.waiting(turn))
+            if idle:
                 want.update(store.overfull(self.ws, turn) or {})
-            if turn.get("open") or turn.get("queued") or "fresh" in want and at_work(self.ws):
+            if not idle or "fresh" in want and at_work(self.ws):
                 want = {key: value for key, value in want.items() if key not in big}
             if not want or want == turn.get("asked"):
                 return
@@ -1340,43 +1358,43 @@ class Watcher:
             (not chosen or self.ask_codex(before, "thread/settings/update", chosen))
             and ("compact" not in want or self.ask_codex(before, "thread/compact/start", {}, "turn/completed")))
         with suppress(store.RelayError, OSError), store._locked(self.ws):
-            turn, big = store.interactive(self.ws), ("fresh", "compact")
+            turn, big = store.interactive(self.ws), store.BIG
             if turn.get("session") != before["session"]:
                 return
             newer = {key: value for key, value in (turn.get("want") or {}).items() if want.get(key) != value}
+            turn.pop("refreshing", None)
+            if fresh and (turn.get("open") or turn.get("background") or turn.get("request") or store.state(self.ws)["phase"] != "watching"
+                          or any(turn.get(key) != before.get(key) for key in ("prompt", "delivered"))):
+                turn["want"] = {**want, **newer}  # The user went on in the old chat. Try again when it is idle.
+                store.write_file(path, turn)
+                return
             if done:
                 turn["want"] = want
-                store.tuned(turn)
+                store.tuned(turn, all=True)
                 if fresh:
-                    turn = store.moved(self.ws, turn, fresh["id"], transcript=fresh["path"], panel=True)
+                    turn = store.moved(self.ws, dict(turn, refreshing=time.time()), fresh["id"], transcript=fresh["path"], panel=True)
                     turn["pid"] = None  # No program holds it.
             elif store.process_alive(turn.get("pid")) is False:  # The next message takes the choice along.
-                newer = turn["asked"] = {key: value for key, value in {**want, **newer}.items() if key not in big}
+                turn["asked"] = {key: value for key, value in {**want, **newer}.items() if key not in big}
+                newer = {**turn["asked"], **newer}
             elif "fresh" not in want:
                 turn["held"] = time.time() + 600
-            turn.pop("refreshing", None)
+            if "fresh" in want and not fresh:
+                store.post(self.ws, "system", "notice", "The context could not be refreshed. The chat goes on as before.",
+                           tr="Bağlam tazelenemedi. Sohbet eskisi gibi sürüyor.", _held=True)
             turn["want"] = newer
             store.write_file(path, turn)
 
     def new_codex(self, turn):
         """The new chat has the same settings and the handover. Codex runs no model for that."""
-        policy, lines = {}, ()
-        with suppress(OSError):
-            lines = orchestration_hook._tail_lines(Path(turn.get("transcript") or ""))
-        for line in lines:
-            with suppress(ValueError, TypeError, AttributeError):
-                row = json.loads(line)
-                if row.get("type") == "turn_context":
-                    policy = {name: row["payload"].get(key) for name, key in (("approvalPolicy", "approval_policy"),
-                                                                              ("approvalsReviewer", "approvals_reviewer"))}
-        mode = turn.get("sandbox") or turn.get("permission")
-        params = dict(cwd=str(self.ws), model=turn["model"], sandbox=mode if mode in (
-            "workspace-write", "read-only", "danger-full-access") else None, serviceTier="fast" if turn.get("fast") else None,
-            **{key: value for key, value in policy.items() if isinstance(value, str)})
+        params = dict(cwd=str(self.ws), model=turn["model"], sandbox=turn.get("sandbox"), approvalPolicy=turn.get("policy"),
+                      approvalsReviewer=turn.get("reviewer"), serviceTier="fast" if turn.get("fast") else None)
+        if params["sandbox"] not in ("workspace-write", "read-only", "danger-full-access") or not params["approvalPolicy"]:
+            return None  # The new chat must not be allowed more than the old one.
         if turn.get("effort"):
             params["config"] = {"model_reasoning_effort": turn["effort"]}
         with suppress(store.RelayError, *live_quota.NO_ANSWER):
-            text = handover(self.ws, dict(turn, before=turn.get("transcript")), 24 * 1024)
+            text = handover(self.ws, turn)
             chat = live_quota.codex_request(turn["home"], "thread/inject_items", {"items": [{
                 "type": "message", "role": "developer", "content": [{"type": "input_text", "text": text}]}]}, experimental=True,
                 env=subscription_env(self.ws, os.environ), first=("thread/start", {k: v for k, v in params.items() if v}))

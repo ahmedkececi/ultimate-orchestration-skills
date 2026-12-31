@@ -2238,6 +2238,7 @@ def mirror(store, root, turn, last=None):
                     if turn["client"] == "codex" and row.get("type") == "turn_context":
                         policy = row["payload"].get("sandbox_policy") or {}
                         turn["sandbox"] = policy.get("type") if isinstance(policy, dict) else policy
+                        turn["policy"] = row["payload"].get("approval_policy")
                         turn.update(model=row["payload"].get("model"), effort=row["payload"].get("effort"),
                                     reviewer=row["payload"].get("approvals_reviewer"))
                     if turn["client"] == "codex" and (row.get("payload") or {}).get("type") == "thread_settings_applied":
@@ -2403,8 +2404,15 @@ def _wait_for_panel(root, payload):
     ticket = os.urandom(12).hex()
     path = store._path(root, "interactive.json")
     watched = [path.parent / name for name in ("settings.json", "refresh.json", "state.json", "interactive.json", "chat.jsonl")]
-    previous = None
+    previous = want = None
     while store.process_alive(pid):
+        if want:
+            if "fresh" in want:
+                import relay
+
+                want["handover"] = relay.handover(root, turn)
+            print(json.dumps({"want": want}), flush=True)
+            return 0
         if previous is not None:
             store.wait_for_change(watched[-1], previous[-1])
         # An idle session needs no JSON reads or lock contention until something changes.
@@ -2432,7 +2440,7 @@ def _wait_for_panel(root, payload):
                 return 0
             previous = stamp
             if not turn.get("open") and not turn.get("background"):
-                want = (store.tuned(turn) or store.overfull(root, turn) or {}) if turn.get("tunes") else {}
+                want = (store.tuned(turn, all=True) or store.overfull(root, turn) or {}) if turn.get("tunes") else {}
                 if "fresh" in want:
                     from relay import at_work
 
@@ -2441,10 +2449,10 @@ def _wait_for_panel(root, payload):
                 if want:  # The module tells Claude and then waits again.
                     if want.keys() & {"fresh", "compact"}:
                         turn["refreshing"] = time.time()
+                        turn["clearing"] = session if "fresh" in want else None
                     turn["waiter"] = None
                     store.write_file(path, turn)
-                    print(json.dumps({"want": want}), flush=True)
-                    return 0
+                    continue
                 rows = store.inbox(root, turn)
                 if rows and store.process_alive(pid):
                     text, note = store.panel_text(root, rows, plain=module), store.edit_note(root, rows)
@@ -2705,8 +2713,9 @@ def _relay_event(client, event, payload, root, cwd=None, *, send=None, continuin
                     store.write_file(path, turn)
                 return None, None
             if (event == "session-start" and client == "claude" and not same and payload.get("source") == "clear"
-                    and pid and turn.get("client") == client and turn.get("pid") == pid and turn.get("home") == home):
-                turn, same = store.moved(root, turn, session, handover=store.refreshing(turn)), True
+                    and pid and turn.get("pid") == pid and turn.get("home") == home
+                    and turn.get("clearing") == turn.get("session") and store.refreshing(turn)):
+                turn, same = store.moved(root, turn, session), True  # The panel asked for this. A /clear by the user stays apart.
             if not same:
                 if not submitted and (turn.get("session") or turn.get("stopped") or event == "user-prompt-submit"):
                     return None, None
@@ -3239,21 +3248,6 @@ def _memory_notice(workspace, quiet, client, payload):
                      "Start only after the user agrees.\n" + text)
 
 
-def _handover(root, payload):
-    """What a conversation needs to know that UOS opened to refresh the user's own chat."""
-    with suppress(Exception):
-        import relay
-        import relay_state as store
-
-        with store._locked(root, quick=True):
-            turn = store.interactive(root)
-            if turn.get("session") != payload.get("session_id") or not turn.pop("handover", None):
-                return None
-            store.write_file(store._path(root, "interactive.json"), turn)
-        return relay.handover(root, turn, 6 * 1024)
-    return None
-
-
 def _start_phone(client, payload, root):
     """Start the phone server with the user's chat, if the user turned this on in Settings."""
     with suppress(Exception):
@@ -3483,6 +3477,5 @@ def _handle(client, event, workspace, argv):
                 notice = _memory_notice(workspace, notice, client, payload) or notice
     backlog = _todo_notice(client, event, payload, workspace)
     _start_phone(client, payload, relay_root)
-    handed = _handover(relay_root, payload) if client == "claude" and payload.get("source") == "clear" else None
-    summary = "\n\n".join(filter(None, (owner, handed, quota, build_session_summary(workspace, correction, notice, backlog))))
+    summary = "\n\n".join(filter(None, (owner, quota, build_session_summary(workspace, correction, notice, backlog))))
     return emit_session_start(client, summary)

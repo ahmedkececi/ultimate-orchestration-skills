@@ -767,7 +767,7 @@ class RelayHookTests(unittest.TestCase):
         self.assertEqual([shown[key] for key in ("model", "effort", "want", "context")],
                          ["claude-fable-5-2", "low", {}, [41000, 200000]])
 
-    def test_claude_shortens_a_full_chat_once_for_each_message(self):
+    def test_claude_goes_on_in_a_new_conversation_once_for_each_message(self):
         self.enable()
         path = self.root / "chat.jsonl"
 
@@ -788,6 +788,11 @@ class RelayHookTests(unittest.TestCase):
                     return self.call("wait", window=200000, **more)[1]
                 except KeyboardInterrupt:
                     return None
+
+        def fresh():
+            want = json.loads(wait())["want"]
+            self.assertIn(str(path), want.pop("handover"))
+            return want
         with patch.object(hook, "_relay_client_command", return_value=os.getpid()):
             ask()
             self.assertIsNone(wait(module=True, tune=True))
@@ -795,7 +800,7 @@ class RelayHookTests(unittest.TestCase):
                 store.tune(self.root, "fresh", "now")
             self.assertIsNone(wait())  # Off at first.
             store.tune(self.root, "fresh", "now")
-            self.assertEqual(json.loads(wait()), {"want": {"fresh": "now"}})
+            self.assertEqual(fresh(), {"fresh": "now"})
             store.post(self.root, "user", "message", "yes", place="panel")
             self.assertFalse(wait(tune=False))  # The settings hook leaves the message to the module.
             self.assertTrue(store.delivery(self.root)["refreshing"])
@@ -803,14 +808,20 @@ class RelayHookTests(unittest.TestCase):
             self.call("user-prompt-submit", prompt="yes", transcript_path=str(path))
             self.call("stop", transcript_path=str(path))
             store.set_refresh(self.root, True)
-            self.assertEqual(json.loads(wait()), {"want": {"fresh": "now"}})
+            self.assertEqual(fresh(), {"fresh": "now"})
             self.assertIsNone(wait())
             self.assertFalse(store.delivery(self.root)["refreshing"])
             write(dict(type="system", subtype="compact_boundary", compactMetadata=dict(postTokens=9000)))
             write(dict(type="assistant", copyOf="a", message=dict(role="assistant", usage=dict(input_tokens=170000))))
             self.assertEqual(store.delivery(self.root)["context"], [9000, 200000])
             ask()
-            self.assertEqual(json.loads(wait()), {"want": {"fresh": "now"}})
+            self.assertEqual(fresh(), {"fresh": "now"})
+            self.call("session-start", source="clear", session_id="other", transcript_path=str(self.root / "new.jsonl"))
+            turn = store.interactive(self.root)
+            self.assertEqual((turn["session"], turn["model"], turn["window"]), ("other", "claude-opus-5-6", 200000))
+            self.assertEqual(store.chat(self.root)[-1]["text"], "Context refreshed. The chat goes on in a new conversation.")
+            self.call("session-start", source="clear", session_id="third")  # The user typed it, so the panel stays where it is.
+            self.assertEqual(store.interactive(self.root)["session"], "other")
 
     def test_the_app_shows_only_the_new_version_of_an_edited_message(self):
         self.enable()

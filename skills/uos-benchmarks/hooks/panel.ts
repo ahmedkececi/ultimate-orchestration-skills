@@ -58,6 +58,9 @@ async function hear($: EngineInterface, stdin: string) {
   }
 }
 
+// What the new conversation has to know after a refresh. UOS puts it together, so no model has to write a summary.
+let handed: { from: string; text: string } | undefined
+
 const keep = 'Keep the open work, running units, decisions, approvals and the next step.'
 
 // Wakes an idle chat with a message from the UOS panel, as the user's own words. A settings hook can only pass it on
@@ -83,8 +86,13 @@ async function listen($: EngineInterface) {
         for (const command of ['model', 'effort'])
           if (want[command]) await $.command.run({ command, args: want[command] }).catch(() => {})
         if (want.compact) await $.command.run({ command: 'compact', args: keep }).catch(() => {})
-        // The hook for the new conversation hands over the open work, so no model has to write a summary.
-        if (want.fresh) await $.command.run({ command: 'clear', args: '' }).catch(() => {})
+        if (want.fresh && want.handover) {
+          handed = { from: await $.session.id(), text: want.handover }
+          await $.command.run({ command: 'clear', args: '' }).catch(() => {})
+          const id = await $.session.id()
+          if (id === handed?.from) handed = undefined
+          else if (handed) await $.store.set('handover/' + id, handed.text) // An update can reload this file before the next message.
+        }
         return listen($)
       }
       if (back) await goBack($, back, fold).catch(() => {})
@@ -113,6 +121,15 @@ export const register: Register = (on) => {
     const result = await next(e)
     if (e.rateLimits?.length) void hear($, JSON.stringify(e.rateLimits)).catch(() => {})
     return result
+  })
+  on('prompt.context', async ($, e, next) => {
+    const id = await $.session.id()
+    const text = handed && handed.from !== id ? handed.text : await $.store.get('handover/' + id)
+    if (typeof text !== 'string') return next(e)
+    const result = await next(e)
+    handed = undefined
+    void $.store.delete('handover/' + id)
+    return { ...result, blocks: [...result.blocks, { name: 'uosHandover', text }] }
   })
   on('session.compact', async ($, e, next) => {
     if (!plan || e.agentId || e.trigger !== 'manual') {

@@ -50,7 +50,7 @@ While your own chat manages, the same place shows its model, thinking level and 
 When a chat gets long, two buttons help:
 
 - **Refresh now** goes on in a new conversation of the same app, with the same model. UOS hands over the last messages, the handover note, the open work and the place of the old conversation. No model writes that, and the panel shows one chat. Claude Code stays in the same window. Its old conversation is still there under `/resume`. An open Codex window keeps the old conversation, and the chat goes on in the panel.
-- **Compact** shortens the same conversation to a summary, as `/compact` does. Details can get lost.
+- **Compact** shortens the same conversation to a summary, as `/compact` does. Details can get lost. In our [measurement with Codex](https://github.com/ahmedkececi/ultimate-orchestration-skills/tree/main/evals/refresh), refreshing used about 90% fewer tokens up to the first answer.
 
 Turn on the switch above them and UOS refreshes by itself after an answer, once 300K tokens or 80% of the model's room are full. In Codex it does so only while you write from the panel. Refreshing waits until running jobs are finished. The switch is off at first. Antigravity shortens its chats by itself.
 
@@ -150,7 +150,7 @@ Kendi sohbetin yönetirken aynı yerde onun modelini, düşünme seviyesini ve b
 Sohbet uzayınca iki düğme yardım eder:
 
 - **Şimdi tazele**, aynı uygulamada aynı modelle yeni bir yazışmada devam eder. UOS son mesajları, devir notunu, açık işleri ve eski yazışmanın yerini aktarır. Bunu hiçbir model yazmaz, panel de tek bir sohbet gösterir. Claude Code aynı pencerede kalır, eski yazışma `/resume` altında durur. Açık bir Codex penceresi eski yazışmada kalır, sohbet panelde sürer.
-- **Sıkıştır**, `/compact` gibi aynı yazışmayı bir özete indirir. Ayrıntılar kaybolabilir.
+- **Sıkıştır**, `/compact` gibi aynı yazışmayı bir özete indirir. Ayrıntılar kaybolabilir. [Codex ile yaptığımız ölçümde](https://github.com/ahmedkececi/ultimate-orchestration-skills/tree/main/evals/refresh) tazeleme, ilk cevaba kadar yaklaşık yüzde 90 daha az token harcadı.
 
 Üstlerindeki düğmeyi açarsan 300 bin token veya modelin yerinin yüzde 80'i dolunca UOS cevaptan sonra kendisi tazeler. Codex'te bunu yalnızca panelden yazarken yapar. Tazeleme, çalışan işlerin bitmesini bekler. Bu düğme başta kapalıdır. Antigravity sohbetlerini kendisi kısaltır.
 

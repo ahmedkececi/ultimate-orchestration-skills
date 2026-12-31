@@ -1542,7 +1542,7 @@ class HookConfigFilesTests(unittest.TestCase):
               await run("C:\\\\x\\\\uos-benchmarks", [[9009], [0]]);
               await run("C:\\\\x\\\\uos-benchmarks", [["SIGTERM"]]);
               await run("/plugin", [[0]], {agentId: "a1"});
-              await run("/plugin", [[0, '{"want": {"model": "claude-fable-5-2", "effort": "low", "compact": "now", "fresh": "now"}}'], [0]]);
+              await run("/plugin", [[0, '{"want": {"model": "claude-fable-5-2", "effort": "low", "compact": "now"}}'], [0]]);
               for (const root of ["/plugin", "C:\\\\x\\\\uos-benchmarks"]) {
                 const hooks = {}, log = [], codes = [1, 0];
                 register((name, ...rest) => { hooks[name] = rest.at(-1); });
@@ -1561,10 +1561,37 @@ class HookConfigFilesTests(unittest.TestCase):
             [plugin, {"text": "Yes", "asUser": True}],
             *[[["python3", copy, sent], ["python", copy, sent]]] * 2, [["python3", copy, sent]], [],
             [plugin, {"command": "model", "args": "claude-fable-5-2"}, {"command": "effort", "args": "low"},
-             {"command": "compact", "args": "Keep the open work, running units, decisions, approvals and the next step."},
-             {"command": "clear", "args": ""}, plugin],
+             {"command": "compact", "args": "Keep the open work, running units, decisions, approvals and the next step."}, plugin],
             *[[[python, folder + "/scripts/live_quota.py", "heard", '[{"kind":"seven_day"}]'] for python in ("python3", "python")]
               for folder in ("/plugin/skills/uos-benchmarks", "C:\\x\\uos-benchmarks")]])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_claude_module_hands_over_to_the_new_conversation_once(self):
+        out = self.run_panel_module('''
+            const out = [];
+            const run = async (clears, reload) => {
+              const hooks = {}, log = [], kept = new Map(), answers = ['{"want": {"fresh": "now", "handover": "the open work"}}', ""];
+              const load = () => register((name, ...rest) => { hooks[name] = rest.at(-1); });
+              let id = "old";
+              const $ = {session: {id: async () => id, cwd: async () => "/work", usage: async () => ({context: {window: 200000}})},
+                store: {get: async key => kept.get(key), set: async (key, value) => { kept.set(key, value); }, delete: async key => { kept.delete(key); }},
+                command: {run: async p => { log.push(p.command); if (!clears) throw Error("refused"); id = "new"; }},
+                process: {hookEnv: async () => ({CLAUDE_PLUGIN_ROOT: "/plugin"}), spawn: ({input}) => {
+                  log.push(JSON.parse(input).session_id);
+                  const text = answers.shift(), child = (async function* () { if (text) yield {stream: "stdout", text}; })();
+                  child.result = Promise.resolve({code: 0, signal: null});
+                  return child;
+                }}};
+              const context = async () => (await hooks["prompt.context"]($, {}, async () => ({blocks: [{name: "claudeMd"}]}))).blocks.slice(1);
+              load();
+              await hooks["turn.complete"]($, {}, async () => ({}));
+              await new Promise(done => setTimeout(done, 20));
+              if (reload) load();
+              out.push([log, await context(), await context(), kept.size]);
+            };
+            (async () => { await run(true); await run(true, true); await run(false); console.log(JSON.stringify(out)); })();''')
+        handed = [["old", "clear", "new"], [{"name": "uosHandover", "text": "the open work"}], [], 0]
+        self.assertEqual(out, [handed, handed, [["old", "clear", "old"], [], [], 0]])
 
     def test_codex_windows_commands_pass_input_arguments_and_exit_status(self):
         hooks = json.loads((REPO_ROOT / "examples/hooks/codex-hooks.json").read_text())["hooks"]
