@@ -68,9 +68,13 @@ const keep = 'Keep the open work, running units, decisions, approvals and the ne
 async function listen($: EngineInterface) {
   const env = await $.process.hookEnv()
   const argv = ['-I', '-B', scripts(env.CLAUDE_PLUGIN_ROOT) + 'orchestration_hook.py', '--client', 'claude', '--event', 'wait']
-  let window: number | undefined
-  try { window = (await $.session.usage()).context.window } catch {} // The message matters more than the size of the context.
-  const input = JSON.stringify({ session_id: await $.session.id(), cwd: await $.session.cwd(), module: true, tune: true, fresh: true, window })
+  let window: number | undefined, fixed = false
+  try { // The message matters more than the size of the context.
+    const { context } = await $.session.usage({ breakdown: 'summary' }), full = context.breakdown
+    window = full?.rawMaxTokens ?? context.window
+    fixed = full?.isAutoCompactEnabled === false || ['env', 'settings'].includes(full?.autocompactSource ?? '') // The user's own choice.
+  } catch {}
+  const input = JSON.stringify({ session_id: await $.session.id(), cwd: await $.session.cwd(), module: true, tune: true, fresh: true, window, fixed })
   for (const python of ['python3', 'python']) {
     try {
       let out = ''

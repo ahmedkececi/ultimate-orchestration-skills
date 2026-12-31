@@ -8,8 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- **Handover order.** In Managers, **Automatic** sorts accounts once by quota and renewal time. You can still move them and choose how much quota to leave on each account and who takes over.
-- **API accounts on your computer.** Choose models, set a spending limit and review the cost before a paid trial. Workers get a temporary token. The panel shows spending and lets you replace or delete the key.
+- **Handover order.** In Managers, tick **Automatic** and UOS checks all quotas at every handover and picks the best account at that moment. Without it, your own order counts and you choose who takes over. For each account you choose how much quota to leave, down to 0%.
+- **API accounts on your computer.** Choose models, set a limit in dollars or tokens, or none, and review the cost before a small paid trial. The address works with or without `/v1`, and UOS goes on with tokens if it does not know the prices. If something fails, the panel says why. Workers get a temporary token. The panel shows spending and lets you replace or delete the key.
 - **A guide for new users.** The panel shows three first steps, one at a time: sign in, introduce your project, give your first job. Each has the link or the text you need, and the panel goes on by itself. After that it suggests one feature a day at most, when it fits your work. If you already use UOS, you do not see the steps. You can hide them and turn off the suggestions. **Guide** in Settings shows everything again.
 - **Setup that knows your project.** In an existing project, your manager now looks at the files first, without changing anything. It tells you briefly what it found and proposes the allowed files and checks, so you only correct them. In a new project it asks what you want to build and makes a plan with you. It does not open files that look private.
 - **Help with the phone.** The panel links to Tailscale and says where to tap on iPhone and Android. Your phone shows its own remaining steps after pairing. `uos doctor` also checks the phone connection.
@@ -25,7 +25,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- **A refresh keeps what you said.** Your own messages now have room of their own in a new conversation. Before, two long answers or many notices could push your decisions out. Edited messages count in their new version only, an answer comes with its question and a quote with its text. The next manager gets the same.
+- **A refresh keeps what you said and decided.** Your own messages have room of their own in a new conversation. Before, two long answers or many notices could push your decisions out. A small model also lists your decisions in the background, and UOS checks each one against your own words. When a new message touches something older, the manager gets the old messages about it, and it can search all of them. The list comes back when an app shortens its chat by itself. In [our trials](evals/refresh/README.md) the manager followed 20 of 20 old decisions, without this 16.
+- **The real context size.** The panel showed 1M tokens for Claude models even when Claude Code shortens the chat at 400K. UOS now asks Claude Code for the real limit, and the automatic refresh uses it too.
+- **Connected models can create files.** Newer versions of Claude Code left out the Write tool in the mode UOS used for API connections. In Codex, these workers no longer get tools to start other agents, which would spend your key too. Each request is about 30% smaller.
 - **No panel message gets lost.** A message you wrote in the panel while the manager was saving its handover note counted as read and never reached it. What you had typed in the app and got an answer to no longer goes to the next manager as a new request.
 - **Your chat gets your panel messages again after a handover.** When another manager had worked in between, Claude Code no longer listened, so a message from the panel waited forever. After a handover because of quota, this also held back messages in Codex and Antigravity. If nothing listens in Claude Code, the panel now says what to do.
 - **A manager that takes over gets the UOS guide of its model.** Before, it only had the short relay rules. It also gets your project profile.

@@ -115,6 +115,7 @@ class RelayTests(unittest.TestCase):
         stack.enter_context(patch.object(relay, "git_status", return_value="clean"))
         stack.enter_context(patch.object(unit, "keep_fresh"))
         stack.enter_context(patch.object(relay.logins, "read_paced"))
+        self.size = stack.enter_context(patch.object(relay.read_quota, "claude_window", return_value=None))
         self.notify = stack.enter_context(patch.object(relay.notify, "send"))
         self.network = stack.enter_context(patch.object(relay, "network", return_value=True))
         stack.enter_context(patch.object(runners, "command", fake_command))
@@ -310,6 +311,24 @@ class RelayTests(unittest.TestCase):
         self.assertIn("already_handled", self.prompt_data())
         notices = [r["text"] for r in store.chat(self.ws) if "Context refreshed" in r["text"]]
         self.assertEqual(len(notices), 2)
+
+    def test_claude_shows_the_part_of_the_context_that_it_uses(self):
+        self.size.return_value = 400_000
+        home, model = str(self.home / ".claude"), "claude-opus-5-6"
+        turn = dict(client="claude", home=home, model=model, window=1_000_000, transcript=None)
+        with patch("hook_events.read_context", side_effect=lambda *_: (used, None, None)):
+            used = 61_000
+            self.assertEqual(store._context(self.ws, turn), (61_000, 1_000_000))
+            for _ in range(2):  # Once a day is enough.
+                self.watcher.look_up_window(home, model)
+                self.watcher.sizing.join()
+            self.size.assert_called_once_with(home, model)
+            self.assertEqual(store._context(self.ws, turn), (61_000, 400_000))
+            self.assertEqual(store._context(self.ws, dict(turn, window=200_000)), (61_000, 200_000))
+            self.assertEqual(store._context(self.ws, dict(turn, fixed=True)), (61_000, 1_000_000))  # The user has chosen it.
+            self.assertEqual(store._context(self.ws, dict(turn, home="other")), (61_000, 1_000_000))
+            used = 500_000  # A chat that is already larger keeps the whole window.
+            self.assertEqual(store._context(self.ws, turn), (500_000, 1_000_000))
 
     def test_the_user_can_refresh_the_context(self):
         self.steps(reply(), reply())
@@ -2050,6 +2069,52 @@ sys.exit(hook.main(["--client", sys.argv[2], "--event", "permission-request"]))
         self.pools[0]["pct"] = 0
         store.set_limit(self.ws, "claude", 30, "codex")
         self.assertEqual(self.tick()["manager"]["pool"], "codex")
+
+    def test_automatic_looks_at_every_quota_again_before_each_handover(self):
+        self.assertEqual(relay.main(["--workspace", str(self.ws), "automatic", "on"]), 0)
+        self.interactive()
+
+        def renewed(ws, pool, ask=True):
+            if ask:
+                asked.append(pool)
+                next(row for row in self.pools if row["pool"] == pool).update(quota.get(pool, {}))
+
+        full, ready = dict(status="full", pct=99), dict(status="ready", pct=10)
+        with patch.object(unit, "keep_fresh", side_effect=renewed), \
+                patch.object(relay.logins, "read_paced", side_effect=lambda row: asked.append("codex")):
+            for quota, chosen in (({"claude": full, "gemini": ready}, "gemini"), ({"claude": ready}, "claude"),
+                                  ({"gemini": ready}, "gemini")):  # An account that was left can take over again.
+                asked = []
+                self.pools[0].update(full)
+                self.watcher.takeover("quota")
+                self.assertEqual(store.state(self.ws)["manager"]["pool"], chosen)
+                self.assertLessEqual({"claude", "gemini"}, set(asked))
+            quota = {"claude": full, "gemini": full}
+            self.watcher.takeover("quota")
+            self.assertEqual(store.state(self.ws)["phase"], "waiting")
+            quota = {"gemini": ready}  # The last manager itself can go on when its quota is back.
+            self.watcher.takeover("quota")
+            self.assertEqual(store.state(self.ws)["manager"]["pool"], "gemini")
+
+    def test_an_account_at_zero_percent_works_until_its_quota_has_ended(self):
+        store.set_limit(self.ws, "codex", 0)
+        self.watcher.limits = store.handover_limits(self.ws)
+        self.interactive()
+        self.pools[0]["pct"] = 99
+        self.assertEqual(self.tick()["phase"], "watching")
+        store.set_limit(self.ws, "claude", 0)
+        self.pools[0].update(status="full", pct=100)
+        self.watcher.next_check = 0
+        self.assertEqual(self.tick()["manager"]["pool"], "claude")
+        self.pools[1]["pct"] = 97
+        self.steps(dict(reply(), question=QUESTION))
+        self.watcher.next_check = 0
+        self.assertEqual(self.tick()["manager"]["pool"], "claude")
+        self.assertIn("Go on working", self.calls()[-1][2])
+        self.assertNotIn("Start nothing new", self.calls()[-1][2])
+        self.pools[1].update(status="full", pct=100)
+        self.watcher.next_check = 0
+        self.assertEqual(self.tick()["manager"]["pool"], "gemini")
 
     def test_last_resort_works_without_switching_back_until_an_account_recovers(self):
         self.interactive()

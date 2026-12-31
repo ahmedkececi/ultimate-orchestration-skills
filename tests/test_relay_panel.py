@@ -177,17 +177,20 @@ class RelayPanelTests(unittest.TestCase):
         self.serve()
         first, second, third = self.reader.relay.rows[:3]
         third.update(status="ready", pct=48)
-        rows = self.act("automatic")[2]["candidates"]
-        self.assertEqual([r["pool"] for r in rows[:3]], [second["pool"], first["pool"], third["pool"]])
-        self.assertFalse(rows[-1]["on"])
-        self.act("move", pool=first["pool"], step=-1)
+        relay = self.act("automatic", on=True)[2]
+        self.assertTrue(relay["automatic"])
+        self.assertEqual([r["pool"] for r in relay["candidates"][:3]], [second["pool"], first["pool"], third["pool"]])
+        self.assertFalse(relay["candidates"][-1]["on"])
+        relay = self.act("automatic", on=False)[2]
+        self.assertEqual([r["pool"] for r in relay["candidates"][:3]], [first["pool"], second["pool"], third["pool"]])
+        self.assertEqual(self.act("automatic")[0], 400)
         fields = dict(pool=first["pool"], limit=15, target=third["pool"])
         relay = self.act("limit", **fields)[2]
         self.assertEqual({k: relay["candidates"][0][k] for k in fields}, fields)
         self.assertEqual(relay["following"], third["pool"])
-        for change in (dict(limit=True), dict(limit=7), dict(target=first["pool"]), dict(target="other"), dict(limit=0)):
+        for change in (dict(limit=True), dict(limit=7), dict(target=first["pool"]), dict(target="other"), dict(limit=-1)):
             self.assertEqual(self.act("limit", **{**fields, **change})[0], 400)
-        relay = self.act("limit", pool=first["pool"], limit=0, target="")[2]
+        relay = self.act("limit", pool=first["pool"], limit=5, target="")[2]
         self.assertEqual(relay["following"], second["pool"])
 
     def test_messages_controls_and_one_answer(self):
@@ -519,7 +522,10 @@ class RelayPanelTests(unittest.TestCase):
         page = '''
             innerWidth=375; go("managers");
             answer=[true,{message:"Saved."}]; await press("automatic");
-            out.push(find("automatic").textContent,$("#toast").textContent);
+            out.push(text().includes(lang==="tr" ? "Otomatik" : "Automatic"),!!find("reorder"));
+            data.relay.automatic=true; go("managers");
+            out.push(find("automatic").getAttribute("aria-checked")==="true",!!find("reorder"),text().includes(lang==="tr" ? "o an en uygun hesaba" : "to the best account"));
+            data.relay.automatic=false; go("managers");
             await press("edit-codex:work");
             const limit=find("limit-codex:work");
             out.push(limit.childNodes.map(n=>n.value));
@@ -529,12 +535,11 @@ class RelayPanelTests(unittest.TestCase):
             await find("target-codex:work").oninput({target:{value:"claude:second"}});
             await find("limit-codex:work").oninput({target:{value:"0"}});
             out.push(sent.map(pair=>pair[1]));'''
-        for lang, button, reason in (("en", "Automatic", "66% left, renews in"), ("tr", "Otomatik", "%66 kaldı,")):
-            label, note, limits, actions = self.run_page(page, lang)
-            self.assertEqual(label, button)
-            self.assertIn(reason, note)
+        for lang in ("en", "tr"):
+            *seen, limits, actions = self.run_page(page, lang)
+            self.assertEqual(seen, [True, True, True, False, True])
             self.assertEqual(limits, [0, 5, 10, 15, 20, 30, 50])
-            self.assertEqual(actions, [dict(action="automatic"), dict(action="limit", pool="codex:work", limit=15, target=""),
+            self.assertEqual(actions, [dict(action="automatic", on=True), dict(action="limit", pool="codex:work", limit=15, target=""),
                                        dict(action="limit", pool="codex:work", limit=15, target="claude:second"),
                                        dict(action="limit", pool="codex:work", limit=0, target="")])
 

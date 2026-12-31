@@ -466,7 +466,7 @@ class RelayTests(unittest.TestCase):
             with self.assertRaises(relay.RelayError):
                 call[0](ws, *call[1:])
 
-    def test_automatic_uses_the_tighter_window_once_and_keeps_choices(self):
+    def test_automatic_sorts_anew_each_time_and_saves_no_order(self):
         self.claude()
         self.install("agy")
         (self.home / "daemon").mkdir()
@@ -482,15 +482,27 @@ class RelayTests(unittest.TestCase):
         relay.choose_model(self.ws, "codex:two", "gpt-6.2-sol")
         relay.choose_effort(self.ws, "codex:two", "low")
         relay.set_fast(self.ws, "codex:two", True)
-        before = {r["pool"]: r for r in relay.settings(self.ws)["order"]}
-        relay.automatic(self.ws)
+        own, before = list(self.rows()), (relay.folder(self.ws) / "settings.json").read_bytes()
+        relay.set_automatic(self.ws, True)
         rows = self.rows()
         self.assertEqual(list(rows), ["codex:two", "claude", "codex:one", "gemini", "codex:off"])
         self.assertEqual((rows["codex:one"]["pct"], rows["codex:one"]["reset"]), (76, later))
-        self.assertEqual({r["pool"]: r for r in relay.settings(self.ws)["order"]}, before)
-        relay.move(self.ws, "claude", -1)
-        self.quotas({"gemini": {"weekly_pct": 0, "weekly_resets_at": stamp(1)}})
-        self.assertEqual(list(self.rows())[:2], ["claude", "codex:two"])
+        self.assertEqual([row["place"] for row in rows.values()], [1, 2, 3, 4, 5])
+        with self.assertRaises(relay.RelayError):
+            relay.move(self.ws, "claude", -1)
+        self.quotas({"gemini": {"weekly_pct": 0, "weekly_resets_at": stamp(1)}})  # The next look sees the new quota.
+        self.assertEqual(list(self.rows())[0], "gemini")
+        self.assertEqual(relay.successor(self.ws)[0]["pool"], "gemini")
+        self.assertEqual((relay.folder(self.ws) / "settings.json").read_bytes(), before)
+        relay.set_limit(self.ws, "claude", 15, "")
+        relay.set_automatic(self.ws, False)
+        relay.set_limit(self.ws, "claude", 15, "codex:two")
+        relay.set_automatic(self.ws, True)
+        self.assertEqual(relay.handover_limits(self.ws)["claude"], dict(limit=15, target=""))
+        relay.set_limit(self.ws, "claude", 20, "")  # The panel does not show the chosen account now.
+        relay.set_automatic(self.ws, False)
+        self.assertEqual(relay.handover_limits(self.ws)["claude"], dict(limit=20, target="codex:two"))
+        self.assertEqual(list(self.rows()), own)
 
     def test_automatic_keeps_unavailable_accounts_in_groups(self):
         rows = [dict(pool=name, status=status, on=name != "off", pct=pct, reset=stamp(minutes))
@@ -525,11 +537,13 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(relay.snapshot(self.ws)["following"], "codex:two")
         relay.set_limit(self.ws, "codex:two", 50)
         self.assertEqual(relay.snapshot(self.ws)["following"], "codex:one")
-        for pool, limit, target in (("claude", 0, "codex:one"), ("claude", 5, "claude"), ("missing", 5, ""),
+        for pool, limit, target in (("claude", 0, "claude"), ("claude", 5, "claude"), ("claude", -5, ""), ("missing", 5, ""),
                                     ("claude", 15, "missing"), ("claude", 5.0, ""), ("claude", 25, "")):
             with self.assertRaises(relay.RelayError):
                 relay.set_limit(self.ws, pool, limit, target)
         relay.set_limit(self.ws, "codex:two", 0)
+        self.assertEqual(relay.threshold(relay.handover_limits(self.ws), "codex:two"), 100)
+        relay.set_limit(self.ws, "codex:two", 5)
         self.assertEqual(relay.handover_limits(self.ws), {"claude": {"limit": 15, "target": "codex:two"}})
         self.assertEqual(path.read_bytes(), before)
 
@@ -541,9 +555,9 @@ class RelayTests(unittest.TestCase):
         rows = [dict(row, pool="claude"), dict(row, pool="codex:main"), dict(row, pool="codex:work", pct=1)]
         self.assertTrue(relay.at_limit(rows[1], limits))
         shown = relay.order_snapshot(rows, limits, dict(pool="codex:main"), True)
-        self.assertEqual([(r["limit"], r["target"]) for r in shown["candidates"]], [(10, "codex:main"), (15, "claude"), (0, "")])
+        self.assertEqual([(r["limit"], r["target"]) for r in shown["candidates"]], [(10, "codex:main"), (15, "claude"), (5, "")])
         self.assertEqual(shown["following"], "claude")
-        relay.change_limit(rows, limits, "codex:main", 0, "")
+        relay.change_limit(rows, limits, "codex:main", 5, "")
         self.assertEqual(list(limits), ["claude"])
 
     def test_the_default_login_keeps_its_place_when_the_project_names_it(self):

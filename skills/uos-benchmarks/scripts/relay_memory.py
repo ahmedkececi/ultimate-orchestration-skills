@@ -117,12 +117,21 @@ def recent(rows, delivered=None, skip=(), keep=(), user=USER, manager=MANAGER):
     return sorted(mine + answers, key=lambda item: item["id"]), len(said) - len(mine)
 
 
+PLAIN = str.maketrans("çğıöşüâîûéèêáàäñóòôíìúùß", "cgiosuaiueeeaaanoooiiuus")
+
+
 def fold(text):
     """Every way to write a word counts as the same: İ and i, ş and s, large and small letters."""
     if text.isascii():
         return text.lower()
-    text = unicodedata.normalize("NFKD", text).casefold().replace("ı", "i")
-    return "".join(char for char in text if not unicodedata.combining(char))
+    text = unicodedata.normalize("NFKC", text).casefold().replace("i\u0307", "i").translate(PLAIN)
+    if text.isascii():
+        return text
+    return "".join(char for char in unicodedata.normalize("NFKD", text) if not unicodedata.combining(char))
+
+
+WORD = re.compile(r"\w+(?:[-./\\:_]+\w+)*")
+SPLIT = re.compile(r"[-./\\:_]+")
 
 
 def keys(text, short=False):
@@ -131,13 +140,13 @@ def keys(text, short=False):
     Three letters count when they are written large, as in PDF, or for a question ("short"), which can say pdf.
     """
     names, words = set(), set()
-    for word in re.findall(r"\w+(?:[-./\\:_]+\w+)*", unicodedata.normalize("NFKC", text)):
-        low = fold(word)
-        parts = [part for part in re.split(r"[-./\\:_]+", low) if part]
-        if (re.search(r"[./\\_]\w|[a-z][A-Z]", word) and len(low) > 4
-                or re.search(r"\d", low) and len(low) > 2):
-            names.update({low, re.split(r"[/\\]", low)[-1]})
-        words.update(part[:5] for part in parts if not part.isdigit() and (len(part) > 3 or len(part) == 3 and (short or word.isupper())))
+    large = {fold(word) for word in re.findall(r"\b[^\W\d_a-z]{3}\b", text)}
+    code = {fold(word) for word in re.findall(r"\b\w*[a-z][A-Z]\w*", text)}
+    for word in WORD.findall(fold(text)):
+        parts = [word] if word.isalpha() else [part for part in SPLIT.split(word) if part]
+        if len(word) > 4 and (word in code or re.search(r"[./\\_]\w", word)) or len(word) > 2 and re.search(r"\d", word):
+            names.update({word, re.split(r"[/\\]", word)[-1]})
+        words.update(part[:5] for part in parts if not part.isdigit() and (len(part) > 3 or len(part) == 3 and (short or part in large)))
     return names, words
 
 
@@ -147,8 +156,12 @@ def related(rows, text, through, told=(), keep=()):
     The limits come from evals/refresh/decisions.py: a rare name, or two uncommon words with some weight.
     """
     names, words = keys(text, short=True)
-    talk, by_id = conversation(rows, keep=keep), {row["id"]: row for row in rows}
-    known = {row["id"]: keys(row["text"] + "\n" + by_id.get(row.get("to"), {}).get("text", "")) for row in talk}
+    if not names and len(words) < 2:
+        return []  # "Go on" cannot find anything, so nothing is read for it.
+    talk, by_id = conversation(rows, keep=keep)[-3000:], {row["id"]: row for row in rows}
+    # The answers only show which words are common here, so their beginnings are enough.
+    known = {row["id"]: keys(row["text"][:3000] + "\n" + by_id.get(row.get("to"), {}).get("text", "")[:300] if row["from"] == "user"
+                             else row["text"][:300]) for row in talk}
     often = Counter(key for found in known.values() for key in found[0] | found[1])
     rare = max(3, len(talk) // 12)
 
@@ -405,6 +418,7 @@ def by_number(rows, number, room):
     return "\n".join(lines)
 
 
+OLD = "old conversation"
 SECRET = {"signature", "encrypted_content", "thinking", "data", "uuid", "parentUuid", "id", "session_id", "sessionId", "cwd"}
 
 
@@ -459,17 +473,20 @@ def by_words(ws, rows, asked, room):
             for line in stream:
                 with suppress(ValueError):
                     for text in _strings(json.loads(line)):
-                        look(text, "old conversation")
-    answers, share = [], max(300, room // len(questions) - 40)
+                        look(text, OLD)
+    answers, share = [], max(220, room // len(questions) - 20)
     for question, need in questions:
         ranked = sorted(((sum(math.log((total + 1) / (often[key] + 1)) + 1 for key in hits & need), -order, line, source)
                          for line, (hits, source, order) in places.items() if hits & need and question not in line), reverse=True)
-        found, left = [], share - len(question)
-        for score, _, line, source in ranked[:4]:
-            text = f"  [{source}] {around(line, [need], 240)}"
-            left -= len(text.encode())
+        # What was said and what a command printed look different, so the best of each comes first.
+        output = [item for item in ranked if item[3] == OLD]
+        said = [item for item in ranked if item[3] != OLD]
+        found, left = [], share - min(80, len(question.encode()))
+        for score, _, line, source in [*output[:1], *said[:1], *output[1:3], *said[1:3]]:
+            text = f"  [{source}] {around(line, [need], 160 if len(questions) > 4 else 300)}"
+            left -= len(text.encode()) + 1
             if found and (left < 0 or score < ranked[0][0] * 0.6):
                 break
             found.append(text)
-        answers.append(f"? {cut(question, 120)}\n" + ("\n".join(found) or "  nothing found"))
+        answers.append(f"? {cut(question, 80)}\n" + ("\n".join(found) or "  nothing found"))
     return "\n".join(answers)

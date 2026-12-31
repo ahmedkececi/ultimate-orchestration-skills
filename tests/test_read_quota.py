@@ -70,6 +70,18 @@ def run(*args, env=None):
     )
 
 
+class ClaudeWindowTests(unittest.TestCase):
+    def test_context_names_the_part_in_use(self):
+        for text, size in (("**Tokens:** 5k / 1m (1%)\\n **Tokens:** 41.8k / 400k (10%)", 400_000), ("**Tokens:** 5k / 1m (1%)", 1_000_000),
+                           ("**Tokens:** 900 / 200.5K (0%)", 200_500), ("Unknown command", None), ("", None)):
+            with patch.object(read_quota.subprocess, "Popen") as run:
+                child = run.return_value.__enter__.return_value
+                child.communicate.return_value = f"## Context Usage\n\n{text}  \n".encode(), None
+                self.assertEqual(read_quota.claude_window("/logins/work", "claude-opus-5-6", pause=0), size)
+                child.kill.assert_called_once()
+            self.assertEqual(run.call_args.kwargs["env"]["CLAUDE_CONFIG_DIR"], "/logins/work")
+
+
 class ReadQuotaTests(unittest.TestCase):
     def test_legacy_reset_cannot_preserve_a_weekly_counter(self):
         old = {"weekly_pct": 20, "resets_at": "2026-11-23T15:00:00Z"}

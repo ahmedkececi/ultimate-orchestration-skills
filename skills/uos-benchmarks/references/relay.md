@@ -24,9 +24,9 @@ Before pushing, UOS runs your Git `pre-push` hook with a limit of five minutes. 
 
 ## Handover order
 
-**Automatic** sorts ready accounts once by soonest renewal, then most quota left, using whichever quota has less left (short or weekly). Next come accounts with 20% or less left or at their limit, then full, protected, closed and signed-out accounts, followed by those with unknown quota. Switched-off accounts stay off and come last. You can still move accounts with **Change order**.
+Tick **Automatic** and UOS chooses the best account at every handover. Just before, it asks all switched-on accounts for their quota again, because your manager may have used them for work meanwhile. It keeps no order. Ready accounts come first, by soonest renewal, then most quota left, using whichever quota has less left (short or weekly). Next come accounts with 20% or less left or at their limit, then full, protected, closed and signed-out accounts, followed by those with unknown quota. Switched-off accounts stay off and come last. While it is on, you do not move accounts or choose who takes over. Your own order comes back when you turn it off. It is off at first.
 
-Tap **Handover limit** on an account. With **None**, UOS hands over at 5% left to the next account in order. You can choose another percentage and a specific account. For example, if is1 hands over to is4 at 15% and is4 cannot work, UOS follows the order. If no account has more than its own limit left, the chat goes on until 5% is left.
+Tap **Handover limit** on an account. UOS normally hands over at 5% left to the next account in order. You can choose another percentage and a specific account. With **0%** the account works until its quota has ended, so the handover can come in the middle of an answer. The next account goes on from there. For example, if is1 hands over to is4 at 15% and is4 cannot work, UOS follows the order. If no account has more than its own limit left, the chat goes on until 5% is left.
 
 ## Continue the same chat from your phone
 
@@ -55,8 +55,8 @@ While your own chat manages, the same place shows its model, thinking level and 
 
 When a chat gets long, two buttons help:
 
-- **Refresh now** goes on in a new conversation of the same app, with the same model. UOS hands over the last messages, the handover note, the open work and the place of the old conversation. No model writes that, and the panel shows one chat. Claude Code stays in the same window. Its old conversation is still there under `/resume`. An open Codex window keeps the old conversation, and the chat goes on in the panel.
-- **Compact** shortens the same conversation to a summary, as `/compact` does. Details can get lost. In our [measurement with Codex](https://github.com/ahmedkececi/ultimate-orchestration-skills/tree/main/evals/refresh), refreshing used about 90% fewer tokens up to the first answer.
+- **Refresh now** goes on in a new conversation of the same app, with the same model. UOS hands over the last messages, the handover note, the open work and the place of the old conversation. No model writes that, and the panel shows one chat. A small model of the same provider lists your decisions in the background while the chat is idle, so older ones come along too. UOS keeps a line only if your own words prove it. When your message touches something older, the manager gets the old messages about it. It can also search all of them with `relay.py recall`. Claude Code stays in the same window. Its old conversation is still there under `/resume`. An open Codex window keeps the old conversation, and the chat goes on in the panel.
+- **Compact** shortens the same conversation to a summary, as `/compact` does. Details can get lost. In our [measurement with Codex](https://github.com/ahmedkececi/ultimate-orchestration-skills/tree/main/evals/refresh), refreshing used about 90% fewer tokens up to the first answer, and the manager followed all 20 old decisions we tested.
 
 Turn on the switch above them and UOS refreshes by itself after an answer, once 300K tokens or 80% of the model's room are full. In Codex it does so only while you write from the panel. Refreshing waits until running jobs are finished. The switch is off at first. Antigravity shortens its chats by itself.
 
@@ -71,7 +71,7 @@ The same sheet shows the quota left in every account.
 
 ## What happens
 
-- Automatic handover applies to your own chat and to the manager that takes over. Five points before the limit (normally at 10% left), the manager is asked to refresh the note and start nothing new. UOS also hands over if the app reports a quota limit or hangs. If you stop the chat yourself, nothing takes over.
+- Automatic handover applies to your own chat and to the manager that takes over. Five points before the limit (normally at 10% left), the manager is asked to refresh the note and start nothing new. With 0% it goes on working and only keeps the note up to date. UOS also hands over if the app reports a quota limit or hangs. If you stop the chat yourself, nothing takes over.
 - A long command, a subagent or an open permission question does not count as a hang in Claude Code and Codex.
 - **Hand over now** does it at once.
 - In **Chat** you see what each manager says and can write to it. The steps in between are one line that opens. Your old chat only reads until you take the project back.
@@ -98,7 +98,7 @@ You do this once. A paired phone controls every project in its list. A project j
 
 ## What is stored and sent
 
-While the relay is on, your messages to the manager, its answers, the handover note and session names are kept in your user folder (`~/.config/uos/relay/`), with common secrets hidden. They are not in the project and not in Git. At a handover the note and the latest messages go to the next manager's provider, so turn off the managers that must not see them. Read messages are deleted after 30 days unless a saved quote still links to them. `uos relay off` and then `uos relay forget` deletes everything at once.
+While the relay is on, your messages to the manager, its answers, the handover note and session names are kept in your user folder (`~/.config/uos/relay/`), with common secrets hidden. They are not in the project and not in Git. At a handover the note and the latest messages go to the next manager's provider, so turn off the managers that must not see them. The small model that lists your decisions belongs to the provider of the manager and reads only your messages and the questions and quotes they answer. Read messages are deleted after 30 days unless a saved quote or a listed decision still links to them. `uos relay off` and then `uos relay forget` deletes everything at once.
 
 Phone notices go through the push service of Apple, Google or Mozilla without any text. The phone reads the text from your computer.
 
@@ -130,9 +130,9 @@ UOS yüklemeden önce Git `pre-push` kancanı çalıştırır ve en fazla beş d
 
 ## Devir sırası
 
-**Otomatik**, kısa süreli ve haftalık kotalardan daha az kalanı esas alıp hazır hesapları bir kez sıralar, önce kotası en erken yenilene, eşitlikte en çok kotası kalana öncelik verir. Ardından %20 veya daha az kotası kalan ya da devir sınırına ulaşan hesaplar gelir. Onları dolu, korumalı, kapalı, oturumu kapalı ve kotası bilinmeyen hesaplar izler. Senin kapattığın hesaplar kapalı kalır ve en sona gider. **Sırayı değiştir** ile hesapları yine taşıyabilirsin.
+**Otomatik** kutusunu işaretlersen UOS her devirde o an en uygun hesabı seçer. Hemen öncesinde açık hesapların kotasını yeniden sorar, çünkü yöneticin bu hesapları iş sırasında kullanmış olabilir. Sıra kaydetmez. Önce hazır hesaplar gelir: kısa süreli ve haftalık kotadan daha az kalanı esas alır, kotası en erken yenilene, eşitlikte en çok kotası kalana öncelik verir. Ardından %20 veya daha az kotası kalan ya da devir sınırına ulaşan hesaplar gelir. Onları dolu, korumalı, kapalı, oturumu kapalı ve kotası bilinmeyen hesaplar izler. Senin kapattığın hesaplar kapalı kalır ve en sona gider. Kutu işaretliyken hesapları taşımaz, devralacak hesabı seçmezsin. İşareti kaldırınca kendi sıran geri gelir. Kutu başta işaretsizdir.
 
-Hesabın **Devir sınırı** seçeneğine dokun. **Yok** seçiliyken %5 kalınca sıradaki hesap devralır. Başka bir yüzde ve devralacak hesabı seçebilirsin. Örneğin is1'e %15 kalınca is4 devralacaksa ve o anda is4 çalışamıyorsa UOS sırayı izler. Kendi sınırının üstünde kotası kalan başka hesap yoksa sohbet %5 kalana kadar sürer.
+Hesabın **Devir sınırı** seçeneğine dokun. Normalde %5 kalınca sıradaki hesap devralır. Başka bir yüzde ve devralacak hesabı seçebilirsin. **%0** seçersen hesap kotası tamamen bitene kadar çalışır, bu yüzden devir bir yanıtın ortasında olabilir. Sıradaki hesap oradan sürdürür. Örneğin is1'e %15 kalınca is4 devralacaksa ve o anda is4 çalışamıyorsa UOS sırayı izler. Kendi sınırının üstünde kotası kalan başka hesap yoksa sohbet %5 kalana kadar sürer.
 
 ## Aynı sohbete telefondan devam etmek
 
@@ -161,8 +161,8 @@ Kendi sohbetin yönetirken aynı yerde onun modelini, düşünme seviyesini ve b
 
 Sohbet uzayınca iki düğme yardım eder:
 
-- **Şimdi tazele**, aynı uygulamada aynı modelle yeni bir yazışmada devam eder. UOS son mesajları, devir notunu, açık işleri ve eski yazışmanın yerini aktarır. Bunu hiçbir model yazmaz, panel de tek bir sohbet gösterir. Claude Code aynı pencerede kalır, eski yazışma `/resume` altında durur. Açık bir Codex penceresi eski yazışmada kalır, sohbet panelde sürer.
-- **Sıkıştır**, `/compact` gibi aynı yazışmayı bir özete indirir. Ayrıntılar kaybolabilir. [Codex ile yaptığımız ölçümde](https://github.com/ahmedkececi/ultimate-orchestration-skills/tree/main/evals/refresh) tazeleme, ilk cevaba kadar yaklaşık yüzde 90 daha az token harcadı.
+- **Şimdi tazele**, aynı uygulamada aynı modelle yeni bir yazışmada devam eder. UOS son mesajları, devir notunu, açık işleri ve eski yazışmanın yerini aktarır. Bunu hiçbir model yazmaz, panel de tek bir sohbet gösterir. Sohbet boştayken aynı sağlayıcının küçük bir modeli arka planda kararlarını listeler, böylece eskiler de gelir. UOS bir satırı ancak kendi sözlerin onu doğruluyorsa saklar. Mesajın eski bir konuya değinirse yönetici o konudaki eski mesajları alır. Hepsinde `relay.py recall` ile arama da yapabilir. Claude Code aynı pencerede kalır, eski yazışma `/resume` altında durur. Açık bir Codex penceresi eski yazışmada kalır, sohbet panelde sürer.
+- **Sıkıştır**, `/compact` gibi aynı yazışmayı bir özete indirir. Ayrıntılar kaybolabilir. [Codex ile yaptığımız ölçümde](https://github.com/ahmedkececi/ultimate-orchestration-skills/tree/main/evals/refresh) tazeleme, ilk cevaba kadar yaklaşık yüzde 90 daha az token harcadı ve yönetici denediğimiz 20 eski kararın hepsine uydu.
 
 Üstlerindeki düğmeyi açarsan 300 bin token veya modelin yerinin yüzde 80'i dolunca UOS cevaptan sonra kendisi tazeler. Codex'te bunu yalnızca panelden yazarken yapar. Tazeleme, çalışan işlerin bitmesini bekler. Bu düğme başta kapalıdır. Antigravity sohbetlerini kendisi kısaltır.
 
@@ -177,7 +177,7 @@ Aynı yerde her hesabın kalan kotasını da görürsün.
 
 ## Neler olur
 
-- Otomatik devir hem kendi sohbetin hem de devralan yönetici için geçerlidir. Sınıra beş puan kala (normalde %10 kalınca) UOS yöneticiden devir notunu yenilemesini ve yeni işe başlamamasını ister. Uygulama kota uyarısı verirse veya takılırsa da iş devredilir. Sohbeti sen durdurduysan kimse devralmaz.
+- Otomatik devir hem kendi sohbetin hem de devralan yönetici için geçerlidir. Sınıra beş puan kala (normalde %10 kalınca) UOS yöneticiden devir notunu yenilemesini ve yeni işe başlamamasını ister. %0'da ise çalışmayı sürdürür, yalnızca notu güncel tutar. Uygulama kota uyarısı verirse veya takılırsa da iş devredilir. Sohbeti sen durdurduysan kimse devralmaz.
 - Claude Code ve Codex'te uzun süren bir komut, çalışan bir alt ajan veya açık kalan bir izin sorusu takılma sayılmaz.
 - **Şimdi devret** bunu hemen yapar.
 - **Sohbet** sekmesinde her yöneticinin yazdıklarını görür, ona yazabilirsin. Aradaki adımlar tek satırdır, dokununca açılır. Projeyi geri alana kadar eski sohbetin yalnızca okur.
@@ -204,7 +204,7 @@ Bunu bir kez yaparsın. Eşleşen telefon, listesindeki tüm projeleri yönetir.
 
 ## Neler saklanır ve gönderilir
 
-Devir açıkken yöneticiye yazdıkların, cevapları, devir notu ve oturum adları kullanıcı klasöründe (`~/.config/uos/relay/`) tutulur. Bilinen gizli bilgi türleri gizlenir. Bunlar projede ve Git'te yer almaz. Devirde not ve son mesajlar sıradaki yöneticinin sağlayıcısına gider. Bunları görmemesi gereken yöneticileri kapat. Okunan mesajlar 30 gün sonra silinir, ancak alıntılanan mesajlar alıntı durdukça saklanır. Önce `uos relay off`, sonra `uos relay forget` yazarsan hepsi hemen silinir.
+Devir açıkken yöneticiye yazdıkların, cevapları, devir notu ve oturum adları kullanıcı klasöründe (`~/.config/uos/relay/`) tutulur. Bilinen gizli bilgi türleri gizlenir. Bunlar projede ve Git'te yer almaz. Devirde not ve son mesajlar sıradaki yöneticinin sağlayıcısına gider. Bunları görmemesi gereken yöneticileri kapat. Kararlarını listeleyen küçük model yöneticinin sağlayıcısındandır. Yalnızca senin mesajlarını ve bunların cevapladığı soru ve alıntıları okur. Okunan mesajlar 30 gün sonra silinir, ancak bir alıntının veya listelenen bir kararın dayandığı mesajlar saklanır. Önce `uos relay off`, sonra `uos relay forget` yazarsan hepsi hemen silinir.
 
 Telefon bildirimleri Apple, Google veya Mozilla'nın bildirim hizmetinden metin olmadan geçer. Telefon metni bilgisayarından okur.
 

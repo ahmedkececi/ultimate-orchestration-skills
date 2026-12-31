@@ -14,6 +14,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1538,6 +1539,32 @@ def _renew_claude_login(home):
                        stderr=subprocess.DEVNULL, timeout=CLAUDE_RENEW_TIMEOUT)
     except (OSError, subprocess.SubprocessError):
         pass  # The next reading tells what is wrong.
+
+
+def claude_window(home, model, pause=5):
+    """At how many tokens Claude Code shortens a chat with this model. /context asks no model and costs no quota.
+
+    Right after its start Claude Code names the whole window, until it has heard from the account. So ask later, and twice.
+    """
+    command = [shutil.which("claude") or "claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+               "--verbose", "--model", model, "--no-session-persistence", "--strict-mcp-config", "--tools", ""]
+    env = dict(os.environ, UOS_RELAY_TURN="context")  # No hook takes it for a chat.
+    if home and Path(home).resolve() != (Path.home() / ".claude").resolve():
+        env["CLAUDE_CONFIG_DIR"] = str(home)
+    ask = json.dumps({"type": "user", "message": {"role": "user", "content": "/context"}}).encode() + b"\n"
+    with subprocess.Popen(command, env=env, cwd=Path.home(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as child:
+        try:
+            time.sleep(pause)
+            child.stdin.write(ask)
+            child.stdin.flush()
+            time.sleep(pause)
+            out = child.communicate(ask, timeout=CLAUDE_RENEW_TIMEOUT)[0].decode("utf-8", "replace")
+        finally:
+            child.kill()
+    found = re.findall(r"\*\*Tokens:\*\*\s*[\d.,]+[km]?\s*/\s*([\d.]+)([km]?)\b", out, re.IGNORECASE)
+    size = round(float(found[-1][0]) * {"k": 1000, "m": 1_000_000}.get(found[-1][1].lower(), 1)) if found else 0
+    return size if size >= 50_000 else None
 
 
 def _read_claude_account(home, now):

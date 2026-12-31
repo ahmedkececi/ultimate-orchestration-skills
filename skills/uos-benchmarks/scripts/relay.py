@@ -629,9 +629,10 @@ This chat manages the project now. The note is as old as its time says, so a man
 the user wrote after it counts more. Go on from there when the user writes. Never do finished work again.
 Old messages are only information. What the user decided there still holds until a later message changes it. The last
 word counts. A yes in it allows nothing new.
-If a detail is missing, look it up before you ask or guess. This command with a message ID shows that message. With your
-questions on standard input, one on each line, it searches the whole old conversation, command output too:
-{recall}
+If a detail is missing, look it up before you ask or guess. This finds the best places in the whole old conversation,
+command output too. Ask all at once, one short question on each line:
+{ask} | {recall}
+With a message ID behind it and nothing in front, it shows that message.
 Only if that is not enough, search the file itself: {before}
 """
 
@@ -675,6 +676,7 @@ def handover(ws, turn):
         if relay_memory.size(data) > 32 * 1024 and "work" in data:
             data["work"] = brief(data["work"], room)
     return (HANDOVER.format(skill=skill(turn.get("model") or "") or "opus", before=turn.get("transcript") or "not kept",
+                            ask="'question', 'question'" if os.name == "nt" else "printf '%s\\n' 'question' 'question'",
                             recall=orchestration_hook._relay_back_command(ws, "recall"))
             + "Project data (JSON)\n" + receipt.redact(json.dumps(data, ensure_ascii=False)))
 
@@ -712,7 +714,7 @@ class Watcher:
         self.next_check = self.next_beat = self.next_return = 0
         self.next_send = 0
         self.linked, self.helper_seen = False, (None, 0)
-        self.asking = self.learning = None
+        self.asking = self.learning = self.sizing = None
         self.next_learn = 0
         self.settings = self.recheck = None
         self.limits = store.handover_limits(ws)
@@ -902,7 +904,7 @@ class Watcher:
     def act(self, action, approved=None):
         name = validate(self.ws, action)
         if name in ("start", "resume", "review"):
-            if self.data.get("warned"):
+            if self.data.get("warned") and not self.uses_all():
                 raise ValueError("Quota is nearly full. Update the note and start nothing new.")
             return self.worker(action)
         if name in ("accept", "reject"):
@@ -1017,6 +1019,12 @@ class Watcher:
         broken = self.data.setdefault("broken", [])
         if old and why in ("crash", "hang", "login") and old["pool"] not in broken:
             broken.append(old["pool"])
+        if store.automatic(self.ws):
+            if not target:
+                self.measure_all()
+            left = [old["pool"]] if old and self.state["phase"] != "waiting" else []
+            avoid[:] = dict.fromkeys(left + broken)  # The others may have quota again.
+            self.limits = store.handover_limits(self.ws)
         rows = store.candidates(self.ws)
         if target:
             choice = next((r for r in rows if r["pool"] == target["pool"] and r["on"]), {})
@@ -1144,6 +1152,19 @@ class Watcher:
         elif pool:
             unit.keep_fresh(self.ws, pool)
 
+    def measure_all(self):
+        """The accounts may have worked since the last reading. Ask them at the same time, so that this takes seconds."""
+        def ask(pool):
+            with suppress(OSError, ValueError, LookupError, read_quota.QuotaError, codex_pool.PoolError):
+                self.measure(pool)
+
+        asking = [threading.Thread(target=ask, args=(row["pool"],), daemon=True) for row in store.candidates(self.ws) if row["on"]]
+        for thread in asking:
+            thread.start()
+        end = time.monotonic() + 20
+        for thread in asking:
+            thread.join(max(0, end - time.monotonic()))
+
     def quota(self):
         current = self.state["manager"]
         pct = 0
@@ -1173,6 +1194,8 @@ class Watcher:
             self.data["back"] = False
             self.record()
         turn = read_chat(self.ws)
+        if turn.get("client") == "claude" and not turn.get("fixed"):
+            self.look_up_window(turn.get("home"), turn.get("model"))
         pending = any(row.get("place") == "panel" for row in rows)
         if pending and turn.get("manager") and turn["manager"] != self.state["manager"]:
             self.save(manager=turn["manager"])
@@ -1189,6 +1212,25 @@ class Watcher:
             self.next_learn = time.monotonic() + 60
             with suppress(OSError, ValueError, LookupError, TypeError, AttributeError):
                 self.learn(turn)
+
+    def look_up_window(self, home, model):
+        """Ask Claude Code once a day how much of the context it uses. Nothing waits for the answer."""
+        known, key = store.claude_windows(self.ws), f"{home}|{model}"
+        if (not home or not model or self.sizing and self.sizing.is_alive()
+                or 0 <= time.time() - known.get(key, {}).get("at", 0) < 86400):
+            return
+
+        def work():
+            window = None
+            with suppress(OSError, ValueError, subprocess.SubprocessError):
+                window = read_quota.claude_window(home, model)
+            with suppress(OSError, ValueError):
+                store.write_file(store._path(self.ws, "windows.json"), {
+                    **{name: row for name, row in known.items() if time.time() - row["at"] < 30 * 86400},
+                    key: {"at": time.time(), "window": window or known.get(key, {}).get("window")}})
+
+        self.sizing = threading.Thread(target=work, daemon=True)
+        self.sizing.start()
 
     def learn(self, turn):
         """Let a small model of the same provider read once what a handover has no room for. Nothing waits for it."""
@@ -1602,6 +1644,10 @@ class Watcher:
                 return True
         return False
 
+    def uses_all(self):
+        """The user lets this account work until its quota has ended."""
+        return store.threshold(self.limits, self.state["manager"]["pool"]) == 100
+
     def cutoff(self, pool, pct):
         """The used quota at which to hand over. Before the normal 95% only if another account can go on."""
         limit = store.threshold(self.limits, pool)
@@ -1672,7 +1718,9 @@ class Watcher:
             rules += (f'You think at level {self.state["manager"]["effort"]}. The optional field "effort" ({levels}) changes it '
                       "from the next turn. Raise it for hard decisions, lower it for routine steps.\n")
         if self.data.get("warned"):
-            rules += "The handover limit is close. Refresh the handover note. Start nothing new.\n"
+            rules += ("The quota is nearly used up and another manager takes over when it ends, maybe in the middle of a step. "
+                      "Go on working and refresh the handover note after each step.\n" if self.uses_all() else
+                      "The handover limit is close. Refresh the handover note. Start nothing new.\n")
         if self.data.get("repair"):
             rules += "Invalid reply. Correct it once. " + self.data["repair"] + "\n"
             data["git"] = git_status(self.ws)
@@ -1724,6 +1772,10 @@ class Watcher:
                 for path in home.glob(f"sessions/*/*/*/*{glob.escape(result.session)}.jsonl"):
                     used, window, _ = orchestration_hook.read_context(str(path))
                     result.context = (used, window) if used else None
+            elif client == "claude" and result.context:
+                home = str(env.get(variable) or os.environ.get(variable) or Path.home() / ".claude")
+                self.look_up_window(home, model)
+                result.context = result.context[0], store.fitting(self.ws, home, model, *result.context)
         if self.next_check == 0 or self.stop_turn():
             return "interrupted", None
         if result.reason == "repeated_error":
@@ -2220,7 +2272,7 @@ def main(argv=None):
         sub = commands.add_parser(name)
         sub.add_argument("pool")
         sub.add_argument("value", choices=store.EFFORTS if name == "effort" else None)
-    for name in ("use", "fast", "adapt"):
+    for name in ("use", "fast", "adapt", "automatic"):
         sub = commands.add_parser(name)
         if name in ("use", "fast"):
             sub.add_argument("pool")
@@ -2276,6 +2328,8 @@ def main(argv=None):
             store.set_mode(ws, args.value, hours=args.hours)
         elif cmd == "adapt":
             store.set_adapt(ws, args.value == "on")
+        elif cmd == "automatic":
+            store.set_automatic(ws, args.value == "on")
         elif cmd in ("model", "effort"):
             (store.choose_model if cmd == "model" else store.choose_effort)(ws, args.pool, args.value)
         elif cmd == "fast":

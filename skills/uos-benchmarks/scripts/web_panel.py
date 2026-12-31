@@ -117,7 +117,7 @@ class DemoRelay:
                          ("claude:second", "Second account", "claude", opus, "ready", 12, True),
                          ("claude:main", "Main account", "claude", opus, "full", 97, True),
                          ("gemini:main", "Google account", "agy", ["gemini-4-neon"], "login", None, False))]
-        self.data = {"enabled": True, "handover": True, "mode": "ask", "refresh": False, "adapt": False, "phase": "running", "until": None,
+        self.data = {"enabled": True, "handover": True, "mode": "ask", "refresh": False, "automatic": False, "adapt": False, "phase": "running", "until": None,
                      "reason": None, "context": [61_000, 258_400], "until_full": None,
                      "manager": self.rows[0], "first": self.rows[2]}
         self.chat = []
@@ -160,7 +160,11 @@ class DemoRelay:
         return {"read": len(self.chat), "beat": utc(datetime.now(timezone.utc)), "phase": self.data["phase"]}
 
     def snapshot(self, ws):
-        order = order_snapshot(self.rows, self.limits, self.data["manager"], self.data["handover"])
+        rows, limits = list(self.rows), self.limits
+        if self.data["automatic"]:
+            limits = {pool: dict(rule, target="") for pool, rule in limits.items()}
+            sort_order(rows, limits)
+        order = order_snapshot(rows, limits, self.data["manager"], self.data["handover"])
         return deepcopy(dict(self.data, **order, question=self.question, approval=self.approval, chat=self.chat[-200:]))
 
     def originals(self, ws, ids):
@@ -193,8 +197,8 @@ class DemoRelay:
         self.rows.remove(row)
         self.rows.insert(place, row)
 
-    def automatic(self, ws):
-        sort_order(self.rows, self.limits)
+    def set_automatic(self, ws, on):
+        self.data["automatic"] = on
 
     def set_limit(self, ws, pool, limit, target):
         change_limit(self.rows, self.limits, pool, limit, target)
@@ -602,7 +606,7 @@ class Reader:
                     "delivery": delivery and dict(delivery, models=[[model, model_name(model)] for model in dict.fromkeys(
                         [*self.relay.MODELS.get(found["manager"]["pool"].partition(":")[0], ()), delivery["model"]])]
                         if found["manager"] and delivery.get("model") else []) or None,
-                    **{key: found[key] for key in ("enabled", "handover", "refresh", "mode", "adapt", "phase", "following")}, "until": moment(found["until"]),
+                    **{key: found[key] for key in ("enabled", "handover", "refresh", "automatic", "mode", "adapt", "phase", "following")}, "until": moment(found["until"]),
                     "reason": dict(zip(("en", "tr"), reason)) if reason else None,
                     "until_full": moment(found["until_full"]),
                     "context": dict(used=found["context"][0], window=found["context"][1],
@@ -673,7 +677,7 @@ class Reader:
                 relay.set_mode(ws, fields["mode"], branch=branch or None)
                 return "Saved.",
             if action in ("adapt", "refresh", "tune", "move", "automatic", "limit", "use", "model", "effort", "fast"):
-                change = {"move": relay.move, "automatic": relay.automatic, "limit": relay.set_limit, "use": relay.switch,
+                change = {"move": relay.move, "automatic": relay.set_automatic, "limit": relay.set_limit, "use": relay.switch,
                           "model": relay.choose_model, "effort": relay.choose_effort, "fast": relay.set_fast, "tune": relay.tune,
                           "adapt": relay.set_adapt, "refresh": relay.set_refresh}[action]
                 change(ws, *fields.values())
@@ -774,7 +778,7 @@ TODO_FIELDS = {"add": {"text"}, "done": {"number"}, "drop": {"number"}, "start":
                "open": {"number", "client"}}
 CONTROLS = ("handover", "pause", "resume", "stop", "back", "stay", "fresh")
 RELAY_FIELDS = {"on": {}, "chat": {}, "off": {}, "mode": {"mode": str, "branch": str}, "move": {"pool": str, "step": int},
-                "automatic": {}, "limit": {"pool": str, "limit": int, "target": str},
+                "automatic": {"on": bool}, "limit": {"pool": str, "limit": int, "target": str},
                 "use": {"pool": str, "on": bool}, "model": {"pool": str, "model": str},
                 "effort": {"pool": str, "effort": str}, "fast": {"pool": str, "on": bool}, "adapt": {"on": bool},
                 "tune": {"name": str, "value": str}, "refresh": {"on": bool},
@@ -967,6 +971,8 @@ class Handler(BaseHTTPRequestHandler):
         self.server.used = time.monotonic()
         try:
             result = api_accounts.action(workspace, fields, self.server.api_drafts)
+        except api_accounts.Problem as error:  # Only UOS's own words.
+            return self.answer(400, *error.texts)
         except Exception:
             # Provider, key store and client diagnostics must never reach the page or a traceback.
             if fields.get("action") == "try":

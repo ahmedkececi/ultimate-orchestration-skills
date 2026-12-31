@@ -39,6 +39,7 @@ class RelayError(ValueError):
 NO_PROFILE = "Set up UOS in this project first. Ask your AI to start working with UOS here."
 FORGET_ON = "Turn off the chat in the panel before forgetting its data."
 APP_ONLY = "Only the app can change the model of this chat now."
+SORTED = "Turn off Automatic before you move accounts yourself."
 NO_REMOTE = "Full access needs a branch that is connected to an online repository. Here “Approve for me” is enough."
 WORDS = {
     "Choose a private folder outside the project.": "Projenin dışında özel bir klasör seç.",
@@ -65,6 +66,7 @@ WORDS = {
     "Choose one of your own messages to edit.": "Düzenlemek için kendi mesajlarından birini seç.",
     "Keep the handover note within 6 KB.": "Devir notu en fazla 6 KB olmalı.",
     NO_PROFILE: "Önce bu projede UOS'u kur. Yapay zekâna burada UOS ile çalışmaya başlamasını söyle.",
+    SORTED: "Hesapları kendin taşımak için önce Otomatik'i kapat.",
     APP_ONLY: "Bu sohbetin modelini şu an yalnızca kendi uygulaması değiştirebilir.",
     FORGET_ON: "Verileri silmeden önce panelden yazışmayı kapat.",
 }
@@ -80,7 +82,7 @@ MODELS = {"codex": {"gpt-6.3-astra": "high", "gpt-6.2-sol": "xhigh"},
           "claude": {"claude-opus-5-6": "high", "claude-fable-5-2": "medium"},
           "gemini": {"gemini-4-neon": "high"}}  # The recommended effort of each model.
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-HANDOVER_LIMITS = (5, 10, 15, 20, 30, 50)
+HANDOVER_LIMITS = (0, 5, 10, 15, 20, 30, 50)  # Percent left. 5 without a chosen account is the default.
 
 
 def efforts(provider):
@@ -765,7 +767,7 @@ def compactable(turn):
 
 def moved(ws, turn, session, **more):
     """The same chat goes on in a new conversation of its app. Caller holds the lock."""
-    kept = ("client", "home", "manager", "delivered", "pid", "model", "effort", "fast", "window", "permission", "sandbox",
+    kept = ("client", "home", "manager", "delivered", "pid", "model", "effort", "fast", "window", "fixed", "permission", "sandbox",
             "policy", "reviewer", "warned", "tunes", "freshens", "freshened")
     if refreshing(turn):
         post(ws, "system", "notice", "Context refreshed. The chat goes on in a new conversation.",
@@ -783,12 +785,30 @@ def refreshing(turn):
     return time.time() - turn.get("refreshing", 0) < 300
 
 
-def _context(turn):
+def claude_windows(ws):
+    """At how many tokens Claude Code shortens a chat by itself, for each login and model. relay.py asks for it."""
+    with suppress(OSError, ValueError):
+        data = json.loads(_path(ws, "windows.json").read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
+    return {}
+
+
+def fitting(ws, home, model, used, window):
+    """Claude names the window of the model, which can be larger than the part it uses."""
+    least = claude_windows(ws).get(f"{home}|{model}", {}).get("window")
+    return least if least and used and used <= least < (window or least + 1) else window
+
+
+def _context(ws, turn):
     from hook_events import _relay_transcript, read_context
 
     desk = turn.get("client") == "antigravity"
     used, window, _ = read_context(str(_relay_transcript(turn.get("transcript")) or ""), desk)
-    return used, window or (runners.AGY_WINDOW if desk else turn.get("window"))
+    window = window or (runners.AGY_WINDOW if desk else turn.get("window"))
+    if turn.get("client") == "claude" and not turn.get("fixed"):
+        window = fitting(ws, turn.get("home"), turn.get("model"), used, window)
+    return used, window
 
 
 def overfull(ws, turn):
@@ -800,7 +820,7 @@ def overfull(ws, turn):
     if (turn.get("freshened") == mark or not refreshes(ws) or state(ws)["phase"] != "watching"
             or not freshable(turn) or turn["client"] == "codex" and not turn.get("panel")):  # Its open window stays behind.
         return None
-    used, window = _context(turn)
+    used, window = _context(ws, turn)
     if not used or used < context_limits(window)[1] or at_work(ws):
         return None
     turn["freshened"] = mark
@@ -854,7 +874,7 @@ def delivery(ws):
         reason = "unknown" if alive is None else "write" if alive and turn["client"] == "claude" else None
     # Only the hook listens, so Claude reads a message as a note. hooks/panel.ts may need a moment to take over.
     note = reason == "wake" and not turn.get("module") and time.time() - turn.get("waits", 0) > 5
-    used, window = _context(turn)
+    used, window = _context(ws, turn)
     if refreshing(turn):
         reason = None  # It listens again afterwards.
     return dict(client=turn.get("client"), delivered=turn.get("delivered", 0), wait=reason,
@@ -924,7 +944,7 @@ def forget(ws):
             raise RelayError(FORGET_ON)
         files = [_path(ws, name) for name in ("chat.jsonl", "note.md", "interactive.json", "turn.json", "state.json",
                                          "grants.json", "watch.json", "sessions.json",
-                                         "decisions.json", "joined.json")]
+                                         "decisions.json", "joined.json", "windows.json")]
         for path in files:
             path.unlink(missing_ok=True)
 
@@ -1195,9 +1215,14 @@ def _candidates(ws):
     return [dict(rows[key], place=i) for i, key in enumerate(order, 1)]
 
 
-def candidates(ws):
+def candidates(ws, *, saved=False):
+    """The accounts in the user's own order ("saved"), or with Automatic on in the order that is best right now."""
     try:
-        return _candidates(Path(ws))
+        rows = _candidates(Path(ws))
+        if not saved and automatic(ws):
+            sort_order(rows, handover_limits(ws))
+            rows = [dict(row, place=place) for place, row in enumerate(rows, 1)]
+        return rows
     except RelayError:
         raise
     except (OSError, ValueError, RuntimeError, LookupError, AttributeError, TypeError, read_quota.QuotaError,
@@ -1210,19 +1235,16 @@ def _change(ws, *args, **changes):
         _apply(ws, *args, **changes)
 
 
-def _apply(ws, pool=None, *, step=None, model=None, effort=None, automatic=False, **flags):
+def _apply(ws, pool=None, *, step=None, model=None, effort=None, **flags):
     data = settings(ws)
-    if automatic:
-        rows = candidates(ws)
-        sort_order(rows, handover_limits(ws))
-    elif flags.keys() & {"enabled", "handover", "mode", "adapt", "lang"}:
+    if flags.keys() & {"enabled", "handover", "mode", "adapt", "lang"}:
         data.update(flags)
         if _path(ws, "settings.json").exists():
             _record(ws, "settings", data)
             return
-        rows = candidates(ws)
+        rows = candidates(ws, saved=True)
     else:
-        rows = candidates(ws)
+        rows = candidates(ws, saved=True)
         index = next((i for i, row in enumerate(rows) if row["pool"] == pool), None)
         if index is None:
             raise RelayError("Choose an account from the list.")
@@ -1230,6 +1252,8 @@ def _apply(ws, pool=None, *, step=None, model=None, effort=None, automatic=False
         if (effort is not None or model is not None) and pool == (state(ws)["manager"] or {}).get("pool"):
             data["picked"] += 1  # The same level again still replaces what the manager chose for itself.
         if step is not None:
+            if automatic(ws):
+                raise RelayError(SORTED)
             target = max(0, min(len(rows) - 1, index + step))
             rows.insert(target, rows.pop(index))
         elif model is not None:
@@ -1317,12 +1341,16 @@ def login(pool):
     return pool[:-5] if pool.endswith(":main") else pool
 
 
-def handover_limits(ws):
-    """Keep per-account choices out of settings.json, which older versions read strictly. Look them up with login()."""
+def handover_limits(ws, *, saved=False):
+    """Keep per-account choices out of settings.json, which older versions read strictly. Look them up with login().
+
+    With Automatic on, UOS chooses who goes on, so a chosen account waits until the user turns that off again.
+    """
+    chosen = saved or not automatic(ws)
     try:
         data = json.loads(_path(ws, "limits.json").read_text(encoding="utf-8"), object_pairs_hook=accounts._unique)
         if isinstance(data, dict):
-            return {login(pool): rule for pool, rule in data.items()
+            return {login(pool): rule if chosen else dict(rule, target="") for pool, rule in data.items()
                     if isinstance(rule, dict) and rule.keys() == {"limit", "target"}
                     and _number(rule["limit"]) and rule["limit"] in HANDOVER_LIMITS
                     and isinstance(rule["target"], str) and rule["target"] != pool}
@@ -1335,9 +1363,9 @@ def change_limit(rows, limits, pool, limit, target):
     names = {row["pool"] for row in rows}
     if not _text(pool) or pool not in names or not isinstance(target, str) or target and target not in names - {pool}:
         raise RelayError("Choose an account from the list.")
-    if type(limit) is not int or limit not in (0, *HANDOVER_LIMITS) or not limit and target:
+    if type(limit) is not int or limit not in HANDOVER_LIMITS:
         raise RelayError("Choose a handover limit from the list.")
-    if limit:
+    if limit != 5 or target:
         limits[login(pool)] = dict(limit=limit, target=target)
     else:
         limits.pop(login(pool), None)
@@ -1345,7 +1373,10 @@ def change_limit(rows, limits, pool, limit, target):
 
 def set_limit(ws, pool, limit, target=""):
     with _locked(ws):
-        limits = handover_limits(ws)
+        limits = handover_limits(ws, saved=True)
+        if automatic(ws):
+            names = {login(row["pool"]): row["pool"] for row in candidates(ws)}
+            target = names.get(login(limits.get(login(pool), {}).get("target")), "")
         change_limit(candidates(ws), limits, pool, limit, target)
         write_file(_path(ws, "limits.json"), limits)
 
@@ -1374,8 +1405,17 @@ def sort_order(rows, limits):
     rows.sort(key=rank)
 
 
+def set_automatic(ws, on):
+    """Let UOS sort the accounts anew at every handover. The user's own order stays as it is."""
+    _switch(on)
+    write_file(_path(ws, "automatic.json"), {"on": on})
+
+
 def automatic(ws):
-    _change(ws, automatic=True)
+    """This choice has its own file too, as set_refresh()."""
+    with suppress(OSError, ValueError, AttributeError):
+        return json.loads(_path(ws, "automatic.json").read_text(encoding="utf-8")).get("on") is True
+    return False
 
 
 def successor(ws, *, avoid=(), rows=None, limits=None, preferred=""):
@@ -1410,7 +1450,7 @@ def order_snapshot(rows, limits, manager, handover):
     names = {login(row["pool"]): row["pool"] for row in rows}
     choices = []
     for row in rows:
-        rule = limits.get(login(row["pool"]), {"limit": 0, "target": ""})
+        rule = limits.get(login(row["pool"]), {"limit": 5, "target": ""})
         choices.append(dict(row, limit=rule["limit"], target=names.get(login(rule["target"]), "")))
     return dict(candidates=choices, following=following and following["pool"])
 
@@ -1420,7 +1460,7 @@ def snapshot(ws):
     config, rows, chosen = settings(ws), candidates(ws), mode(ws)
     order = order_snapshot(rows, handover_limits(ws), current["manager"], config["enabled"] and config["handover"])
     return dict(enabled=config["enabled"], handover=config["enabled"] and config["handover"], adapt=config["adapt"],
-                refresh=refreshes(ws), mode=chosen, **order,
+                refresh=refreshes(ws), automatic=automatic(ws), mode=chosen, **order,
                 delivery=delivery(ws) if current["phase"] == "watching" else None,
                 until_full=(grants(ws) or {}).get("until") if chosen == "full" else None,
                 question=opened.get(current["question"]),

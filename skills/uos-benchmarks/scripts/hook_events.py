@@ -2447,7 +2447,7 @@ def _wait_for_panel(root, payload):
                 # A module that is still loaded from before an update cannot do these.
                 turn.update(tunes=payload.get("tune") is True, freshens=payload.get("fresh") is True)
                 if type(payload.get("window")) is int:
-                    turn["window"] = payload["window"]
+                    turn.update(window=payload["window"], fixed=payload.get("fixed") is True)
                 turn.pop("refreshing", None)
                 turn.update(waiter=ticket, listener=os.getpid(), pid=pid, module=os.getpid() if module else None, waits=time.time())
                 store.write_file(path, turn)
@@ -2850,9 +2850,14 @@ def _relay_event(client, event, payload, root, cwd=None, *, send=None, continuin
             warning = None
             if event in ("user-prompt-submit", "pre-tool-use") and (client != "antigravity" or event != "pre-tool-use"):
                 if store.settings(root)["handover"] and _relay_warning(store, root, path, turn):
-                    warning = ("Devir sınırına az kaldı. `relay.py note` ile devir notunu kaydet. Yeni işe başlama."
-                               if _relay_turkish() else
-                               "The handover limit is close. Save the handover note with `relay.py note`. Start no new work.")
+                    if store.threshold(store.handover_limits(root), turn["manager"]["pool"]) == 100:
+                        warning = ("Kota bitmek üzere. Çalışmaya devam et ve her adımdan sonra `relay.py note` ile devir notunu güncelle."
+                                   if _relay_turkish() else "The quota is nearly used up. Go on working and update the "
+                                   "handover note with `relay.py note` after each step.")
+                    else:
+                        warning = ("Devir sınırına az kaldı. `relay.py note` ile devir notunu kaydet. Yeni işe başlama."
+                                   if _relay_turkish() else "The handover limit is close. Save the handover note with "
+                                   "`relay.py note`. Start no new work.")
             if not warning and (event == "session-start" or submitted and not same):
                 warning = ("Her iş kabul edildikten sonra `relay.py note` ile devir notunu güncelle." if _relay_turkish()
                            else "After accepting each unit, update the handover note with `relay.py note`.")

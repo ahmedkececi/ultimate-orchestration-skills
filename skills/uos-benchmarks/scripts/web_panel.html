@@ -197,6 +197,12 @@ nav .pill.warn { background:#f5c768; color:#1d1503; font-size:.6875rem; text-ali
 .manager .edit .mobile-model { display:none }
 .manager .limits { grid-column:2/-1; margin:6px 0; max-width:100% }
 .order-head { flex-wrap:wrap }
+.order-head p { flex-basis:100%; margin:0 }
+.check { gap:7px }
+.check .box { display:grid; place-items:center; width:18px; height:18px; border:1.5px solid currentColor; border-radius:5px }
+.check[aria-checked=true] { color:var(--ink) }
+.check[aria-checked=true] .box { background:var(--ink); color:var(--page) }
+.check .sign { width:14px; height:14px }
 .manager .note { margin-left:18px }
 .manager.off strong,.rank { color:var(--dim) }
 .rank,.manager.titles > :last-child { text-align:center }
@@ -679,10 +685,14 @@ function track(parts) {
 }
 const level = value => value >= data.full ? "bad" : value >= 75 ? "warn" : "";
 const left = w => Math.max(0,100-w.pct-w.held);
+const noLimit = 1e15; // As NO_LIMIT in connect_ai.py.
 function budgetRow(budget) {
   const tokens = budget.unit==="tokens", unit = tokens ? t("unit tokens") : budget.unit;
   const exact = v => number(v,Number.isInteger(v) ? 0 : 2);
   const amounts = show => show(Math.max(0,budget.limit-budget.spent))+" / "+show(budget.limit)+" "+unit;
+  const open = budget.limit>=noLimit;
+  if (open) return div("provider budget",span("label",marker(providerColor("other"),true),budget.name),
+    span("caption",short(budget.spent,null)+" "+unit+local(" used · no limit"," kullanıldı · sınır yok")));
   const shown = amounts(v=>short(v,tokens ? null : exact(v))), free = Math.max(0,100-budget.pct);
   return div("provider budget",span("label",marker(providerColor("other"),true),budget.name,el("small","",t(budget.period))),
     span("caption",precise(span("",shown),amounts(exact)),span(level(budget.pct),pct(free))),track([[free,providerColor("other")]]));
@@ -761,7 +771,7 @@ function apiPage() {
     const amount = n => n.toLocaleString(lang,{maximumFractionDigits:9});
     const unit=account.unit==="tokens" ? local("tokens","token") : "USD";
     const spend = spent==null ? local("Usage unavailable","Kullanım bilgisi yok") :
-      local("Estimated spending","Tahmini harcama")+" · "+amount(spent)+" / "+amount(limit)+" "+unit;
+      local("Estimated spending","Tahmini harcama")+" · "+(limit>=noLimit ? amount(spent)+" "+unit+local(" · no limit"," · sınır yok") : amount(spent)+" / "+amount(limit)+" "+unit);
     nodes.push(div("card stack api",el("h2","",name),div("note",address+" · "+pool),div("",models.join(", ")),
       div("dim",spend),div("controls",button("replace-"+pool,()=>openApi(account),"big",local("New key","Yeni anahtar")),
         button("remove-"+pool,()=>openApi(account,true),"big bad",local("Remove","Kaldır")))));
@@ -835,7 +845,7 @@ function openApi(account=null, remove=false) {
         });
       step.append(provider,info,custom);
       address=el("input");
-      address.placeholder=local("HTTPS address","HTTPS adresi");
+      address.placeholder="api.example.com";
       runner=picker("api-runner","claude",[["claude","Claude · Messages"],["codex","Codex · Responses"]],
         local("App","Uygulama"),()=>{});
       custom.append(el("label","",local("Server address","Sunucu adresi"),address),runner);
@@ -853,7 +863,7 @@ function openApi(account=null, remove=false) {
       else send({action:"models",provider:provider.value,address:address.value,runner:runner.value,key:value},choose);
     });
   }
-  function choose({draft,models}) {
+  function choose({draft,models,status:answered,unit:asked}) {
     apiDraft=draft;
     step.replaceChildren();
     const list=div("api-list");
@@ -863,47 +873,59 @@ function openApi(account=null, remove=false) {
       check.value=model;
       list.append(el("label","label",check,model));
     }
-    step.append(models.length ? list : div("note",local("No list available. Enter the model name.","Liste alınamadı. Model adını yaz.")));
+    const refused=answered===401 || answered===403;
+    step.append(models.length ? list : div(refused ? "warn" : "note",(refused ? local("The provider did not accept the key for its model list. Go back and check it, or accept its terms of use on its site. ",
+        "Sağlayıcı model listesi için anahtarı kabul etmedi. Vazgeçip anahtarı kontrol et veya sitesinde kullanım şartlarını kabul et. ")
+      : answered===0 ? local("No server answered at this address. Check it. ","Bu adresten cevap gelmedi. Adresi kontrol et. ") : "")
+      +local("No list available. Enter the exact model name, for example deepseek-v4.1-flash.","Liste alınamadı. Modelin tam adını yaz, örneğin deepseek-v4.1-flash.")));
     const manual=field(models.length ? local("Not in the list? Type the names, separated by commas","Listede yoksa adını yaz, birden fazlaysa virgülle ayır") :
       local("Model names, separated by commas","Model adı, birden fazlaysa virgülle ayır"));
-    const limit=field(local("Total spending limit","Toplam harcama sınırı"),"number");
-    const unit=picker("api-unit","USD",[["USD","USD"],["tokens",local("Tokens","Token")]],local("Unit","Birim"),()=>{});
-    step.append(unit);
-    next(local("Check cost","Ücreti gör"),()=>{
+    const limit=field(local("Limit in total","Toplam sınır"),"number"), limitRow=step.lastChild;
+    const unit=picker("api-unit",asked,[["USD","USD"],["tokens",local("Tokens","Token")]],local("Unit","Birim"),()=>{});
+    const inTokens=span("note",local("Tokens. UOS does not know the prices of this address.","Token. UOS bu adresin fiyatlarını bilmiyor."));
+    const open=el("input"), warn=div("warn",local("UOS then only counts the tokens and never stops. Set a limit with your provider.",
+      "UOS o zaman yalnızca tokenleri sayar, harcamayı durdurmaz. Sınırı sağlayıcında koy."));
+    open.type="checkbox";
+    const show=()=>{
+      limitRow.hidden=open.checked;
+      unit.hidden=open.checked || asked==="tokens";
+      inTokens.hidden=open.checked || asked!=="tokens";
+      warn.hidden=!open.checked;
+    };
+    open.onchange=show;
+    step.append(unit,inTokens,el("label","label",open,local("No limit","Sınır yok")),warn);
+    show();
+    next(local("Continue","Devam et"),()=>{
       const selected=Array.from(list.querySelectorAll(":checked"),node=>node.value);
       const names=[...new Set([...selected,...manual.value.split(",").map(m=>m.trim()).filter(Boolean)])];
-      if (!names.length || !(limit.valueAsNumber>0) || unit.value==="tokens" && !Number.isInteger(limit.valueAsNumber)) {
+      const tokens=open.checked || asked==="tokens" || unit.value==="tokens", most=limit.valueAsNumber;
+      if (!names.length || !open.checked && (!(most>0) || tokens && !Number.isInteger(most))) {
         status.textContent=local("Choose a model and set a limit. Use whole numbers for tokens.",
           "Model seç ve sınır belirle. Token için tam sayı gir.");
         return;
       }
-      review({action:"review",draft,models:names,limit:limit.valueAsNumber,unit:unit.value},Array.from(step.childNodes));
+      review({action:"review",draft,models:names,limit:open.checked ? null : most,unit:tokens ? "tokens" : "USD"},Array.from(step.childNodes),model=>{
+        asked="tokens";
+        limit.value="";
+        show();
+        status.textContent=local("No price found for "+model+". Set a token limit or choose No limit.",model+" için fiyat bulunamadı. Token sınırı gir veya Sınır yok'u seç.");
+      });
     });
   }
-  function review(fields,selection) {
+  function review(fields,selection,unpriced) {
     send(fields,result=>{
       const unit=fields.unit==="tokens" ? local("tokens","token") : "USD";
       if (result.low) {
-        status.textContent=local("Limit too low for the estimate","Tahmin için sınır çok düşük")+" · "+result.estimate+" "+unit;
+        status.textContent=local("Limit too low. UOS sets aside for one job","Sınır çok düşük. UOS tek bir iş için şunu ayırıyor")+" · "+result.estimate+" "+unit;
         return;
       }
-      step.replaceChildren();
-      if (result.missing) {
-        step.append(div("note",local("Enter your provider’s prices in USD per million tokens. Or go back and choose a token limit.",
-          "Sağlayıcının bir milyon token için dolar fiyatlarını gir. İstersen geri dönüp token sınırı seç.")));
-        const rates=result.missing.map(model=>{
-          step.append(el("b","",model));
-          return [model,field(local("Input price","Giriş fiyatı"),"number"),field(local("Output price","Çıkış fiyatı"),"number")];
-        });
-        next(local("Check cost","Ücreti gör"),()=>review({...fields,prices:Object.fromEntries(rates.map(([m,i,o])=>
-          [m,{input_usd:i.valueAsNumber,output_usd:o.valueAsNumber}]))},selection));
-      } else {
-        step.append(div("",fields.models.join(", ")),div("dim",local("Total limit","Toplam sınır")+" · "+fields.limit+" "+unit),
-          el("b","",local("Paid trials for all selected models. Estimated total","Seçilen modeller için ücretli deneme. Tahmini toplam")+" · "+result.estimate+" "+unit),
-          div("warn",local("Actual charges can be higher, even if a trial fails. Set a firm limit with your provider.",
-            "Deneme başarısız olsa bile ücret daha yüksek olabilir. Kesin sınırı sağlayıcında ayarla.")));
-        next(local("Try it","Dene"),()=>send({action:"try",draft:fields.draft,quote:result.quote,store},saved));
-      }
+      if (result.missing) return unpriced(result.missing.join(", "));
+      step.replaceChildren(div("",fields.models.join(", ")),div("dim",local("Limit in total","Toplam sınır")+" · "
+          +(fields.limit===null ? local("none","yok") : fields.limit.toLocaleString(lang)+" "+unit)),
+        el("b","",local("Paid trials for all selected models. Estimated total","Seçilen modeller için ücretli deneme. Tahmini toplam")+" · "+result.estimate+" "+unit),
+        div("warn",local("Actual charges can be higher, even if a trial fails. Set a firm limit with your provider.",
+          "Deneme başarısız olsa bile ücret daha yüksek olabilir. Kesin sınırı sağlayıcında ayarla.")));
+      next(local("Try it","Dene"),()=>send({action:"try",draft:fields.draft,quote:result.quote,store},saved));
       step.append(button("api-back",()=>{step.replaceChildren(...selection); status.textContent=""},"big",local("Back","Geri")));
     });
   }
@@ -1518,14 +1540,14 @@ function picker(key, value, items, title, change) {
 function handoverLimit(row, rows) {
   const {pool,limit} = row, title = local("Hand over when","Devret"), to = local("To","Devralan");
   const target = rows.some(r=>r.pool===row.target) ? row.target : "";
-  const left = [5,10,15,20,30,50].map(n=>[n,pct(n)+local(" left"," kalınca")]);
+  const more = {0:local(" (all used)"," (tamamen bitince)"),5:local(" (default)"," (varsayılan)")};
+  const left = [0,5,10,15,20,30,50].map(n=>[n,pct(n)+local(" left"," kalınca")+(more[n] || "")]);
   const choices = rows.filter(r=>r.pool!==pool).map(r=>[r.pool,r.label]);
   const save = (limit,target) => changeRelay({action:"limit",pool,limit,target});
   return div("controls limits",span("dim",title),
-    picker("limit-"+pool,limit,[[0,local("None (default 5%)","Yok (varsayılan %5)")],...left],title+" · "+row.label,
-      value=>save(Number(value),Number(value) ? target : "")),
-    limit ? span("dim",to) : null,
-    limit ? picker("target-"+pool,target,[["",local("Next in order","Sıradaki")],...choices],to+" · "+row.label,
+    picker("limit-"+pool,limit,left,title+" · "+row.label,value=>save(Number(value),target)),
+    !data.relay.automatic ? span("dim",to) : null,
+    !data.relay.automatic ? picker("target-"+pool,target,[["",local("Next in order","Sıradaki")],...choices],to+" · "+row.label,
       value=>save(limit,value)) : null);
 }
 function managerRow(row, i, rows) {
@@ -1543,8 +1565,7 @@ function managerRow(row, i, rows) {
   };
   const model = row.models.find(([id])=>id===row.model)?.[1];
   const target = rows.find(r=>r.pool===row.target);
-  const limit = row.limit ? local("Hand over at "+pct(row.limit)+" left",pct(row.limit)+" kalınca devret")
-    +(target ? " → "+target.label : "") : local("Handover limit","Devir sınırı");
+  const limit = local("Hand over at "+pct(row.limit)+" left",pct(row.limit)+" kalınca devret")+(target ? " → "+target.label : "");
   const edit = button("edit-"+pool,()=>{
     editing=editing===pool ? null : pool;
     render();
@@ -1653,21 +1674,20 @@ function approvalCard(row) {
 }
 const relayError = title => [div("summary",el("h1","",title)),div("line warn",data.relay.error[lang])];
 let editing = null;
-function sortedOrder() {
-  const first = data.relay.candidates?.[0];
-  if (!first?.on) return toast(local("All accounts are off.","Tüm hesaplar kapalı."));
-  const time = first.reset && first.status==="ready" ? duration(seconds(Date.now(),first.reset)) : "";
-  toast(first.label+" · "+managerStatus(first)+(time ? local(", renews in "+time,", "+time+" sonra yenilenir") : ""));
-}
 function managers() {
   const relay = data.relay, heading = label("managers");
   if (relay.error) return relayError(heading);
   const {enabled,handover:automatic,candidates} = relay, nodes = [title(heading)];
   const order = button("reorder",()=>{reordering=!reordering; render()},"edit",sign(icons.order),local("Change order","Sırayı değiştir"));
   order.setAttribute("aria-expanded",reordering);
-  const sort = button("automatic",()=>changeRelay({action:"automatic"},sortedOrder),"edit",local("Automatic","Otomatik"));
+  const auto = relay.automatic, sort = button("automatic",()=>{reordering=false; changeRelay({action:"automatic",on:!auto})},"edit check",
+    span("box",auto ? sign("m5 12.5 4.5 4.5L19 7.5") : null),local("Automatic","Otomatik"));
+  sort.setAttribute("role","checkbox");
+  sort.setAttribute("aria-checked",Boolean(auto));
   const head = div("caption order-head",el("h2","",local("Handover order","Devir sırası")),
-    candidates.length>1 ? div("controls",sort,order) : null);
+    candidates.length>1 ? div("controls",sort,auto ? null : order) : null,
+    auto ? el("p","note dim",local("At every handover UOS checks the quotas and hands over to the best account.",
+      "UOS her devirde kotalara bakar ve o an en uygun hesaba devreder.")) : null);
   const headings = ["#",local("Account and quota","Hesap ve kota"),"Model",local("Thinking level","Düşünme seviyesi"),local("On","Açık")];
   const columns = div("manager titles dim",...headings.map(text=>span("",text)));
   const list = div("card queue",...(candidates.length ? [columns,...candidates.map(managerRow)] : [empty(local(
@@ -1680,7 +1700,8 @@ function managers() {
     toggle(enabled ? "relay-off" : "relay-chat",enabled,write,()=>changeRelay({action:enabled ? "off" : "chat"}))));
   const action = () => automatic ? changeRelay({action:"chat"}) : candidates.some(row=>row.on) ? changeRelay({action:"on"})
     : toast(local("Switch on at least one account first.","Önce en az bir hesabı aç."),true);
-  const handover = div("card handover",setting(goOn,automatic ? local("The first account with quota takes over.","Kotası olan ilk hesap devralır.")
+  const handover = div("card handover",setting(goOn,automatic ? auto ? local("The best account at that moment takes over.","O an en uygun hesap devralır.")
+      : local("The first account with quota takes over.","Kotası olan ilk hesap devralır.")
       : local("When your quota ends, your chat waits until it renews.","Kotan bitince sohbetin yenilenmesini bekler."),
     toggle(automatic ? "handover-off" : "relay-on",automatic,goOn,action)));
   const next = candidates.find(r=>r.pool===relay.following);
