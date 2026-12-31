@@ -14,7 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Setup that knows your project.** In an existing project, your manager now looks at the files first, without changing anything. It tells you briefly what it found and proposes the allowed files and checks, so you only correct them. In a new project it asks what you want to build and makes a plan with you. It does not open files that look private.
 - **Help with the phone.** The panel links to Tailscale and says where to tap on iPhone and Android. Your phone shows its own remaining steps after pairing. `uos doctor` also checks the phone connection.
 - **Choose who manages.** Press the model name in Chat and pick the account that should take over, or your own chat. This works at any time, also after the work is finished.
-- **Several quotes in one message.** Each passage you select and quote in the chat now joins the ones before it, up to ten. Remove any of them with ×. Before, a new quote replaced the last one.
+- **Quotes with your reply.** Select a passage in the chat, tap **Quote** and write your reply right there. The quote then waits above the message box. Tap it to change your reply or remove it. Add up to ten, write a general message if you like, and send everything together. Before, a new quote replaced the last one, and there was no place for a reply to each.
 
 ### Changed
 
@@ -27,7 +27,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- **Faster answers from a manager that took over.** UOS noticed your message only about once a second and then waited once more. It now starts on it at once.
+- **Faster answers from a manager that took over.** UOS now starts on your message at once. In our test with a provider that answers immediately, an answer took 0.3 seconds instead of 1.6 to 2.5. Most of the rest is the start of Claude Code itself.
+- **Huge Codex logs.** UOS reads only the start and the end of a very long Codex log. Before, opening a new project could take minutes when such logs had reached gigabytes.
 - **Refresh and compact after finished work.** "Refresh now" was only there while the manager worked, and a full context was not refreshed after finished work. A manager in Claude Code can now also compact.
 - **A refresh keeps what you said and decided.** Your own messages have room of their own in a new conversation. Before, two long answers or many notices could push your decisions out. A small model also lists your decisions in the background, and UOS checks each one against your own words. When a new message touches something older, the manager gets the old messages about it, and it can search all of them. The list comes back when an app shortens its chat by itself. In [our trials](evals/refresh/README.md) the manager followed 20 of 20 old decisions, without this 16.
 - **The real context size.** The panel showed 1M tokens for Claude models even when Claude Code shortens the chat at 400K. UOS now asks Claude Code for the real limit, and the automatic refresh uses it too.

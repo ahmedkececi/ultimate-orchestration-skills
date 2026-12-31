@@ -58,6 +58,7 @@ ANTIGRAVITY_NOTE_PREFIX = "antigravity rpc"
 NOTE_SEPARATOR = " · "
 MAX_FILES_TRIED = 100
 MAX_RECORDS_COMPARED = 40
+LOG_START, LOG_END = 2**20, 16 * 2**20  # Of a log larger than both, only these bytes are read first.
 # Codex writes large response bodies and tool output in these unrelated rows.
 _NON_QUOTA_ROW = re.compile(rb'^\s*\{\s*"timestamp"\s*:\s*"[\dT:.+Z-]+"\s*,\s*"type"\s*:\s*"(response_item|turn_context)"')
 MAX_NOTE_LEN = 240
@@ -286,7 +287,16 @@ def _auth_json_account_id(codex_home):
     return _extract_account_id(data) or _extract_account_id(data.get("tokens"))
 
 
-def _scan_codex_log(path, *, now, target_account=None, home_account=None):
+def _log_rows(handle, whole):
+    """A long Codex chat can reach gigabytes. Its start names the account and its end holds the latest quota."""
+    yield from handle if whole else handle.readlines(LOG_START)
+    if not whole:
+        handle.seek(max(handle.tell(), os.fstat(handle.fileno()).st_size - LOG_END) - 1)
+        handle.readline()  # The rest of a row that begins before this place.
+        yield from handle
+
+
+def _scan_codex_log(path, *, now, target_account=None, home_account=None, whole=False):
     """Return the latest dated labelled and eligible unlabelled quota records in path.
 
     Only dated Codex token counts and active usage-limit errors are eligible.
@@ -300,7 +310,8 @@ def _scan_codex_log(path, *, now, target_account=None, home_account=None):
     malformed_quota = False
 
     with open(path, "rb", buffering=256 * 1024) as handle:
-        for line_idx, raw in enumerate(handle):
+        whole = whole or os.fstat(handle.fileno()).st_size <= LOG_START + LOG_END
+        for line_idx, raw in enumerate(_log_rows(handle, whole)):
             if _NON_QUOTA_ROW.match(raw):
                 continue
             if b'"rate_limits"' not in raw and b'"session_meta"' not in raw and b'"error"' not in raw:
@@ -365,6 +376,8 @@ def _scan_codex_log(path, *, now, target_account=None, home_account=None):
             if kind not in best or candidate[:2] > best[kind][:2]:
                 best[kind] = candidate
 
+    if not best and not whole:
+        return _scan_codex_log(path, now=now, target_account=target_account, home_account=home_account, whole=True)
     return (best.get("verified"), best.get("unlabelled"), skipped_undated, recorded_accounts,
             unmatched_account, malformed_quota)
 

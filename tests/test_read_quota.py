@@ -143,6 +143,19 @@ class ReadQuotaTests(unittest.TestCase):
         self.assertEqual(loads.call_count, 2)
         self.assertEqual((reading["account"], reading["five_hour_pct"]), ("sample", 2))
 
+    def test_a_huge_log_is_read_at_its_start_and_end(self):
+        meta = {"type": "session_meta", "payload": {"account_id": "sample"}}
+        filler = [{"timestamp": NOW, "type": "response_item", "payload": "x" * 50}] * 40
+        early = event("2026-11-23T11:00:00Z", primary=(300, 40.0, FIVE_RESET))
+        for rows, pct in (([meta, *filler, early, *filler, event(NOW), *filler[:3]], 2),
+                          ([meta, *filler, early, *filler], 40)):  # Nothing at the end, so all is read.
+            path = write_log(self.home, "a.jsonl", rows)
+            for end in range(600, 720):  # The end can begin anywhere in a row, also exactly between two.
+                with patch.multiple(read_quota, LOG_START=100, LOG_END=end):
+                    reading = read_quota.read_codex(self.home, resolve_lanes.parse_iso_utc(NOW), explicit_codex_home=True)
+                self.assertEqual((reading["account"], reading["five_hour_pct"]), ("sample", pct))
+        self.assertGreater(path.stat().st_size, 5000)
+
     def test_newest_file_wins_and_older_file_is_fallback(self):
         write_log(self.home, "old.jsonl", [event("2026-11-22T12:00:00Z", primary=(300, 40.0, FIVE_RESET))], mtime=1_000_000)
         write_log(self.home, "new.jsonl", [event("2026-11-23T12:00:00Z", primary=(300, 6.0, FIVE_RESET))], mtime=2_000_000)
