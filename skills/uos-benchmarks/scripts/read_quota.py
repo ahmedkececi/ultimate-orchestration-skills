@@ -927,7 +927,8 @@ def _parse_claude_utilization(utilization, now):
     core, extra = {}, {}
 
     def ingest(label, raw, windows):
-        pct = _pct(raw.get("utilization")) if isinstance(raw, dict) else None
+        used = _finite_number(raw.get("utilization")) if isinstance(raw, dict) else None
+        pct = _pct(100 if used is not None and 100 < used < 200 else used)  # Claude has named 101% for a full window.
         if pct is not None:
             windows[label] = _window(label, pct, _parse_timestamp_or_epoch(raw.get("resets_at")), now, warnings)
 
@@ -938,7 +939,8 @@ def _parse_claude_utilization(utilization, now):
             ingest(key, raw, extra)
     if not core and not extra:
         return None
-    return {**_measurements(core, extra), "extra_windows": extra, "warnings": warnings}
+    return {**_measurements(core, extra), "extra_windows": extra, "warnings": warnings,
+            "answer": usage_credits.answer(utilization, extra, format_iso_precise(now))}
 
 
 def _read_claude_observation(raw_observation, now):
@@ -1213,6 +1215,8 @@ def read_claude(
             "age_minutes": parsed["age_minutes"],
             "stale": parsed["stale"],
         }
+        if origin == "oauth_api":
+            reading.update(parsed["answer"])
         if origin in ("claude_json_cache", "codexbar_cache"):
             reading["cache_file"] = parsed["cache_file"]
         reading["warnings"] = warnings
@@ -2052,7 +2056,8 @@ def apply_reading(state, reading):
         extra = reading.get("extra_windows") or {}
         if reading.get("plan"):
             entry["plan"] = reading["plan"]
-            entry["models"] = usage_credits.own_quotas(extra)
+        if reading.get("models_at"):
+            entry.update({key: reading[key] for key in usage_credits.KEPT if key in reading})
         details = ", ".join(f"{name} {row['pct']:g}%" for name, row in extra.items() if row.get("pct") is not None)
         note = f"{CLAUDE_NOTE_PREFIX}{origin} {stamp}" + (f" ({details})" if details else "")
         entry["note"] = _merge_note_fragment(entry.get("note"), CLAUDE_NOTE_PREFIX, note)

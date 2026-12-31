@@ -32,7 +32,13 @@ starts a handover if automatic handover is on.
 
 Tick **Automatic** and UOS chooses the best account at every handover. Just before, it asks all switched-on subscriptions for their quota again, because your manager may have used them for work meanwhile. It keeps no order. Ready accounts come first, by soonest renewal, then most quota left, using whichever quota has less left (short or weekly). Next come accounts with 20% or less left or at their limit, then ready API accounts, then full, protected, closed and signed-out accounts, followed by those with unknown quota. Switched-off accounts stay off and come last. While it is on, you do not move accounts or choose who takes over. Your own order comes back when you turn it off. It is off at first.
 
-Some Claude plans, such as Pro, bill Fable to usage credits. **May use usage credits** under Managers decides whether UOS may use such a model as manager or worker. It is off at first, holds for all your projects and only shows up when one of your accounts needs it. UOS reads this from your plan, account by account. If a plan counts a separate week for Fable, no credits are needed: the panel shows that quota, and UOS stops at it. Without the panel, use `relay.py credits on` or `relay.py credits off`.
+Some Claude plans, such as Pro, bill Fable to usage credits. **May use usage credits** under Managers decides whether UOS may use such a model as manager or worker. It is off at first, holds for all your projects and only shows up when one of your accounts needs it.
+
+UOS decides this for each account from Claude's own quota answer, not from the name of the plan. If the answer lists a weekly quota for Fable, also an unused one, the plan includes it: the panel shows what is left, and UOS stops there. If it does not, Fable is not offered. Without a complete answer from the last two hours, UOS waits for one.
+
+If credits are on in your Claude account but not allowed here, UOS hands over with 5% left even at a limit of 0%, and it stops a job as soon as Claude reports that it is spending credits. A single request can still cross that line. To rule that out, turn credits off in Claude's own settings.
+
+Without the panel, use `relay.py credits on` or `relay.py credits off`.
 
 Tap the limit under an account, for example **Hand over at 5% left**. UOS normally hands over at 5% left to the next account in order. You can choose another percentage and a specific account. With **0%** the account works until its quota has ended, so the handover can come in the middle of an answer. The next account goes on from there. For example, if is1 hands over to is4 at 15% and is4 cannot work, UOS follows the order. If no account has more than its own limit left, the chat goes on until 5% is left.
 
@@ -151,7 +157,13 @@ bu sağlayıcıya gider. UOS bütçeyi yerel kayıttan okur. %90 harcanınca hes
 
 **Otomatik** kutusunu işaretlersen UOS her devirde o an en uygun hesabı seçer. Hemen öncesinde açık üyeliklerin kotasını yeniden sorar, çünkü yöneticin bu hesapları iş sırasında kullanmış olabilir. Sıra kaydetmez. Önce hazır hesaplar gelir: kısa süreli ve haftalık kotadan daha az kalanı esas alır, kotası en erken yenilenene, eşitlikte en çok kotası kalana öncelik verir. Ardından %20 veya daha az kotası kalan ya da devir sınırına ulaşan hesaplar gelir. Sonra hazır API hesapları gelir. Onları dolu, korumalı, kapalı, oturumu kapalı ve kotası bilinmeyen hesaplar izler. Senin kapattığın hesaplar kapalı kalır ve en sona gider. Kutu işaretliyken hesapları taşımaz, devralacak hesabı seçmezsin. İşareti kaldırınca kendi sıran geri gelir. Kutu başta işaretsizdir.
 
-Pro gibi bazı Claude paketlerinde Fable kullanım kredisi harcar. UOS'in böyle bir modeli yönetici veya işçi olarak kullanıp kullanamayacağını Yöneticiler'deki **Kullanım kredisi harcayabilsin** anahtarı belirler. Anahtar başta kapalıdır, bütün projelerinde geçerlidir ve yalnızca bir hesabında gerekiyorsa görünür. UOS bunu her hesabın paketinden ayrı ayrı okur. Paket Fable için ayrı bir haftalık kota sayıyorsa kredi gerekmez: panel o kotayı gösterir, UOS da dolunca durur. Panelsiz kullanım için `relay.py credits on` veya `relay.py credits off` yazabilirsin.
+Pro gibi bazı Claude paketlerinde Fable kullanım kredisi harcar. UOS'in böyle bir modeli yönetici veya işçi olarak kullanıp kullanamayacağını Yöneticiler'deki **Kullanım kredisi harcayabilsin** anahtarı belirler. Anahtar başta kapalıdır, bütün projelerinde geçerlidir ve yalnızca bir hesabında gerekiyorsa görünür.
+
+UOS buna her hesap için paketin adına göre değil, Claude'un kendi kota cevabına göre karar verir. Cevapta Fable için haftalık bir kota varsa, hiç kullanılmamış olsa bile, paket onu içerir: panel kalan payı gösterir, UOS da dolunca durur. Yoksa Fable sunulmaz. Son iki saatten eksiksiz bir cevap yoksa UOS yenisini bekler.
+
+Krediler Claude hesabında açık ama burada izinli değilse UOS, devir sınırı %0 olsa bile %5 kala devreder ve Claude kredi harcadığını bildirdiği anda işi durdurur. Tek bir istek yine de bu sınırı aşabilir. Bunu tamamen önlemek için kredileri Claude'un kendi ayarlarından kapat.
+
+Panelsiz kullanım için `relay.py credits on` veya `relay.py credits off` yazabilirsin.
 
 Hesabın altındaki sınıra dokun, örneğin **%5 kalınca devret**. Normalde %5 kalınca sıradaki hesap devralır. Başka bir yüzde ve devralacak hesabı seçebilirsin. **%0** seçersen hesap kotası tamamen bitene kadar çalışır, bu yüzden devir bir yanıtın ortasında olabilir. Sıradaki hesap oradan sürdürür. Örneğin is1'de %15 kalınca is4 devralacaksa ve o anda is4 çalışamıyorsa UOS sırayı izler. Kendi sınırının üstünde kotası kalan başka hesap yoksa sohbet %5 kalana kadar sürer.
 

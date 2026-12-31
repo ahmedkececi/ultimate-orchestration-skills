@@ -615,7 +615,8 @@ os._exit(17)
         event = {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "unifiedWindows": {
             "five_hour": {"utilization": 0.17, "resetsAt": reset}, "seven_day": {"utilization": 0.02, "resetsAt": reset + 9999}}}}
         (self.root / "event.json").write_text(json.dumps(event))
-        live_quota.publish("claude||", {"source_time": "2026-01-01T00:00:00Z", "extra_windows": {"x": {"pct": 3}}, "plan": "max"})
+        live_quota.publish("claude||", {"source_time": "2026-01-01T00:00:00Z", "extra_windows": {"x": {"pct": 3}}, "plan": "max",
+                                          "models": {}, "models_at": live_quota.lanes.format_iso_precise(live_quota.datetime.now(live_quota.timezone.utc))})
         spec = runners.Command([sys.executable, "-c", "print(open('event.json').read())"], None, b"", self.root, "claude")
         runners.run(spec, timeout=20)
         with patch.object(unit, "read_pool", side_effect=AssertionError):  # No question is needed now.

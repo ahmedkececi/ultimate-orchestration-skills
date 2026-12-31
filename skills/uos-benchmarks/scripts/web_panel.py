@@ -616,7 +616,7 @@ class Reader:
             if delivery.get("model") and found["manager"]:  # The user picked these in the app.
                 found["manager"] = {**found["manager"], "model": delivery["model"], "effort": delivery["effort"]}
             found["context"] = found["context"] or delivery.get("context")
-            unpaid = () if found["credits"] else {model for row in found["candidates"] for model in row.get("paid", ())
+            unpaid = () if found["credits"] else {model for row in found["candidates"] for model in (*row.get("paid", ()), *row.get("unsure", ()))
                                                   if found["manager"] and row["pool"] == found["manager"]["pool"]}
             return {"at": at, "health": self.relay_health(state["beat"]), "read": state["read"], "branch": self.branch_read[1],
                     "delivery": delivery and dict(delivery, models=[[model, model_name(model)] for model in dict.fromkeys(
@@ -633,6 +633,8 @@ class Reader:
                        if found[key] else None for key in ("manager", "first")},
                     "candidates": [dict({key: row[key] for key in RELAY_ROW}, api=row.get("api", False),
                                         paid=[model_name(model) for model in row.get("paid", ())],
+                                        unsure=[model_name(model) for model in row.get("unsure", ())],
+                                        charges=row.get("charges", False),
                                         unlimited=row.get("unlimited", False),
                                         reset=moment(row["reset"]), models=[[model, model_name(model)] for model in
                                                                             dict.fromkeys([*row["models"], row["model"]])])

@@ -21,6 +21,7 @@ from typing import NamedTuple
 sys.path.insert(0, str(Path(__file__).absolute().parent))
 from catalogs import safe_output, write_atomic
 from state_lock import state_lock
+import usage_credits
 
 
 REST_FILE = ".orchestration/runner-rest.json"
@@ -301,7 +302,10 @@ class _Events:
             if event.get("is_error") or not result.completed:
                 self.error(event.get("errors") or event.get("error") or event.get("result"))
         elif kind == "rate_limit_event" and self.heard:
-            self.heard(event.get("rate_limit_info"))
+            info = event.get("rate_limit_info")
+            self.heard(info)
+            if isinstance(info, dict) and info.get("isUsingOverage") is True and not usage_credits.allowed():
+                self.rule = self.rule or "credits"
         elif kind in ("assistant", "user") and isinstance(event.get("message"), dict):
             message = event["message"]
             if event.get("error"):
@@ -663,7 +667,7 @@ _MESSAGES = {
     "context": r"\b(?:context[_ ]length|context window|maximum context|prompt is too long|input is too long)\b",
     "config": r"\b(?:unknown|unrecogni[sz]ed|invalid|unsupported) (?:model|option|flag|argument)\b"
               r"|\bmodel\b[^\n]*\bnot found\b"
-              r"|\bunexpected argument\b|\bmodel_not_found\b|\brequires? usage credits\b",
+              r"|\bunexpected argument\b|\bmodel_not_found\b|\brequires? usage credits\b|\b(?:credits_required|model_requires_usage_credits)\b",
     "denied": r"\b(?:permission denied|access denied|operation not permitted|forbidden)\b",
 }
 _RESET = re.compile(r"\b(?:resets?(?: at| in)?|try again (?:at|after|in))\s*[:=]?\s*([^\n;]+)", re.I)
@@ -699,6 +703,8 @@ def classify(result):
     """Return a failure class and a short sentence based on error output."""
     kind = {"quiet": "stuck", "repeated_tool": "stuck", "repeated_error": "stuck",
             "alternating_tools": "stuck", "timeout": "timeout", "killed": "killed"}.get(result.reason)
+    if result.reason == "credits":
+        return "quota", "Claude went on with usage credits, and UOS may not spend them."
     if not kind and result.denied:
         kind = "denied"
     if not kind and result.exit_code == 0 and result.completed:

@@ -1302,11 +1302,13 @@ def _candidates(ws, only=None):
         # Codex uses a dash for named seats in provider-state.json and the unit log.
         key = pool.replace("codex:", "codex-", 1)
         account = pools.get(key, pools.get(pool, {}))
-        paid = [model for model in MODELS[provider] if provider == "claude" and usage_credits.needed(account, model)]
-        models = {model: effort for model, effort in MODELS[provider].items() if model not in paid or usage_credits.allowed()}
-        choice = saved.get(pool, {})
-        if choice.get("model") in paid and choice["model"] not in models:
-            choice = {key: value for key, value in choice.items() if key not in ("model", "effort")}
+        cover = {model: usage_credits.cover(account, model, now) for model in MODELS[provider]} if provider == "claude" else {}
+        hidden = [] if usage_credits.allowed() else [model for model, by in cover.items() if by in ("credits", "unknown")]
+        models = {model: effort for model, effort in MODELS[provider].items() if model not in hidden}
+        choice, wish = saved.get(pool, {}), {}
+        if choice.get("model") in hidden:  # The user's choice counts again as soon as the plan includes the model.
+            wish = {key: choice[key] for key in ("model", "effort") if key in choice}
+            choice = {key: value for key, value in choice.items() if key not in wish}
         model = choice.get("model", next(iter(models)))
         refusal = None
         if provider == "codex" and signed:
@@ -1352,7 +1354,9 @@ def _candidates(ws, only=None):
         rows[pool] = dict(pool=pool, label=label, client=client, model=model, models=list(models),
                           effort=choice.get("effort", models[model]), efforts=list(efforts(provider)),
                           recommended=models[model], fast=choice.get("fast", False), status=status, pct=pct, on=choice.get("on", initial),
-                          paid=paid, reset=lanes.format_iso_precise(reset) if reset else None)
+                          paid=[model for model, by in cover.items() if by == "credits"],
+                          unsure=[model for model, by in cover.items() if by == "unknown"],
+                          charges=usage_credits.charges(account), wish=wish, reset=lanes.format_iso_precise(reset) if reset else None)
 
     if only:
         return list(rows.values())
@@ -1420,18 +1424,18 @@ def _apply(ws, pool=None, *, step=None, model=None, effort=None, **flags):
         elif model is not None:
             if model not in row["models"]:
                 raise RelayError("Choose a model from the list.")
-            row.update(model=model, effort="default" if row.get("api") else MODELS[pool.partition(":")[0]][model])
+            row.update(wish={}, model=model, effort="default" if row.get("api") else MODELS[pool.partition(":")[0]][model])
         elif effort is not None:
             if effort not in row["efforts"]:
                 raise RelayError("Choose a thinking level from the list.")
-            row.update(effort=effort)
+            row.update(wish={}, effort=effort)
         elif flags.get("fast") and row.get("api"):
             raise RelayError("API accounts have no fast mode.")
         elif flags.get("fast") and row["client"] != "codex":
             raise RelayError("Only Codex has a fast mode here.")
         else:
             row.update(flags)
-    data["order"] = [{k: row[k] for k in ("pool", "model", "effort", "fast", "on")} for row in rows
+    data["order"] = [{**{k: row[k] for k in ("pool", "model", "effort", "fast", "on")}, **row.get("wish", {})} for row in rows
                      if not api_manager(row)]
     _record(ws, "settings", data)
     api = {row["pool"]: dict(model=row["model"], on=row["on"], place=i)
@@ -1568,6 +1572,14 @@ def login(pool):
     return pool[:-5] if pool.endswith(":main") and not pool.startswith("api:") else pool
 
 
+def _charges(ws, pool):
+    with suppress(OSError, ValueError, read_quota.QuotaError):
+        raw = read_quota.load_state(safe_output(ws, lanes.WORKSPACE_STATE))
+        return any(usage_credits.charges(entry) for key, entry in raw.items()
+                   if not key.startswith("_") and isinstance(entry, dict) and login(lanes.normalize_state_key(key)) == login(pool))
+    return False
+
+
 def handover_limits(ws, *, saved=False):
     """Keep per-account choices out of settings.json, which older versions read strictly. Look them up with login().
 
@@ -1577,6 +1589,10 @@ def handover_limits(ws, *, saved=False):
     try:
         data = json.loads(_path(ws, "limits.json").read_text(encoding="utf-8"), object_pairs_hook=accounts._unique)
         if isinstance(data, dict):
+            # Claude would go on with credits after 100%, so an account that can do that hands over at 5% as usual.
+            paying = {login(pool) for pool, rule in data.items() if isinstance(rule, dict) and rule.get("limit") == 0
+                      and pool.partition(":")[0] == "claude" and not saved and _charges(ws, pool)}
+            data = {pool: dict(rule, limit=5) if login(pool) in paying else rule for pool, rule in data.items()}
             return {login(pool): rule if chosen else dict(rule, target="") for pool, rule in data.items()
                     if isinstance(rule, dict) and rule.keys() == {"limit", "target"}
                     and _number(rule["limit"]) and rule["limit"] in HANDOVER_LIMITS

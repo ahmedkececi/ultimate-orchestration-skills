@@ -1834,10 +1834,14 @@ function managers() {
   if (held) nodes.push(el("h2","",local("In use now","Şu an kullanılan")),div("card queue",managerRow(held,0,[held],candidates,true)));
   nodes.push(head,list);
   if (apiAvailable()) nodes.push(addApi());
-  const paid = [...new Set(candidates.flatMap(row=>row.paid || []))], spend = local("May use usage credits","Kullanım kredisi harcayabilsin");
-  if (paid.length || relay.credits) nodes.push(div("card",setting(spend,relay.credits
-      ? local("Models that your Claude plan bills to usage credits may manage and work.","Claude paketinde kredi isteyen modeller yönetici ve işçi olabilir.")
-      : local(paid.join(", ")+" needs usage credits in your Claude plan. UOS does not use it.",paid.join(", ")+", Claude paketinde kullanım kredisi ister. UOS onu kullanmaz."),
+  // Claude decides per account whether a model belongs to the plan. An answer can still be missing.
+  const named = key=>[...new Set(candidates.flatMap(row=>row[key] || []))].join(", ");
+  const paid = named("paid"), unsure = named("unsure"), spend = local("May use usage credits","Kullanım kredisi harcayabilsin");
+  if (paid || unsure || relay.credits || candidates.some(row=>row.charges)) nodes.push(div("card",setting(spend,relay.credits
+      ? local("UOS may go on with usage credits when a Claude plan does not cover the work.","Claude paketi yetmediğinde UOS krediyle devam edebilir.")
+      : [paid && local("Your plan does not include "+paid+". UOS does not use it.","Paketinde "+paid+" yok. UOS onu kullanmaz."),
+        unsure && local("UOS is checking whether your plan includes "+unsure+".","UOS, paketinde "+unsure+" olup olmadığına bakıyor."),
+        !paid && !unsure && local("UOS stops before Claude would spend credits.","UOS, Claude kredi harcamadan önce durur.")].filter(Boolean).join(" "),
     toggle("relay-credits",relay.credits,spend,()=>changeRelay({action:"credits",on:!relay.credits})))));
   if (enabled) nodes.push(section(local("When should it ask you?","Sana ne zaman sorsun?"),modeRows()));
   return nodes;

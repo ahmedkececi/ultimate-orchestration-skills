@@ -3011,8 +3011,7 @@ def parse_provider_state(raw_state, now, stale_minutes, *, selected_accounts=Non
             "observed_at": observed_at,
             "reasons": reasons,
         }
-        if entry.get("plan"):
-            evaluated[pool].update(plan=entry["plan"], models=entry.get("models"))
+        evaluated[pool].update({key: entry[key] for key in usage_credits.KEPT if key in entry})
 
     return evaluated, warnings
 
@@ -3066,6 +3065,7 @@ NOT_ALLOWLISTED = "not in --providers allowlist"
 PERMISSION_REASONS = frozenset({NOT_AUTHORIZED, NOT_RESTRICTED, NOT_ALLOWLISTED})
 POOL_CLOSED = "the operator closed this pool for delegated work"
 CREDITS_OFF = "this Claude plan bills the model to usage credits, and UOS may not spend them"
+CREDITS_UNKNOWN = "no recent quota answer shows whether this Claude plan includes the model"
 NOT_INDEPENDENT = "a high-stakes review needs a reviewer from another known model family; the operator decides"
 TRIAL_REQUIRED = "run connect_ai.py trial for this model and current card"
 RUNNER_MISMATCH = "profile runner does not match the connection"
@@ -3077,6 +3077,7 @@ EXCLUSION_CODES = {
     NOT_ALLOWLISTED: "pool_not_allowed",
     POOL_CLOSED: "pool_closed",
     CREDITS_OFF: "credits_off",
+    CREDITS_UNKNOWN: "credits_unknown",
 }
 
 
@@ -3400,8 +3401,9 @@ def resolve_lanes(
             mstate = None
         if primary_state and pool == "claude":
             mstate = mstate or provider_states.get(f"{lane_account or pool}#{usage_credits.family(cand['model'])}")
-            if usage_credits.blocked(primary_state, cand["model"]):
-                exclusion_reasons.append(CREDITS_OFF)
+            why = usage_credits.blocked(primary_state, cand["model"], eval_now)
+            if why:
+                exclusion_reasons.append(CREDITS_OFF if why == "credits" else CREDITS_UNKNOWN)
 
         constraints = [(pstate, ""), (mstate, "model ")]
         if lane_account is not None:

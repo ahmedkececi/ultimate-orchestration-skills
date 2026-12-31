@@ -27,6 +27,7 @@ import resolve_lanes as lanes
 import runners
 import shared_quota
 from state_lock import file_mutex
+import usage_credits
 
 # Seconds between two questions: after the account was used on this computer, and without use.
 GAP = {"codex": 15, "gemini": 8, "claude": 5}
@@ -316,9 +317,16 @@ def publish(login, reading):
         with file_mutex(path.with_suffix(".lock"), timeout_sec=0 if stream else 2):
             known = _read("reading|" + login)
             if stream:
-                reading = {**reading, "plan": known.get("plan"), "extra_windows": known.get("extra_windows") or {}}
+                reading = {**reading, "plan": known.get("plan"), "extra_windows": known.get("extra_windows") or {},
+                           **usage_credits.heard(known, reading.get("extra_windows"), reading.get("source_time"))}
+            elif not reading.get("models_at") and reading.get("plan") == known.get("plan"):
+                reading = {**reading, **usage_credits.heard(known, None, None)}
             old = lanes._quota_time(known.get("source_time"))
             if at and old and at < old <= datetime.now(timezone.utc):
+                if str(reading.get("models_at", "")) > str(known.get("models_at", "")):
+                    # Claude named newer percentages while the full answer was on its way. What the plan includes still counts.
+                    known = {**known, **{key: reading[key] for key in usage_credits.KEPT if key in reading}}
+                    _write("reading|" + login, known)
                 return known
             if at:
                 _write("reading|" + login, reading)
@@ -379,7 +387,7 @@ def hear_claude(info, login, current):
     """
     with suppress(LookupError, TypeError, AttributeError, ValueError):
         _claude_said({name: {"utilization": round(row["utilization"] * 100, 1), "resets_at": row.get("resetsAt")}
-                      for name, row in info["unifiedWindows"].items() if name in ("five_hour", "seven_day")}, login, current)
+                      for name, row in info["unifiedWindows"].items() if name in ("five_hour", "seven_day", usage_credits.STREAM)}, login, current)
 
 
 def hear_session(limits):
@@ -405,7 +413,9 @@ def _claude_said(windows, login, current):
     stamp = lanes.format_iso_precise(now)
     publish(login, {**found, "source": "claude", "origin": "stream", "provider": "claude",
                     "source_time": stamp, "observed_at": stamp, "age_minutes": 0.0, "stale": False})
-    note(login, [found["five_hour_pct"], found["weekly_pct"]], tried=time.time())
+    # Whether the plan includes a model is only on the usage page, so ask there from time to time.
+    due_now = usage_credits.ask(_read("reading|" + login), now)
+    note(login, [found["five_hour_pct"], found["weekly_pct"]], tried=None if due_now else time.time())
 
 
 def login_name(provider, home=None):
