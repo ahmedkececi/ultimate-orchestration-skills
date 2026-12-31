@@ -553,6 +553,14 @@ class RelayPanelTests(unittest.TestCase):
             self.assertNotIn(note, second)
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_no_open_work_is_not_announced_as_finished_work(self):
+        script = '''go("chat"); out.push(text());'''
+        for lang, quiet, done in (("en", "No work is open", "The work is finished"), ("tr", "Açık iş yok", "İş bitti")):
+            shown, = self.run_page(script, lang, lambda relay: relay.update(phase="finished", question=None, chat=[]))
+            self.assertIn(quiet, shown)
+            self.assertNotIn(done, shown)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
     def test_first_use_has_one_button(self):
         out = self.run_page('''go("managers"); out.push(text().includes("When your quota ends"),Boolean(find("mode-ask")));
             answer=[true,{message:"Turned on."}]; await press("relay-on"); out.push(sent,$("#toast").textContent);

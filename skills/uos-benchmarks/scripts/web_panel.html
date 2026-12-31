@@ -1114,6 +1114,8 @@ function relayNow() {
   if (phase==="stopped" && reason?.en==="Paused.") return [local("Paused.","Duraklatıldı."),
     local("Write a message or press Go on.","Mesaj yaz ya da Devam et’e bas.")];
   if (phase==="stopped") return [local("The work has stopped.","İş durdu."),reason ? reason[lang] : local("It needs you.","Sana ihtiyacı var.")];
+  if (phase==="finished" && !question && manager) return [local(`${manager.label} manages now.`,`${manager.label} yönetiyor.`),
+    local("No work is open. Write the next job here.","Açık iş yok. Sıradaki işi buraya yazabilirsin.")];
   if (phase==="finished") return [local("The work is finished.","İş bitti."),""];
   const delivery = data.relay.delivery;
   const app = {claude:"Claude Code",codex:"Codex",antigravity:"Antigravity"}[delivery?.client];

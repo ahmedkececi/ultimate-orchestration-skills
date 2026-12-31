@@ -747,6 +747,7 @@ class Watcher:
                 if report:
                     self.data["results"].append(dict(unit=uid, report=report))
                     self.step("report", uid, True, report)
+                    self.data["worked"] = True
                     inherited.remove(uid)
                     self.record()
 
@@ -899,6 +900,8 @@ class Watcher:
             self.record()
             self.next_check = time.monotonic() + 60
             return
+        if self.state["phase"] == "watching":  # A chat without quota has to come back. A user who hands over has chosen.
+            self.data["worked"] = why != "asked"
         self.claim()
         avoid = self.data.setdefault("avoid", [])
         if old and old["pool"] not in avoid and self.state["phase"] != "waiting":
@@ -1320,6 +1323,9 @@ class Watcher:
 
     def show(self, action, ok, text):
         do, fields = action["do"], {}
+        if ok and do != "check":
+            self.data["worked"] = True
+            self.record()
         subject = action.get({"check": "command", "commit": "message", "release": "version"}.get(do, "unit"))
         if ok and do in ("start", "resume", "review"):
             text = action.get("brief")
@@ -1478,14 +1484,16 @@ class Watcher:
         self.record()
 
     def finish(self, message, autonomous):
+        """No work is open. After a mere answer there is nothing to announce and nobody new to choose."""
         self.release()
+        worked = self.data.pop("worked", False)
         done, summary = ("The work is finished.", "İş bitti."), message
         self.data["later"] = not autonomous and self.own_chat_full()
         self.record()
-        if not autonomous and not self.data["later"]:
+        if worked and not autonomous and not self.data["later"]:
             self.ask_return(message, *done)
             return
-        full = self.data["later"]
+        full = worked and self.data["later"]
         if full:
             when = ""
             if full is not True:
@@ -1501,7 +1509,8 @@ class Watcher:
         elif message:
             store.post(self.ws, "manager", "message", message, who=self.state["manager"]["label"])
         self.save(phase="finished", question=None, until=None)
-        notify.send("UOS", summary or self.say(*done))
+        if summary or worked:
+            notify.send("UOS", summary or self.say(*done))
 
     @staticmethod
     def joined(message, texts):
@@ -1905,7 +1914,7 @@ def watch(ws, lang):
 MODES = {"ask": ("Ask me", "Bana sor"), "auto": ("Approve for me", "Benim yerime onayla"), "full": ("Full access", "Tam yetki")}
 PHASES = {"off": ("Off", "Kapalı"), "watching": ("Your chat is managing", "Yönetim sohbetinde"),
           "running": ("Working", "Çalışıyor"), "waiting": ("Waiting", "Bekliyor"),
-          "stopped": ("Stopped", "Durdu"), "finished": ("Finished", "Bitti")}
+          "stopped": ("Stopped", "Durdu"), "finished": ("No work is open", "Açık iş yok")}
 STATUS = {"ready": ("ready", "hazır"), "full": ("full", "kota dolu"),
           "unknown": ("quota unknown", "kota bilinmiyor"), "login": ("sign in needed", "giriş gerekli"),
           "closed": ("closed", "kapalı"), "protected": ("use last", "en son kullan"),

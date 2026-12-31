@@ -159,6 +159,7 @@ class RelayTests(unittest.TestCase):
         self.post("more detail", place="panel")
         self.assertEqual(self.tick()["manager"]["pool"], "claude")
         self.assertEqual(self.tick()["manager"]["pool"], "gemini")
+        self.watcher.data["worked"] = True
         end = self.tick()
         self.assertEqual(end["phase"], "finished")
         self.assertEqual(end["generation"], 3)
@@ -440,6 +441,45 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(self.prompt_data()["messages"], [answer])
         self.assertEqual(store.state(self.ws)["phase"], "running")
 
+    def test_an_answer_is_no_finished_work(self):
+        hello = reply(status="finished", say="Fine, and you?")
+        self.steps(DONE, hello, reply(CHECK), hello, reply(COMMIT), DONE, hello)
+        with patch.object(self.watcher, "act", return_value=(True, "ok")), patch.object(
+                self.watcher, "needs_yes", return_value=False), patch.object(relay, "validate"):
+            self.tick("handover")
+            for text in ("How are you?", "Do the tests pass?"):
+                self.assertEqual((store.state(self.ws)["phase"], store.state(self.ws)["question"]), ("finished", None))
+                self.post(text)
+                while self.tick()["phase"] == "running":
+                    pass
+                self.assertEqual(store.chat(self.ws)[-1]["text"], "Fine, and you?")
+                self.notify.assert_called_with("UOS", "Fine, and you?")
+            self.post("Save the file.")
+            while self.tick()["phase"] == "running":
+                pass
+        card = store.snapshot(self.ws)["question"]
+        self.assertIn("The work is finished. Who should manage", card["text"])
+        self.post("How are you?", "answer", to=card["id"])  # A typed text instead of a choice.
+        self.tick()
+        end = self.tick()
+        self.assertEqual((end["phase"], end["question"], store.chat(self.ws)[-1]["text"]), ("finished", None, "Fine, and you?"))
+
+    def test_an_answer_keeps_quiet_while_the_own_chat_is_full_but_a_renewal_is_asked(self):
+        self.interactive()
+        self.pools[0].update(status="full", pct=100, reset="2099-01-02T03:04:00Z")
+        self.steps(DONE, reply(status="finished", say="Fine."))
+        self.tick()
+        self.tick()
+        self.assertIn("no quota yet", store.chat(self.ws)[-1]["text"])
+        self.post("How are you?")
+        self.tick()
+        self.tick()
+        self.assertEqual(store.chat(self.ws)[-1]["text"], "Fine.")
+        self.pools[0].update(status="ready", pct=5)
+        self.watcher.next_return = 0
+        self.tick()
+        self.assertIn("has quota again", store.snapshot(self.ws)["question"]["text"])
+
     def test_work_question_outranks_finished_and_bad_options_get_a_repair(self):
         bad = dict(QUESTION, options=["Only"])
         self.steps(dict(reply(), question=bad), dict(DONE, question=QUESTION), DONE)
@@ -449,6 +489,7 @@ class RelayTests(unittest.TestCase):
         card = store.snapshot(self.ws)["question"]
         self.assertEqual(card["text"], QUESTION["text"])
         self.post("Blue", "answer", to=card["id"])
+        self.watcher.data["worked"] = True
         self.assertEqual(self.tick()["phase"], "finished")
         self.assertEqual(store.snapshot(self.ws)["question"]["options"], ["My own chat", "Keep this manager"])
         self.assertLessEqual(len(self.notify.call_args.args[1]), relay.notify.LONGEST)
@@ -1661,7 +1702,6 @@ sys.exit(hook.main(["--client", sys.argv[2], "--event", "permission-request"]))
         self.interactive(manager=relay.manager(self.pools[1]))
         self.steps(DONE)
         self.assertEqual(self.tick("handover")["first"]["label"], "Two")
-        self.assertIn("your own chat on the computer", store.snapshot(self.ws)["question"]["text"])
 
     def test_watch_quota_warning_and_handover(self):
         self.interactive()
