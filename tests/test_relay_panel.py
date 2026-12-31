@@ -528,7 +528,7 @@ class RelayPanelTests(unittest.TestCase):
         out = self.run_page('''
             out.push($(".question").textContent);
             await press("relay-hint"); out.push(tab,$(".ask p").textContent,$(".log").textContent.includes("Sonuç"));
-            go("managers"); const arrows=()=>!!find("up-codex:work");
+            go("managers"); const arrows=()=>!!find("up-claude:second");
             out.push(arrows()); await press("reorder"); await load(); out.push(arrows()); await press("reorder"); out.push(arrows());
             go("general"); const task=()=>!!find("todo-1-done");
             out.push(!!find("todo-1-start"),task()); await press("todo-1-more"); await load(); out.push(task());
