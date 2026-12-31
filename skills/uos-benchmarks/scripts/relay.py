@@ -4,6 +4,7 @@ import argparse
 from contextlib import ExitStack, suppress
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from difflib import SequenceMatcher
 import glob
 import json
 import os
@@ -1760,6 +1761,8 @@ class Watcher:
             chat, read = relay_memory.load(self.ws), self.data.get("since", self.state["read"])
             waiting = {row["id"] for row in chat if row["from"] == "user" and row["id"] > read} | {self.state["question"]}
             data["already_handled"], data["older_user_messages"] = relay_memory.recent(chat, skip=waiting)
+            if not rows:
+                rules += "The user has written nothing new. Do not answer or repeat what is in already_handled.\n"
             data.update(manager=self.state["manager"], note=store.note(self.ws), git=git_status(self.ws),
                         running=list(self.data["jobs"]), **project_data(self.ws))
             self.data["inherited"] = []
@@ -1876,6 +1879,8 @@ class Watcher:
             return "broken", None
         model = f"{wanted['model']}-{wanted['effort']}" if client == "agy" else wanted["model"]
         prompt = "/compact" if compact else self.prompt(rows, session, client)
+        if not compact:
+            self.data["handed"] = [row["id"] for row in rows]
         spec = runners.command(client, model, wanted["effort"], prompt, self.ws, write=False,
                                look=True, session=session, env=env, fast=choice["fast"] and not self.data.get("warned"))
         if compact:
@@ -1936,6 +1941,11 @@ class Watcher:
             self.data["crashed"] = True
             self.save(session=None)
         self.record()
+
+    def said(self, message):
+        """Some models answer the reminder with the same words once more."""
+        last = next((row["text"] for row in reversed(store.chat(self.ws)) if row["from"] == "manager"), "")
+        return SequenceMatcher(None, last[:2000], message[:2000], autojunk=False).ratio() > 0.8
 
     def finish(self, message, autonomous):
         """No work is open. After a mere answer there is nothing to announce and nobody new to choose."""
@@ -2033,6 +2043,7 @@ class Watcher:
             return
         store.save_note(self.ws, reply["note"])
         self.data.pop("since", None)
+        self.data.pop("handed", None)
         self.adapt(reply.get("effort"))
         pending = reply["actions"]
         results = []
@@ -2046,6 +2057,8 @@ class Watcher:
         context = list(result.context) if result.context else None
         self.save(read=through, session=session, context=context, phase="running", until=None, question=opened)
         message = reply["say"].strip()
+        if self.data.get("idle") and message and self.said(message):
+            message = ""
         question = reply.get("question")
         who = self.state["manager"]["label"]
         if reply["status"] == "finished" and not (pending or results or self.data["jobs"] or opened
@@ -2077,7 +2090,8 @@ class Watcher:
             self.notice(*reason)
             return
         if idle:  # Nothing can wake it up. Tell it once.
-            hint = "Go on with the note or finish." if autonomous else "Go on with the note, ask, or finish."
+            hint = ("Go on with the note or finish." if autonomous else "Go on with the note, ask, or finish."
+                    ) + " The user has read your last say. Do not repeat it."
             self.data["results"].append(dict(ok=False, text="Nothing runs and no question is open. " + hint))
         self.data["idle"] = idle
         self.actions()
@@ -2138,7 +2152,8 @@ class Watcher:
             if row["kind"] in ("control", "answer") and row["id"] > self.data["control"]:
                 self.control(row)
             if row["id"] > read and (row["kind"] == "message" or row["kind"] == "answer" and (
-                    row["id"] > self.data["control"] or row["to"] == self.state["question"])):
+                    row["id"] > self.data["control"] or row["to"] == self.state["question"]
+                    or row["id"] in self.data.get("handed", ()))):  # A manager got it, but never answered.
                 rows.append(row)
         rows = store.newest(rows)
         if self.data.get("back"):
@@ -2321,6 +2336,13 @@ def owns_watch(ws, pid):
     return False
 
 
+def _journal(ws):
+    with suppress(OSError, ValueError):
+        data = json.loads(store._path(ws, "turn.json").read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {"jobs": True}
+    return {"jobs": True}  # Unreadable. The watcher that wrote it stays.
+
+
 def replace_older(ws):
     """Return None while the previous watcher still has work to finish."""
     with store._locked(ws):  # It cannot be in the middle of a write now.
@@ -2330,7 +2352,10 @@ def replace_older(ws):
         if not auto_update.newer(mine, other) and (mine != other or store.built() <= store.watch_built(ws, pid)):
             return False
         beat = lanes._quota_time(current["beat"])
-        if (current["phase"] not in ("watching", "finished") or current["approval"] or turn.get("background") or store.waiting(turn)
+        # A manager that is paused or waits for the user's answer has left everything it knows in the journal.
+        rests = (current["phase"] == "stopped" or current["phase"] == "running" and current["question"]) and not any(
+            _journal(ws).get(key) for key in ("asking", "jobs", "inherited", "pending", "results", "switch"))
+        if (current["phase"] not in ("watching", "finished") and not rests or current["approval"] or turn.get("background") or store.waiting(turn)
                 or not pid or not beat or datetime.now(timezone.utc) - beat >= timedelta(minutes=1)):
             return None
         if not owns_watch(ws, pid):

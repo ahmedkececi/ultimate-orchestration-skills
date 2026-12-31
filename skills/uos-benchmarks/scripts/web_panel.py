@@ -1213,6 +1213,10 @@ def main(argv=None):
         import phone_server
 
         phone_server.start(reader.workspace)
+        with suppress(OSError, ValueError):
+            from relay import start_watch
+
+            start_watch(reader.workspace)  # After an update, it replaces the older one as soon as that is free.
     with Server(args.port, reader) as server:
         url = f"http://127.0.0.1:{server.server_port}{server.path}"
         threading.Thread(target=server.serve_forever, daemon=True).start()

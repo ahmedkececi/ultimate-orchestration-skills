@@ -1037,6 +1037,46 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(self.tick()["phase"], "finished")
         self.assertIn("Add the title", self.calls()[2][2])
 
+    def test_the_same_words_after_the_reminder_are_not_shown_twice(self):
+        first, again = "I am fine. No job is open, I wait for your choice.", "I am fine. No job is open; I wait for you to choose."
+        self.steps(reply(status="waiting", say=first), dict(reply(status="waiting", say=again), question=QUESTION),
+                   reply(status="waiting", say=first))
+        self.tick("handover")
+        self.assertIn("The user has written nothing new", self.calls()[0][2])
+        self.assertEqual(self.tick()["phase"], "running")
+        self.assertIn("Do not repeat it", self.calls()[1][2])
+        said = [(row["kind"], row["text"]) for row in store.chat(self.ws) if row["from"] == "manager"]
+        self.assertEqual(said, [("message", first), ("question", "Which color?")])
+        self.post("Both", "answer", to=store.state(self.ws)["question"])
+        self.tick()  # Later the same words can be a real answer.
+        self.assertNotIn("nothing new", self.calls()[2][2])
+        self.assertEqual([row["text"] for row in store.chat(self.ws) if row["from"] == "manager"][-1], first)
+
+    def unanswered(self, *way):
+        """The user answers, gets nothing for a long time, pauses and lets somebody go on."""
+        self.steps(dict(reply(status="waiting"), question=QUESTION), DONE)
+        self.tick("handover")
+        self.post("What happened?", "answer", to=store.state(self.ws)["question"])
+        with patch.object(runners, "run", return_value=runners.Result(reason="killed")):
+            self.tick()
+        self.assertEqual(self.tick("pause")["phase"], "stopped")
+        for command in way:
+            self.tick(command)
+        self.tick()
+        self.assertEqual([row["text"] for row in self.prompt_data()["messages"]], ["What happened?"])
+        self.tick()
+        self.assertEqual(len(self.calls()), 2)  # Once, not again.
+        self.assertNotIn("handed", self.watcher.data)
+
+    def test_an_unanswered_answer_reaches_the_manager_after_the_own_chat(self):
+        self.unanswered("back", "handover")
+
+    def test_an_unanswered_answer_reaches_the_next_manager(self):
+        self.unanswered("handover")
+
+    def test_an_unanswered_answer_reaches_the_same_manager_again(self):
+        self.unanswered("resume")
+
     def test_own_chat_after_a_stop_keeps_the_user_in_charge(self):
         self.steps(reply(), reply())
         self.tick("handover")
@@ -1827,6 +1867,15 @@ class RelayTests(unittest.TestCase):
                               stdout=subprocess.PIPE) as old:
             self.addCleanup(old.kill)
             old.stdout.readline()
+            for data, free in (({}, True), ({"jobs": {}, "pending": []}, True), ({"jobs": {"a": 1}}, False), ({"inherited": ["a"]}, False),
+                               ({"pending": [1]}, False), ({"switch": "asked"}, False), ({"asking": True}, False), ([], False)):
+                store.write_file(store._path(self.ws, "turn.json"), data)
+                for phase, question, rests in (("stopped", None, True), ("running", 7, True), ("running", None, False), ("waiting", 7, False)):
+                    store.save_state(self.ws, phase=phase, question=question, beat=store.utc_now())
+                    with patch.object(relay, "owns_watch", return_value=True), patch.object(relay.os, "kill") as kill:
+                        self.assertIs(relay.replace_older(self.ws), True if free and rests else None)
+                        self.assertEqual(kill.called, free and rests)
+            store.save_state(self.ws, question=None)
             for changes in (dict(phase="running"), dict(phase="watching", beat=relay.after(-90))):
                 store.save_state(self.ws, **changes)
                 self.assertFalse(relay.replace_older(self.ws))  # It works, or its PID may belong to another program.
