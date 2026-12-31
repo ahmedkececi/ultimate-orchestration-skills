@@ -625,20 +625,31 @@ class PageTests(unittest.TestCase):
             assert.ok(text().includes("0600"));
             const password=body.all().find(n=>n.type==="password");
             password.value="invented";
-            answer=[true,{draft:"ticket",models:[]}];
+            answer=[true,{draft:"ticket",models:[],status:401,unit:"USD"}];
             find("api-next").onclick();
             assert.ok(!password.value);
             await tick();
             assert.ok(sent[0][0]==="api" && sent[0][1].key==="invented");
+            assert.ok(text().includes("did not accept the key"));
             body.all().find(n=>n.type==="text").value="demo";
-            body.all().find(n=>n.type==="number").valueAsNumber=8;
+            const limit=body.all().find(n=>n.type==="number"), open=body.all().find(n=>n.type==="checkbox");
+            limit.valueAsNumber=8;
+            answer=[true,{missing:["demo"]}];
+            await press("api-next");
+            assert.ok(sent[1][1].unit==="USD" && text().includes("No price found for demo"));
+            limit.valueAsNumber=20000;
+            answer=[true,{low:true,estimate:"12000"}];
+            await press("api-next");
+            assert.ok(sent[2][1].unit==="tokens" && sent[2][1].limit===20000);
+            open.checked=true; open.onchange();
+            assert.ok(body.all().find(n=>n.childNodes?.includes(limit)).hidden);
             answer=[true,{quote:"reviewed",estimate:"0.015"}];
             await press("api-next");
-            assert.ok(text().includes("Paid trials") && text().includes("0.015"));
-            assert.ok(sent.length===2 && sent[1][1].action==="review");
+            assert.ok(text().includes("Paid trials") && text().includes("0.015") && text().includes("none"));
+            assert.ok(sent.length===4 && sent[3][1].action==="review" && sent[3][1].limit===null);
             answer=[true,{}];
             await press("api-next");
-            assert.ok(sent[2][1].action==="try" && !JSON.stringify(sent.slice(1)).includes("invented"));
+            assert.ok(sent[4][1].action==="try" && !JSON.stringify(sent.slice(1)).includes("invented"));
             assert.ok(!JSON.stringify(stored).includes("invented"));
         """)
 

@@ -59,6 +59,14 @@ def problem(reply, clean):
     return b""
 
 
+def error_name(body):
+    """The short name of an error, such as terms_not_accepted. Free text of the provider stays out."""
+    with suppress(ValueError, KeyError):
+        error = json.loads(body)["error"]
+        return next((error[key] for key in ("code", "type") if re.fullmatch(r"[a-z_]{3,40}", error.get(key, ""))), "")
+    return ""
+
+
 PASSED = ("Accept", "anthropic-version", "anthropic-beta", "Idempotency-Key")
 RETRY = ("Retry-After", "retry-after-ms", "x-should-retry")
 
@@ -137,7 +145,9 @@ class Handler(BaseHTTPRequestHandler):
                 # Never copy other headers, reason phrases, cookies or redirect targets.
                 if not 200 <= reply.status < 300 or reply.getheader("Content-Encoding", "identity") != "identity":
                     failed = 400 <= reply.status <= 599
-                    return self.refuse(reply.status if failed else 502, problem(reply, clean) if failed else b"",
+                    body = problem(reply, clean) if failed else b""
+                    server.refused[:] = [reply.status, error_name(body)]
+                    return self.refuse(reply.status if failed else 502, body,
                                        [(name, reply.headers[name]) for name in RETRY
                                         if re.fullmatch(r"[\w ,:.-]{1,40}", reply.headers.get(name, ""))])
                 started = True
@@ -152,6 +162,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.chunk(b"")
         except (HTTPException, OSError, ValueError):
             if not started:
+                server.refused[:] = [502, ""]
                 self.refuse(502)
         finally:
             server.peers.discard(peer)
@@ -171,13 +182,13 @@ def worker(card, key):
     token = secrets.token_urlsafe(32)
     with Bridge(("127.0.0.1", 0), Handler) as server:
         server.card, server.secret, server.token = card, key, token.encode()
-        server.peers = set()
+        server.peers, server.refused = set(), []
         server.active = True
         thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
         thread.start()
         url = f"http://127.0.0.1:{server.server_port}"
         try:
-            yield dict(card, base_url=url + ("/v1" if card["runner"] == "codex" else "")), token
+            yield dict(card, base_url=url + ("/v1" if card["runner"] == "codex" else ""), refused=server.refused), token
         finally:
             server.active = False
             server.secret = ""

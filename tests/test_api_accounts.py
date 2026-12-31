@@ -139,8 +139,9 @@ class Accounts(unittest.TestCase):
             fields = dict(draft=draft, models=["one", "manual"], unit="USD", limit=3)
             self.assertEqual(self.api("review", **fields)["missing"], fields["models"])
             prices = {m: dict(input_usd=10, output_usd=20) for m in fields["models"]}
-            review = self.api("review", prices=prices, **fields)
-            self.assertAlmostEqual(float(review["estimate"]), 0.28)
+            with patch.object(ai, "use_listed_prices", side_effect=lambda ws, card, partial: card.update(model_prices=prices)):
+                review = self.api("review", **fields)
+            self.assertAlmostEqual(float(review["estimate"]), 0.12)
             args = dict(draft=draft, quote=review["quote"], store="file")
             pool = self.api("try", **args)["pool"]
             self.api("try", 400, **args)
@@ -275,13 +276,53 @@ class Accounts(unittest.TestCase):
         with self.assertRaises(OSError):
             call(address, token)
 
+    def test_every_form_of_an_address_works(self):
+        for runner, forms, base in (
+                ("claude", ("https://a.test/v1", "a.test", " https://a.test/v1/messages/ ", "https://a.test/v1/chat/completions"), "https://a.test"),
+                ("claude", ("https://a.test/anthropic/", "a.test/anthropic/v1"), "https://a.test/anthropic"),
+                ("codex", ("https://a.test/v1", "a.test/v1/responses", "https://a.test/v1/models"), "https://a.test/v1")):
+            for form in forms:
+                self.assertEqual(api_accounts.tidy(form, runner), base)
+        with patch.object(api_accounts, "model_list", side_effect=[([], 404), (["one"], None)]) as asked:
+            start = self.api("models", key=self.key, provider="custom", runner="codex", address="a.test")
+        self.assertEqual([call.args[1] for call in asked.call_args_list], ["/models", "/v1/models"])
+        self.assertEqual((start["models"], start["unit"]), (["one"], "tokens"))
+        self.assertEqual(self.server.api_drafts[start["draft"]]["card"]["base_url"], "https://a.test/v1")
+
+    def test_an_account_without_a_limit_counts_only(self):
+        draft = self.draft()
+        quote = self.api("review", draft=draft, models=["one"], unit="tokens", limit=None)["quote"]
+        with patch.object(ai, "launch", side_effect=lambda ws, pool, card, *a, **k: ai.charge(ws, pool, card, "2026-12", model="one")):
+            pool = self.api("try", draft=draft, quote=quote, store="file")["pool"]
+        row, = ai.budgets(self.ws)
+        self.assertEqual((row["pool"], row["spent"], row["limit"]), (pool, 12000, ai.NO_LIMIT))
+        self.assertEqual(self.reader.snapshot(panel.base.NOW)["api"]["accounts"][0]["limit"], ai.NO_LIMIT)
+
+    def test_errors_name_the_reason_but_no_words_of_the_provider(self):
+        for fields, reason in ((dict(address="ftp://a.test"), "server address"), (dict(key="with space"), "API key")):
+            answer = self.api("models", 400, **{**dict(key=self.key, provider="custom", runner="claude", address="a.test"), **fields})
+            self.assertIn(reason, answer["message"])
+        draft = self.draft()
+        answer = self.api("review", 400, draft=draft, models=["DeepSeek V4.1 Flash"], unit="tokens", limit=100000)
+        self.assertIn("no spaces", answer["message"])
+        self.assertIn("Start again", self.api("review", 400, draft="gone", models=["one"], unit="tokens", limit=1)["message"])
+        for error, reason in ((ai.Refused(403, "terms_not_accepted"), "terms of use"), (ai.Refused(401, ""), "did not accept the key"),
+                              (ai.Refused(503, "busy"), "does not answer"), (ValueError("File missing. Check"), "file tools"),
+                              (ValueError("private " + self.key), "Could not add the account")):
+            draft = self.draft()
+            quote = self.api("review", draft=draft, models=["one"], unit="tokens", limit=100000)["quote"]
+            with patch.object(ai, "launch", side_effect=error):
+                self.assertIn(reason, self.api("try", 400, draft=draft, quote=quote, store="file")["message"])
+        self.assertEqual(api_bridge.error_name(b'{"error": {"code": "http_404", "type": "invalid_request_error"}}'), "invalid_request_error")
+        self.assertEqual(api_bridge.error_name(b""), "")
+
     def test_listed_prices_and_manual_model(self):
         start = self.api("models", provider="GLM", key=self.key)
         self.assertFalse(start["models"])
         quote = self.api("review", draft=start["draft"], unit="USD", limit=1, models=["glm-5.3"])
         self.assertIn("quote", quote)
         self.api("cancel", draft=start["draft"])
-        with patch.object(api_accounts, "model_list", return_value=[]):
+        with patch.object(api_accounts, "model_list", return_value=([], 0)):
             draft = self.api("models", provider="DeepSeek", key=self.key)["draft"]
         quote = self.api("review", draft=draft, unit="USD", limit=1, models=["deepseek-flash"])
         self.assertIn("quote", quote)

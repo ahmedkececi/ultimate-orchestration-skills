@@ -41,8 +41,10 @@ PLAIN_NAME = re.compile(r"(?:OLD)?PWD|SSH_AUTH_SOCK|GIT_CONFIG_KEY_\d+|(?:TERM|X
                         r"|DESKTOP_SESSION|SESSION_MANAGER", re.I)
 LEDGER = ".orchestration/ai-spend.json"
 BUDGETS = dict(monthly_usd="money", total_usd="money", monthly_tokens="tokens", total_tokens="tokens")
+NO_LIMIT = 10**15  # Tokens. Older versions read a card strictly, so "no limit" is a budget that nobody can reach.
 PRICES = ("input_usd", "output_usd", "cache_read_usd", "cache_write_usd")
 ESTIMATE = (10000, 2000)
+TRIAL_ESTIMATE = (4000, 1000)  # Two or three requests of about 1500 tokens each.
 MOVE = Decimal(str(lanes.WEEKLY_MOVE_PCT)) / 100
 STOP = Decimal(str(lanes.WEEKLY_STOP_PCT)) / 100
 SECRET = re.compile(r"(?i)(?:^|[./_-])(?:sk[-_]|gh[pousr]_|github_pat_|xox[baprs]-|AIza|AKIA|bearer[-_]"
@@ -54,6 +56,15 @@ API_HOSTS = {"openai": "api.openai.com", "anthropic": "api.anthropic.com",
              "google": "generativelanguage.googleapis.com", "deepseek": "api.deepseek.com"}
 AI_NAMES = dict(claude="Claude", openai="OpenAI", google="Gemini", deepseek="DeepSeek", zhipu="GLM", alibaba="Qwen")
 TRIAL_PROMPT = "Create uos.txt in the current directory containing only OK and a newline. Then stop."
+TRIAL_RULES = "You are a coding agent. Do the task with your tools."
+
+
+class Refused(ValueError):
+    """The server answered with an error."""
+
+    def __init__(self, status, name):
+        super().__init__(f"Server response failed ({status}{name and ' ' + name}). Check the URL, key, API format and model.")
+        self.status, self.name = status, name
 
 
 def read(path):
@@ -386,7 +397,9 @@ def cost(card, usage, model=None):
     return sum(Decimal(str(rate)) * n for rate, n in zip(rates, (inputs, outputs, *cached))) / 1000000
 
 
-def estimate(card, model, size=None):
+def estimate(card, model, size=None, *, trial=False):
+    if trial:
+        return cost(card, TRIAL_ESTIMATE, model)
     mult = lanes.UNIT_SIZE_MULTIPLIERS[size or "m"] if "budget" in card else 1
     return cost(card, tuple(round(n * mult) for n in ESTIMATE), model)
 
@@ -517,13 +530,13 @@ def fits(card, projected, limit, *, worker=False):
     return projected < limit * (MOVE if worker else STOP) if "budget" in card else projected <= limit
 
 
-def charge(ws, pool, card, month, usage=None, *, model=None, size=None):
+def charge(ws, pool, card, month, usage=None, *, model=None, size=None, trial=False):
     """Charge the estimate first. A crash or missing usage leaves it in place."""
     path = budget_path(ws, card)
     with state_lock(path):
         ledger = read(path)
         name, period, total, limit = balance(ledger, pool, card, month)
-        reserved = estimate(card, model, size)
+        reserved = estimate(card, model, size, trial=trial)
         if usage is None:
             if not fits(card, total + reserved, limit, worker=size is not None):
                 raise ValueError("Budget too low for this estimate. Check spending or raise the budget.")
@@ -593,7 +606,8 @@ def check_limit(ws, pool, card, now):
         raise ValueError("Limit check failed. Stop and check quota settings.")
 
 
-def client(card, model, home, key, effort):
+def client(card, model, home, key, effort, *, trial=False):
+    """The command of a worker. A trial leaves out the long texts, so that it costs little."""
     env = {"PATH": os.environ["PATH"], "HOME": str(home), "TMPDIR": str(home / "tmp")}
     (home / "tmp").mkdir()
     url = card["base_url"]
@@ -602,19 +616,28 @@ def client(card, model, home, key, effort):
                    ANTHROPIC_BASE_URL=url, ANTHROPIC_AUTH_TOKEN=key or "local", ANTHROPIC_MODEL=model,
                    ANTHROPIC_SMALL_FAST_MODEL=model, CLAUDE_CODE_SUBAGENT_MODEL=model,
                    ANTHROPIC_DEFAULT_OPUS_MODEL=model, ANTHROPIC_DEFAULT_SONNET_MODEL=model,
-                   ANTHROPIC_DEFAULT_HAIKU_MODEL=model)
-        cmd = ["claude", "-p", "--bare", "--restricted", "--strict-mcp-config", "--no-session-persistence",
-               "--tools", "Read,Edit,Write,Glob,Grep", "--allowedTools", "Read,Edit,Write,Glob,Grep",
+                   ANTHROPIC_DEFAULT_HAIKU_MODEL=model, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1")
+        tools = "Read,Edit,Write" if trial else "Read,Edit,Write,Glob,Grep"
+        # Not --bare: it takes away Write, so that a model cannot create files. --restricted leaves out project settings.
+        cmd = ["claude", "-p", "--restricted", "--strict-mcp-config", "--no-session-persistence",
+               "--tools", tools, "--allowedTools", tools,
                "--model", model, "--output-format", "json"]
         if effort in ("low", "medium", "high", "xhigh", "max"):
             cmd.extend(["--effort", effort])
+        if trial:
+            cmd.extend(["--system-prompt", TRIAL_RULES])
     else:
         env["CODEX_HOME"] = str(home)
         cmd = ["codex", "exec", "--ignore-user-config", "--ephemeral", "--json", "-s", "workspace-write", "-m", model]
         settings = {"model_provider": "uos", "model_providers.uos.name": "UOS",
                     "model_providers.uos.base_url": url, "model_providers.uos.wire_api": "responses",
                     "review_model": model, "shell_environment_policy.inherit": "none", "allow_login_shell": False,
-                    "web_search": "disabled", "analytics.enabled": False, "check_for_update_on_startup": False}
+                    "web_search": "disabled", "analytics.enabled": False, "check_for_update_on_startup": False,
+                    "features.multi_agent": False, "features.goals": False}  # Other agents would spend this key too.
+        if trial:
+            (home / "rules.md").write_text(TRIAL_RULES, encoding="utf-8")
+            settings.update({"model_instructions_file": str(home / "rules.md"), "skills.include_instructions": False,
+                             "include_permissions_instructions": False, "include_environment_context": False})
         if key:
             env["UOS_API_KEY"] = key
             settings["model_providers.uos.env_key"] = "UOS_API_KEY"
@@ -660,7 +683,7 @@ def launch(ws, pool, card, model, prompt, effort=None, unit=None, size=None, *, 
     with TemporaryDirectory(dir=ws / ".orchestration") as tmp, api_bridge.worker(card, key) as (local, token):
         home = Path(tmp) / "home"
         home.mkdir()
-        cmd, env = client(local, model, home, token, effort)
+        cmd, env = client(local, model, home, token, effort, trial=unit is None)
         clean = {"PATH": env["PATH"], "HOME": str(home)}
         cwd = ws
         if unit is None:
@@ -669,7 +692,7 @@ def launch(ws, pool, card, model, prompt, effort=None, unit=None, size=None, *, 
             if subprocess.run(["git", "init", "-q"], env=clean, cwd=cwd, capture_output=True).returncode:
                 raise ValueError("Git setup failed. Check git init.")
         if budget_kind(card):
-            remaining = charge(ws, pool, card, month, model=model, size=size)
+            remaining = charge(ws, pool, card, month, model=model, size=size, trial=unit is None)
             if "budget" in card and card["limit"] == "money" and card["runner"] == "claude":
                 cmd.extend(["--max-budget-usd", format(remaining.normalize(), "f")])
         try:
@@ -691,8 +714,10 @@ def launch(ws, pool, card, model, prompt, effort=None, unit=None, size=None, *, 
         if key and key in message:
             raise ValueError("Key found in the reply. Rotate it and check the server.")
         if budget_kind(card) and tokens:
-            charge(ws, pool, card, month, tokens, model=model, size=size)
+            charge(ws, pool, card, month, tokens, model=model, size=size, trial=unit is None)
         if proc.returncode or not ok:
+            if local.get("refused"):
+                raise Refused(*local["refused"])
             raise ValueError("Server response failed. Check the URL, key, API format and model.")
         if unit is not None:
             print(message)
@@ -712,7 +737,7 @@ def trial(ws, pool, card, model, yes, *, trial_key=None):
     if budget_kind(card):
         label = "USD" if card["limit"] == "money" else "tokens"
         if trial_key is None:
-            print(f"Trial estimate: {estimate(card, model):f} {label}. Set a limit at the provider.", flush=True)
+            print(f"Trial estimate: {estimate(card, model, trial=True):f} {label}. Set a limit at the provider.", flush=True)
         if not yes:
             raise ValueError("Review the estimate and repeat with --yes.")
     record = dict(date=datetime.now(timezone.utc).date().isoformat(), digest=digest(card), passed=False)

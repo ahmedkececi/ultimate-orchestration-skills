@@ -122,7 +122,7 @@ EN = {
     "no units": "No units yet. They appear here when the manager gives work to other models.",
     "not started": "start not confirmed", "per day": "{p} a day until the reset", "per rest": "{p} until the reset",
     "per group": "about {p} a day together", "total": "in total", "unit tokens": "tokens",
-    "no budgets": "The API budgets cannot be read.", "no queue": "The queue cannot be read.", "queue": "Queue",
+    "no limit": "no limit", "no budgets": "The API budgets cannot be read.", "no queue": "The queue cannot be read.", "queue": "Queue",
     "after": "after {u}", "goal": "Goal", "choice": "Model choice", "score": "Score {n}", "headroom": "{n}% quota left",
     "not chosen": "Not chosen: {m}. {r}", "independent": "Review", "verdicts": "scope {s}, quality {q}", "passed": "passed",
     "not-reviewed": "not reviewed",
@@ -204,7 +204,7 @@ TR = {
     "no units": "Henüz iş yok. Yönetici başka modellere iş verdikçe burada görünür.",
     "not started": "başlangıç onaylanmadı", "per day": "sıfırlanana kadar günde {p}", "per rest": "sıfırlanana kadar {p}",
     "per group": "birlikte günde yaklaşık {p}", "total": "toplam", "unit tokens": "token",
-    "no budgets": "API bütçeleri okunamadı.", "no queue": "Sıra okunamadı.", "queue": "Sıradakiler",
+    "no limit": "sınır yok", "no budgets": "API bütçeleri okunamadı.", "no queue": "Sıra okunamadı.", "queue": "Sıradakiler",
     "after": "önce {u}", "goal": "Amaç", "choice": "Model seçimi", "score": "Puan {n}", "headroom": "kalan kota %{n}",
     "not chosen": "Seçilmedi: {m}. {r}", "independent": "İnceleme", "verdicts": "kapsam {s}, kalite {q}", "passed": "geçti",
     "not-reviewed": "incelenmedi",
@@ -1635,6 +1635,8 @@ class Dashboard:
                 budget[key], 0 if budget[key] == int(budget[key]) else 2)) for key in ("spent", "limit"))
             kind = self.t("unit tokens") if budget["unit"] == "tokens" else budget["unit"]
             text = f"{spent} / {limit} {kind}, {self.pct(budget['pct'])}"
+            if budget["limit"] >= panel.connect_ai.NO_LIMIT:
+                text = f"{spent} {kind}, {self.t('no limit')}"
             row = Row().add("◆ ", mix(*SHADES["other"], 0.4)).add(budget["label"], "white", None, True).to(first).add(" ")
             row.put(bar(budget["pct"], max(4, min(size, inner - first - 3 - width_of(text))), SHADES["other"]))
             row.add("  ").add(text, self.value(budget["pct"])[1], None, True)

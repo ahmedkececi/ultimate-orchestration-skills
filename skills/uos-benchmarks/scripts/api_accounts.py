@@ -27,7 +27,57 @@ PROVIDERS = {
     "OpenRouter": ("claude", "https://openrouter.ai/api", "/api/v1/models"),
     "Mistral": ("codex", "https://api.mistral.ai/v1", "/v1/models"),
     "xAI": ("codex", "https://api.x.ai/v1", "/v1/models"),
+    "EVREN": ("claude", "https://evren-llmapi.ssyz.org.tr", "/v1/models"),
 }
+UNPRICED = ("custom", "EVREN")  # UOS cannot know what these cost, so it asks for a token limit only.
+
+
+class Problem(ValueError):
+    """What went wrong, in both languages. It never holds words of the provider or the client."""
+
+    def __init__(self, en, tr):
+        super().__init__(en)
+        self.texts = en, tr
+
+
+EXPIRED = ("Too much time has passed. Start again.", "Çok zaman geçti. Baştan başla.")
+ADDRESS = ("Check the server address, for example https://api.example.com.",
+           "Sunucu adresini kontrol et, örneğin https://api.example.com.")
+KEY = ("Check the API key. It has no spaces and is not part of the address or a model name.",
+       "API anahtarını kontrol et. İçinde boşluk olmaz, adresin veya model adının parçası da olamaz.")
+MODELS = ("Check the model names. They have no spaces, for example deepseek-v4.1-flash.",
+          "Model adlarını kontrol et. İçlerinde boşluk olmaz, örneğin deepseek-v4.1-flash.")
+TRIAL = {  # By the start of the reason in connect_ai.py.
+    "File missing": ("The model answered but did not use the file tools. Choose another model.",
+                     "Model cevap verdi ama dosya araçlarını kullanmadı. Başka bir model seç."),
+    "Content check": ("The model answered but did not follow the request. Choose another model.",
+                      "Model cevap verdi ama isteğe uymadı. Başka bir model seç."),
+    "Client launch": ("Claude Code or Codex did not start, or the answer took more than 90 seconds.",
+                      "Claude Code veya Codex açılmadı ya da cevap 90 saniyeden uzun sürdü."),
+}
+
+
+def explain(error):
+    """The reason of a failed trial, if UOS knows it."""
+    if isinstance(error, ai.Refused):
+        status, name = error.status, error.name
+        if "terms" in name:
+            return Problem("The provider wants you to accept its terms of use first. Do this on its site and try again.",
+                           "Sağlayıcı önce kullanım şartlarını kabul etmeni istiyor. Bunu kendi sitesinde yap ve yeniden dene.")
+        en, tr = {401: ("The provider did not accept the key.", "Sağlayıcı anahtarı kabul etmedi."),
+                  402: ("The account has no credit left.", "Hesapta kredi kalmamış."),
+                  403: ("The provider does not allow this key or model.", "Sağlayıcı bu anahtara veya modele izin vermiyor."),
+                  404: ("The address or the model name is unknown to the provider.",
+                        "Sağlayıcı bu adresi veya model adını tanımıyor."),
+                  429: ("The provider allows no more requests now. Try again later.",
+                        "Sağlayıcı şu an daha fazla isteğe izin vermiyor. Sonra yeniden dene.")}.get(status) or (
+            ("The provider's server does not answer now. Try again later.",
+             "Sağlayıcının sunucusu şu an cevap vermiyor. Sonra yeniden dene.") if status >= 500 else
+            ("The provider refused the request. Try the other app under Another address.",
+             "Sağlayıcı isteği reddetti. Başka adres altındaki diğer uygulamayı dene."))
+        shown = f" ({status}{name and ' ' + name})"
+        return Problem(en + shown, tr + shown)
+    return next((Problem(*texts) for start, texts in TRIAL.items() if str(error).startswith(start)), None)
 
 
 def snapshot(ws):
@@ -50,31 +100,44 @@ def snapshot(ws):
 
 def check_key(key, public):
     if not re.fullmatch(r"[!-~]{5,1024}", key) or key in str(public) or key in json.dumps(public):
-        raise ValueError
+        raise Problem(*KEY)
 
 
 def model_list(base, path, key):
+    """The model names, and the status of an answer without them. 0 means that no server answered."""
     if not path:
-        return []
-    client = api_bridge.connection(base, 10)
+        return [], None
+    client, status = api_bridge.connection(base, 10), 0
     try:
         client.request("GET", path, headers={"Authorization": "Bearer " + key})
         with client.getresponse() as response:
-            if response.status != 200:
-                return []
+            status = response.status
+            if status != 200:
+                return [], status
             data = json.loads(response.read(4 * 1024 * 1024))
         models = [item["id"] for item in data["data"] if isinstance(item, dict) and isinstance(item.get("id"), str)]
-        return sorted({m for m in models if ai.lanes.LANE_ID.fullmatch(m) and not ai.SECRET.search(m) and key not in m})
+        return sorted({m for m in models if ai.lanes.LANE_ID.fullmatch(m) and not ai.SECRET.search(m) and key not in m}), None
     except (OSError, HTTPException, ValueError, KeyError, TypeError, RecursionError):
-        return []
+        return [], status
     finally:
         client.close()
 
 
+def tidy(address, runner):
+    """People copy the address in many forms. The apps add the end of the path themselves."""
+    address = address.strip().rstrip("/")
+    if "://" not in address:
+        address = "https://" + address
+    address = re.sub(r"/(?:chat/completions|responses|messages|models)$", "", address)
+    return re.sub(r"/v1$", "", address) if runner == "claude" else address
+
+
 def start(ws, fields, drafts):
     key, provider = fields["key"], fields["provider"]
-    if provider == "custom":
-        runner, base = fields["runner"], fields["address"].rstrip("/")
+    custom = provider == "custom"
+    if custom:
+        runner, path = fields["runner"], None
+        base = tidy(fields["address"], runner)
     else:
         runner, base, path = PROVIDERS[provider]
     suffix = secrets.token_hex(8)
@@ -82,39 +145,48 @@ def start(ws, fields, drafts):
     card = dict(base_url=base, runner=runner, key_env="UOS_PANEL_" + suffix, data_class="publishable",
                 models=["pending"], limit="tokens", total_tokens=1, budget=pool, trials={})
     check_key(key, card)
-    ai.validate(card)
-    if provider == "custom":
+    try:
+        ai.validate(card)
+    except ValueError:
+        raise Problem(*ADDRESS) from None
+    if custom:
         path = urlsplit(base).path + ("/v1/models" if runner == "claude" else "/models")
     secret_store.folder(ws)
-    models = model_list(base, path, key)
+    models, status = model_list(base, path, key)
+    if custom and runner == "codex" and status == 404 and not urlsplit(base).path:  # Codex needs the /v1 in the address.
+        models, status = model_list(base, "/v1/models", key)
+        if status != 404:
+            card["base_url"] = base + "/v1"
     token = secrets.token_urlsafe(32)
     drafts[token] = dict(workspace=ws, card=card, key=key, expires=time.monotonic() + 600)
-    return dict(draft=token, models=models)
+    return dict(draft=token, models=models, status=status, unit="tokens" if provider in UNPRICED else "USD")
 
 
 def review(ws, draft, fields):
+    draft["expires"] = time.monotonic() + 600
     card = dict(draft["card"], models=fields["models"])
     check_key(draft["key"], card)
-    ai.validate(card)
+    try:
+        ai.validate(card)
+    except ValueError:
+        raise Problem(*MODELS) from None
     if fields["unit"] == "tokens":
-        card["total_tokens"] = fields["limit"]
+        card["total_tokens"] = ai.NO_LIMIT if fields["limit"] is None else fields["limit"]
     elif fields["unit"] == "USD":
         del card["total_tokens"]
         card.update(limit="money", total_usd=fields["limit"])
         ai.use_listed_prices(ws, card, partial=True)
-        prices = card.setdefault("model_prices", {})
-        for model, rates in fields.get("prices", {}).items():
-            prices.setdefault(model, rates)
-        missing = [model for model in card["models"] if model not in prices]
+        missing = [model for model in card["models"] if model not in card.get("model_prices", {})]
         if missing:
             return dict(missing=missing)
     else:
         raise ValueError
     ai.validate(card)
     check_key(draft["key"], card)
-    estimate = sum(ai.estimate(card, model) for model in card["models"])
-    if not ai.fits(card, estimate, Decimal(str(fields["limit"]))):
-        return dict(low=True, estimate=format(estimate, "f"))
+    estimate = sum(ai.estimate(card, model, trial=True) for model in card["models"])
+    least = max(estimate, *(ai.estimate(card, model) for model in card["models"]))  # A job must fit after the trials.
+    if not ai.fits(card, least, Decimal(str(card.get("total_tokens") or card.get("total_usd")))):
+        return dict(low=True, estimate=format(least, "f"))
     quote = secrets.token_urlsafe(24)
     draft["review"] = quote, card
     return dict(quote=quote, estimate=format(estimate, "f"))
@@ -139,9 +211,9 @@ def publish(ws, card, key, store):
             ai.add_names(cards)
             ai.validate(card)
             ai.lanes._write_json_atomic(path, cards)
-    except BaseException:
+    except BaseException as error:
         ai.remove_key(ws, pool, card)
-        raise
+        raise explain(error) or error
     return dict(pool=pool)
 
 
@@ -173,9 +245,9 @@ def action(ws, fields, drafts):
     if kind in ("replace", "remove"):
         return change(ws, fields)
     token = fields["draft"]
-    draft = drafts[token]
-    if draft["workspace"] != ws or time.monotonic() >= draft["expires"]:
-        raise ValueError
+    draft = drafts.get(token)
+    if not draft or draft["workspace"] != ws or time.monotonic() >= draft["expires"]:
+        raise Problem(*EXPIRED)
     if kind == "review":
         return review(ws, draft, fields)
     if kind == "cancel":

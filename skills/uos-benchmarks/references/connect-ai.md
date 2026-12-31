@@ -3,13 +3,16 @@
 ## From the computer
 
 In the panel, open **Accounts → Add with an API key**. Choose a provider or enter a trusted
-address. That server receives the key to list models. Pick models or type exact names.
-Use Claude Code for Anthropic Messages or Codex for Responses. Install the matching app first.
+address, with or without `https://` and `/v1`. That server receives the key to list models. Pick
+models or type exact names. Use Claude Code for Anthropic Messages or Codex for Responses. Install
+the matching app first. EVREN wants you to accept its terms of use on its site before the first call.
 GLM needs a typed name. For a Qwen workspace, use its own address. Gemini API is left out
 because these workers need Messages or Responses, which the Gemini API does not provide.
 
-Set a total USD or token limit. Enter missing prices in USD per million tokens. Check the
-estimate before **Try it**. Each selected model runs a paid trial. Even failures can cost money.
+Set a total USD or token limit. If UOS does not know a price, it goes on with a token limit only.
+With **No limit**, UOS counts the tokens but never stops the work. Check the estimate before
+**Try it**. In a trial, each selected model writes one small file through the app, which takes about
+3,000 tokens plus what the model thinks. UOS checks the file. Even failures can cost money.
 Only after all pass does the account appear. Spending is UOS's estimate for this account.
 Set a hard cap at the provider. Ask your coordinator to show you the proposed project profile
 change and wait for your approval before allowing paid work.
@@ -86,14 +89,16 @@ on the card and `"restricted_data":true` in the profile. Keep private files out 
 ## Bilgisayardan
 
 Panelde **Hesaplar → API anahtarıyla ekle** seçeneğini aç. Sağlayıcı seç veya güvendiğin
-adresi gir. Model listesini almak için anahtar bu sunucuya gönderilir. Modelleri seç veya
-tam adlarını yaz. Anthropic Messages için Claude Code, Responses için Codex kurulu olmalı.
+adresi gir. `https://` ve `/v1` kısımlarını yazman gerekmez. Model listesini almak için anahtar bu
+sunucuya gönderilir. Modelleri seç veya tam adlarını yaz. Anthropic Messages için Claude Code,
+Responses için Codex kurulu olmalı. EVREN'de önce kendi sitesinde kullanım şartlarını kabul et.
 GLM için adı elle yaz. Qwen çalışma alanın varsa kendi adresini kullan. Gemini API bu iki
 biçimi desteklemediği için listede yok.
 
-Toplam dolar veya token sınırı koy. Eksik fiyatları milyon token başına dolar olarak gir.
-**Dene** düğmesine basmadan önce tahmini incele. Her model ayrı denenir. Başarısız denemeler
-bile ücretli olabilir. Hepsi geçince hesap görünür. Harcama UOS'un bu hesap için tahminidir.
+Toplam dolar veya token sınırı koy. UOS fiyatı bilmiyorsa yalnızca token sınırıyla devam eder.
+**Sınır yok** seçiliyken UOS tokenleri sayar ama işi hiç durdurmaz. **Dene** düğmesine basmadan önce
+tahmini incele. Denemede her model uygulama üzerinden küçük bir dosya yazar, UOS dosyayı kontrol
+eder. Bu yaklaşık 3.000 token ve modelin düşünmesi kadar tutar. Başarısız denemeler bile ücretli olabilir. Hepsi geçince hesap görünür. Harcama UOS'un bu hesap için tahminidir.
 Kesin sınırı sağlayıcıda ayarla. Ücretli işler için yöneticinden proje profilinde yapacağı
 değişikliği göstermesini ve onayını beklemesini iste.
 

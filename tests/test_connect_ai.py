@@ -213,9 +213,28 @@ class ConnectionTests(unittest.TestCase):
             self.cli("run", "--unit", "u1", "--prompt", "go", ok=False)
             self.assertEqual(self.starts, 2)
             self.assertIn("0.0364", self.cli("show", *POOL))
-            self.add(*MONEY[:3], "0.14", *MONEY[4:])
+            self.add(*MONEY[:3], "0.09", *MONEY[4:])
             self.assertIn("budget", self.cli(*TRIAL, "--yes", ok=False).lower())
             self.assertEqual(self.starts, 2)
+
+    def test_a_trial_is_small_but_has_the_tools_that_create_files(self):
+        for runner in ("claude", "codex"):
+            commands = []
+            for trial in (False, True):
+                with tempfile.TemporaryDirectory() as home:
+                    commands.append(connect_ai.client(dict(runner=runner, base_url="http://x"), "m", Path(home), "k", None, trial=trial)[0])
+            job, small = commands
+            if runner == "claude":
+                self.assertNotIn("--bare", job + small)
+                self.assertIn("--restricted", small)
+                self.assertEqual([c[c.index("--tools") + 1] for c in commands], ["Read,Edit,Write,Glob,Grep", "Read,Edit,Write"])
+                self.assertNotIn("--system-prompt", job)
+                self.assertIn(connect_ai.TRIAL_RULES, small)
+            else:
+                for command in commands:
+                    self.assertIn("features.multi_agent=false", command)
+                self.assertFalse(any("instructions" in part for part in job))
+                self.assertTrue(any(part.startswith("model_instructions_file=") for part in small))
 
     def test_launch_rechecks_profile_and_spending_after_reservation(self):
         self.add(*MONEY[:3], "0.15", *MONEY[4:])
