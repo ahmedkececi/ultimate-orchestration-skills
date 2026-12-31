@@ -27,6 +27,8 @@ REASONS = {
     "restricted_data": ("This lane cannot handle restricted data.", "Bu hat kısıtlı veriyi işleyemez."),
     "pool_not_allowed": ("This request does not allow the pool.", "Bu istek havuza izin vermiyor."),
     "pool_closed": ("The pool is closed for delegated work.", "Havuz devredilen işlere kapalı."),
+    "credits_off": ("This Claude plan bills the model to usage credits, and you have not allowed that.",
+                    "Bu Claude paketinde model kullanım kredisi harcıyor ve buna izin vermedin."),
     "trial_required": ("This model needs a successful connection trial.", "Bu model için bağlantı denemesi başarılı olmalı."),
     "runner_mismatch": ("The profile and connection name different runners.", "Profil ve bağlantı farklı çalıştırıcılar belirtiyor."),
     "stale": ("The quota reading is out of date.", "Kota ölçümü eski."),
