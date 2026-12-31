@@ -4,11 +4,15 @@ from contextlib import contextmanager, suppress
 from http.client import HTTPConnection, HTTPSConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 import re
 import secrets
 import socket
+import sys
 import threading
 from urllib.parse import urlsplit
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import shared_quota
 

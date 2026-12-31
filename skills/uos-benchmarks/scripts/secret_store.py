@@ -10,6 +10,8 @@ import subprocess
 import sys
 from tempfile import NamedTemporaryFile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
 import shared_quota
 
 

@@ -1394,7 +1394,10 @@ class RunTests(unittest.TestCase):
         self.assertEqual(self.units()["u1"]["run"]["turn"], 2)
         first, second = self.calls()
         self.assertNotIn("OPENAI_API_KEY", first["env"])
-        self.assertEqual(second["env"]["ANTHROPIC_BASE_URL"], card["base_url"])
+        for env in (first["env"], second["env"]):  # The worker sees a local address and a token instead of the key.
+            self.assertTrue(env["ANTHROPIC_BASE_URL"].startswith("http://127.0.0.1:"))
+            self.assertNotEqual(env["ANTHROPIC_BASE_URL"], card["base_url"])
+            self.assertNotIn("lab-secret-value", env.values())
         for part in ("Write good into", "First try", "+bad", "found bad"):  # It has no session to go on with.
             self.assertIn(part, second["text"])
         self.assertNotIn("lab-secret-value", (self.ws / ".orchestration/runs/u1/u1-1.log").read_text())

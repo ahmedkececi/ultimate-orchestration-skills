@@ -3,10 +3,14 @@
 from decimal import Decimal
 from http.client import HTTPException
 import json
+import os
 import re
 import secrets
+import sys
 import time
 from urllib.parse import urlsplit
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import api_bridge
 import connect_ai as ai
