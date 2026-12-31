@@ -1,6 +1,6 @@
 """Compare Codex's own compaction with the refresh of UOS on the same chat. It spends quota of the login in CODEX_HOME.
 
-python3 measure.py [seed ...]   One line of JSON for each seed and way. One after the other, or the provider slows down.
+python3 measure.py [seed ...]   With WAYS=refresh only that way. One line of JSON for each seed and way. One after the other, or the provider slows down.
 """
 
 import json
@@ -98,6 +98,9 @@ def main(seeds):
             watcher = relay.Watcher(ws, "en")
             fresh = watcher.new_codex(dict(client="codex", home=home, session=old["id"], transcript=old["path"], model=MODEL,
                                            effort=EFFORT, sandbox="read-only", policy="never"))
+            with store._locked(ws):
+                store.write_file(store._path(ws, "interactive.json"), store.moved(ws, dict(
+                    client="codex", home=home, session=old["id"], transcript=old["path"]), fresh["id"], transcript=fresh["path"]))
             path, start, old = fresh["path"], dict(calls=0, input=0, cached=0, output=0), fresh
         seconds = round(time.monotonic() - begun, 1)
         spent = [{key: value - start[key] for key, value in used(path).items()}]
@@ -114,7 +117,7 @@ def main(seeds):
     with tempfile.TemporaryDirectory() as folder:
         os.environ["XDG_CONFIG_HOME"] = str(Path(folder).resolve() / "config")
         for seed in seeds:
-            for way in ("compact", "refresh"):
+            for way in os.environ.get("WAYS", "compact refresh").split():
                 one(seed, way, Path(folder).resolve())
 
 
