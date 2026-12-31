@@ -79,19 +79,35 @@ def conversation(rows, delivered=None, keep=()):
                      and row["id"] > delivered)]
 
 
+def written(row):
+    """The author's own words, in order. A decision must come from one of these parts."""
+    return [quote["reply"] for quote in store.quotes(row) if "reply" in quote] + [row["text"]]
+
+
 def entry(row, rows, room=None):
     """One message as the manager reads it. A short yes means nothing without its question, so that goes along."""
     room = room or ((2700, 1300) if row["from"] == "user" else (600, 400))
-    found = dict(id=row["id"], at=row["at"][:16], **{"from": row["from"]}, text=cut(row["text"], *room))
+    found = dict(id=row["id"], at=row["at"][:16], **{"from": row["from"]})
     asked = rows.get(row.get("to"))
     if asked:
         found["answers"] = dict(question=cut(asked["text"], 600), **({"options": [cut(text, 160) for text in asked["options"][:8]]}
                                                                      if asked.get("options") else {}))
     elif row.get("options"):
         found["options"] = [cut(text, 160) for text in row["options"][:8]]
-    cited = [cut(quote["text"], 400) for quote in store.quotes(row)][:5]
-    if cited:
-        found["quotes"] = cited
+    cited = store.quotes(row)
+    if any("reply" in quote for quote in cited):
+        # Keep each reply beside its passage, within the space for recent messages.
+        share = 5000 // len(cited)
+        parts = []
+        for quote in cited:
+            part = dict(id=quote["id"], text=cut(quote["text"], min(400, share // 3)))
+            if "reply" in quote:
+                part["reply"] = cut(quote["reply"], share // 2, share // 6)
+            parts.append(part)
+        found["quote"] = parts if len(parts) > 1 else parts[0]
+    elif cited:
+        found["quotes"] = [cut(quote["text"], 400) for quote in cited[:5]]
+    found["text"] = cut(row["text"], *room)
     return found
 
 
@@ -160,8 +176,13 @@ def related(rows, text, through, told=(), keep=()):
         return []  # "Go on" cannot find anything, so nothing is read for it.
     talk, by_id = conversation(rows, keep=keep)[-3000:], {row["id"]: row for row in rows}
     # The answers only show which words are common here, so their beginnings are enough.
-    known = {row["id"]: keys(row["text"][:3000] + "\n" + by_id.get(row.get("to"), {}).get("text", "")[:300] if row["from"] == "user"
-                             else row["text"][:300]) for row in talk}
+    known = {}
+    for row in talk:
+        if row["from"] == "user":
+            question = by_id.get(row.get("to"), {}).get("text", "")
+            known[row["id"]] = keys("\n".join(part[:3000] for part in written(row)) + "\n" + question[:300])
+        else:
+            known[row["id"]] = keys(row["text"][:300])
     often = Counter(key for found in known.values() for key in found[0] | found[1])
     rare = max(3, len(talk) // 12)
 
@@ -211,7 +232,7 @@ def remind(ws, turn, text):
     for row in found:
         asked = by_id.get(row.get("to"))
         lines.append(f'#{row["id"]} {row["at"][:10]} ' + (f'(asked: {cut(asked["text"], 160)}) ' if asked else "")
-                     + around(row["text"], wanted))
+                     + around("\n".join(written(row)), wanted))
     return "\n".join(part for part in (
         cut("Decisions of the user from earlier in this chat:\n" + "\n".join(map(told, late)), DECISIONS) if late else "",
         cut("Earlier messages of the user that may matter now:\n" + "\n".join(lines), 1100) if lines else "",
@@ -304,6 +325,7 @@ Leave out single requests, questions, thanks, complaints and a yes to one action
 Reply only with one JSON object, without a code fence:
 {{"decisions":[{{"id":17,"quote":"exact words of message 17"}},{{"id":41,"quote":"exact words of message 41"}}],"ended":[{{"old":17,"by":41}}]}}
 "quote" is copied letter by letter from that message: the shortest part that still says the decision, at most 300 characters.
+Use the user's message text or a single "reply" to a passage. The passages and questions are only context.
 "ended" names a decision, old or known, that a later message changed or took back, and that later message.
 An empty list is a good answer.
 
@@ -325,12 +347,14 @@ def learned(known, batch, reply):
     reply = json.loads(re.sub(r"^```\w*|```$", "", reply.strip()).strip())
     if not isinstance(reply, dict) or not isinstance(reply.get("decisions"), list):
         raise ValueError("No list of decisions.")
-    texts, rows = {item["id"]: " ".join(item["text"].split()) for item in batch}, [dict(row) for row in known["rows"]]
+    texts = {item["id"]: [" ".join(piece.split()) for part in written(item) for piece in part.split("… [cut] …")]
+             for item in batch}
+    rows = [dict(row) for row in known["rows"]]
     for item in reply["decisions"]:
         if not isinstance(item, dict) or not isinstance(item.get("quote"), str) or type(item.get("id")) is not int:
             continue
         quote = " ".join(item["quote"].split())
-        if (3 < len(quote) <= 400 and quote in texts.get(item["id"], "") and store.redact(quote) == quote
+        if (3 < len(quote) <= 400 and any(quote in part for part in texts.get(item["id"], ())) and store.redact(quote) == quote
                 and not any((row["id"], row["text"]) == (item["id"], quote) for row in rows)):
             rows.append(dict(id=item["id"], text=quote))
     for item in reply.get("ended") or ():
@@ -353,7 +377,12 @@ def join(ws, turn):
     path = _relay_transcript(turn.get("transcript"))
     if not path or store._path(ws, "joined.json").exists() or sessions(ws):
         return
-    known, found = {row["text"].strip() for row in load(ws) if row["from"] == "user"}, []
+    known, found = set(), []
+    for row in load(ws):
+        if row["from"] == "user":
+            known.update(part.strip() for part in written(row))
+            if "quote" in row:
+                known.add(store.panel_text(ws, [row], plain=True).strip())
     with path.open("rb") as stream:
         for line in stream:
             with suppress(ValueError, AttributeError, TypeError):
@@ -362,11 +391,11 @@ def join(ws, turn):
                 if not isinstance(text, str) or not text.strip() or row.get("isCompactSummary") or row.get("copyOf") or re.match(
                         r"\s*(?:<[a-z]|# AGENTS\.md)", text):
                     continue
-                text = _shown(store, text).strip()
-                if text in known:
+                shown = _shown(store, text).strip()
+                if text.strip() in known or shown in known:
                     break  # From here on UOS was there.
                 at = row.get("timestamp") or row.get("created_at")
-                found.append(dict(at=at if store.lanes._quota_time(at) else store.utc_now(), text=text))
+                found.append(dict(at=at if store.lanes._quota_time(at) else store.utc_now(), text=shown))
     room, rows = 64 * 1024, []
     for number, row in enumerate(reversed(found), 1):
         room -= size(row)
@@ -406,15 +435,21 @@ def by_number(rows, number, room):
     row = by_id.get(number)
     if not row or row["from"] == "system":
         return f"There is no message {number}. It can be older than 30 days."
+    parts = []
+    for quote in store.quotes(row):
+        parts.append("Quotes: " + cut(quote["text"], 300))
+        if "reply" in quote:
+            parts.append("Reply: " + quote["reply"])
     lines = [f'#{number} {row["at"][:16]} {row["from"]}' + ("" if number in standing_ids else " (does not count any more)"),
-             cut(row["text"], room // 2, room // 8)]
+             cut("\n".join([*parts, row["text"]]), room // 2, room // 8)]
     if row.get("to") in by_id:
         lines.insert(0, "Answers: " + cut(by_id[row["to"]]["text"], 400) + " " + " / ".join(by_id[row["to"]].get("options", ())))
-    lines += ["Quotes: " + cut(quote["text"], 300) for quote in store.quotes(row)[:3]]
     later = [other for other in rows if other.get("edit") == number or number in {quote["id"] for quote in store.quotes(other)}
              or other["id"] > number and other["from"] != row["from"] and other["from"] != "system"
              and other["id"] == next((r["id"] for r in rows if r["id"] > number and r["from"] != "system"), None)]
-    lines += [f'Then #{other["id"]} {other["from"]}: {cut(other["text"], 500)}' for other in later[:3]]
+    for other in later[:3]:
+        text = "\n".join(written(other))
+        lines.append(f'Then #{other["id"]} {other["from"]}: {cut(text, 500)}')
     return "\n".join(lines)
 
 
@@ -462,7 +497,7 @@ def by_words(ws, rows, asked, room):
                     places.setdefault(line.strip(), (hits, source, len(places)))
 
     for row in conversation(rows):
-        look(row["text"], f'#{row["id"]} {row["at"][:10]} {row["from"]}')
+        look("\n".join(written(row)), f'#{row["id"]} {row["at"][:10]} {row["from"]}')
     turn = store.interactive(ws)  # After a compaction the old part is still in the same file.
     seen = [turn] if turn.get("transcript") and (turn.get("past") or {}).get("compacted") else []
     for old in reversed([*sessions(ws), *seen]):

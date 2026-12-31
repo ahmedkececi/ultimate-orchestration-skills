@@ -67,6 +67,7 @@ WORDS = {
     "Check the message and try again.": "Mesajı kontrol edip tekrar dene.",
     "Keep the message within 16 KB.": "Mesaj en fazla 16 KB olmalı.",
     "Select up to 1000 characters in one message.": "Bir mesajdan en fazla 1000 karakter seç.",
+    "Write a reply of up to 2000 characters.": "En fazla 2000 karakterlik bir yanıt yaz.",
     "Quote up to 10 passages in one message.": "Bir mesajda en çok 10 alıntı yap.",
     "Choose a message to quote.": "Alıntılamak için bir mesaj seç.",
     "Choose one of your own messages to edit.": "Düzenlemek için kendi mesajlarından birini seç.",
@@ -322,9 +323,16 @@ def check_quote(quote):
                 raise RelayError("Check the message and try again.")
             check_quote(part)
         return
-    if (not isinstance(quote, dict) or quote.keys() != {"id", "text"} or not _number(quote["id"])
+    if (not isinstance(quote, dict) or quote.keys() - {"reply"} != {"id", "text"} or not _number(quote["id"])
             or not quote["id"] or not _text(quote["text"]) or len(quote["text"]) > 1000):
         raise RelayError("Select up to 1000 characters in one message.")
+    if "reply" in quote and (not _text(quote["reply"]) or len(quote["reply"]) > 2000):
+        raise RelayError("Write a reply of up to 2000 characters.")
+
+
+def redacted_quotes(row):
+    return [{key: redact(value) if key in ("text", "reply") else value for key, value in quote.items()}
+            for quote in quotes(row)]
 
 
 def _message(sender, kind, text, fields):
@@ -423,7 +431,7 @@ def post(ws, sender, kind, text, *, require_enabled=False, _held=False, _source=
                 fields[key] = redact(fields[key])
         if "options" in fields:
             fields["options"] = [redact(option) for option in fields["options"]]
-        cited = [dict(quote, text=redact(quote["text"])) for quote in quotes(fields)]
+        cited = redacted_quotes(fields)
         if cited:
             fields["quote"] = cited if len(cited) > 1 else cited[0]
         unknown = {quote["id"] for quote in cited}
@@ -667,14 +675,22 @@ def edit_note(ws, rows):
     """What the chat has to know about edited messages. It goes beside the message, so the user sees only the new version."""
     turn = interactive(ws) if any("edit" in row for row in rows) else {}
     tr = settings(ws)["lang"] == "tr"
-    start = lambda text: text if len(text) <= 300 else text[:299] + "…"
+
+    def versions(old, row):
+        texts = [panel_text(ws, [item], plain=True) for item in (old, row)]
+        # A long unchanged passage can otherwise hide the entire edit.
+        if texts[0][:300] == texts[1][:300] and texts[0] != texts[1]:
+            start = len(os.path.commonprefix(texts)) - 100
+            texts = ["…" + text[start:] for text in texts]
+        return [text if len(text) <= 300 else text[:299] + "…" for text in texts]
+
     return "\n\n".join((
         "Kullanıcı UOS panelinde daha önceki bir mesajını düzenledi. Eski hâli:\n{}\n\nYeni hâli şimdi geldi:\n{}\n\n"
         "Eskisinden sonra konuşulanları yok say ve yeni hâlinden devam et. Kullanıcı istemedikçe dosya değişikliklerini "
         "geri alma. Bu nottan söz etme." if tr else
         "The user edited an earlier message in the UOS panel. The old version:\n{}\n\nThe new version has just arrived:\n{}\n\n"
         "Ignore what was said after the old one and go on from the new version. Do not undo file changes unless the user "
-        "asks. Do not mention this note.").format(start(old["text"]), start(row["text"]))
+        "asks. Do not mention this note.").format(*versions(old, row))
         for row in rows for old in [replaced(ws, row, turn)] if old)
 
 
@@ -694,11 +710,14 @@ def panel_text(ws, rows, *, plain=False):
     def message(row):
         title = "Kullanıcı UOS panelinden yazdı" if tr else "The user wrote in the UOS panel"
         label = "Alıntı" if tr else "Quoted passage"
-        cited = [f'{label}: {quote["text"]}' for quote in quotes(row)]
-        if plain:  # The app shows it as the user's own message.
-            return "\n\n".join([*cited, row["text"]])
-        context = "".join(f"\n{quote}\n" for quote in cited)
-        return f'{title}:{context}\n{row["text"]}'
+        reply = "Yanıt" if tr else "Reply"
+        parts = []
+        for quote in quotes(row):
+            parts.append(f'{label}: {quote["text"]}')
+            if "reply" in quote:
+                parts.append(f'{reply}: {quote["reply"]}')
+        text = "\n\n".join([*parts, row["text"]])
+        return text if plain else f"{title}:\n{text}"
     return "\n\n".join(map(message, rows))
 
 

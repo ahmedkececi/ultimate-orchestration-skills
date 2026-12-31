@@ -71,6 +71,19 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(self.texts(old), [])
         self.assertEqual([row["id"] for row in memory.conversation(old, keep={1})], [1])
 
+    def test_decisions_come_from_individual_replies_or_the_message(self):
+        parts = [dict(id=1, text="Leave it red.", reply="Always use blue."), dict(id=1, text="How long?", reply="Seven days.")]
+        rows = talk(("manager", "Leave it red. How long?"), ("user", "No exceptions.", dict(quote=parts)))
+        batch = [memory.entry(rows[-1], {})]
+        known = dict(read=None, rows=[])
+        lesson = memory.lesson(batch, known)
+        phrases = ["Leave it red.", "Always use blue.", "How long?", "Seven days.", "No exceptions."]
+        self.assertEqual(sorted(phrases, key=lesson.index), phrases)
+        candidates = [*phrases, "Always use green.", "blue. Seven", "days. No exceptions."]
+        reply = json.dumps(dict(decisions=[dict(id=2, quote=text) for text in candidates]))
+        learned = memory.learned(known, batch, reply)
+        self.assertEqual([item["text"] for item in learned["rows"]], [phrases[1], *phrases[3:]])
+
     def test_an_old_decision_comes_back_with_its_later_version(self):
         rows = talk(("user", "Never attach the invoice PDF to an e-mail."), ("manager", "Understood, no invoice attachments."),
                     ("user", "Keep the receipts for seven days."), ("manager", "Done."), *[("user", f"Go on with step {n}") for n in range(30)],
@@ -116,6 +129,24 @@ class RecallTests(unittest.TestCase):
         env = patch.dict(os.environ, XDG_CONFIG_HOME=str(root / "config"))
         env.start()
         self.addCleanup(env.stop)
+
+    def test_replies_are_searchable_and_in_the_order_the_user_wrote_them(self):
+        store.post(self.ws, "manager", "message", "Use old.py? And the port?")
+        parts = [dict(id=1, text="Use old.py?", reply="Use checkout.py."), dict(id=1, text="And the port?", reply="Keep port 4417.")]
+        store.post(self.ws, "user", "message", "Go ahead.", quote=parts, place="panel")
+        rows = memory.load(self.ws)
+        self.assertEqual(memory.related(rows, "checkout.py", 2), rows[1:])
+        self.assertEqual(memory.related(rows, "old.py", 2), [])
+        self.assertIn("Keep port 4417.", memory.remind(self.ws, dict(past=dict(through=2, told=[])), "port 4417"))
+        self.assertIn("Use checkout.py.", memory.recall(self.ws, "Find checkout.py"))
+        self.assertIn("Keep port 4417.", memory.recall(self.ws, 1))
+        shown = memory.recall(self.ws, 2)
+        phrases = ["Use old.py?", "Use checkout.py.", "And the port?", "Keep port 4417.", "Go ahead."]
+        self.assertEqual(sorted(phrases, key=shown.index), phrases)
+        prompt = store.panel_text(self.ws, rows[1:], plain=True)
+        self.old.write_text(json.dumps(dict(type="user", message=dict(content=prompt))) + "\n", encoding="utf-8")
+        memory.join(self.ws, dict(client="claude", transcript=str(self.old)))
+        self.assertEqual(memory.load(self.ws), rows)
 
     def test_recall_finds_messages_command_output_and_hides_secrets(self):
         store.post(self.ws, "user", "message", "Use port 4417 for the login service.", place="chat")
