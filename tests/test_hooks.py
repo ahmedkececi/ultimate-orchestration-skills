@@ -1466,10 +1466,10 @@ class HookConfigFilesTests(unittest.TestCase):
               const $ = {session: {id: async () => "s1", cwd: async () => "/work"}, prompt: {submit: async p => log.push(p)},
                 process: {hookEnv: async () => ({CLAUDE_PLUGIN_ROOT: root}), spawn: ({argv, input}) => {
                   log.push([argv[0], argv[3], JSON.parse(input)]);
-                  const [code, ...parts] = answers.shift();
+                  const [code, ...parts] = answers.shift(), signal = code === "SIGTERM" ? code : null;
                   if (code === null) throw Error("missing");
                   const child = (async function* () { for (const text of parts) yield {stream: "stdout", text}; })();
-                  child.result = Promise.resolve({code});
+                  child.result = Promise.resolve({code: signal ? null : code, signal});
                   return child;
                 }}};
               await hooks["turn.complete"]($, e, async () => ({}));
@@ -1479,6 +1479,8 @@ class HookConfigFilesTests(unittest.TestCase):
             (async () => {
               await run("/plugin", [[0, '{"text": "Ye', 's"}']]);
               await run("C:\\\\x\\\\uos-benchmarks", [[null], [0]]);
+              await run("C:\\\\x\\\\uos-benchmarks", [[9009], [0]]);
+              await run("C:\\\\x\\\\uos-benchmarks", [["SIGTERM"]]);
               await run("/plugin", [[0]], {agentId: "a1"});
               console.log(JSON.stringify(out));
             })();'''
@@ -1488,7 +1490,7 @@ class HookConfigFilesTests(unittest.TestCase):
         copy = "C:\\x\\uos-benchmarks/scripts/orchestration_hook.py"
         self.assertEqual(json.loads(result.stdout), [
             [["python3", "/plugin/skills/uos-benchmarks/scripts/orchestration_hook.py", sent], {"text": "Yes", "asUser": True}],
-            [["python3", copy, sent], ["python", copy, sent]], []])
+            *[[["python3", copy, sent], ["python", copy, sent]]] * 2, [["python3", copy, sent]], []])
 
     def test_codex_windows_commands_pass_input_arguments_and_exit_status(self):
         hooks = json.loads((REPO_ROOT / "examples/hooks/codex-hooks.json").read_text())["hooks"]

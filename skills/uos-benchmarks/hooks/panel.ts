@@ -14,7 +14,9 @@ async function listen($: EngineInterface) {
       let out = ''
       const child = $.process.spawn({ argv: [python, ...argv], env, input })
       for await (const { stream, text } of child) if (stream === 'stdout') out += text
-      if ((await child.result).code !== 0) continue
+      const { code, signal } = await child.result
+      if (signal) return // The session has ended or a newer version of this file waits now.
+      if (code !== 0) continue
       if (out) await $.prompt.submit({ text: JSON.parse(out).text, asUser: true })
       return
     } catch {}

@@ -1121,8 +1121,7 @@ function relayNow() {
     local(`Your chat in ${app} manages this project.`,{claude:"Claude Code'daki sohbetin yönetiyor.",
       codex:"Codex'teki sohbetin yönetiyor.",antigravity:"Antigravity'deki sohbetin yönetiyor."}[delivery.client]),
     delivery.background ? local("UOS is continuing this chat in the background.","UOS aynı sohbete arka planda devam ediyor.")
-      : delivery.note ? local("You can write here, but give approvals in Claude Code. It does not count approvals from here.",
-        "Buradan da yazabilirsin ama onayları Claude Code'da ver. Buradan yazılan onayı saymaz.")
+      : delivery.note ? local("You can write here, but give approvals in Claude Code.","Buradan yazabilirsin ama onayları Claude Code'da ver.")
       : local("Write here or in the app.","Buradan da uygulamadan da yazabilirsin.")];
   return [local("Your own chat manages now.","Şu an kendi sohbetin yönetiyor."),
     phase==="off" ? local("Turn on automatic handover to write here.","Buradan yazmak için otomatik devri aç.")
