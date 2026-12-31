@@ -376,6 +376,26 @@ class RelayPanelTests(unittest.TestCase):
         self.assertEqual([web_panel.model_name(m) for m in ("gemini-4-neon-high", "claude-opus-5-6", "new-model-2")],
                          ["Neon 4 (high)", "Opus 5.6", "New model 2"])
 
+    def test_api_rows_reach_the_panel(self):
+        row = self.relay.rows[0]
+        row.update(pool="api:lab", api=True, model="deepseek-one", models=["deepseek-one"], effort="default",
+                   efforts=["default"], on=False, recommended="default")
+        found = web_panel.Reader(self.ws, False).relay_snapshot()
+        choice = next(r for r in found["candidates"] if r["pool"] == "api:lab")
+        self.assertTrue(choice["api"])
+        self.assertFalse(choice["on"])
+        self.assertEqual(choice["models"], [["deepseek-one", "Deepseek one"]])
+        view = self.relay.snapshot(self.ws)
+        for i, account in enumerate(view["candidates"], 1):
+            account["place"] = i
+        for lang, warning in (("en", "Costs money"), ("tr", "API hesabının")):
+            screen = web_panel.dashboard.Dashboard([self.ws], lang)
+            screen.width = 80
+            lines = screen.relay_project(self.ws, view, base.NOW, "")
+            text = "".join(part[0] for line, _ in lines for part in line)
+            self.assertIn("API · Work", text)
+            self.assertIn(warning, text)
+
     def test_demo_uses_only_memory(self):
         with patch("subprocess.Popen", side_effect=AssertionError):
             self.serve()
@@ -542,6 +562,28 @@ class RelayPanelTests(unittest.TestCase):
             self.assertEqual(actions, [dict(action="automatic", on=True), dict(action="limit", pool="codex:work", limit=15, target=""),
                                        dict(action="limit", pool="codex:work", limit=15, target="claude:second"),
                                        dict(action="limit", pool="codex:work", limit=0, target="")])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_api_manager_controls_and_cost(self):
+        page = """
+            data.demo=false;
+            data.api={accounts:[],store:"file",providers:{DeepSeek:"example.invalid"}};
+            const row=data.relay.candidates[0];
+            Object.assign(row,{api:true,on:false,model:"one",models:[["one","One"]],effort:"default",efforts:["default"]});
+            go("managers");
+            const account=()=>find("manager-"+row.pool);
+            const note=lang==="tr" ? "API hesabının parasını" : "Costs money";
+            out.push(account().textContent.includes(note),account().textContent.includes("API"),!!find("add-api"),
+              !find("model-"+row.pool),!find("effort-"+row.pool));
+            row.on=true;
+            row.models.push(["two","Two"]);
+            render();
+            out.push(!account().textContent.includes(note),!!find("model-"+row.pool));
+            await press("add-api");
+            out.push(tab==="api",!!find("api-next"));
+        """
+        for lang in ("en", "tr"):
+            self.assertEqual(self.run_page(page, lang), [True]*9)
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
     def test_both_screens_in_both_languages(self):

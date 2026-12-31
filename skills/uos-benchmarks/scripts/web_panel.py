@@ -614,7 +614,8 @@ class Reader:
                     **{key: {"pool": found[key]["pool"], "label": found[key]["label"], "model": model_name(found[key]["model"]),
                              "effort": found[key]["effort"]}
                        if found[key] else None for key in ("manager", "first")},
-                    "candidates": [dict({key: row[key] for key in RELAY_ROW},
+                    "candidates": [dict({key: row[key] for key in RELAY_ROW}, api=row.get("api", False),
+                                        unlimited=row.get("unlimited", False),
                                         reset=moment(row["reset"]), models=[[model, model_name(model)] for model in
                                                                             dict.fromkeys([*row["models"], row["model"]])])
                                    for row in found["candidates"]],
@@ -971,6 +972,8 @@ class Handler(BaseHTTPRequestHandler):
         self.server.used = time.monotonic()
         try:
             result = api_accounts.action(workspace, fields, self.server.api_drafts)
+            if fields["action"] == "remove" and relay_state:
+                relay_state.remove_api(workspace, fields["pool"])
         except api_accounts.Problem as error:  # Only UOS's own words.
             return self.answer(400, *error.texts)
         except Exception:

@@ -4,7 +4,9 @@
 
 In the panel, open **Accounts → Add with an API key**. Choose a provider or enter a trusted
 address, with or without `https://` and `/v1`. That server receives the key to list models. Pick
-models. If one is missing, press **Not in the list?** and type its exact name. You can give the
+models. Press **Not in the list?** and type part of a name to see matches. Tap one to tick it.
+**Continue** selects a single match for you. If several match, choose one first. If none match,
+enter the exact name and check the warning before the trial. You can give the
 account a name of your own. Otherwise UOS calls it `DeepSeek-1`, for example. Use Claude Code for Anthropic Messages or Codex for Responses. Install
 the matching app first. EVREN wants you to accept its terms of use on its site before the first call.
 GLM needs a typed name. For a Qwen workspace, use its own address. Gemini API is left out
@@ -18,13 +20,17 @@ The account gets the models that pass. The panel says why another one failed. Sp
 Set a hard cap at the provider. Ask your coordinator to show you the proposed project profile
 change and wait for your approval before allowing paid work.
 
-**New key** replaces the key without a paid test. **Remove** deletes the account and its key.
+Models that pass also appear in [Managers](relay.md). The account starts off. Turn it on only
+if you agree to spend its money or tokens and send your chat and project files to the provider.
+The manager and workers share the budget. A manager reads the project and the chat at every step, so it uses many more tokens than a worker. Removing the account also removes it from the handover order.
+
+**New key** replaces the key without a paid test. **Change limit** sets a new total. What was spent still counts. **Remove** deletes the account and its key.
 Do this on the computer. Keys stay in the login Keychain on macOS, in a file protected by
 Windows DPAPI for your user, or in the Linux key store through `secret-tool`. Without that tool,
 the panel warns before using an unencrypted private file (0600). Store failures stop the operation.
 Remove the account before moving the project. The key is tied to this computer, project path and card.
 
-Sandboxed workers get a temporary local address and job token. They never receive the key or
+API managers and workers get a temporary local address and job token. They never receive the key or
 its storage name. A program running as your user could still ask the system key store directly
 or read your private files. Use trusted projects and providers.
 
@@ -91,8 +97,10 @@ on the card and `"restricted_data":true` in the profile. Keep private files out 
 
 Panelde **Hesaplar → API anahtarıyla ekle** seçeneğini aç. Sağlayıcı seç veya güvendiğin
 adresi gir. `https://` ve `/v1` kısımlarını yazman gerekmez. Model listesini almak için anahtar bu
-sunucuya gönderilir. Modelleri seç. Biri eksikse **Listede yok mu?** yazısına
-basıp tam adını yaz. Hesaba kendi istediğin adı verebilirsin. Vermezsen UOS örneğin `DeepSeek-1` der. Anthropic Messages için Claude Code,
+sunucuya gönderilir. Modelleri seç. **Listede yok mu?** yazısına basıp adın bir kısmını yaz.
+Eşleşen modellerden birine dokunursan kutusu işaretlenir. Tek eşleşme varsa **Devam et** onu
+kendiliğinden seçer. Birden çok eşleşme varsa önce birini seç. Hiçbiri eşleşmezse tam adı yaz
+ve denemeden önce uyarıyı kontrol et. Hesaba kendi istediğin adı verebilirsin. Vermezsen UOS örneğin `DeepSeek-1` der. Anthropic Messages için Claude Code,
 Responses için Codex kurulu olmalı. EVREN'de önce kendi sitesinde kullanım şartlarını kabul et.
 GLM için adı elle yaz. Qwen çalışma alanın varsa kendi adresini kullan. Gemini API bu iki
 biçimi desteklemediği için listede yok.
@@ -104,14 +112,19 @@ eder. Bu yaklaşık 3.000 token ve modelin düşünmesi kadar tutar. Başarısı
 Kesin sınırı sağlayıcıda ayarla. Ücretli işler için yöneticinden proje profilinde yapacağı
 değişikliği göstermesini ve onayını beklemesini iste.
 
-**Yeni anahtar** ücretli deneme yapmadan anahtarı değiştirir. **Kaldır** hesabı ve anahtarı siler.
+Denemeyi geçen modeller [Yöneticiler](relay.md) bölümünde de görünür. Hesap başta kapalıdır.
+Yalnızca hesabın parasını veya tokenini harcamayı ve sohbetinle proje dosyalarını sağlayıcıya
+göndermeyi kabul ediyorsan aç. Yönetici ve işçiler aynı bütçeyi kullanır. Yönetici her adımda projeyi ve sohbeti okur, bu yüzden bir işçiden çok daha fazla token harcar.
+Hesabı kaldırınca devir sırasından da çıkar.
+
+**Yeni anahtar** ücretli deneme yapmadan anahtarı değiştirir. **Sınırı değiştir** yeni bir toplam belirler. Önceki harcama da sayılır. **Kaldır** hesabı ve anahtarı siler.
 Bu işlemler yalnızca bilgisayarda yapılır. Anahtar macOS'te oturum anahtar zincirinde,
 Windows'ta kullanıcıya özel DPAPI ile şifrelenmiş dosyada, Linux'ta `secret-tool` ile sistemin
 anahtar deposunda saklanır. Linux'ta bu araç yoksa panel şifresiz özel dosya (0600) kullanmadan
 önce uyarır. Depo hatasında işlem durur. Anahtar bu bilgisayara, proje yoluna ve bağlantıya
 bağlıdır. Projeyi taşımadan önce hesabı kaldır.
 
-Yalıtılmış ortamda çalışan işçilere geçici bir yerel adres ve işe özel erişim kodu verilir.
+API kullanan yöneticilere ve işçilere geçici bir yerel adres ve işe özel erişim kodu verilir.
 Anahtar ve depodaki adı verilmez. Aynı kullanıcıyla çalışan bir program yine de sistemin
 anahtar deposuna başvurabilir veya özel dosyalarını okuyabilir. Güvendiğin projeleri ve sağlayıcıları kullan.
 

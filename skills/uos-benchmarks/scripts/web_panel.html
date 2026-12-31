@@ -195,6 +195,7 @@ nav .pill.warn { background:#f5c768; color:#1d1503; font-size:.6875rem; text-ali
 .manager.titles { min-height:42px; font-weight:610 }
 .manager .edit { margin:-6px 0 -7px 18px; font-size:.8125rem }
 .manager .edit .mobile-model { display:none }
+.manager .fixed { overflow-wrap:anywhere }
 .manager .limits { grid-column:2/-1; margin:6px 0; max-width:100% }
 .order-head { flex-wrap:wrap }
 .order-head p { flex-basis:100%; margin:0 }
@@ -422,7 +423,7 @@ svg.sign { fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:roun
   .manager .limits { display:grid; grid-template-columns:minmax(0,1fr); gap:6px }
   .manager .limits select { grid-column:1; margin:0 }
   .manager .switch { grid-area:1/3 }
-  .manager.titles,.manager:not(:has([aria-expanded=true])) select { display:none }
+  .manager.titles,.manager .fixed,.manager:not(:has([aria-expanded=true])) select { display:none }
   .manager select { grid-column:2/-1; margin-top:6px; font-size:max(16px,1rem) }
   .manager select+select { margin-bottom:6px }
   .manager .note { margin-top:2px }
@@ -750,12 +751,13 @@ function accountRow(a) {
 let apiForm=null, apiDraft="";
 const apiTitle = () => local("Add with an API key","API anahtarıyla ekle");
 const apiAvailable = () => !phone && !data.demo && data.api;
+const addApi = () => button("add-api",()=>{go("api"); openApi()},"line caption",apiTitle(),chevron());
 function apiLink() {
   if (!apiAvailable()) return null;
   const accounts=data.api.accounts;
   return div("",accounts.length ? button("api-accounts",()=>go("api"),"line caption",
     span("",local("API accounts","API hesapları"),span("note",accounts.map(a=>a.name).join(", "))),chevron()) : null,
-    button("add-api",()=>{go("api"); openApi()},"line caption",apiTitle(),chevron()));
+    addApi());
 }
 function cancelApi() {
   if (apiDraft) post("api",{action:"cancel",draft:apiDraft}).catch(()=>{});
@@ -774,20 +776,24 @@ function apiPage() {
       local("Estimated spending","Tahmini harcama")+" · "+(limit>=noLimit ? amount(spent)+" "+unit+local(" · no limit"," · sınır yok") : amount(spent)+" / "+amount(limit)+" "+unit);
     nodes.push(div("card stack api",el("h2","",name),div("note",address+" · "+pool),div("",models.join(", ")),
       div("dim",spend),div("controls",button("replace-"+pool,()=>openApi(account),"big",local("New key","Yeni anahtar")),
-        button("remove-"+pool,()=>openApi(account,true),"big bad",local("Remove","Kaldır")))));
+        limit==null ? null : button("limit-"+pool,()=>openApi(account,"limit"),"big",local("Change limit","Sınırı değiştir")),
+        button("remove-"+pool,()=>openApi(account,"remove"),"big bad",local("Remove","Kaldır")))));
   }
   nodes.push(div("note",local("To use a model for paid work, ask your coordinator to add it to the project profile with your approval.",
     "Ücretli işlerde kullanmak için yöneticinden modeli senin onayınla proje profiline eklemesini iste.")));
   return nodes;
 }
-function openApi(account=null, remove=false) {
+const noStop = () => local("UOS then only counts the tokens and never stops. Set a limit with your provider.",
+  "UOS o zaman yalnızca tokenleri sayar, harcamayı durdurmaz. Sınırı sağlayıcında koy.");
+function openApi(account=null, what="") {
+  const remove=what==="remove";
   const box=apiForm=div("card stack api"), step=div("stack"), status=div("note");
   box.key="api-editor";
   status.setAttribute("role","status");
   const cancel=button("cancel-api",()=>{cancelApi(); render()},"big",local("Cancel","Vazgeç"));
   const store=account?.store || data.api.store;
   const title=remove ? local("Remove account and delete its key?","Hesap ve anahtarı silinsin mi?") :
-    account ? local("New key","Yeni anahtar") : apiTitle();
+    what==="limit" ? local("Change limit","Sınırı değiştir") : account ? local("New key","Yeni anahtar") : apiTitle();
   box.append(div("caption",el("h2","",title),cancel),step,status);
   function field(label,type="text") {
     const input=el("input");
@@ -840,6 +846,25 @@ function openApi(account=null, remove=false) {
   if (account) step.append(el("b","",account.name),div("dim",account.address));
   if (remove) {
     next(local("Delete both","İkisini de sil"),()=>send({action:"remove",pool:account.pool},saved));
+  } else if (what==="limit") {
+    const tokens=account.unit==="tokens", limit=field(local("New limit in total","Yeni toplam sınır")+" · "+(tokens ? "token" : "USD"),"number");
+    const row=step.lastChild, open=el("input"), warn=div("warn",noStop());
+    open.type="checkbox";
+    open.checked=account.limit>=noLimit;
+    if (!open.checked) limit.valueAsNumber=account.limit;
+    const show=()=>{ row.hidden=open.checked; warn.hidden=!open.checked };
+    open.onchange=show;
+    step.append(div("note",local("What you have used so far counts too.","Şimdiye kadar harcadığın da bu sınıra dahildir.")));
+    if (tokens) step.append(el("label","label",open,local("No limit","Sınır yok")),warn);
+    show();
+    next(local("Save","Kaydet"),()=>{
+      const amount=open.checked ? noLimit : limit.valueAsNumber;
+      if (!(amount>0) || tokens && !Number.isInteger(amount)) {
+        status.textContent=local("Set a limit. Use whole numbers for tokens.","Sınır belirle. Token için tam sayı gir.");
+        return;
+      }
+      send({action:"limit",pool:account.pool,amount},saved);
+    });
   } else {
     let provider, address, runner;
     if (!account) {
@@ -873,11 +898,12 @@ function openApi(account=null, remove=false) {
   function choose({draft,models,status:answered,unit:asked}) {
     apiDraft=draft;
     step.replaceChildren();
-    const list=div("api-list");
+    const list=div("api-list"), checks=new Map();
     for (const model of models) {
       const check=el("input");
       check.type="checkbox";
       check.value=model;
+      checks.set(model,check);
       list.append(el("label","label",check,model));
     }
     const refused=answered===401 || answered===403;
@@ -885,19 +911,41 @@ function openApi(account=null, remove=false) {
         "Sağlayıcı model listesi için anahtarı kabul etmedi. Vazgeçip anahtarı kontrol et veya sitesinde kullanım şartlarını kabul et. ")
       : answered===0 ? local("No server answered at this address. Check it. ","Bu adresten cevap gelmedi. Adresi kontrol et. ") : "")
       +local("No list available. Enter the exact model name, for example deepseek-v4.1-flash.","Liste alınamadı. Modelin tam adını yaz, örneğin deepseek-v4.1-flash.")));
-    const manual=field(local("Exact model name of the provider, separated by commas","Sağlayıcıdaki tam model adı, birden fazlaysa virgülle ayır"));
+    const manual=field(models.length ? local("Model name or a part of it, separated by commas","Model adı veya bir kısmı, birden fazlaysa virgülle ayır") :
+      local("Exact model name of the provider, separated by commas","Sağlayıcıdaki tam model adı, birden fazlaysa virgülle ayır"));
     const typed=step.lastChild, missing=button("api-missing",()=>{typed.hidden=false; missing.hidden=true; manual.focus()},"note",
       local("Not in the list?","Listede yok mu?"));
     typed.hidden=models.length>0;
     missing.hidden=!models.length;
     step.insertBefore(missing,typed);
+    const suggestions=div("controls");
+    step.append(suggestions);
+    const clean=name=>name.toLowerCase().replace(/[^a-z0-9]/g,"");
+    const parts=()=>manual.value.split(",").map(name=>name.trim()).filter(Boolean);
+    function matches(name) {
+      const part=clean(name);
+      const found=part ? models.filter(model=>clean(model).includes(part)) : [], exact=found.filter(model=>clean(model)===part);
+      return exact.length ? exact : found;
+    }
+    function suggest(name) {
+      suggestions.replaceChildren(...matches(name).map(model=>button("suggest-"+model,()=>{
+        checks.get(model).checked=true;
+        manual.value=parts().filter(part=>part!==name).join(", ");
+        manual.oninput();
+      },"pill",model)));
+      suggestions.hidden=!suggestions.childNodes.length;
+    }
+    manual.oninput=()=>{
+      status.textContent="";
+      suggest(manual.value.split(",").pop().trim());
+    };
+    suggestions.hidden=true;
     const nickname=field(local("Name of the account, only for you (optional)","Hesaba vereceğin ad, yalnızca sen görürsün (isteğe bağlı)"));
     nickname.maxLength=24;
     const limit=field(local("Limit in total","Toplam sınır"),"number"), limitRow=step.lastChild;
     const unit=picker("api-unit",asked,[["USD","USD"],["tokens",local("Tokens","Token")]],local("Unit","Birim"),()=>{});
     const inTokens=span("note",local("Tokens. UOS does not know the prices of this address.","Token. UOS bu adresin fiyatlarını bilmiyor."));
-    const open=el("input"), warn=div("warn",local("UOS then only counts the tokens and never stops. Set a limit with your provider.",
-      "UOS o zaman yalnızca tokenleri sayar, harcamayı durdurmaz. Sınırı sağlayıcında koy."));
+    const open=el("input"), warn=div("warn",noStop());
     open.type="checkbox";
     const show=()=>{
       limitRow.hidden=open.checked;
@@ -909,8 +957,20 @@ function openApi(account=null, remove=false) {
     step.append(unit,inTokens,el("label","label",open,local("No limit","Sınır yok")),warn);
     show();
     next(local("Continue","Devam et"),()=>{
-      const selected=Array.from(list.querySelectorAll(":checked"),node=>node.value);
-      const names=[...new Set([...selected,...manual.value.split(",").map(m=>m.trim()).filter(Boolean)])];
+      const other=[];
+      for (const part of parts()) {
+        const found=matches(part);
+        if (found.length>1) {
+          suggest(part);
+          status.textContent=local("Choose one of these models.","Bu modellerden birini seç.");
+          return;
+        }
+        if (found.length) checks.get(found[0]).checked=true;
+        else other.push(part);
+      }
+      manual.value=other.join(", ");
+      manual.oninput();
+      const names=[...new Set([...models.filter(model=>checks.get(model).checked),...other])];
       const tokens=open.checked || asked==="tokens" || unit.value==="tokens", most=limit.valueAsNumber;
       if (!names.length || !open.checked && (!(most>0) || tokens && !Number.isInteger(most))) {
         status.textContent=local("Choose a model and set a limit. Use whole numbers for tokens.",
@@ -1534,7 +1594,7 @@ function managerStatus(row) {
     unknown:local("quota not known yet","kotası henüz bilinmiyor"), login:local("sign in needed","giriş gerekli"), closed:local("closed","kapalı"),
     protected:local("protected, used last","korumalı, en son kullanılır"), restricted:local("cannot manage this project","bu projeyi yönetemez"),
     missing:local("its app is not installed","uygulaması kurulu değil")};
-  const free = row.pct==null ? "" : pct(Math.max(0,100-row.pct))+local(" left"," kaldı");
+  const free = row.pct==null ? "" : row.unlimited && row.status==="ready" ? local("no limit","sınır yok") : pct(Math.max(0,100-row.pct))+local(" left"," kaldı");
   return [row.status==="ready" && free ? null : words[row.status] || row.status,free].filter(Boolean).join(" · ");
 }
 // The same names in every language, as the model makers write them.
@@ -1560,17 +1620,20 @@ function handoverLimit(row, rows) {
   const choices = rows.filter(r=>r.pool!==pool).map(r=>[r.pool,r.label]);
   const save = (limit,target) => changeRelay({action:"limit",pool,limit,target});
   return div("controls limits",span("dim",title),
-    picker("limit-"+pool,limit,left,title+" · "+row.label,value=>save(Number(value),target)),
+    row.unlimited ? span("",local("the provider stops","sağlayıcı durdurunca")) :
+      picker("limit-"+pool,limit,left,title+" · "+row.label,value=>save(Number(value),target)),
     !data.relay.automatic ? span("dim",to) : null,
-    !data.relay.automatic ? picker("target-"+pool,target,[["",local("Next in order","Sıradaki")],...choices],to+" · "+row.label,
-      value=>save(limit,value)) : null);
+    data.relay.automatic ? null : row.api && !choices.length ? span("",local("Next in order","Sıradaki")) :
+      picker("target-"+pool,target,[["",local("Next in order","Sıradaki")],...choices],to+" · "+row.label,value=>save(limit,value)));
 }
 function managerRow(row, i, rows) {
   const [client,shade] = {claude:["Claude","claude"],codex:["Codex","codex"],agy:["Antigravity","gemini"]}[row.client] || [row.client,"other"];
   const {pool,on} = row, manages = data.relay.phase==="running" && data.relay.manager?.pool===pool;
   const tone = row.status==="ready" ? "" : row.status==="full" ? "bad" : "warn";
-  const choice = picker("model-"+pool,row.model,row.models,local("Model of ","Model: ")+row.label,model=>changeRelay({action:"model",pool,model}));
-  const level = picker("effort-"+pool,row.effort,row.efforts.map(id=>[id,levelName(id)]),local("Thinking level of ","Düşünme seviyesi: ")+row.label,
+  const choice = row.api && row.models.length===1 ? span("fixed",row.models[0][1]) :
+    picker("model-"+pool,row.model,row.models,local("Model of ","Model: ")+row.label,model=>changeRelay({action:"model",pool,model}));
+  const level = row.api ? span("fixed dim",local("Default","Varsayılan")) :
+    picker("effort-"+pool,row.effort,row.efforts.map(id=>[id,levelName(id)]),local("Thinking level of ","Düşünme seviyesi: ")+row.label,
     effort=>changeRelay({action:"effort",pool,effort}));
   const step = (by, sign, title) => {
     const end = !rows[i+by], node = button((by<0 ? "up-" : "down-")+pool,()=>end || changeRelay({action:"move",pool,step:by}),"big",sign);
@@ -1580,19 +1643,21 @@ function managerRow(row, i, rows) {
   };
   const model = row.models.find(([id])=>id===row.model)?.[1];
   const target = rows.find(r=>r.pool===row.target);
-  const limit = local("Hand over at "+pct(row.limit)+" left",pct(row.limit)+" kalınca devret")+(target ? " → "+target.label : "");
+  const limit = (row.unlimited ? local("Hand over when the provider stops","Sağlayıcı durdurursa devret") : local("Hand over at "+pct(row.limit)+" left",pct(row.limit)+" kalınca devret"))+(target ? " → "+target.label : "");
   const edit = button("edit-"+pool,()=>{
     editing=editing===pool ? null : pool;
     render();
-  },"edit",span("",span("mobile-model",model," · ",levelName(row.effort)," · "),limit),chevron());
+  },"edit",span("",span("mobile-model",model," · ",row.api ? null : levelName(row.effort)+" · "),limit),chevron());
   edit.setAttribute("aria-expanded",editing===pool);
   edit.setAttribute("aria-label",row.label+" · "+edit.textContent);
   const node = div("manager"+(on ? "" : " off"),span("rank",on ? rows.slice(0,i+1).filter(r=>r.on).length : "–"),
-    span("who",span("label",marker(providerColor(shade),true),el("strong","",row.label),
+    span("who",span("label",marker(providerColor(shade),true),el("strong","",row.label),row.api ? span("pill","API") : null,
       manages ? span("pill good",local("Managing","Yönetiyor"))
         : data.relay.following===pool ? span("pill",local("Next","Sıradaki"))
         : row.status==="full" ? span("pill bad",local("Full","Dolu")) : null),
-      span("note",client," · ",span(on ? tone : "",managerStatus(row))),edit),
+      span("note",row.api && row.client==="claude" ? "Claude Code" : client," · ",span(on ? tone : "",managerStatus(row))),
+      row.api && !on ? span("note warn",local("Costs money or tokens of your API account. Your chat and project files go to this provider.",
+        "API hesabının parasını veya tokenini harcar. Sohbetin ve proje dosyaların bu sağlayıcıya gider.")) : null,edit),
     choice,level,toggle("use-"+pool,on,row.label,()=>changeRelay({action:"use",pool,on:!on})),
     editing===pool ? handoverLimit(row,rows) : null,
     reordering ? span("tools",step(-1,"↑",local("Move up","Yukarı al")),step(1,"↓",local("Move down","Aşağı al"))) : null);
@@ -1725,6 +1790,7 @@ function managers() {
     handover.append(div("setting",el("b","",[who,automatic && next?.label].filter(Boolean).join(" → ") || relayNow()[0]),control("handover")));
   } else if (enabled) handover.append(div("dim",relayNow().join(" ")));
   nodes.push(chat,handover,relayWarnings(),head,list);
+  if (apiAvailable()) nodes.push(addApi());
   if (enabled) nodes.push(section(local("When should it ask you?","Sana ne zaman sorsun?"),modeRows()));
   return nodes;
 }
@@ -2266,13 +2332,13 @@ function managerSettings() {
   const later = name!==manager.model || !adapt && effort!==manager.effort;
   const nodes = [div("option-line",el("h2","","Model"),row.models.length===1 ? name :
     segments("pick-model","Model",model,row.models,model=>changeRelay({action:"model",pool,model}))),
-    caption(local("Thinking level","Düşünme seviyesi"),(adapt && effort!==manager.effort ? local("now: ","şu an: ")+levelName(manager.effort)+" · " : "")
+    row.api ? null : caption(local("Thinking level","Düşünme seviyesi"),(adapt && effort!==manager.effort ? local("now: ","şu an: ")+levelName(manager.effort)+" · " : "")
       +local("recommended: ","önerilen: ")+levelName(row.recommended)),
-    segments("pick-effort",local("Thinking level","Düşünme seviyesi"),effort,row.efforts.map(id=>[id,levelName(id)]),effort=>changeRelay({action:"effort",pool,effort}),effort!==manager.effort),
+    row.api ? null : segments("pick-effort",local("Thinking level","Düşünme seviyesi"),effort,row.efforts.map(id=>[id,levelName(id)]),effort=>changeRelay({action:"effort",pool,effort}),effort!==manager.effort),
     later ? el("p","note",local("Counts from the manager's next step.","Yöneticinin sonraki adımında geçerli olur.")) : null,
-    div("line",span("",local("The manager may change it when needed","Gerekince yönetici değiştirebilsin")),
+    row.api ? null : div("line",span("",local("The manager may change it when needed","Gerekince yönetici değiştirebilsin")),
       toggle("relay-adapt",adapt,local("The manager may change its thinking level","Yönetici düşünme seviyesini değiştirebilsin"),()=>changeRelay({action:"adapt",on:!adapt})))];
-  if (row.client==="codex") nodes.push(div("option-line",el("h2","",local("Speed","Hız")),
+  if (!row.api && row.client==="codex") nodes.push(div("option-line",el("h2","",local("Speed","Hız")),
     speeds("pick-speed",fast ? "fast" : "normal",id=>changeRelay({action:"fast",pool,on:id==="fast"}))),
     el("p","note",local("Fast mode uses twice the quota. It stops at 10% left.","Hızlı mod iki kat kota harcar. %10 kalınca durur.")));
   if (context) {
@@ -2289,6 +2355,9 @@ function quotaSheet() {
   const current = a => Boolean(pool && accountKey(a.key)===accountKey(pool));
   const rows = groups.sort((a,b)=>now(b[0])-now(a[0])).flatMap(([p,group])=>[el("h2","",label(p)),
     ...[...group].sort((a,b)=>current(b)-current(a)).map(accountRow)]);
+  const paid = name => data.relay.candidates.find(r=>r.api && r.on && r.label===name);
+  const budgets = data.budgets.filter(b=>paid(b.name)).sort((a,b)=>(paid(b.name).pool===pool)-(paid(a.name).pool===pool)).map(budgetRow);
+  rows[pool?.startsWith("api:") ? "unshift" : "push"](...budgets);
   return [...managerSettings(),div("line",el("strong","",local("Quota left","Kalan kota")),
     button("relay-order",()=>go("managers",true),"pill",local("Change the order","Sırayı değiştir"))),
     ...(rows.length ? rows : [empty(data.hints[lang])])];

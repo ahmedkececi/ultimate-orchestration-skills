@@ -266,7 +266,11 @@ def change(ws, fields):
         card = cards[pool]
         if not ai.panel_card(card):
             raise ValueError
-        if fields["action"] == "remove":
+        if fields["action"] == "limit":
+            if type(fields["amount"]) not in (int, float):
+                raise ValueError
+            ai.set_budget(ws, pool, card, fields["amount"])
+        elif fields["action"] == "remove":
             ai.remove_key(ws, pool, card)
             del cards[pool]
             ai.lanes._write_json_atomic(path, cards)
@@ -283,7 +287,7 @@ def action(ws, fields, drafts):
     kind = fields["action"]
     if kind == "models":
         return start(ws, fields, drafts)
-    if kind in ("replace", "remove"):
+    if kind in ("replace", "remove", "limit"):
         return change(ws, fields)
     token = fields["draft"]
     draft = drafts.get(token)

@@ -2383,6 +2383,8 @@ def _relay_warning(store, root, path, turn):
     current = turn["manager"]
     pool, model = current["pool"], current["model"]
     provider = pool.partition(":")[0]
+    if provider == "api":
+        return False
     data = store.read_quota.load_state(quota)
     model = model.removesuffix("-high") if provider == "gemini" else model
     pct, reset = store._quota(store.quota_entries(data, pool, model), provider, datetime.now(timezone.utc))

@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import api_bridge
 import resolve_lanes as lanes
+import runners
 import secret_store
 import shared_quota
 from benchmarks import price_text
@@ -606,10 +607,14 @@ def check_limit(ws, pool, card, now):
         raise ValueError("Limit check failed. Stop and check quota settings.")
 
 
-def client(card, model, home, key, effort, *, trial=False):
-    """The command of a worker. A trial leaves out the long texts, so that it costs little."""
+def client_options(card, model, home, key, effort="default", *, trial=False):
+    """Only the private home and this turn's address and token reach the client."""
     env = {"PATH": os.environ["PATH"], "HOME": str(home), "TMPDIR": str(home / "tmp")}
-    (home / "tmp").mkdir()
+    (home / "tmp").mkdir(mode=0o700, exist_ok=True)
+    if os.name == "nt":
+        env.update({k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR", "PATHEXT", "COMSPEC") if k in os.environ})
+        env.update(USERPROFILE=str(home), APPDATA=str(home), LOCALAPPDATA=str(home), TEMP=env["TMPDIR"], TMP=env["TMPDIR"])
+    cmd = []
     url = card["base_url"]
     if card["runner"] == "claude":
         env.update(CLAUDE_CONFIG_DIR=str(home), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
@@ -617,18 +622,8 @@ def client(card, model, home, key, effort, *, trial=False):
                    ANTHROPIC_SMALL_FAST_MODEL=model, CLAUDE_CODE_SUBAGENT_MODEL=model,
                    ANTHROPIC_DEFAULT_OPUS_MODEL=model, ANTHROPIC_DEFAULT_SONNET_MODEL=model,
                    ANTHROPIC_DEFAULT_HAIKU_MODEL=model, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1")
-        tools = "Read,Edit,Write" if trial else "Read,Edit,Write,Glob,Grep"
-        # Not --bare: it takes away Write, so that a model cannot create files. --restricted leaves out project settings.
-        cmd = ["claude", "-p", "--restricted", "--strict-mcp-config", "--no-session-persistence",
-               "--tools", tools, "--allowedTools", tools,
-               "--model", model, "--output-format", "json"]
-        if effort in ("low", "medium", "high", "xhigh", "max"):
-            cmd.extend(["--effort", effort])
-        if trial:
-            cmd.extend(["--system-prompt", TRIAL_RULES])
     else:
         env["CODEX_HOME"] = str(home)
-        cmd = ["codex", "exec", "--ignore-user-config", "--ephemeral", "--json", "-s", "workspace-write", "-m", model]
         settings = {"model_provider": "uos", "model_providers.uos.name": "UOS",
                     "model_providers.uos.base_url": url, "model_providers.uos.wire_api": "responses",
                     "review_model": model, "shell_environment_policy.inherit": "none", "allow_login_shell": False,
@@ -645,7 +640,25 @@ def client(card, model, home, key, effort, *, trial=False):
             settings["model_reasoning_effort"] = effort
         for name, value in settings.items():
             cmd.extend(["-c", f"{name}={json.dumps(value)}"])
-        cmd.append("-")
+    return cmd, env
+
+
+def client(card, model, home, key, effort, *, trial=False):
+    """The command of a worker. A trial leaves out the long texts, so that it costs little."""
+    options, env = client_options(card, model, home, key, effort, trial=trial)
+    if card["runner"] == "claude":
+        tools = "Read,Edit,Write" if trial else "Read,Edit,Write,Glob,Grep"
+        # Not --bare: it takes away Write, so that a model cannot create files. --restricted leaves out project settings.
+        cmd = ["claude", "-p", "--restricted", "--strict-mcp-config", "--no-session-persistence",
+               "--tools", tools, "--allowedTools", tools,
+               "--model", model, "--output-format", "json"]
+        if effort in ("low", "medium", "high", "xhigh", "max"):
+            cmd.extend(["--effort", effort])
+        if trial:
+            cmd.extend(["--system-prompt", TRIAL_RULES])
+    else:
+        cmd = ["codex", "exec", "--ignore-user-config", "--ephemeral", "--json", "-s", "workspace-write", "-m", model,
+               *options, "-"]
     return cmd, env
 
 
@@ -654,25 +667,30 @@ def result(runner, output):
         data = json.loads(output)
         ok = data.get("type") == "result" and not data.get("is_error") and data.get("subtype") == "success"
         message = data.get("result")
-        cache_fields = "cache_read_input_tokens", "cache_creation_input_tokens"
     else:
         events = [json.loads(line) for line in output.splitlines() if line.strip()]
-        data = next((e for e in reversed(events) if e.get("type") == "turn.completed"), {})
-        ok = bool(data)
+        data = next((e for e in reversed(events) if e.get("type") in ("turn.completed", "turn.failed")), {})
+        ok = data.get("type") == "turn.completed"
         message = next((e["item"]["text"] for e in reversed(events) if e.get("type") == "item.completed"
                         and e["item"].get("type") == "agent_message"), "")
-        cache_fields = "cached_input_tokens", "cache_write_input_tokens"
-    usage = data.get("usage") or {}
-    inputs, outputs = usage.get("input_tokens"), usage.get("output_tokens")
-    read_tokens, write_tokens = (usage.get(field, 0) for field in cache_fields)
-    counts = (inputs, outputs, read_tokens, write_tokens)
-    tokens = None
-    if all(type(n) is int and n >= 0 for n in counts) and sum(counts):
-        if runner == "claude":
-            tokens = counts
-        elif inputs >= read_tokens + write_tokens:
-            tokens = (inputs - read_tokens - write_tokens, outputs, read_tokens, write_tokens)
-    return ok, message if isinstance(message, str) else "", tokens
+    tokens = runners.token_counts(runner, data.get("usage"))
+    return ok, message if isinstance(message, str) else "", tokens if tokens and sum(tokens) else None
+
+
+def reserve(ws, pool, card, month, cmd, **options):
+    if budget_kind(card):
+        remaining = charge(ws, pool, card, month, **options)
+        if "budget" in card and card["limit"] == "money" and card["runner"] == "claude":
+            cmd.extend(["--max-budget-usd", format(remaining.normalize(), "f")])
+
+
+def settle(ws, pool, card, month, local, tokens, **options):
+    refused = local.get("refused")
+    if not tokens and refused and refused[0] < 500 and not local["answered"]():
+        tokens = (0, 0)  # The provider did no work.
+    if budget_kind(card) and tokens:
+        charge(ws, pool, card, month, tokens, **options)
+    return refused
 
 
 def launch(ws, pool, card, model, prompt, effort=None, unit=None, size=None, *, known_key=None):
@@ -691,10 +709,8 @@ def launch(ws, pool, card, model, prompt, effort=None, unit=None, size=None, *, 
             cwd.mkdir()
             if subprocess.run(["git", "init", "-q"], env=clean, cwd=cwd, capture_output=True).returncode:
                 raise ValueError("Git setup failed. Check git init.")
-        if budget_kind(card):
-            remaining = charge(ws, pool, card, month, model=model, size=size, trial=unit is None)
-            if "budget" in card and card["limit"] == "money" and card["runner"] == "claude":
-                cmd.extend(["--max-budget-usd", format(remaining.normalize(), "f")])
+        options = dict(model=model, size=size, trial=unit is None)
+        reserve(ws, pool, card, month, cmd, **options)
         try:
             proc = subprocess.run(cmd, input=prompt.encode(), env=env, cwd=cwd, capture_output=True,
                                   timeout=90 if unit is None else None)
@@ -713,11 +729,7 @@ def launch(ws, pool, card, model, prompt, effort=None, unit=None, size=None, *, 
             ok, message, tokens = False, "", None
         if key and key in message:
             raise ValueError("Key found in the reply. Rotate it and check the server.")
-        refused = local.get("refused")
-        if not tokens and refused and refused[0] < 500 and not local["answered"]():
-            tokens = (0, 0)  # The provider did no work.
-        if budget_kind(card) and tokens:
-            charge(ws, pool, card, month, tokens, model=model, size=size, trial=unit is None)
+        refused = settle(ws, pool, card, month, local, tokens, **options)
         if proc.returncode or not ok:
             if refused:
                 raise Refused(*refused)

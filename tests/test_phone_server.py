@@ -657,6 +657,33 @@ class PageTests(unittest.TestCase):
             assert.ok(!JSON.stringify(stored).includes("invented"));
         """)
 
+    def test_api_model_suggestions_and_continue(self):
+        self.page("""
+            DATA.api={providers:{DeepSeek:"provider.example"},accounts:[],store:"file"};
+            Node.prototype.querySelectorAll=function(s){return this.all().filter(n=>n.matches(s))};
+            Node.prototype.replaceChildren=function(...nodes){this.textContent="";this.append(...nodes)};
+        """, """
+            await press("add-api");
+            body.all().find(n=>n.type==="password").value="invented";
+            answer=[true,{draft:"ticket",models:["deep-seek/one","DeepSeek-2","glm-4","glm-4-air"],status:200,unit:"tokens"}];
+            await press("api-next");
+            await press("api-missing");
+            const field=body.all().find(n=>n.type==="text"), checks=body.all().filter(n=>n.type==="checkbox");
+            body.all().find(n=>n.type==="number").valueAsNumber=20000;
+            field.value="DeepSeek"; field.oninput();
+            assert(find("suggest-deep-seek/one") && find("suggest-DeepSeek-2") && !find("suggest-glm-4"));
+            await press("api-next");
+            assert(text().includes("Choose one of these models.") && sent.length===1);
+            await press("suggest-deep-seek/one");
+            assert(checks[0].checked && !field.value && !find("suggest-DeepSeek-2"));
+            field.value="G.L.M4, unknown"; field.oninput();
+            answer=[true,{quote:"reviewed",estimate:"5000",models:["deep-seek/one","glm-4","unknown"],unlisted:["unknown"]}];
+            await press("api-next");
+            assert(checks[2].checked);
+            assert.deepEqual(sent[1][1].models,["deep-seek/one","glm-4","unknown"]);
+            assert(text().includes("unknown · not in the provider's list"));
+        """)
+
     def test_desktop_token_leaves_history_and_survives_reload(self):
         for reload in (False, True):
             self.page("""
@@ -713,7 +740,9 @@ class PageTests(unittest.TestCase):
             assert(find("notices"));
             await press("notices");
             assert.deepEqual(sent.slice(-2),["tap","subscribe"]);
+            Object.assign(data.relay.candidates[0],{api:true,on:false,label:"My API"});
             go("managers");
+            assert(text().includes("My API") && text().includes("Costs money") && !find("add-api"));
             assert(!find("phone-off"));
             find("project").oninput({target:{value:"aaaaaaaaaaaaaaaa"}});
             assert.equal(sent.at(-1),"/?chat=aaaaaaaaaaaaaaaa");

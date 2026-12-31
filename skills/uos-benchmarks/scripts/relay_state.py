@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).absolute().parent))
 import accounts
 from catalogs import safe_output, write_atomic
 import codex_pool
+import connect_ai
 import live_quota
 import logins
 import manager_lock
@@ -49,6 +50,7 @@ WORDS = {
     "Choose a handover limit from the list.": "Listeden bir devir sınırı seç.",
     "Choose a model from the list.": "Listeden bir model seç.",
     "Choose a thinking level from the list.": "Listeden bir düşünme seviyesi seç.",
+    "API accounts have no fast mode.": "API hesaplarında hızlı mod yok.",
     "Only Codex has a fast mode here.": "Hızlı mod burada yalnızca Codex'te var.",
     "Move the account up or down.": "Hesabı yukarı veya aşağı taşı.",
     "Choose on or off.": "Açık veya kapalı seç.",
@@ -85,8 +87,14 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 HANDOVER_LIMITS = (0, 5, 10, 15, 20, 30, 50)  # Percent left. 5 without a chosen account is the default.
 
 
+def api_manager(manager):
+    return (manager or {}).get("pool", "").startswith("api:")
+
+
 def efforts(provider):
     """Levels at which a model works alone. "ultra" and "ultracode" start helpers that UOS cannot see."""
+    if provider == "api":
+        return ("default",)
     return EFFORTS[:4] if provider == "gemini" else EFFORTS
 
 _CODEX_READINGS = {}
@@ -161,7 +169,7 @@ def _valid(name, data):
                 and data["mode"] in (None, *MODES) and data["lang"] in (None, "en", "tr") and _number(data["picked"])
                 and all(row.keys() == {"pool", "model", "effort", "fast", "on"}
                         and type(row["on"]) is bool and type(row["fast"]) is bool
-                        and row["model"] in MODELS[(provider := row["pool"].partition(":")[0])]
+                        and (provider := row["pool"].partition(":")[0]) in MODELS and row["model"] in MODELS[provider]
                         and row["effort"] in efforts(provider) and (provider == "codex" or not row["fast"])
                         for row in rows)
                 and len({row["pool"] for row in rows}) == len(rows))
@@ -744,7 +752,7 @@ def _mind(turn):
 
 def tunable(turn):
     """Can UOS change the model of the user's own chat? Only trying shows whether Codex lets go of a chat."""
-    if not turn.get("session") or not turn.get("model"):
+    if api_manager(turn.get("manager")) or not turn.get("session") or not turn.get("model"):
         return False
     return bool(turn.get("module") and turn.get("tunes") if turn["client"] == "claude" else
                 turn.get("desktop") if turn["client"] == "antigravity" else
@@ -756,6 +764,8 @@ BIG = ("fresh", "compact")
 
 def freshable(turn):
     """Can the user's own chat go on in a new conversation? Antigravity shortens its chats by itself."""
+    if api_manager(turn.get("manager")):
+        return False
     if turn.get("client") == "claude":
         return tunable(turn) and bool(turn.get("freshens")) and process_alive(turn.get("pid")) is not False
     return turn.get("client") == "codex" and bool(turn.get("session") and turn.get("model"))
@@ -834,7 +844,7 @@ def tune(ws, name, value):
         if current["phase"] != "watching" or not (freshable(turn) if name == "fresh" else tunable(turn)):
             raise RelayError(APP_ONLY)
         provider = turn["manager"]["pool"].partition(":")[0]
-        if value not in {"model": (*MODELS[provider], _mind(turn)["model"]), "effort": efforts(provider),
+        if value not in {"model": (*MODELS.get(provider, ()), _mind(turn)["model"]), "effort": efforts(provider),
                          "speed": ("normal", "fast") if provider == "codex" else (),
                          "fresh": ("now",), "compact": ("now",) if compactable(turn) else ()}.get(name, ()):
             raise RelayError("Choose a model from the list.")
@@ -936,6 +946,16 @@ def save_note(ws, text):
         write_atomic(path, text, newline="\n")
 
 
+def api_home(ws, pool):
+    path = folder(ws) / ("api-" + hashlib.sha256(pool.encode()).hexdigest()[:24])
+    if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+        raise RelayError(BROKEN)
+    path.mkdir(mode=0o700, exist_ok=True)
+    if os.name != "nt":
+        path.chmod(0o700)
+    return path
+
+
 def forget(ws):
     if settings(ws)["enabled"]:
         raise RelayError(FORGET_ON)
@@ -944,7 +964,10 @@ def forget(ws):
             raise RelayError(FORGET_ON)
         files = [_path(ws, name) for name in ("chat.jsonl", "note.md", "interactive.json", "turn.json", "state.json",
                                          "grants.json", "watch.json", "sessions.json",
-                                         "decisions.json", "joined.json", "windows.json")]
+                                         "decisions.json", "joined.json", "windows.json", "api-managers.json")]
+        for home in folder(ws).glob("api-*"):
+            if re.fullmatch("api-[0-9a-f]{24}", home.name) and home.is_dir() and not home.is_symlink():
+                shutil.rmtree(home)
         for path in files:
             path.unlink(missing_ok=True)
 
@@ -1079,6 +1102,8 @@ def record_early(ws, at):
 
 def quota_entries(pools, pool, model, account=None):
     provider, _, name = pool.partition(":")
+    if provider == "api":
+        return []
     if account is None:
         # Codex uses a dash for named seats in provider-state.json and the unit log.
         account = pools.get(pool.replace("codex:", "codex-", 1), pools.get(pool, {}))
@@ -1108,6 +1133,80 @@ def _codex_reading(home, key, identity, now):
             refusal = error.until or now + timedelta(minutes=15)
     _CODEX_READINGS[path] = login, now, start, reading, refusal
     return reading, refusal
+
+
+def api_managers(ws):
+    try:
+        data = json.loads(_path(ws, "api-managers.json").read_text(encoding="utf-8"), object_pairs_hook=accounts._unique)
+        return {key: row for key, row in data.items() if key.startswith("api:") and isinstance(row, dict)
+                and type(row.get("on")) is bool and _text(row.get("model"))
+                and _number(row.get("place")) and 0 < row["place"] <= sys.maxsize}
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return {}
+
+
+def remove_api(ws, pool):
+    with _locked(ws):
+        saved = api_managers(ws)
+        removed = saved.pop("api:" + pool, None)
+        if removed:
+            for row in saved.values():
+                if row["place"] > removed["place"]:
+                    row["place"] -= 1
+            write_file(_path(ws, "api-managers.json"), saved)
+
+
+def _api_rows(ws, now, restricted, limits, failures):
+    try:
+        cards = connect_ai.load(ws)
+    except (OSError, ValueError, RecursionError):
+        return
+    if not any(map(connect_ai.panel_card, cards.values())):
+        return
+    names = connect_ai.display_names(cards)
+    saved = api_managers(ws)
+    for key, card in cards.items():
+        if not connect_ai.panel_card(card):
+            continue
+        models = [m for m in card["models"] if connect_ai.approved(card, m)]
+        if not models:
+            continue
+        pool, client, label = "api:" + key, card["runner"], names[key]
+        choice = saved.get(pool, {})
+        model = choice["model"] if choice.get("model") in models else models[0]
+        pct = reset = None
+        unlimited = False
+        try:
+            ledger = connect_ai.read(connect_ai.budget_path(ws, card))
+            _, period, spent, limit = connect_ai.balance(ledger, key, card, now.strftime("%Y-%m"))
+            unlimited = limit == connect_ai.NO_LIMIT
+            pct = 0 if unlimited else float(spent * 100 / limit)
+            if period != "total":
+                reset = (now.replace(day=1, hour=0, minute=0, second=0, microsecond=0) + timedelta(days=31)).replace(day=1)
+        except (OSError, ValueError, AttributeError, ArithmeticError, RecursionError):
+            pass
+        failed = max((failures[k] for k in (key, pool, label) if k in failures), default=None)
+        if failed and failed <= now < failed + timedelta(minutes=15) and pct is not None and pct < 90:
+            refusal = failed + timedelta(minutes=15)
+            pct, reset = 100, min(refusal, reset) if reset else refusal
+        signed = False
+        with suppress(OSError, ValueError, KeyError, RecursionError):
+            connect_ai.binding(ws, key, card)
+            signed = True
+        if not shutil.which(client):
+            status = "missing"
+        elif not signed:
+            status = "login"
+        elif restricted and card["data_class"] != "restricted":
+            status = "restricted"
+        elif pct is None or limits.get(key) == "close" or runners.resting(ws, key, now):
+            status = "closed"
+        else:
+            status = "full" if pct >= 90 else "ready"
+        yield dict(pool=pool, api=True, unlimited=unlimited, client=client, label=label, model=model, models=models, fast=False,
+                   effort="default", efforts=list(efforts("api")), recommended="default", status=status, pct=pct,
+                   reset=lanes.format_iso_precise(reset) if reset else None, on=choice.get("on", False),
+                   place=choice.get("place", sys.maxsize))
 
 
 def _candidates(ws):
@@ -1212,6 +1311,9 @@ def _candidates(ws):
                                             rows[k]["pct"] if rows[k]["pct"] is not None else 101))
     else:
         order = [k for k in saved if k in rows] + [k for k in rows if k not in saved]
+    for row in sorted(_api_rows(ws, now, restricted, limits, failures), key=lambda r: r["place"]):
+        rows[row["pool"]] = row
+        order.insert(row["place"] - 1, row["pool"])
     return [dict(rows[key], place=i) for i, key in enumerate(order, 1)]
 
 
@@ -1259,17 +1361,24 @@ def _apply(ws, pool=None, *, step=None, model=None, effort=None, **flags):
         elif model is not None:
             if model not in row["models"]:
                 raise RelayError("Choose a model from the list.")
-            row.update(model=model, effort=MODELS[pool.partition(":")[0]][model])
+            row.update(model=model, effort="default" if row.get("api") else MODELS[pool.partition(":")[0]][model])
         elif effort is not None:
             if effort not in row["efforts"]:
                 raise RelayError("Choose a thinking level from the list.")
             row.update(effort=effort)
+        elif flags.get("fast") and row.get("api"):
+            raise RelayError("API accounts have no fast mode.")
         elif flags.get("fast") and row["client"] != "codex":
             raise RelayError("Only Codex has a fast mode here.")
         else:
             row.update(flags)
-    data["order"] = [{k: row[k] for k in ("pool", "model", "effort", "fast", "on")} for row in rows]
+    data["order"] = [{k: row[k] for k in ("pool", "model", "effort", "fast", "on")} for row in rows
+                     if not api_manager(row)]
     _record(ws, "settings", data)
+    api = {row["pool"]: dict(model=row["model"], on=row["on"], place=i)
+           for i, row in enumerate(rows, 1) if api_manager(row)}
+    if api:
+        write_file(_path(ws, "api-managers.json"), api)
 
 
 def set_enabled(ws, on, *, handover=True):
@@ -1338,7 +1447,7 @@ def refreshes(ws):
 def login(pool):
     """The default login is called "codex" until the project lists it as "codex:main"."""
     pool = pool or ""
-    return pool[:-5] if pool.endswith(":main") else pool
+    return pool[:-5] if pool.endswith(":main") and not pool.startswith("api:") else pool
 
 
 def handover_limits(ws, *, saved=False):
@@ -1390,17 +1499,17 @@ def at_limit(row, limits):
 
 
 def sort_order(rows, limits):
-    groups = {"full": 2, "protected": 3, "closed": 4, "restricted": 4, "login": 5, "missing": 5, "unknown": 6}
+    groups = {"full": 3, "protected": 4, "closed": 5, "restricted": 5, "login": 6, "missing": 6, "unknown": 7}
 
     def rank(row):
         pct, status = row["pct"], row["status"]
         if not row["on"]:
-            return (7,)
+            return (8,)
         if status != "ready" or pct is None:
-            return (groups.get(status, 6),)
+            return (groups.get(status, 7),)
         reset = lanes._quota_time(row["reset"])
         low = pct >= 80 or at_limit(row, limits)
-        return (int(low), reset is None, reset, pct, row["pool"])
+        return (2 if api_manager(row) else int(low), low, reset is None, reset, pct, row["pool"])
 
     rows.sort(key=rank)
 
@@ -1425,6 +1534,10 @@ def successor(ws, *, avoid=(), rows=None, limits=None, preferred=""):
     available = [r for r in rows if r["status"] in ("ready", "unknown", "protected")
                  and (r["pct"] is None or r["pct"] < 90)]
     if available:
+        if ws and any(map(api_manager, available)) and automatic(ws):
+            ready = next((r for r in available if r["status"] == "ready"), None)
+            if ready:
+                return ready, None
         return min(available, key=lambda r: (at_limit(r, limits), login(r["pool"]) != login(preferred),
                                              r["pct"] is None or r["status"] == "unknown", r["status"] == "protected")), None
     resets = (r["reset"] for r in rows if r["status"] == "full" and r["reset"])
@@ -1443,10 +1556,10 @@ def conversation(ws, limit=200):
     return current, list(messages), opened
 
 
-def order_snapshot(rows, limits, manager, handover):
+def order_snapshot(rows, limits, manager, handover, *, ws=None):
     pool = (manager or {}).get("pool")
     preferred = limits.get(login(pool), {}).get("target") if handover else None
-    following, _ = successor(None, avoid=[pool], rows=rows, limits=limits, preferred=preferred)
+    following, _ = successor(ws, avoid=[pool], rows=rows, limits=limits, preferred=preferred)
     names = {login(row["pool"]): row["pool"] for row in rows}
     choices = []
     for row in rows:
@@ -1458,7 +1571,7 @@ def order_snapshot(rows, limits, manager, handover):
 def snapshot(ws):
     current, messages, opened = conversation(ws)
     config, rows, chosen = settings(ws), candidates(ws), mode(ws)
-    order = order_snapshot(rows, handover_limits(ws), current["manager"], config["enabled"] and config["handover"])
+    order = order_snapshot(rows, handover_limits(ws), current["manager"], config["enabled"] and config["handover"], ws=ws)
     return dict(enabled=config["enabled"], handover=config["enabled"] and config["handover"], adapt=config["adapt"],
                 refresh=refreshes(ws), automatic=automatic(ws), mode=chosen, **order,
                 delivery=delivery(ws) if current["phase"] == "watching" else None,

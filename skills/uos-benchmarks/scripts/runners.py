@@ -120,10 +120,12 @@ def command(client, model, effort, prompt, cwd, *, write=True, look=False, env=N
     if client == "claude":
         # A file tool allowlist excludes Agent and Task.
         tools = "Read,Glob,Grep,Edit,Write" if write else "Read,Glob,Grep"
-        argv = ["claude", "-p", "--model", model, "--effort", effort, "--restricted",
+        argv = ["claude", "-p", "--model", model, "--restricted",
                 "--permission-mode", "acceptEdits" if write else "dontAsk",
                 "--tools", tools, "--disable-slash-commands", "--strict-mcp-config",
                 "--mcp-config", '{"mcpServers":{}}', "--output-format", "stream-json", "--verbose"]
+        if effort != "default":
+            argv.extend(["--effort", effort])
         if session:
             argv.extend(["--resume", session])
     elif client == "codex":
@@ -131,12 +133,14 @@ def command(client, model, effort, prompt, cwd, *, write=True, look=False, env=N
         if session:
             argv.append("resume")
         argv.extend(["--ignore-user-config", "--json", "-m", model, "--disable", "multi_agent"])
-        settings = {"model_reasoning_effort": effort, "approval_policy": "never",
+        settings = {"approval_policy": "never",
                     "sandbox_mode": "workspace-write" if write else "read-only",
                     "sandbox_workspace_write.writable_roots": [],
                     "sandbox_workspace_write.exclude_tmpdir_env_var": True,
                     "sandbox_workspace_write.exclude_slash_tmp": True,
                     "sandbox_workspace_write.network_access": False}
+        if effort != "default":
+            settings["model_reasoning_effort"] = effort
         if fast:
             settings["service_tier"] = "fast"
         argv.extend(["-c", "mcp_servers={}"])
@@ -181,16 +185,32 @@ class Result:
     denied: bool = False
     errors: list = field(default_factory=list)
     stderr: str = ""
+    cached: tuple = (0, 0)  # Reads and writes, both included in usage.
+
+    def count(self, client, usage):
+        tokens = token_counts(client, usage)
+        if tokens:
+            inputs, outputs, read, write = tokens
+            self.usage, self.cached = (inputs + read + write, outputs), (read, write)
+
+    def billable(self):
+        if self.usage and sum(self.usage):
+            return (self.usage[0] - sum(self.cached), self.usage[1], *self.cached)
 
 
-def _tokens(usage):
+def token_counts(client, usage):
+    """Fresh input, output, cache reads and cache writes. Codex includes both caches in input."""
     if not isinstance(usage, dict):
         return None
-    counts = [usage.get("input_tokens"), usage.get("output_tokens"),
-              usage.get("cache_creation_input_tokens", 0), usage.get("cache_read_input_tokens", 0)]
-    if all(type(n) is int and n >= 0 for n in counts):
-        return counts[0] + counts[2] + counts[3], counts[1]
-    return None
+    fields = ("cached_input_tokens", "cache_write_input_tokens") if client == "codex" else (
+        "cache_read_input_tokens", "cache_creation_input_tokens")
+    inputs, outputs = usage.get("input_tokens"), usage.get("output_tokens")
+    read, write = (usage.get(field, 0) for field in fields)
+    if all(type(n) is int and n >= 0 for n in (inputs, outputs, read, write)):
+        if client == "codex":
+            inputs -= read + write
+        if inputs >= 0:
+            return inputs, outputs, read, write
 
 
 def _key(value):
@@ -240,12 +260,11 @@ class _Events:
         result = self.result
         if kind == "thread.started":
             result.session = event.get("thread_id")
-        elif kind == "turn.completed":
-            result.completed = True
-            result.usage = _tokens(event.get("usage"))
-        elif kind == "turn.failed":
-            result.completed = False
-            self.error(event.get("error"))
+        elif kind in ("turn.completed", "turn.failed"):
+            result.completed = kind == "turn.completed"
+            result.count(self.client, event.get("usage"))
+            if not result.completed:
+                self.error(event.get("error"))
         elif kind == "item.completed" and isinstance(event.get("item"), dict):
             item = event["item"]
             name = item.get("type")
@@ -271,7 +290,7 @@ class _Events:
         if kind == "result":
             result.completed = event.get("subtype") == "success" and not event.get("is_error")
             result.denied = bool(event.get("permission_denials"))
-            result.usage = _tokens(event.get("usage"))
+            result.count(self.client, event.get("usage"))
             models = event.get("modelUsage")
             windows = [row.get("contextWindow") for row in models.values() if isinstance(row, dict)
                        ] if isinstance(models, dict) else []
@@ -287,9 +306,9 @@ class _Events:
             message = event["message"]
             if event.get("error"):
                 self.error({"code": event["error"]})
-            usage = _tokens(message.get("usage")) if kind == "assistant" else None
-            if usage and usage[0]:
-                result.context = usage[0], None
+            usage = token_counts(self.client, message.get("usage")) if kind == "assistant" else None
+            if usage and (inputs := usage[0] + usage[2] + usage[3]):
+                result.context = inputs, None
             texts = []
             for block in message.get("content") or []:
                 if not isinstance(block, dict):
@@ -327,7 +346,7 @@ class _Events:
             if isinstance(message, str):
                 result.message = message
             result.completed = not (error or event.get("is_error")) and isinstance(message, str)
-            result.usage = _tokens(event.get("usage"))
+            result.count(self.client, event.get("usage"))
             self.error(error or (message if event.get("is_error") else None))
         elif event.get("error") and not kind:
             self.error(event)

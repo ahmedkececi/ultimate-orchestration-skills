@@ -12,7 +12,7 @@ import subprocess
 import sys
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -21,6 +21,7 @@ import api_accounts
 import api_bridge
 import connect_ai as ai
 import secret_store
+import relay_state
 
 
 class Provider(BaseHTTPRequestHandler):
@@ -53,6 +54,25 @@ def call(address, token, path="/v1/messages", model="one", body=None):
     client = HTTPConnection(url.hostname, url.port, timeout=2)
     client.request("POST", path, body or json.dumps(dict(model=model)), {"Authorization": "Bearer " + token})
     return client.getresponse()
+
+
+class Removal(unittest.TestCase):
+    def test_removing_an_account_clears_its_place(self):
+        panel.base.PanelTests.setUp(self)
+        handler = Mock()
+        handler.read_json.return_value = dict(action="remove", pool="lab")
+        card = dict(runner="codex", base_url="http://127.0.0.1", key_env="UOS_PANEL_0123456789abcdef",
+                    limit="tokens", budget="lab", total_tokens=100000, models=["one"], trials={}, data_class="publishable")
+        card["trials"]["one"] = dict(passed=True, date="2026-01-01", digest=ai.digest(card))
+        (self.ws / ai.CARDS).write_text(json.dumps({"lab": card}))
+        with patch.dict(os.environ, UOS_RELAY_HOME=str(self.root / "relay"), XDG_CONFIG_HOME=str(self.root / "config")), \
+                patch.object(relay_state, "_accounts", return_value=[]), patch.object(ai, "remove_key"):
+            relay_state.switch(self.ws, "api:lab", True)
+            self.assertTrue(relay_state.api_managers(self.ws)["api:lab"]["on"])
+            panel.web_panel.Handler.api_action(handler, self.ws)
+            handler.reply.assert_called_once()
+            self.assertFalse(relay_state.api_managers(self.ws))
+            self.assertFalse(relay_state.candidates(self.ws))
 
 
 class Accounts(unittest.TestCase):
@@ -168,6 +188,13 @@ class Accounts(unittest.TestCase):
         self.api("replace", 400, pool=pool, key=new, store="secret-tool")
         self.api("replace", pool=pool, key=new, store="file")
         self.assertTrue(ai.key_for(self.ws, pool, card) == new)
+        for wrong in (0, -5, "7", True, None):
+            self.api("limit", 400, pool=pool, amount=wrong)
+        self.assertEqual(ai.budgets(self.ws, pool)[0]["limit"], row["limit"])
+        self.api("limit", pool=pool, amount=750)
+        changed, = ai.budgets(self.ws, pool)
+        self.assertEqual((changed["limit"], changed["spent"]), (750, row["spent"]))
+        self.assertTrue(ai.key_for(self.ws, pool, ai.load(self.ws)[pool]) == new)  # The account is still the approved one.
         self.api("remove", pool=pool)
         self.assertFalse(ai.load(self.ws))
         self.assertFalse(list(secret_store.folder().iterdir()))

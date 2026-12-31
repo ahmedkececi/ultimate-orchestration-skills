@@ -217,6 +217,23 @@ class ConnectionTests(unittest.TestCase):
             self.assertIn("budget", self.cli(*TRIAL, "--yes", ok=False).lower())
             self.assertEqual(self.starts, 2)
 
+    def test_cache_prices_and_failed_turns(self):
+        import connect_ai
+        import runners
+
+        for client, event in (("claude", dict(type="result", subtype="error", usage=dict(
+                input_tokens=50, output_tokens=10, cache_read_input_tokens=40, cache_creation_input_tokens=10))),
+                              ("codex", dict(type="turn.failed", usage=dict(
+                input_tokens=100, output_tokens=10, cached_input_tokens=40, cache_write_input_tokens=10)))):
+            line = json.dumps(event)
+            result = runners.Result()
+            runners._Events(client, result).read(line)
+            self.assertEqual(result.usage, (100, 10))
+            self.assertEqual(result.billable(), (50, 10, 40, 10))
+            self.assertEqual(connect_ai.result(client, line), (False, "", result.billable()))
+            prices = dict(limit="money", input_usd=10, output_usd=20, cache_read_usd=1, cache_write_usd=15)
+            self.assertEqual(float(connect_ai.cost(prices, result.billable())), 0.00089)
+
     def test_a_trial_is_small_but_has_the_tools_that_create_files(self):
         import connect_ai
 

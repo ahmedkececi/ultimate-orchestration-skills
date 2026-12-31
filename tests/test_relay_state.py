@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "uos-benchmarks" / "scripts"))
 
+import connect_ai as ai
 import relay_state as relay
 import resolve_lanes as lanes
 import unit
@@ -422,6 +423,112 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), before)
         relay.set_refresh(self.ws, False)
         self.assertFalse(relay.snapshot(self.ws)["refresh"])
+
+    def api(self, name="lab", **values):
+        card = dict(runner="claude", models=["deepseek-one", "two", "no"], trials={}, name=name.title(),
+                    key_env="UOS_PANEL_1234567890abcdef", base_url="http://127.0.0.1", data_class="publishable",
+                    limit="tokens", budget=name, total_tokens=100000)
+        card.update(values)
+        for model in card["models"][:2]:
+            card["trials"][model] = dict(passed=True, date="2026-01-01", digest=ai.digest(card))
+        ai.register_budget(self.ws, card, None)
+        write(self.ws / ai.CARDS, {**ai.load(self.ws), name: card})
+        return card
+
+    @patch.object(ai, "key_for", side_effect=AssertionError)
+    @patch.object(ai, "binding", return_value={})
+    def test_api_order_is_private_and_off_until_chosen(self, binding, key):
+        ws = self.ws
+        self.claude()
+        self.codex()
+        self.api()
+        self.api("other", runner="codex")
+        self.api("manual", key_env="LAB_KEY")
+        self.quotas({"claude": {"weekly_pct": 85}, "codex": {"weekly_pct": 95}})
+        rows = self.rows()
+        self.assertEqual(list(rows), ["claude", "codex", "api:lab", "api:other"])
+        row = rows["api:lab"]
+        self.assertTrue(row["api"])
+        self.assertEqual((row["label"], row["models"], row["efforts"]), ("Lab", ["deepseek-one", "two"], ["default"]))
+        self.assertFalse(row["on"] or row["fast"])
+        self.assertEqual(relay.successor(ws)[0]["pool"], "claude")
+        relay.switch(ws, "api:lab", True)
+        relay.choose_model(ws, "api:lab", "two")
+        relay.choose_effort(ws, "api:lab", "default")
+        for fn, value in ((relay.choose_effort, "high"), (relay.choose_model, "no"), (relay.set_fast, True)):
+            with self.assertRaises(relay.RelayError):
+                fn(ws, "api:other", value)
+        relay.move(ws, "api:lab", -1)
+        relay.move(ws, "claude", 1)
+        relay.move(ws, "api:other", -1)
+        relay.set_limit(ws, "api:lab", 15, "claude")
+        own = ["api:lab", "claude", "api:other", "codex"]
+        self.assertEqual(list(self.rows()), own)
+        self.assertEqual(relay.successor(ws)[0]["model"], "two")
+        first = relay.snapshot(ws)["candidates"][0]
+        self.assertEqual((first["limit"], first["target"], first["effort"]), (15, "claude", "default"))
+        self.assertNotIn("api:", (relay.folder(ws) / "settings.json").read_text())
+        relay.set_automatic(ws, True)
+        self.assertEqual(list(self.rows()), ["claude", "api:lab", "codex", "api:other"])
+        relay.set_limit(ws, "claude", 20)
+        self.assertEqual(relay.successor(ws)[0]["pool"], "claude")
+        self.assertEqual(relay.snapshot(ws)["following"], "claude")
+        relay.set_automatic(ws, False)
+        self.assertEqual(list(self.rows()), own)
+        home = relay.api_home(ws, "api:lab")
+        self.assertNotEqual(home, relay.api_home(ws, "api:other"))
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(home.stat().st_mode), 0o700)
+        path = relay.folder(ws) / "api-managers.json"
+        path.write_text("{")
+        self.assertFalse(self.rows()["api:lab"]["on"])
+        relay.forget(ws)
+        self.assertFalse(home.exists() or path.exists())
+
+    def test_api_monthly_reset_and_restricted_work(self):
+        card = self.api(data_class="restricted")
+        card["monthly_tokens"] = card.pop("total_tokens")
+        for trial in card["trials"].values():
+            trial["digest"] = ai.digest(card)
+        write(self.ws / ai.CARDS, {"lab": card})
+        ai.save_budget(ai.budget_path(self.ws, card), card, dict(limits=dict(lab=dict(kind="monthly_tokens", amount=100000))))
+        self.quotas({"_pending": {"a": {"request": {"restricted_data": True}}}})
+        with patch.object(ai, "binding", return_value={}), patch.object(relay, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 12, 31, 23, 59, tzinfo=timezone.utc)
+            row = self.rows()["api:lab"]
+            self.assertEqual(row["status"], "ready")
+            self.assertEqual(lanes.parse_iso_utc(row["reset"]), datetime(2027, 1, 1, tzinfo=timezone.utc))
+
+    def test_api_status_uses_the_card_and_ledger(self):
+        card = self.api()
+        def row():
+            return self.rows()["api:lab"]
+
+        self.assertEqual(row()["status"], "login")
+        with patch.object(ai, "binding", return_value={}), patch.object(ai, "key_for", side_effect=AssertionError):
+            self.assertEqual(row()["status"], "ready")
+            self.quotas({"_pending": {"a": {"request": {"restricted_data": True}}}})
+            self.assertEqual(row()["status"], "restricted")
+            self.quotas({})
+            with patch.object(relay.pool_limits, "read_limits", return_value={"lab": "close"}):
+                self.assertEqual(row()["status"], "closed")
+            with patch.object(relay.runners, "resting", return_value=True):
+                self.assertEqual(row()["status"], "closed")
+            with patch.object(relay, "_failures", return_value={"api:lab": datetime.now(timezone.utc)}):
+                self.assertEqual(row()["status"], "full")
+            path = ai.budget_path(self.ws, card)
+            ledger = ai.read(path)
+            ledger["total"] = {"lab": "90000"}
+            ai.save_budget(path, card, ledger)
+            self.assertEqual((row()["pct"], row()["status"], row()["reset"]), (90, "full", None))
+            ai.set_budget(self.ws, "lab", card, ai.NO_LIMIT)
+            self.assertEqual((row()["pct"], row()["unlimited"]), (0, True))
+            path.write_text("{")
+            self.assertEqual(row()["status"], "closed")
+            with patch.object(relay.shutil, "which", return_value=None):
+                self.assertEqual(row()["status"], "missing")
+            write(self.ws / ai.CARDS, {"lab": dict(card, trials={})})
+            self.assertNotIn("api:lab", self.rows())
 
     def test_first_order_and_new_accounts(self):
         ws = self.ws

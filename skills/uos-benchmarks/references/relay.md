@@ -24,7 +24,13 @@ Before pushing, UOS runs your Git `pre-push` hook with a limit of five minutes. 
 
 ## Handover order
 
-Tick **Automatic** and UOS chooses the best account at every handover. Just before, it asks all switched-on accounts for their quota again, because your manager may have used them for work meanwhile. It keeps no order. Ready accounts come first, by soonest renewal, then most quota left, using whichever quota has less left (short or weekly). Next come accounts with 20% or less left or at their limit, then full, protected, closed and signed-out accounts, followed by those with unknown quota. Switched-off accounts stay off and come last. While it is on, you do not move accounts or choose who takes over. Your own order comes back when you turn it off. It is off at first.
+On the computer, choose **Add with an API key** under the list. [Try the models](connect-ai.md) first.
+Only those that pass appear here. The account starts off. You can turn it on and move it on your
+computer or phone. It spends your money or tokens and sends your chat and project files to the provider.
+UOS reads the local budget and marks the account full at 90% spent. Removing the account during work
+starts a handover if automatic handover is on.
+
+Tick **Automatic** and UOS chooses the best account at every handover. Just before, it asks all switched-on subscriptions for their quota again, because your manager may have used them for work meanwhile. It keeps no order. Ready accounts come first, by soonest renewal, then most quota left, using whichever quota has less left (short or weekly). Next come accounts with 20% or less left or at their limit, then ready API accounts, then full, protected, closed and signed-out accounts, followed by those with unknown quota. Switched-off accounts stay off and come last. While it is on, you do not move accounts or choose who takes over. Your own order comes back when you turn it off. It is off at first.
 
 Tap **Handover limit** on an account. UOS normally hands over at 5% left to the next account in order. You can choose another percentage and a specific account. With **0%** the account works until its quota has ended, so the handover can come in the middle of an answer. The next account goes on from there. For example, if is1 hands over to is4 at 15% and is4 cannot work, UOS follows the order. If no account has more than its own limit left, the chat goes on until 5% is left.
 
@@ -82,7 +88,7 @@ The same sheet shows the quota left in every account.
 - After a mere answer it says nothing more. When work is finished it tells you, and asks who should manage the project from now on: your own chat, which then takes over from the new state, or the present manager. You can also skip the question and write the next job. If your own chat still has no quota, it says when that renews and asks then. It never interrupts the work for this question. With **Approve for me** or **Full access** it does not stop for questions.
 - After three handovers without finished work, or when every quota is full, it stops or waits and tells you.
 
-The computer must stay on. UOS keeps it from falling asleep by itself while a manager works or waits. While your own chat manages, write `/uos-awake` before you leave, or tell the chat that you are leaving. Closing the lid of a laptop still stops everything. Managers and workers use your own subscriptions. UOS never buys credits. It also keeps API keys such as `ANTHROPIC_API_KEY` away from them, unless you connected that key to UOS yourself.
+The computer must stay on. UOS keeps it from falling asleep by itself while a manager works or waits. While your own chat manages, write `/uos-awake` before you leave, or tell the chat that you are leaving. Closing the lid of a laptop still stops everything. Managers and workers can use subscriptions or API accounts you allow. UOS never buys credits.
 
 UOS hides likely secrets from checks and Git hooks by default. [Project permissions](run.md) can allow individual settings. The relay still blocks paid API keys. The filter can miss secrets. A check runs as you and can still read files in your home folder, including `~/.aws`.
 
@@ -97,6 +103,11 @@ The panel becomes an app on your phone, with notices. It uses [Tailscale](https:
 You do this once. A paired phone controls every project in its list. A project joins when you open its panel or turn on its relay, unless you turn off **Add projects automatically**. It can approve a push or release and turn on **Full access**. Its cookie lasts one year and renews on use. When Tailscale Serve supplies a login, UOS links the phone to that login at pairing or on its next visit. Remove a phone in the same place. After a restart of the computer, open the panel or start the relay once, or turn on **Start with my chat**.
 
 ## What is stored and sent
+
+Each API manager uses a private folder and a temporary token. The app gets no API key or personal
+settings. Claude can resume its session. Codex starts each turn from the note and recent messages
+to avoid counting old tokens again. API managers use the default thinking level, with no fast mode
+or background model. `uos relay forget` also removes their folders and choices.
 
 While the relay is on, your messages to the manager, its answers, the handover note and session names are kept in your user folder (`~/.config/uos/relay/`), with common secrets hidden. They are not in the project and not in Git. At a handover the note and the latest messages go to the next manager's provider, so turn off the managers that must not see them. The small model that lists your decisions belongs to the provider of the manager and reads only your messages and the questions and quotes they answer. Read messages are deleted after 30 days unless a saved quote or a listed decision still links to them. `uos relay off` and then `uos relay forget` deletes everything at once.
 
@@ -130,7 +141,13 @@ UOS yüklemeden önce Git `pre-push` kancanı çalıştırır ve en fazla beş d
 
 ## Devir sırası
 
-**Otomatik** kutusunu işaretlersen UOS her devirde o an en uygun hesabı seçer. Hemen öncesinde açık hesapların kotasını yeniden sorar, çünkü yöneticin bu hesapları iş sırasında kullanmış olabilir. Sıra kaydetmez. Önce hazır hesaplar gelir: kısa süreli ve haftalık kotadan daha az kalanı esas alır, kotası en erken yenilene, eşitlikte en çok kotası kalana öncelik verir. Ardından %20 veya daha az kotası kalan ya da devir sınırına ulaşan hesaplar gelir. Onları dolu, korumalı, kapalı, oturumu kapalı ve kotası bilinmeyen hesaplar izler. Senin kapattığın hesaplar kapalı kalır ve en sona gider. Kutu işaretliyken hesapları taşımaz, devralacak hesabı seçmezsin. İşareti kaldırınca kendi sıran geri gelir. Kutu başta işaretsizdir.
+Bilgisayarda listenin altındaki **API anahtarıyla ekle** seçeneğine bas. Önce [modelleri dene](connect-ai.md).
+Yalnızca denemeyi geçenler görünür. Hesap başta kapalıdır. Bilgisayardan veya telefondan açıp
+sırasını değiştirebilirsin. API hesabının parasını veya tokenini harcar. Sohbetin ve proje dosyaların
+bu sağlayıcıya gider. UOS bütçeyi yerel kayıttan okur. %90 harcanınca hesabı dolu gösterir.
+Çalışırken hesabı kaldırırsan otomatik devir açıksa başka bir yönetici devralır.
+
+**Otomatik** kutusunu işaretlersen UOS her devirde o an en uygun hesabı seçer. Hemen öncesinde açık üyeliklerin kotasını yeniden sorar, çünkü yöneticin bu hesapları iş sırasında kullanmış olabilir. Sıra kaydetmez. Önce hazır hesaplar gelir: kısa süreli ve haftalık kotadan daha az kalanı esas alır, kotası en erken yenilene, eşitlikte en çok kotası kalana öncelik verir. Ardından %20 veya daha az kotası kalan ya da devir sınırına ulaşan hesaplar gelir. Sonra hazır API hesapları gelir. Onları dolu, korumalı, kapalı, oturumu kapalı ve kotası bilinmeyen hesaplar izler. Senin kapattığın hesaplar kapalı kalır ve en sona gider. Kutu işaretliyken hesapları taşımaz, devralacak hesabı seçmezsin. İşareti kaldırınca kendi sıran geri gelir. Kutu başta işaretsizdir.
 
 Hesabın **Devir sınırı** seçeneğine dokun. Normalde %5 kalınca sıradaki hesap devralır. Başka bir yüzde ve devralacak hesabı seçebilirsin. **%0** seçersen hesap kotası tamamen bitene kadar çalışır, bu yüzden devir bir yanıtın ortasında olabilir. Sıradaki hesap oradan sürdürür. Örneğin is1'e %15 kalınca is4 devralacaksa ve o anda is4 çalışamıyorsa UOS sırayı izler. Kendi sınırının üstünde kotası kalan başka hesap yoksa sohbet %5 kalana kadar sürer.
 
@@ -188,7 +205,7 @@ Aynı yerde her hesabın kalan kotasını da görürsün.
 - İş bitince haber verir ve projeyi bundan sonra kimin yönetmesini istediğini sorar: son durumdan devam edecek olan kendi sohbetin mi, şimdiki yönetici mi? Soruyu geçip yeni bir iş de yazabilirsin. Kendi sohbetinin kotası hâlâ doluysa ne zaman yenileneceğini söyler ve o zaman sorar. Bu soru için çalışmayı hiç bölmez. **Benim yerime onayla** ve **Tam yetki** seçiliyken soru için durmaz.
 - Biten iş olmadan üç devir yapılırsa veya tüm kotalar doluysa durur ya da bekler ve sana haber verir.
 
-Bilgisayar açık kalmalı. Bir yönetici çalışırken veya beklerken UOS bilgisayarın kendiliğinden uyumasını önler. Projeyi kendi sohbetin yönetiyorsa çıkmadan önce `/uos-awake` yaz veya sohbete çıktığını söyle. Dizüstü bilgisayarın kapağını kapatırsan yine her şey durur. Yöneticiler ve işler kendi üyeliklerini kullanır. UOS hiçbir zaman kredi satın almaz. `ANTHROPIC_API_KEY` gibi API anahtarlarını da onlara vermez. Yalnızca UOS'a kendin bağladığın anahtarlar kullanılır.
+Bilgisayar açık kalmalı. Bir yönetici çalışırken veya beklerken UOS bilgisayarın kendiliğinden uyumasını önler. Projeyi kendi sohbetin yönetiyorsa çıkmadan önce `/uos-awake` yaz veya sohbete çıktığını söyle. Dizüstü bilgisayarın kapağını kapatırsan yine her şey durur. Yönetici ve işçiler izin verdiğin üyelikleri veya API hesaplarını kullanabilir. UOS hiçbir zaman kredi satın almaz.
 
 UOS gizli görünen ortam değişkenlerini varsayılan olarak kontrollerden ve Git kancalarından saklar. [Proje izinleriyle](run.md) tek tek ayarlara izin verebilirsin. Devir sırasında ücretli API anahtarları yine engellenir. Filtre bazı gizli bilgileri kaçırabilir. Kontrol senin yetkilerinle çalışır ve ev klasöründeki dosyaları, örneğin `~/.aws` içeriğini okuyabilir.
 
@@ -203,6 +220,12 @@ Panel, telefonunda bildirim gönderen bir uygulama olur. Kendi cihazların aras�
 Bunu bir kez yaparsın. Eşleşen telefon, listesindeki tüm projeleri yönetir. Bir projenin panelini veya devrini açınca proje listeye girer. İstemezsen **Projeleri otomatik ekle**'yi kapat. Yükleme ve yayın izni verebilir, **Tam yetki**'yi açabilir. Telefonun çerezi bir yıl geçerlidir ve her kullanımda yenilenir. Tailscale Serve hesap bilgisini iletirse UOS telefonu eşleşirken veya ilk ziyarette o hesaba bağlar. Telefonu aynı yerden kaldırabilirsin. Bilgisayar yeniden başlarsa paneli bir kez aç, devri başlat veya **Sohbetimle birlikte başlat** ayarını aç.
 
 ## Neler saklanır ve gönderilir
+
+Her API yöneticisi özel bir klasör ve geçici bir erişim kodu kullanır. Uygulamaya API anahtarın ve
+kişisel ayarların verilmez. Claude aynı oturumu sürdürebilir. Codex eski tokenleri tekrar saymamak
+için her adımda devir notu ve son mesajlarla başlar. API yöneticileri varsayılan düşünme seviyesini
+kullanır. Hızlı mod ve arka planda çalışan küçük model yoktur. `uos relay forget` bu hesapların
+yönetici klasörlerini ve seçimlerini de siler.
 
 Devir açıkken yöneticiye yazdıkların, cevapları, devir notu ve oturum adları kullanıcı klasöründe (`~/.config/uos/relay/`) tutulur. Bilinen gizli bilgi türleri gizlenir. Bunlar projede ve Git'te yer almaz. Devirde not ve son mesajlar sıradaki yöneticinin sağlayıcısına gider. Bunları görmemesi gereken yöneticileri kapat. Kararlarını listeleyen küçük model yöneticinin sağlayıcısındandır. Yalnızca senin mesajlarını ve bunların cevapladığı soru ve alıntıları okur. Okunan mesajlar 30 gün sonra silinir, ancak bir alıntının veya listelenen bir kararın dayandığı mesajlar saklanır. Önce `uos relay off`, sonra `uos relay forget` yazarsan hepsi hemen silinir.
 

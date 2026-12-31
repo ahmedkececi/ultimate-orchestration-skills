@@ -21,6 +21,7 @@ import uuid
 sys.path.insert(0, str(Path(__file__).absolute().parent))
 
 import antigravity_link
+import api_bridge
 import auto_update
 import awake
 import cloud_unit
@@ -112,9 +113,9 @@ def skill(model):
                                          ("gemini", "neon"), ("gpt", "sol")) if part in model), None)
 
 
-def guide(ws, model):
+def guide(ws, model, runner=None):
     """The coordinator skill of this model, like in a chat that the user opens. A client here loads no skills by itself."""
-    name = skill(model)
+    name = skill(model) or {"claude": "opus", "codex": "sol"}.get(runner)
     if not name:
         return ""
     # A project can keep the skills of Claude and of the other clients in different folders.
@@ -601,6 +602,13 @@ def manager(row):
     return {key: row[key] for key in ("pool", "model", "effort", "label")}
 
 
+def unavailable(choice):
+    if not choice or choice["status"] in ("missing", "login"):
+        return "login"
+    if not choice["on"] or choice["status"] in ("closed", "restricted"):
+        return "asked"
+
+
 def original(row, passage):
     """Keep up to 2 KiB around the passage, even when it is near the end."""
     words = passage.removesuffix("…")
@@ -717,6 +725,7 @@ class Watcher:
         self.asking = self.learning = self.sizing = None
         self.next_learn = 0
         self.settings = self.recheck = None
+        self.api_stamp = None
         self.limits = store.handover_limits(ws)
         self.woke_at = None
         self.offset = time.time() - time.monotonic()
@@ -1146,6 +1155,8 @@ class Watcher:
         return next((row for row in store.candidates(self.ws) if row["pool"] == pool), {})
 
     def measure(self, pool):
+        if pool and pool.startswith("api:"):
+            return
         home = next((home for name, home, _ in store._accounts(self.ws) if name == pool), None)
         if pool and pool.startswith("codex") and home:  # The project need not list this login.
             logins.read_paced(dict(pool="codex", name=pool.partition(":")[2], folder=str(home), own=True))
@@ -1158,7 +1169,8 @@ class Watcher:
             with suppress(OSError, ValueError, LookupError, read_quota.QuotaError, codex_pool.PoolError):
                 self.measure(pool)
 
-        asking = [threading.Thread(target=ask, args=(row["pool"],), daemon=True) for row in store.candidates(self.ws) if row["on"]]
+        asking = [threading.Thread(target=ask, args=(row["pool"],), daemon=True) for row in store.candidates(self.ws)
+                  if row["on"] and not store.api_manager(row)]
         for thread in asking:
             thread.start()
         end = time.monotonic() + 20
@@ -1215,6 +1227,8 @@ class Watcher:
 
     def look_up_window(self, home, model):
         """Ask Claude Code once a day how much of the context it uses. Nothing waits for the answer."""
+        if store.api_manager(self.state["manager"]):
+            return
         known, key = store.claude_windows(self.ws), f"{home}|{model}"
         if (not home or not model or self.sizing and self.sizing.is_alive()
                 or 0 <= time.time() - known.get(key, {}).get("at", 0) < 86400):
@@ -1234,7 +1248,9 @@ class Watcher:
 
     def learn(self, turn):
         """Let a small model of the same provider read once what a handover has no room for. Nothing waits for it."""
-        if (self.learning and self.learning.is_alive() or not turn.get("home") or turn.get("background")
+        if (store.api_manager(self.state["manager"])
+                or store.api_manager(turn.get("manager"))
+                or self.learning and self.learning.is_alive() or not turn.get("home") or turn.get("background")
                 or not (turn.get("past") or store.refreshes(self.ws))  # Until then the chat still has every message.
                 or (self.candidate() or {}).get("pct", 0) >= 90):
             return
@@ -1659,11 +1675,17 @@ class Watcher:
                 return 95
         return limit
 
+    def api_changes(self):
+        return store.stamp(self.home / "api-managers.json"), store.stamp(self.ws / connect_ai.CARDS)
+
     def stop_turn(self):
         if self.interrupted(self.data["through"]) or self.slept():
             return True
+        pool = self.state["manager"]["pool"]
+        if pool.startswith("api:"):
+            # The estimate for this turn is already on the ledger.
+            return self.api_changes() != self.api_stamp and not self.candidate().get("on")
         if time.monotonic() >= self.next_check:
-            pool = self.state["manager"]["pool"]
             with suppress(OSError, ValueError, read_quota.QuotaError, codex_pool.PoolError):
                 unit.keep_fresh(self.ws, pool, ask=False)
             pct = self.candidate().get("pct") or 0
@@ -1675,7 +1697,7 @@ class Watcher:
             self.next_check = time.monotonic() + 15
         return False
 
-    def prompt(self, rows, session):
+    def prompt(self, rows, session, runner=None):
         ids = {quote["id"] for row in rows for quote in store.quotes(row)}
         sources = store.originals(self.ws, ids) if ids else {}
         messages = []
@@ -1691,7 +1713,7 @@ class Watcher:
             if question:
                 data["open_question" if self.work_question(rows) else "answered_question"] = question
         if not session:
-            rules = guide(self.ws, self.state["manager"]["model"]) + RULES + "\n"
+            rules = guide(self.ws, self.state["manager"]["model"], runner) + RULES + "\n"
             approved = profile(self.ws)
             if approved:
                 rules += PROFILE
@@ -1713,7 +1735,7 @@ class Watcher:
         rules += MODE_RULES[store.mode(self.ws)] + "\n"
         if self.data.get("approval"):
             data["waits_for_yes"] = self.data["approval"]["action"]
-        if store.settings(self.ws)["adapt"]:
+        if not store.api_manager(self.state["manager"]) and store.settings(self.ws)["adapt"]:
             levels = ", ".join(store.efforts(self.state["manager"]["pool"].partition(":")[0]))
             rules += (f'You think at level {self.state["manager"]["effort"]}. The optional field "effort" ({levels}) changes it '
                       "from the next turn. Raise it for hard decisions, lower it for routine steps.\n")
@@ -1726,58 +1748,118 @@ class Watcher:
             data["git"] = git_status(self.ws)
         return rules + "Project data (JSON)\n" + receipt.redact(json.dumps(data, ensure_ascii=False))
 
+    def run_manager(self, spec, identity, through):
+        self.data.setdefault("since", self.state["read"])
+        self.data.update(login=identity, asking=True, through=through)
+        self.record()
+        self.save(read=through, session=spec.session)
+        return runners.run(spec, timeout=1800, should_stop=self.stop_turn)
+
+    def api_client(self, spec, identity, through, model):
+        account, client, home = identity
+        pool = account.removeprefix("api:")
+        try:
+            card = connect_ai.load(self.ws)[pool]
+            if not connect_ai.panel_card(card) or card["runner"] != client or not connect_ai.approved(card, model):
+                return "login", None
+            key = connect_ai.key_for(self.ws, pool, card)
+            if not key:
+                return "login", None
+        except (OSError, ValueError, KeyError):
+            return "login", None
+        now = datetime.now(timezone.utc)
+        month = now.strftime("%Y-%m")
+        try:
+            connect_ai.check_limit(self.ws, pool, card, now)
+        except ValueError:
+            return "quota", None
+        with api_bridge.worker(card, key) as (local, token):
+            options, env = connect_ai.client_options(local, model, Path(home), token)
+            spec.env.update(env, CI="true", UOS_RELAY_TURN="manager")
+            if client == "codex":
+                spec.argv[-1:-1] = options  # Before stdin ("-").
+            try:
+                connect_ai.reserve(self.ws, pool, card, month, spec.argv, model=model)
+            except ValueError:
+                return "quota", None
+            result = self.run_manager(spec, identity, through)
+            refused = connect_ai.settle(self.ws, pool, card, month, local, result.billable(), model=model)
+            if client == "codex":
+                result.session = None
+            if refused and (result.exit_code or not result.completed or not local["answered"]()):
+                status, name = refused
+                if status == 401:
+                    return "login", result
+                if status == 402 or "quota" in name or name == "usage_limit_reached":
+                    return "quota", result
+                if status == 429:
+                    return "quota" if runners.classify(result)[0] == "quota" else "rate", result
+                if status >= 500:
+                    return "server", result
+        return None, result
+
     def client(self, rows, through):
         current = self.state["manager"]
         choice = self.candidate()
-        if not choice or choice["status"] in ("missing", "login"):
-            return "login", None
-        if not choice["on"] or choice["status"] in ("closed", "restricted"):
-            return "asked", None
-        account = current["pool"].replace("codex:", "codex-")
-        client = choice["client"]
+        why = unavailable(choice)
+        if why:
+            return why, None
+        account, client = current["pool"], choice["client"]
+        api = store.api_manager(current)
         variable = {"codex": "CODEX_HOME", "claude": "CLAUDE_CONFIG_DIR", "agy": "HOME"}[client]
-        try:
-            env = cloud_unit.login(self.ws, account)
-        except (cloud_unit.Refused, codex_pool.PoolError):
-            # A discovered login need not have been added to the project yet.
-            login = next((row for row in logins.find() if logins.key_of(row) == account), None)
-            if not login:
-                return "login", None
-            env = runners.claude_home(login["folder"]) if client == "claude" else {variable: login["folder"]}
+        if api:
+            env = {variable: str(store.api_home(self.ws, account))}
+        else:
+            account = account.replace("codex:", "codex-")
+            try:
+                env = cloud_unit.login(self.ws, account)
+            except (cloud_unit.Refused, codex_pool.PoolError):
+                # A discovered login need not have been added to the project yet.
+                login = next((row for row in logins.find() if logins.key_of(row) == account), None)
+                if not login:
+                    return "login", None
+                env = runners.claude_home(login["folder"]) if client == "claude" else {variable: login["folder"]}
         identity = [account, client, env.get(variable) or os.environ.get(variable) or str(Path.home())]
         session = self.state["session"] if self.data.get("login") == identity else None
+        if api and client == "codex":
+            session = None  # A resumed thread can include earlier usage.
         # The user can change these at any time. They count from this turn on.
-        wanted = dict(current, model=choice["model"], effort=self.data.get("effort") or choice["effort"])
+        wanted = manager(choice)
+        if not api:
+            wanted.update(label=current["label"], effort=self.data.get("effort") or choice["effort"])
         if wanted != current:
             if wanted["model"] != current["model"]:
                 session = None
             self.save(manager=wanted, context=self.state["context"] if session else None)
         model = f"{wanted['model']}-{wanted['effort']}" if client == "agy" else wanted["model"]
-        spec = runners.command(client, model, wanted["effort"], self.prompt(rows, session), self.ws, write=False,
+        spec = runners.command(client, model, wanted["effort"], self.prompt(rows, session, client), self.ws, write=False,
                                look=True, session=session, env=env, fast=choice["fast"] and not self.data.get("warned"))
-        spec.env = run.worker_env(self.ws, client, subscription_env(self.ws, spec.env))
+        spec.env = run.worker_env(self.ws, client, subscription_env(self.ws, env if api else spec.env))
         if spec.argv[0] == "agy":
             spec.argv[0] = read_quota.find_agy() or "agy"
         spec.argv[0] = codex_pool._resolve_codex_bin(spec.argv[0])
         with run.codex_home(account, env) as held:
             if not held:
                 return "rate", None
-            self.data.setdefault("since", self.state["read"])
-            self.data.update(login=identity, asking=True, through=through)
-            self.record()
-            self.save(read=through, session=session)
-            result = runners.run(spec, timeout=1800, should_stop=self.stop_turn)
-            if client == "codex" and result.session:
+            if api:
+                kind, result = self.api_client(spec, identity, through, model)
+                if kind:
+                    return kind, result
+            else:
+                result = self.run_manager(spec, identity, through)
+            if not api and client == "codex" and result.session:
                 home = Path(identity[2]) if env.get(variable) or os.environ.get(variable) else Path.home() / ".codex"
                 for path in home.glob(f"sessions/*/*/*/*{glob.escape(result.session)}.jsonl"):
                     used, window, _ = orchestration_hook.read_context(str(path))
                     result.context = (used, window) if used else None
-            elif client == "claude" and result.context:
+            elif not api and client == "claude" and result.context:
                 home = str(env.get(variable) or os.environ.get(variable) or Path.home() / ".claude")
                 self.look_up_window(home, model)
                 result.context = result.context[0], store.fitting(self.ws, home, model, *result.context)
-        if self.next_check == 0 or self.stop_turn():
+        if (not api and self.next_check == 0) or self.stop_turn():
             return "interrupted", None
+        if api:
+            self.next_check = 0
         if result.reason == "repeated_error":
             # Three identical provider errors can trigger the loop detector.
             kind, _ = runners.classify(replace(result, reason="exited", completed=False))
@@ -1870,7 +1952,7 @@ class Watcher:
     def adapt(self, effort):
         """Use the level that the manager chose for itself, if the user allows this."""
         current = self.state["manager"]
-        if (effort and store.settings(self.ws)["adapt"] and effort != current["effort"]
+        if (effort and not store.api_manager(current) and store.settings(self.ws)["adapt"] and effort != current["effort"]
                 and effort in store.efforts(current["pool"].partition(":")[0])):
             self.data["effort"] = effort
             self.step("effort", effort, True, "")
@@ -1953,6 +2035,11 @@ class Watcher:
         if not settings["enabled"]:
             self.stop(None, phase="off")
             return False
+        changed = self.api_changes()
+        if changed != self.api_stamp:
+            self.api_stamp, self.recheck = changed, None
+            if store.api_manager(self.state["manager"]):
+                self.next_check = 0
         if settings != self.settings:
             if self.settings and any(settings[key] != self.settings[key] for key in ("picked", "adapt")):
                 self.data.pop("effort", None)  # The user's newer choice wins.
@@ -2030,6 +2117,11 @@ class Watcher:
         return True
 
     def running(self, rows, through):
+        if store.api_manager(self.state["manager"]) and not self.data.get("switch") and time.monotonic() >= self.next_check:
+            why = unavailable(self.candidate())
+            if why:
+                self.takeover(why)
+                return
         self.decide()
         if not due(self.state["until"]) and not (self.data.get("switch") and due(self.recheck)):
             return
@@ -2075,6 +2167,8 @@ def hook_warning(ws, current):
     turn = store.interactive(ws)
     manager = turn.get("manager") or current["manager"] or current["first"] or {}
     pool = manager.get("pool", "").partition(":")[0]
+    if pool == "api":
+        return
     if not pool:
         with suppress(OSError, ValueError, manager_lock.LockError):
             lock = manager_lock.get_status(ws)["lock"]

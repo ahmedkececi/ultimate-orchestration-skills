@@ -150,6 +150,7 @@ EN = {
     "relay full access": "Full access", "relay full access detail": "never asks, for 8 hours",
     "relay full confirm": "Push and release without asking for 8 hours?",
     "relay unchecked": "Some changes were not checked by UOS.", "relay files": "files: {n}", "relay commits": "commits: {n}",
+    "relay api": "Costs money or tokens of your API account. Your chat and project files go to this provider.",
     "relay model": "model", "relay up": "up", "relay down": "down", "relay switch": "on/off",
     "relay message": "Message", "relay question": "Question", "relay answer": "Write an answer",
     "relay send": "Send", "relay send now": "Stop and send", "relay sent": "Sent.",
@@ -232,6 +233,7 @@ TR = {
     "relay full access": "Tam yetki", "relay full access detail": "8 saat boyunca hiç sormaz",
     "relay full confirm": "8 saat boyunca sormadan yüklesin ve yayınlasın mı?",
     "relay unchecked": "Bazı değişiklikler UOS'ta kontrol edilmedi.", "relay files": "{n} dosya", "relay commits": "{n} commit",
+    "relay api": "API hesabının parasını veya tokenini harcar. Sohbetin ve proje dosyaların bu sağlayıcıya gider.",
     "relay model": "model", "relay up": "yukarı", "relay down": "aşağı", "relay switch": "aç/kapat",
     "relay message": "Mesaj", "relay question": "Soru", "relay answer": "Yanıt yaz",
     "relay send": "Gönder", "relay send now": "Durdur ve gönder", "relay sent": "Gönderildi.",
@@ -1447,10 +1449,12 @@ class Dashboard:
             on = account["on"]
             mark = f"{account['place']}. [{self.t('on' if on else 'off')}] "
             detail = f"{pretty_model(account['model'])}  ·  {status}"
-            row = Row().add(mark, "green" if on else "dim").add(account["label"])
+            row = Row().add(mark, "green" if on else "dim").add(("API · " if account.get("api") else "") + account["label"])
             room = min(27, self.width - 6 - width_of(detail))
             row.to(max(width_of(mark) + 8, room)).add("  " + detail, "dim")
             lines.append(target(row, "account", account["pool"]))
+            if account.get("api") and not on:
+                lines.extend(wrap(Row().add(self.t("relay api"), "yellow"), self.width - 4, 2))
         if not view["candidates"]:
             lines.append(Row().add(self.t("relay no accounts"), "dim"))
         for choice, word in (("ask", "relay ask"), ("auto", "relay auto"), ("full", "relay full access")):

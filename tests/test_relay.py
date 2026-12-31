@@ -1,6 +1,6 @@
 """Offline integration tests with real child processes and private relay files."""
 
-from contextlib import ExitStack, redirect_stdout, redirect_stderr
+from contextlib import ExitStack, nullcontext, redirect_stdout, redirect_stderr
 import io
 import json
 import os
@@ -184,6 +184,109 @@ class RelayTests(unittest.TestCase):
         self.tick()
         self.assertEqual(self.calls()[-1][:2], ["codex", ""])
         self.assertIn("one more", self.calls()[-1][2])
+
+    def api(self, client="claude"):
+        ai = relay.connect_ai
+        card = dict(runner=client, models=["deepseek-one"], trials={}, key_env="UOS_PANEL_0123456789abcdef",
+                    base_url="http://127.0.0.1:1234", data_class="publishable", limit="tokens", budget="lab", total_tokens=100000)
+        card["trials"]["deepseek-one"] = dict(passed=True, date="2026-01-01", digest=ai.digest(card))
+        ai.register_budget(self.ws, card, None)
+        (self.ws / ai.CARDS).write_text(json.dumps({"lab": card}))
+        self.pools.insert(0, dict(self.pools[0], pool="api:lab", api=True, label="Lab", model="deepseek-one", client=client,
+                                  effort="default", efforts=["default"], models=card["models"]))
+        store.switch(self.ws, "api:lab", True)
+        self.stack.enter_context(patch.object(ai, "key_for", return_value="invented"))
+        self.stack.enter_context(patch.object(runners, "command", real_command))
+        local = dict(card, base_url="http://127.0.0.1:1235", refused=[], answered=lambda: False)
+        self.stack.enter_context(patch.object(relay.api_bridge, "worker", return_value=nullcontext((local, "temporary"))))
+        self.stack.enter_context(patch.object(relay.cloud_unit, "login", side_effect=AssertionError))
+        return local
+
+    def test_api_manager_resumes_privately_and_pays_only_for_this_turn(self):
+        self.api()
+        store.set_adapt(self.ws, True)
+        homes = []
+
+        def run(spec, **kwargs):
+            homes.append(Path(spec.env["HOME"]))
+            self.assertEqual(homes[-1].parent, store.folder(self.ws))
+            self.assertEqual(spec.env["CLAUDE_CONFIG_DIR"], str(homes[-1]))
+            self.assertEqual(spec.env["ANTHROPIC_AUTH_TOKEN"], "temporary")
+            self.assertEqual(spec.env["ANTHROPIC_BASE_URL"], "http://127.0.0.1:1235")
+            for word in ("invented", "private-login", "--effort", "Write", "Edit"):
+                self.assertNotIn(word, str((spec.argv, spec.env)))
+            self.assertNotIn(b"optional field \"effort\"", spec.stdin)
+            if len(homes) == 1:
+                self.assertIn(b"# Opus main loop", spec.stdin)
+            else:
+                self.assertEqual(spec.session, "mine")
+            self.assertEqual(relay.connect_ai.budgets(self.ws)[0]["spent"], 12000 + (len(homes) - 1) * 100)
+            return runners.Result(completed=True, exit_code=0, session="mine", usage=(90, 10), cached=(50, 10),
+                                  message=json.dumps(dict(reply(), effort="high")), context=(100, None))
+
+        with patch.dict(os.environ, ANTHROPIC_API_KEY="invented", CLAUDE_CODE_OAUTH_TOKEN="private-login"), \
+                patch.object(runners, "run", side_effect=run):
+            self.tick("handover")
+            self.go_on()
+            self.watcher.learn(dict(home="ignored", past=True))
+        self.assertEqual(len(homes), 2)
+        self.assertEqual(homes[0], homes[1])
+        self.assertNotIn("effort", self.watcher.data)
+        self.assertEqual(relay.connect_ai.budgets(self.ws)[0]["spent"], 200)
+        self.size.assert_not_called()
+        unit.keep_fresh.assert_not_called()
+        store.remove_api(self.ws, "lab")
+        (self.ws / relay.connect_ai.CARDS).unlink()
+        self.pools.pop(0)
+        self.assertEqual(self.tick()["handovers"][-1]["why"], "login")
+
+    def test_api_manager_keeps_working_until_the_limit_that_the_user_chose(self):
+        self.api()
+        result = runners.Result(completed=True, exit_code=0, session="mine", usage=(80, 10), message=json.dumps(reply()))
+        with patch.object(runners, "run", return_value=result):
+            self.tick("handover")
+            self.pools[0].update(pct=93, status="full")
+            self.assertEqual(self.go_on()["manager"]["pool"], "api:lab")
+            self.pools[0].update(pct=96)
+            self.assertNotEqual(self.go_on()["manager"]["pool"], "api:lab")
+
+    def test_codex_api_is_read_only_and_never_bills_an_old_thread(self):
+        self.api("codex")
+        result = runners.Result(completed=True, exit_code=0, session="old", usage=(80, 10), message=json.dumps(reply()))
+        with patch.dict(os.environ, OPENAI_API_KEY="invented", CODEX_HOME="private-login"), \
+                patch.object(runners, "run", return_value=result) as run:
+            self.tick("handover")
+            self.go_on()
+        self.assertEqual(run.call_count, 2)
+        for call in run.call_args_list:
+            spec = call.args[0]
+            self.assertIn(b"# Sol main loop", spec.stdin)
+            self.assertEqual(spec.argv[-1], "-")
+            self.assertIn('model_providers.uos.base_url="http://127.0.0.1:1235"', spec.argv)
+            self.assertIn('sandbox_mode="read-only"', spec.argv)
+            self.assertEqual(spec.env["UOS_API_KEY"], "temporary")
+            for word in ("resume", "model_reasoning_effort", "invented", "private-login"):
+                self.assertNotIn(word, str((spec.argv, spec.env)))
+        self.assertEqual(relay.connect_ai.budgets(self.ws)[0]["spent"], 180)
+
+    def test_api_refusals_and_failed_turn_with_usage(self):
+        local = self.api()
+        self.watcher.takeover("asked")
+        result = runners.Result(exit_code=1)
+        with patch.object(runners, "run", return_value=result) as run:
+            for code, name, kind in ((401, "", "login"), (402, "", "quota"), (429, "insufficient_quota", "quota"),
+                                     (429, "", "rate"), (503, "", "server")):
+                local["refused"] = [code, name]
+                if code == 503:
+                    result.usage = (40, 10)
+                self.assertEqual(self.watcher.client([], 0)[0], kind)
+            ai = relay.connect_ai
+            self.assertEqual(ai.budgets(self.ws)[0]["spent"], 50)
+            ai.set_budget(self.ws, "lab", ai.load(self.ws)["lab"], 1000)
+            self.assertEqual(self.watcher.client([], 0)[0], "quota")
+            self.pools[0]["on"] = False
+            self.assertEqual(self.watcher.client([], 0)[0], "asked")
+            self.assertEqual(run.call_count, 5)
 
     def test_every_new_manager_gets_the_uos_guide_of_its_model(self):
         (self.ws / ".orchestration/project-profile.md").write_text("Short answers only.", encoding="utf-8")

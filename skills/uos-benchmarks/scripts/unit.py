@@ -717,6 +717,8 @@ def login_of(ws, pool):
 
 def keep_fresh(ws, pool, ask=True):
     """Refresh an account when its turn has come. Else take newer facts from local files or another project."""
+    if pool and pool.startswith("api:"):
+        return
     login = login_of(ws, pool)
     if not login:
         return
