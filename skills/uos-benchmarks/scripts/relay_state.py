@@ -1413,7 +1413,7 @@ def set_enabled(ws, on, *, handover=True):
 def move(ws, pool, step):
     if step in ("up", "down"):
         step = -1 if step == "up" else 1
-    if type(step) is not int or step not in (-1, 1):
+    if type(step) is not int or step not in (-2, -1, 1, 2):  # Two when it passes the account in use, which the list leaves out.
         raise RelayError("Move the account up or down.")
     _change(ws, pool, step=step)
 

@@ -829,7 +829,7 @@ def check_relay(action, fields):
         kinds = dict(kinds, quote=type(fields["quote"]))
     if fields.keys() != kinds.keys() or any(type(fields[key]) is not kind for key, kind in kinds.items()):
         raise ValueError
-    if (fields.get("mode", "ask") not in ("ask", "auto", "full") or fields.get("step", 1) not in (-1, 1)
+    if (fields.get("mode", "ask") not in ("ask", "auto", "full") or fields.get("step", 1) not in (-2, -1, 1, 2)
             or action == "control" and fields["text"] not in CONTROLS):
         raise ValueError
     return {key: fields[key] for key in kinds}

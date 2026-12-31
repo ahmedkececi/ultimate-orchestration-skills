@@ -622,6 +622,20 @@ class RelayPanelTests(unittest.TestCase):
         self.assertEqual(out, [True, [42, 43], [42, 43], ["42"]])
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_the_account_in_use_stands_above_the_order_and_comes_back(self):
+        out = self.run_page('''data.demo=false; data.relay.automatic=false;
+            const rows=data.relay.candidates, second=rows[1]; data.relay.manager.pool=second.pool;
+            const steps=[]; go("managers"); reordering=true; render();
+            const list=()=>rows.map(r=>[r,find("manager-"+r.pool)]);
+            out.push(list().filter(([r,n])=>n).length===rows.length, !find("use-"+second.pool), !!find("use-"+rows[0].pool),
+              !find("up-"+second.pool), find("manager-"+rows[0].pool).textContent.startsWith("1"),
+              find("manager-"+rows[2].pool).textContent.startsWith(rows[2].on ? "2" : "–"));
+            await press("down-"+rows[0].pool); out.push(sent.at(-1)[1].step);
+            data.relay.manager.pool=rows[0].pool; render();
+            out.push(!!find("use-"+second.pool), !find("use-"+rows[0].pool));''')
+        self.assertEqual(out, [True, True, True, True, True, True, 2, True, True])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
     def test_a_manager_can_be_left_and_refreshed_after_its_work(self):
         out = self.run_page('''go("chat"); relayMore=true; render(); out.push(text());
             for (const client of ["claude","codex"]) {

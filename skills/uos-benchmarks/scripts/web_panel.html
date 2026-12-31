@@ -335,7 +335,7 @@ div.chat { display:flex; flex-direction:column; flex:1; min-height:0; width:100%
 .sheet .choices .line { gap:5px; color:var(--dim) }
 .sheet .choices .line button { flex:none }
 .sheet .line { flex-wrap:nowrap }
-.pair { display:flex; gap:6px; flex:none }
+.sheet .both { display:flex; gap:6px; flex:none }
 .sheet.menu { width:min(100%,27rem) }
 .sheet > .close { position:sticky; top:0; float:right; z-index:1; background:var(--card); font-size:1.3rem }
 .mode { display:grid; grid-template-columns:22px 1fr 18px; gap:12px; align-items:center; width:100%; min-height:56px; padding:9px 12px; border-radius:14px }
@@ -1616,11 +1616,11 @@ function picker(key, value, items, title, change) {
   return node;
 }
 const canManage = row => row.on && ["ready","unknown","protected"].includes(row.status)
-  && !(["running","finished"].includes(data.relay.phase) && data.relay.manager?.pool===row.pool);
+  && data.relay.manager?.pool!==row.pool;
 function chooseManager() {
   const {phase,manager,candidates} = data.relay, own = phase==="watching", now = own ? "" : manager?.pool;
   const rows = candidates.filter(row=>row.pool===now || canManage(row)).map(row=>[row.pool,row.label]);
-  if (rows.length<(own ? 1 : 2) && own) return null;
+  if (own && !rows.length) return null;
   const title = local("Who manages","Yöneten");
   return div("option-line",el("h2","",title),picker("chat-manager",now,[["",local("My own chat","Kendi sohbetim")],...rows],title,
     pool=>changeRelay(pool ? {action:"manage",pool} : {action:"control",text:"back"})));
@@ -1640,41 +1640,43 @@ function handoverLimit(row, rows) {
       picker("target-"+pool,target,[["",local("Next in order","Sıradaki")],...choices],to+" · "+row.label,value=>save(limit,value)),
     data.relay.enabled && canManage(row) ? button("manage-"+pool,()=>changeRelay({action:"manage",pool}),"pill",local("Hand over to it now","Şimdi buna devret")) : null);
 }
-function managerRow(row, i, rows) {
+// The account in use has a place of its own above the order. It returns to its old place afterwards.
+function managerRow(row, i, rows, all = rows, current = false) {
   const [client,shade] = {claude:["Claude","claude"],codex:["Codex","codex"],agy:["Antigravity","gemini"]}[row.client] || [row.client,"other"];
-  const {pool,on} = row, manages = ["running","finished"].includes(data.relay.phase) && data.relay.manager?.pool===pool;
+  const {pool} = row, on = row.on || current, {phase,manager} = data.relay, own = current && phase==="watching";
   const tone = row.status==="ready" ? "" : row.status==="full" ? "bad" : "warn";
-  const choice = row.api && row.models.length===1 ? span("fixed",row.models[0][1]) :
+  const choice = own ? span("fixed",manager.model) : row.api && row.models.length===1 ? span("fixed",row.models[0][1]) :
     picker("model-"+pool,row.model,row.models,local("Model of ","Model: ")+row.label,model=>changeRelay({action:"model",pool,model}));
-  const level = row.api ? span("fixed dim",local("Default","Varsayılan")) :
+  const level = own ? span("fixed dim",levels[manager.effort] ? levelName(manager.effort) : manager.effort) :
+    row.api ? span("fixed dim",local("Default","Varsayılan")) :
     picker("effort-"+pool,row.effort,row.efforts.map(id=>[id,levelName(id)]),local("Thinking level of ","Düşünme seviyesi: ")+row.label,
     effort=>changeRelay({action:"effort",pool,effort}));
   const step = (by, sign, title) => {
-    const end = !rows[i+by], node = button((by<0 ? "up-" : "down-")+pool,()=>end || changeRelay({action:"move",pool,step:by}),"big",sign);
+    const end = !rows[i+by], node = button((by<0 ? "up-" : "down-")+pool,()=>end || changeRelay({action:"move",pool,step:all.indexOf(rows[i+by])-all.indexOf(row)}),"big",sign);
     node.setAttribute("aria-label",title+": "+row.label);
     node.setAttribute("aria-disabled",end);
     return node;
   };
-  const model = row.models.find(([id])=>id===row.model)?.[1];
-  const target = rows.find(r=>r.pool===row.target);
+  const model = own ? manager.model : row.models.find(([id])=>id===row.model)?.[1];
+  const target = all.find(r=>r.pool===row.target);
   const limit = (row.unlimited ? local("Hand over when the provider stops","Sağlayıcı durdurursa devret") : local("Hand over at "+pct(row.limit)+" left",pct(row.limit)+" kalınca devret"))+(target ? " → "+target.label : "");
   const edit = button("edit-"+pool,()=>{
     editing=editing===pool ? null : pool;
     render();
-  },"edit",span("",span("mobile-model",model," · ",row.api ? null : levelName(row.effort)+" · "),limit),chevron());
+  },"edit",span("",span("mobile-model",model," · ",row.api || own ? null : levelName(row.effort)+" · "),limit),chevron());
   edit.setAttribute("aria-expanded",editing===pool);
   edit.setAttribute("aria-label",row.label+" · "+edit.textContent);
-  const node = div("manager"+(on ? "" : " off"),span("rank",on ? rows.slice(0,i+1).filter(r=>r.on).length : "–"),
+  const node = div("manager"+(on ? "" : " off"),span("rank",current ? "" : on ? rows.slice(0,i+1).filter(r=>r.on).length : "–"),
     span("who",span("label",marker(providerColor(shade),true),el("strong","",row.label),row.api ? span("pill","API") : null,
-      manages ? span("pill good",local("Managing","Yönetiyor"))
+      current ? span("pill good",own ? local("Your chat","Kendi sohbetin") : local("Managing","Yönetiyor"))
         : data.relay.following===pool ? span("pill",local("Next","Sıradaki"))
         : row.status==="full" ? span("pill bad",local("Full","Dolu")) : null),
       span("note",row.api && row.client==="claude" ? "Claude Code" : client," · ",span(on ? tone : "",managerStatus(row))),
-      row.api && !on ? span("note warn",local("Costs money or tokens of your API account. Your chat and project files go to this provider.",
+      row.api && !row.on ? span("note warn",local("Costs money or tokens of your API account. Your chat and project files go to this provider.",
         "API hesabının parasını veya tokenini harcar. Sohbetin ve proje dosyaların bu sağlayıcıya gider.")) : null,edit),
-    choice,level,toggle("use-"+pool,on,row.label,()=>changeRelay({action:"use",pool,on:!on})),
-    editing===pool ? handoverLimit(row,rows) : null,
-    reordering ? span("tools",step(-1,"↑",local("Move up","Yukarı al")),step(1,"↓",local("Move down","Aşağı al"))) : null);
+    choice,level,current ? span("") : toggle("use-"+pool,on,row.label,()=>changeRelay({action:"use",pool,on:!on})),
+    editing===pool ? handoverLimit(row,all) : null,
+    reordering && !current ? span("tools",step(-1,"↑",local("Move up","Yukarı al")),step(1,"↓",local("Move down","Aşağı al"))) : null);
   node.key = "manager-"+pool;
   return node;
 }
@@ -1774,17 +1776,20 @@ function managers() {
   const {enabled,handover:automatic,candidates} = relay, nodes = [title(heading)];
   const order = button("reorder",()=>{reordering=!reordering; render()},"edit",sign(icons.order),local("Change order","Sırayı değiştir"));
   order.setAttribute("aria-expanded",reordering);
+  const held = enabled && candidates.find(r=>r.pool===relay.manager?.pool), rest = candidates.filter(r=>r!==held);
   const auto = relay.automatic, sort = button("automatic",()=>{reordering=false; changeRelay({action:"automatic",on:!auto})},"edit check",
     span("tick",auto ? sign("m5 12.5 4.5 4.5L19 7.5") : null),local("Automatic","Otomatik"));
   sort.setAttribute("role","checkbox");
   sort.setAttribute("aria-checked",Boolean(auto));
   const head = div("caption order-head",el("h2","",local("Handover order","Devir sırası")),
-    candidates.length>1 ? div("controls",sort,auto ? null : order) : null,
+    rest.length>1 ? div("controls",sort,auto ? null : order) : null,
     auto ? el("p","note dim",local("At every handover UOS checks the quotas and hands over to the best account.",
       "UOS her devirde kotalara bakar ve o an en uygun hesaba devreder.")) : null);
   const headings = ["#",local("Account and quota","Hesap ve kota"),"Model",local("Thinking level","Düşünme seviyesi"),local("On","Açık")];
   const columns = div("manager titles dim",...headings.map(text=>span("",text)));
-  const list = div("card queue",...(candidates.length ? [columns,...candidates.map(managerRow)] : [empty(local(
+  const list = div("card queue",...(rest.length ? [columns,...rest.map((row,i)=>managerRow(row,i,rest,candidates))] : [empty(held ? local(
+    "No other account. Sign in to one more or add an API to be able to hand over.",
+    "Başka hesap yok. Devredebilmek için bir hesapta daha oturum aç veya API ekle.") : local(
     "No AI account was found. Sign in to Claude, Codex or Antigravity on this computer. This page looks again by itself.",
     "Yapay zekâ hesabı bulunamadı. Bu bilgisayarda Claude, Codex veya Antigravity’de oturum aç. Bu sayfa kendiliğinden yeniden bakar."))]));
   const goOn = local("Hand over automatically when quota runs out","Kota bitince otomatik devret");
@@ -1803,7 +1808,9 @@ function managers() {
     const who = relay.phase!=="watching" ? relay.manager?.label : local("Your chat","Kendi sohbetin");
     handover.append(div("setting",el("b","",[who,automatic && next?.label].filter(Boolean).join(" → ") || relayNow()[0]),control("handover")));
   } else if (enabled) handover.append(div("dim",relayNow().join(" ")));
-  nodes.push(chat,handover,relayWarnings(),head,list);
+  nodes.push(chat,handover,relayWarnings());
+  if (held) nodes.push(el("h2","",local("In use now","Şu an kullanılan")),div("card queue",managerRow(held,0,[held],candidates,true)));
+  nodes.push(head,list);
   if (apiAvailable()) nodes.push(addApi());
   if (enabled) nodes.push(section(local("When should it ask you?","Sana ne zaman sorsun?"),modeRows()));
   return nodes;
@@ -2358,7 +2365,7 @@ function managerSettings() {
   if (context) {
     const limit = short(Math.round(context.limit/1000)*1000);
     nodes.push(...contextUse(div("line",span("note dim",local(`Refreshed by itself at ${limit}.`,`${limit} olunca kendiliğinden tazelenir.`)),
-        div("pair",button("relay-fresh",()=>changeRelay({action:"control",text:"fresh"}),"pill",local("Refresh now","Şimdi tazele")),
+        div("both",button("relay-fresh",()=>changeRelay({action:"control",text:"fresh"}),"pill",local("Refresh now","Şimdi tazele")),
           row.client!=="claude" || !["running","finished"].includes(phase) || compacting ? null :
             button("relay-compact",()=>changeRelay({action:"compact"}),"pill",local("Compact","Sıkıştır"))))),
       compacting ? el("p","note",local("Compacts when the present step is finished.","Şu anki adım bitince sıkıştırılır.")) : null);

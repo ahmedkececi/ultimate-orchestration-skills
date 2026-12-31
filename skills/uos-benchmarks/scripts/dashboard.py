@@ -1199,7 +1199,11 @@ class Dashboard:
             elif action == "account":
                 row = next((row for row in view["candidates"] if row["pool"] == value), None)
                 if row and key in ("u", "d"):
-                    self.relay_change(ws, relay_state.move, ws, value, -1 if key == "u" else 1)
+                    pools, by = [row["pool"] for row in view["candidates"]], -1 if key == "u" else 1
+                    held, at = (view["manager"] or {}).get("pool"), pools.index(value)
+                    if value != held:
+                        passes = 0 <= at + by < len(pools) and pools[at + by] == held
+                        self.relay_change(ws, relay_state.move, ws, value, by * 2 if passes else by)
                 elif row and key == " ":
                     self.relay_change(ws, relay_state.switch, ws, value, not row["on"])
                 elif row and key == "enter":
@@ -1437,7 +1441,10 @@ class Dashboard:
         lines = [target(switch("relay enabled", view["handover"]), "enabled"), Row().add(status, "dim")]
         if not view["handover"]:  # With handover the chat is always on. This saves a row on a small screen.
             lines.insert(0, target(switch("relay chat", True), "chat"))
-        for account in view["candidates"]:
+        # The account in use leaves the order and stands above it.
+        held = manager.get("pool") if view["enabled"] else None
+        rest = [account["pool"] for account in view["candidates"] if account["pool"] != held]
+        for account in sorted(view["candidates"], key=lambda row: row["pool"] != held):
             flag = account["status"]
             reset = lanes._quota_time(account["reset"])
             if flag == "full":
@@ -1447,13 +1454,14 @@ class Dashboard:
             else:
                 status = self.t("relay " + flag)
             on = account["on"]
-            mark = f"{account['place']}. [{self.t('on' if on else 'off')}] "
+            mark = f"{rest.index(account['pool']) + 1}. [{self.t('on' if on else 'off')}] " if account["pool"] != held else "● "
+            on = on or account["pool"] == held
             detail = f"{pretty_model(account['model'])}  ·  {status}"
             row = Row().add(mark, "green" if on else "dim").add(("API · " if account.get("api") else "") + account["label"])
             room = min(27, self.width - 6 - width_of(detail))
             row.to(max(width_of(mark) + 8, room)).add("  " + detail, "dim")
             lines.append(target(row, "account", account["pool"]))
-            if account.get("api") and not on:
+            if account.get("api") and not account["on"]:
                 lines.extend(wrap(Row().add(self.t("relay api"), "yellow"), self.width - 4, 2))
         if not view["candidates"]:
             lines.append(Row().add(self.t("relay no accounts"), "dim"))
