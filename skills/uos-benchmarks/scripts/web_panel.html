@@ -1468,10 +1468,10 @@ function managers() {
     toggle(enabled ? "relay-off" : "relay-chat",enabled,write,()=>changeRelay({action:enabled ? "off" : "chat"}))));
   const action = () => automatic ? changeRelay({action:"chat"}) : candidates.some(row=>row.on) ? changeRelay({action:"on"})
     : toast(local("Switch on at least one account first.","Önce en az bir hesabı aç."),true);
-  const handover = div("card handover",setting(goOn,local("The first account with quota takes over.","Kotası olan ilk hesap devralır."),
+  const handover = div("card handover",setting(goOn,automatic ? local("The first account with quota takes over.","Kotası olan ilk hesap devralır.")
+      : local("When your quota ends, your chat waits until it renews.","Kotan bitince sohbetin yenilenmesini bekler."),
     toggle(automatic ? "handover-off" : "relay-on",automatic,goOn,action)));
   const next = candidates.find(r=>r.pool===relay.following);
-  if (!automatic) handover.append(div("dim",local("When your quota ends, your chat waits until it renews.","Kotan bitince sohbetin yenilenmesini bekler.")));
   if (enabled && ["watching","running"].includes(relay.phase)) {
     const who = relay.phase==="running" ? relay.manager?.label : local("Your chat","Kendi sohbetin");
     handover.append(div("setting",el("b","",[who,automatic && next?.label].filter(Boolean).join(" → ") || relayNow()[0]),control("handover")));
