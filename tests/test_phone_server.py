@@ -643,12 +643,14 @@ class PageTests(unittest.TestCase):
             assert.ok(sent[2][1].unit==="tokens" && sent[2][1].limit===20000);
             open.checked=true; open.onchange();
             assert.ok(body.all().find(n=>n.childNodes?.includes(limit)).hidden);
-            answer=[true,{quote:"reviewed",estimate:"0.015"}];
+            answer=[true,{quote:"reviewed",estimate:"0.015",models:["demo","other"],unlisted:["other"]}];
             await press("api-next");
             assert.ok(text().includes("Paid trials") && text().includes("0.015") && text().includes("none"));
             assert.ok(sent.length===4 && sent[3][1].action==="review" && sent[3][1].limit===null);
-            answer=[true,{}];
+            assert.ok(text().includes("other · not in the provider's list"));
+            answer=[true,{models:["demo"],failed:[{model:"other",en:"Unknown name.",tr:"Bilinmeyen ad."}]}];
             await press("api-next");
+            assert.ok(text().includes("Added · demo") && text().includes("other · not added · Unknown name."));
             assert.ok(sent[4][1].action==="try" && !JSON.stringify(sent.slice(1)).includes("invented"));
             assert.ok(!JSON.stringify(stored).includes("invented"));
         """)

@@ -830,6 +830,13 @@ function openApi(account=null, remove=false) {
     render();
     toast(remove ? local("Account and key removed.","Hesap ve anahtar silindi.") : local("Saved.","Kaydedildi."));
   }
+  function tried({models,failed}) {
+    if (!failed.length) return saved();
+    apiDraft="";
+    step.replaceChildren(div("",local("Added","Eklendi")+" · "+models.join(", ")),
+      ...failed.map(row=>div("warn",row.model+" · "+local("not added","eklenmedi")+" · "+row[lang])));
+    next(local("OK","Tamam"),saved);
+  }
   if (account) step.append(el("b","",account.name),div("dim",account.address));
   if (remove) {
     next(local("Delete both","İkisini de sil"),()=>send({action:"remove",pool:account.pool},saved));
@@ -921,12 +928,13 @@ function openApi(account=null, remove=false) {
         return;
       }
       if (result.missing) return unpriced(result.missing.join(", "));
-      step.replaceChildren(div("",fields.models.join(", ")),div("dim",local("Limit in total","Toplam sınır")+" · "
+      step.replaceChildren(div("",result.models.join(", ")),result.unlisted.length ? div("warn",result.unlisted.join(", ")+" · "
+          +local("not in the provider's list. Go back if the name is wrong.","sağlayıcının listesinde yok. Ad yanlışsa geri dön.")) : "",div("dim",local("Limit in total","Toplam sınır")+" · "
           +(fields.limit===null ? local("none","yok") : fields.limit.toLocaleString(lang)+" "+unit)),
         el("b","",local("Paid trials for all selected models. Estimated total","Seçilen modeller için ücretli deneme. Tahmini toplam")+" · "+estimate+" "+unit),
         div("warn",local("Actual charges can be higher, even if a trial fails. Set a firm limit with your provider.",
           "Deneme başarısız olsa bile ücret daha yüksek olabilir. Kesin sınırı sağlayıcında ayarla.")));
-      next(local("Try it","Dene"),()=>send({action:"try",draft:fields.draft,quote:result.quote,store},saved));
+      next(local("Try it","Dene"),()=>send({action:"try",draft:fields.draft,quote:result.quote,store},tried));
       step.append(button("api-back",()=>{step.replaceChildren(...selection); status.textContent=""},"big",local("Back","Geri")));
     });
   }

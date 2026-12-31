@@ -298,6 +298,30 @@ class Accounts(unittest.TestCase):
         self.assertEqual((row["pool"], row["spent"], row["limit"]), (pool, 12000, ai.NO_LIMIT))
         self.assertEqual(self.reader.snapshot(panel.base.NOW)["api"]["accounts"][0]["limit"], ai.NO_LIMIT)
 
+    def test_a_model_that_fails_does_not_stop_the_others(self):
+        draft = self.draft()
+        fields = dict(draft=draft, unit="tokens", limit=100000)
+        review = self.api("review", models=["ONE", "one", "Two", "wrong"], **fields)
+        self.assertEqual((review["models"], review["unlisted"]), (["one", "two", "wrong"], ["wrong"]))
+
+        def launch(ws, pool, card, model, *args, **kwargs):
+            if model == "wrong":
+                raise ai.Refused(404, "model_not_found")
+
+        with patch.object(ai, "launch", side_effect=launch):
+            result = self.api("try", draft=draft, quote=review["quote"], store="file")
+        self.assertEqual((result["models"], [row["model"] for row in result["failed"]]), (["one", "two"], ["wrong"]))
+        card = ai.load(self.ws)[result["pool"]]
+        self.assertEqual((card["models"], list(card["trials"])), (["one", "two"], ["one", "two"]))
+        self.assertTrue(all(ai.approved(card, model) for model in card["models"]))
+        self.assertEqual(ai.key_for(self.ws, result["pool"], card), self.key)
+        draft = self.draft()
+        fields["draft"] = draft
+        quote = self.api("review", models=["one", "two"], **fields)["quote"]
+        with patch.object(ai, "launch", side_effect=[None, ai.Refused(401, "unauthorized")]):
+            self.api("try", 400, draft=draft, quote=quote, store="file")
+        self.assertEqual(len(ai.load(self.ws)), 1)
+
     def test_errors_name_the_reason_but_no_words_of_the_provider(self):
         for fields, reason in ((dict(address="ftp://a.test"), "server address"), (dict(key="with space"), "API key")):
             answer = self.api("models", 400, **{**dict(key=self.key, provider="custom", runner="claude", address="a.test"), **fields})

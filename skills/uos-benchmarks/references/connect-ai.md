@@ -13,7 +13,7 @@ Set a total USD or token limit. If UOS does not know a price, it goes on with a 
 With **No limit**, UOS counts the tokens but never stops the work. Check the estimate before
 **Try it**. In a trial, each selected model writes one small file through the app, which takes about
 3,000 tokens plus what the model thinks. UOS checks the file. Even failures can cost money.
-Only after all pass does the account appear. Spending is UOS's estimate for this account.
+The account gets the models that pass. The panel says why another one failed. Spending is UOS's estimate for this account.
 Set a hard cap at the provider. Ask your coordinator to show you the proposed project profile
 change and wait for your approval before allowing paid work.
 
@@ -98,7 +98,7 @@ biçimi desteklemediği için listede yok.
 Toplam dolar veya token sınırı koy. UOS fiyatı bilmiyorsa yalnızca token sınırıyla devam eder.
 **Sınır yok** seçiliyken UOS tokenleri sayar ama işi hiç durdurmaz. **Dene** düğmesine basmadan önce
 tahmini incele. Denemede her model uygulama üzerinden küçük bir dosya yazar, UOS dosyayı kontrol
-eder. Bu yaklaşık 3.000 token ve modelin düşünmesi kadar tutar. Başarısız denemeler bile ücretli olabilir. Hepsi geçince hesap görünür. Harcama UOS'un bu hesap için tahminidir.
+eder. Bu yaklaşık 3.000 token ve modelin düşünmesi kadar tutar. Başarısız denemeler bile ücretli olabilir. Geçen modeller hesaba eklenir. Panel, geçmeyenin nedenini söyler. Harcama UOS'un bu hesap için tahminidir.
 Kesin sınırı sağlayıcıda ayarla. Ücretli işler için yöneticinden proje profilinde yapacağı
 değişikliği göstermesini ve onayını beklemesini iste.
 

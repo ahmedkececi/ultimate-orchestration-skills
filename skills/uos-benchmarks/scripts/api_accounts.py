@@ -158,13 +158,19 @@ def start(ws, fields, drafts):
         if status != 404:
             card["base_url"] = base + "/v1"
     token = secrets.token_urlsafe(32)
-    drafts[token] = dict(workspace=ws, card=card, key=key, expires=time.monotonic() + 600)
+    drafts[token] = dict(workspace=ws, card=card, key=key, listed=models, expires=time.monotonic() + 600)
     return dict(draft=token, models=models, status=status, unit="tokens" if provider in UNPRICED else "USD")
+
+
+def plain(name):
+    return re.sub(r"[^a-z0-9]", "", name.lower())
 
 
 def review(ws, draft, fields):
     draft["expires"] = time.monotonic() + 600
-    card = dict(draft["card"], models=fields["models"])
+    listed = {plain(name): name for name in draft["listed"]}  # People type "DeepSeek V4.1 Flash" for deepseek-v4.1-flash.
+    models = [name if name in draft["listed"] else listed.get(plain(name), name) for name in fields["models"]]
+    card = dict(draft["card"], models=list(dict.fromkeys(models)))
     check_key(draft["key"], card)
     try:
         ai.validate(card)
@@ -189,7 +195,8 @@ def review(ws, draft, fields):
         return dict(low=True, estimate=format(least, "f"))
     quote = secrets.token_urlsafe(24)
     draft["review"] = quote, card
-    return dict(quote=quote, estimate=format(estimate, "f"))
+    return dict(quote=quote, estimate=format(estimate, "f"), models=card["models"],
+                unlisted=[name for name in card["models"] if listed and name not in draft["listed"]])
 
 
 def publish(ws, card, key, store):
@@ -200,9 +207,28 @@ def publish(ws, card, key, store):
     path.parent.mkdir(exist_ok=True)
     ai.register_budget(ws, card, {})
     ai.save_key(ws, pool, card, key, store)  # Before anything costs money.
+    failed = {}
     try:
         for model in card["models"]:
-            ai.trial(ws, pool, card, model, True, trial_key=key)
+            try:
+                ai.trial(ws, pool, card, model, True, trial_key=key)
+            except ValueError as error:
+                reason = explain(error)
+                if not reason or getattr(error, "status", None) in (401, 402):  # Not about this model alone.
+                    raise
+                failed[model] = reason
+        if len(failed) == len(card["models"]):
+            raise Problem(*(" ".join(f"{model}: {reason.texts[i]}" for model, reason in failed.items()) for i in (0, 1)))
+        if failed:  # Keep the models that work. The key and the trials belong to the exact card.
+            card["models"] = [model for model in card["models"] if model not in failed]
+            if "model_prices" in card:
+                card["model_prices"] = {model: row for model, row in card["model_prices"].items() if model not in failed}
+            if "listed_prices" in card:
+                card["listed_prices"] = {model: row for model, row in card["listed_prices"].items() if model not in failed}
+            ai.remove_key(ws, pool, card)
+            ai.save_key(ws, pool, card, key, store)
+            for record in card["trials"].values():
+                record["digest"] = ai.digest(card)
         with state_lock(path):
             cards = ai.add_names(ai.load(ws))
             if pool in cards:
@@ -214,7 +240,8 @@ def publish(ws, card, key, store):
     except BaseException as error:
         ai.remove_key(ws, pool, card)
         raise explain(error) or error
-    return dict(pool=pool)
+    return dict(pool=pool, models=card["models"], failed=[dict(model=model, en=reason.texts[0], tr=reason.texts[1])
+                                                          for model, reason in failed.items()])
 
 
 def change(ws, fields):
