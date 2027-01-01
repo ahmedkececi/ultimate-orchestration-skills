@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [4.9.1] - 2027-01-01
+
+You do not need to do anything. Your phone stays paired.
+
+### Fixed
+
+- **The panel on your phone after an update.** The phone connection kept the page it had loaded when it started, so your phone could show the old look for days after an update. It now notices new files and renews itself. If a connection of an older version is still running, the first chat or panel you open on the computer after the update replaces it. An open page on the phone loads the new version too, and waits while you are writing. If the new version cannot start, the old one goes on.
+- **Quota figures in line.** "100%" did not fit beside its name and fell below it, while the figure next to it stayed up. Now they stand on one line at every width. On some tablets the figures overlapped or disappeared. This no longer happens.
+- **Key numbers in the menu.** The keys 1 to 5 are now shown beside every page while you use the menu. Before, a page with waiting work showed only the number of jobs there, which looked like a key. That number now sits on the icon, and all numbers are in the middle of their circle. The frame of the open page follows the slanted shape.
+- **Model prices.** In Spend, names and prices of the models no longer shift against each other when no job has finished yet.
+- **Running jobs in General.** Names no longer break into single letters in a narrow window.
+
+### Changed
+
+- For developers: the full test suite takes about half as long, and it runs in its own home folder, away from your chats and accounts.
+
 ## [4.9.0] - 2027-01-01
 
 You do not need to do anything. Projects and records from older versions keep working.

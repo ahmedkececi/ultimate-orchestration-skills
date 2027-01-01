@@ -1,4 +1,10 @@
 {
+  "4.9.1": {
+    "automatic": [
+      "After an update, the panel on your phone gets the new version by itself. Before, it could show the old look until the computer was restarted."
+    ],
+    "optional": []
+  },
   "4.9.0": {
     "automatic": [
       "The panel has a new look on the computer and on the phone. Every page starts with the answer.",
