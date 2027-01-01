@@ -1,5 +1,6 @@
 """The local browser panel serves snapshots and accepts to-do changes."""
 
+import colorsys
 from datetime import timedelta
 import gzip
 from http.client import HTTPConnection
@@ -554,3 +555,92 @@ class WebPanelTests(unittest.TestCase):
             [["invalid", "Last project"], ["invalid", "Last project"], ["offline", "Last project"]],
             {"message": "Item 1 is closed."},
         ])
+
+
+class Palette(unittest.TestCase):
+    """The rules above the theme colors in web_panel.html."""
+
+    def setUp(self):
+        self.page = (Path(web_panel.__file__).parent / "web_panel.html").read_text(encoding="utf-8")
+        css = re.sub(r"/\*.*?\*/", "", self.page.split("<style", 1)[1].split("</style>", 1)[0], flags=re.S)
+        self.rules, self.dark, self.light = [], {}, {}
+        for names, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css.split(">", 1)[1]):
+            names = " ".join(names.split())
+            for key, value in re.findall(r"([\w-]+)\s*:\s*([^;]+)", body):
+                theme = {":root": self.dark, ":root[data-theme=light]": self.light}.get(names)
+                if theme is not None and key.startswith("--"):
+                    theme[key[2:]] = value.strip()
+                else:
+                    self.rules.append((names, key, value.strip()))
+        self.light = {**self.dark, **self.light}
+
+    def rgb(self, theme, value):
+        value = value.strip()
+        mixed = re.fullmatch(r"color-mix\(in srgb,(.+?) ([\d.]+)%,(.+)\)", value)
+        if mixed:
+            share = float(mixed[2]) / 100
+            return [a * share + b * (1 - share) for a, b in zip(self.rgb(theme, mixed[1]), self.rgb(theme, mixed[3]))]
+        name = re.fullmatch(r"(?:var\(--)?([\w-]+)\)?", value)
+        if name and name[1] in theme:
+            return self.rgb(theme, theme[name[1]])
+        value = {"white": "#ffffff"}.get(value, value)
+        self.assertRegex(value, r"^#[0-9a-f]{6}$")
+        return [int(value[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+
+    def contrast(self, theme, a, b):
+        def light(color):
+            parts = [c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4 for c in self.rgb(theme, color)]
+            return .2126 * parts[0] + .7152 * parts[1] + .0722 * parts[2] + .05
+        low, high = sorted((light(a), light(b)))
+        return high / low
+
+    def test_words_and_signs_can_be_read(self):
+        words = [(w, b) for w in ("ink", "dim", "sub", "accent", "warn", "full", "good", "bad")
+                 for b in ("page", "card", "hover")]
+        words += [("ink", "soft"), ("ink", "tag"), ("good", "yes"), ("dim", "soft"), ("warn", "tag"), ("bad", "danger"), ("accent-ink", "lime"),
+                  ("accent-ink", "amber"), ("accent-ink", "warn-fill"), ("picked-ink", "picked")]
+        for theme, name in ((self.dark, "dark"), (self.light, "light")):
+            for least, pairs in ((4.5, words), (3, [("focus", b) for b in ("page", "card", "hover", "soft")])):
+                for a, b in pairs:
+                    with self.subTest(theme=name, color=a, on=b):
+                        self.assertGreaterEqual(self.contrast(theme, a, b), least)
+
+    def test_light_colors_stay_lively_and_in_one_family(self):
+        for name in ("accent", "warn", "full", "good"):
+            self.assertEqual(self.light[name], "var(--ink)", name)
+        for name, low, high, strong in (("sign", 75, 110, .7), ("switch", 75, 110, .7), ("lime", 75, 110, .7), ("fill", 75, 110, .7), ("yes", 75, 110, .7),
+                                        ("warn-fill", 38, 60, .9), ("amber", 38, 60, .9), ("tag", 38, 60, .9), ("claude", 10, 28, .9)):
+            hue, bright, full = colorsys.rgb_to_hls(*self.rgb(self.light, name))
+            with self.subTest(color=name):
+                self.assertTrue(low <= hue * 360 <= high, hue * 360)
+                self.assertGreaterEqual(full, strong)
+                self.assertGreaterEqual(bright, .42)  # Darker than this the green looks like an old leaf.
+        page = self.rgb(self.light, "page")
+        self.assertLess(max(page) - min(page), .02)
+        for name, theme in (("dark", self.dark), ("light", self.light)):
+            self.assertIn('"%s"' % theme["page"], self.page.split('$("#theme-color")')[1].split("\n")[0], name)
+
+    def test_each_color_keeps_its_job(self):
+        for names, key, value in self.rules:
+            with self.subTest(rule=names, key=key):
+                if key == "color":
+                    self.assertNotRegex(value, r"--(warn-fill|bad-fill|fill|amber|focus|switch)\b" if ".lanes" not in names else "^$")
+                    if "--sign" in value:
+                        self.assertTrue(all(re.search(r"svg|\.(sign|mark)\b", name) for name in names.split(",")))
+                elif re.match("background|border|outline|box-shadow", key) and ".mine" not in names:
+                    self.assertNotRegex(value, r"--(warn|accent|full)\)")
+
+    def test_buttons_keep_their_meaning(self):
+        def value(name, key):
+            return [v for names, k, v in self.rules if k == key and name in re.split(r",\s*", names)]
+        self.assertFalse(value(".pair .big", "color"))  # It hid the words of the main button.
+        self.assertEqual(value(".live", "display"), ["flex"])
+        self.assertTrue(value(".spin", "width") and value("select", "background"))
+        self.assertEqual(value(".big.delete", "background"), ["var(--danger)"])
+        hover = next(names for names, _, _ in self.rules if names.startswith("button:hover:not("))
+        for name in (".primary", ".delete", ".bad", ".urgent", ".full"):
+            self.assertIn(name, hover)
+        self.assertRegex(self.page, r'action:"remove",pool:account\.pool\},saved\),"big delete"')
+        self.assertIn("welcome:local(", self.page)
+        # A rule for the arrow of a job also moved the sign inside its tile.
+        self.assertFalse([names for names, key, _ in self.rules if key == "grid-area" and re.search(r"\.job svg|\.emblem svg", names)])
