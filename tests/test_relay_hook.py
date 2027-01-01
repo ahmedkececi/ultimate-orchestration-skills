@@ -441,6 +441,13 @@ class RelayHookTests(unittest.TestCase):
         store.write_file(store.folder(self.root) / "limits.json", {"codex:work": {"limit": 15, "target": ""}})
         turn = dict(manager=dict(pool="codex:work", model="gpt-6.3-astra"))
         self.assertTrue(hook._relay_warning(store, self.root, self.root / "turn.json", turn))
+        # The reading of another login is no limit for this account, unless nothing is known about this account.
+        for origin in ("app_server", "session_log"):
+            pools["codex"]["weekly_origin"] = origin
+            self.assertEqual(store._quota(store.quota_entries(pools, "codex:work", "gpt-6.3-astra"), "codex", now)[0], 10)
+            self.assertEqual(store._quota(store.quota_entries(pools, "codex:new", "gpt-6.3-astra"), "codex", now)[0], 81)
+        pools["codex"]["status"] = "down"
+        self.assertIn("down", [e.get("status") for e in store.quota_entries(pools, "codex:work", "gpt-6.3-astra")])
 
     def test_named_codex_pool_uses_the_launch_home(self):
         self.enable()

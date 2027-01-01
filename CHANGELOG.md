@@ -55,6 +55,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Old quota figures in a chat.** When your last message is more than five minutes ago, the manager now gets the present quota with the next one, in Claude, Codex and Antigravity. Before, it could name the figure from the start of the chat hours later.
 - **One row for each account in Managers.** When a project gave your main sign-in a name, the old row stayed and said that you had to sign in. The named row now takes its place and its settings.
 - **Scrollbar in the panel's chat.** It no longer covers the ends of the lines.
+- **Codex accounts in Managers.** Every Codex account showed the last figure of the main sign-in when that was higher. Each account now shows its own quota, and a handover uses it too.
 - **Old quota readings.** The panel says why a reading stays old and what helps, for Claude, Codex and Antigravity. When the terminal sign-in of Claude has expired, it asks you to open `claude` in a terminal, and it notices the new sign-in after about half a minute instead of up to eight minutes. When a project has old Codex rows but no list of its Codex accounts, it names the accounts that are signed in on this computer. UOS adds none of them by itself.
 - **Automatic updates.** A skill you changed before UOS first recorded the install is no longer overwritten. UOS compares such an install with the signed release first. If it differs, UOS leaves it alone and tells you.
 

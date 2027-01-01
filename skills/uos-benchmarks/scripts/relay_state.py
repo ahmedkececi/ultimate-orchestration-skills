@@ -1144,7 +1144,13 @@ def quota_entries(pools, pool, model, account=None):
     entries = [account, pools.get(pool + "/" + model if provider != "codex" and name else model, {})
                or provider == "claude" and usage_credits.model_entry(account, usage_credits.family(model)) or {}]
     if provider == "codex" and name:
-        entries.append(pools.get("codex", {}))
+        shared = pools.get("codex", {})
+        if any(lanes._quota_observation(account, window)["pct"] is not None for window in lanes.QUOTA_WINDOWS):
+            # A figure that was read from Codex belongs to one login. A limit that the user wrote counts for all.
+            read = tuple(window + "_" for window in lanes.QUOTA_WINDOWS
+                         if shared.get(window + "_origin", shared.get("origin")) in ("app_server", "session_log"))
+            shared = {key: value for key, value in shared.items() if not key.startswith(read)}
+        entries.append(shared)
     return entries
 
 
