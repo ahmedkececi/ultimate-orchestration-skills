@@ -1,4 +1,10 @@
 {
+  "4.10.0": {
+    "automatic": [
+      "Every install and update now sets up the UOS hooks by itself. Your other settings stay as they are."
+    ],
+    "optional": []
+  },
   "4.9.2": {
     "automatic": [
       "Managers shows the five-hour and the weekly quota of every account by name. Before, it showed only the lower one."

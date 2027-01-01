@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [4.10.0] - 2027-01-01
+
+You do not need to do anything, except in Codex: type `/hooks` once and trust the UOS hooks.
+
 ### Added
 
 - **Hooks for everyone.** Until now only the Claude plugin came with the UOS hooks. They ask before risky commands, protect secret files, and connect your chat to the panel and the phone. The installer now sets them up for Claude Code, Codex and Antigravity, and the next update brings them to projects that have none. After `npx skills`, your manager sets them up at the start. Your other settings stay, and the old file is kept in `skill-backups`. In Codex one step is left for you: type `/hooks` and trust them.
