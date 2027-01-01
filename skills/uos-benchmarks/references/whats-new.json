@@ -1,4 +1,10 @@
 {
+  "4.9.2": {
+    "automatic": [
+      "Managers shows the five-hour and the weekly quota of every account by name. Before, it showed only the lower one."
+    ],
+    "optional": []
+  },
   "4.9.1": {
     "automatic": [
       "After an update, the panel on your phone gets the new version by itself. Before, it could show the old look until the computer was restarted."

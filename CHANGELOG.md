@@ -6,9 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [4.9.2] - 2027-01-01
+
+You do not need to do anything.
+
 ### Fixed
 
-- **One answer instead of two.** After an update, your manager could answer your first message twice. UOS told it to run a command after the answer, and it then wrote a second answer to finish. The command now comes first.
+- **One answer instead of two.** After an update, Claude or Codex could answer your first message twice. UOS told it to run a command after the answer, and it then wrote a second answer to finish. The command now comes first.
 - **Both quotas in Managers.** Each account showed only the lower of its two quotas, without saying which one. Managers now shows the five-hour and the weekly quota by name, each with its own bar. A model with a weekly quota of its own gets a third one. The handover still follows the lower one. In General, a single figure now says which quota it is.
 - **Project list.** The list of projects at the top left and in Settings is now as wide as the chosen name, and the arrow stands beside it. Before, it was always as wide as the longest name.
 
