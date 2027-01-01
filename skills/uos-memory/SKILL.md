@@ -2,7 +2,7 @@
 name: uos-memory
 disable-model-invocation: true
 description: >-
-  Review local conversations for memory and rule updates. Use when the operator
+  Review local conversations and update memory and rules, with backup and undo. Use when the operator
   accepts a memory notice, invokes /uos-memory, or asks for a memory audit.
 argument-hint: "[optional --since YYYY-MM-DD]"
 ---
@@ -85,7 +85,7 @@ Counts: total <N>, tracked <N>, forgotten <N>, unclear <N>.
 - [low] <finding and evidence>
 ```
 
-Return four lines to the coordinator.
+Return four lines:
 
 ```text
 STATUS: OK | BLOCKED

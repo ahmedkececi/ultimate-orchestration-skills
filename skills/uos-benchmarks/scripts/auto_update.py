@@ -45,7 +45,7 @@ KNOWN = ("uos-add-provider", "uos-astra", "uos-awake", "uos-benchmarks", "uos-cl
 MANAGERS = ("astra", "fable", "neon", "opus", "sol")
 # Updaters before 4.6.0 leave the panel out of their fingerprint. The released panels: 4.6.0 to 4.10.0, and the one after.
 PANEL_SHA256 = ("ee5fec327734a708c95f627042e6355f379002b7c5e86608cee325c3fc4b7e42",
-                "683d69e44d99767be6ec3e8901845a7ae000555d105cca47440e3893f8e6c034")
+                "081a16a62906e97868849a853c76052ef3a18e5afb933a94bbcbe9e7d5bf70ec")
 MAX_DOWNLOAD = 30 * 1024 * 1024
 MAX_UNPACKED = 120 * 1024 * 1024
 RETRY = timedelta(hours=6)
