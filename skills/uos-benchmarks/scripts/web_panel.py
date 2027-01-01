@@ -337,7 +337,7 @@ def spending(screen, demo):
         models = []
         for key, (provider, model, usd) in rows:
             card = cards.get(key)
-            if demo:
+            if demo and days > 1:  # Today shows how the list looks before any job is finished.
                 card = {"passed": 17, "total": 20, "usd": 1.32, "seconds": 720}
             models.append([provider, dashboard.pretty_model(model), usd, card])
         periods[days] = {"total": sum(entry[4] for entry in entries), "providers": spend.totals(entries, 1),

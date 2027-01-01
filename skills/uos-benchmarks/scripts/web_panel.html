@@ -438,6 +438,8 @@ svg.sign { fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:roun
 .amount,.money > .dim { text-align:right }
 .stats { text-align:right; display:grid; grid-template-columns:repeat(4,1fr); gap:5px }
 .model { grid-template-columns:1.35fr 1fr 5em 2.7fr }
+.model.plain { grid-template-columns:minmax(0,1fr) 2fr 5em }
+.money.model .label { flex-wrap:nowrap }
 .chart { display:flex; justify-content:center; margin:18px -10px 8px }
 .chart button { flex:1; text-align:center; color:var(--dim); font-size:.75rem; max-width:90px }
 .bars { display:flex; flex-direction:column-reverse;  margin:0 auto 4px }
@@ -503,7 +505,7 @@ svg.sign { fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:roun
   .manager select { grid-column:2/-1; margin-top:6px; font-size:max(16px,1rem) }
   .manager select+select { margin-bottom:6px }
   .titles { display:none }
-  .money:has(.stats) { grid-template-columns:1.6fr 1fr auto }
+  .model,.model.plain { grid-template-columns:1.6fr 1fr 4.4em }
   .stats { grid-column:1/-1; text-align:left }
   .stats:empty { display:none }
   .stats .mobile { display:block; font-size:.75rem }
@@ -3402,8 +3404,8 @@ function spending() {
   for (const [p,model,value,card] of models) {
     const values = card?.total ? [pct(card.passed*100/card.total),usd(card.usd),duration(card.seconds),card.total] : [];
     const stats = span("stats",...values.map((v,i)=>span("",el("small","mobile",headings[i]," "),v)));
-    list.push(div("money"+(cards?" model":""),span("label",marker(providerColor(p)),model),
-      track([[100*value/(models[0][2]||1),providerColor(p)]]),money("span","amount",value),stats));
+    list.push(div("money model"+(cards ? "" : " plain"),span("label",marker(providerColor(p)),model),
+      track([[100*value/(models[0][2]||1),providerColor(p)]]),money("span","amount",value),...(cards ? [stats] : [])));
   }
   if (!cards && models.length) list.push(empty(t("no cards")));
   if (list.length) nodes.push(section(t("models"),list));

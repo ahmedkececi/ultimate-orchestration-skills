@@ -642,5 +642,9 @@ class Palette(unittest.TestCase):
             self.assertIn(name, hover)
         self.assertRegex(self.page, r'action:"remove",pool:account\.pool\},saved\),"big delete"')
         self.assertIn("welcome:local(", self.page)
+        # Without averages the prices of the models once fell below their names.
+        rows = [v for names, key, v in self.rules if key == "grid-template-columns" and ".model.plain" in names]
+        self.assertEqual([len(re.sub(r"\([^)]*\)", "", v).split()) for v in rows], [3, 3])
+        self.assertIn('div("money model"+(cards ? "" : " plain")', self.page)
         # A rule for the arrow of a job also moved the sign inside its tile.
         self.assertFalse([names for names, key, _ in self.rules if key == "grid-area" and re.search(r"\.job svg|\.emblem svg", names)])
