@@ -41,7 +41,7 @@ UOS yöneticiye proje kurallarını da öğretir. [Yazılı 28 durumda](evals/RE
 
 ## Filmi izle
 
-https://github.com/user-attachments/assets/162070eb-2796-46b3-9219-6530934a4cd0
+https://github.com/user-attachments/assets/d6f263f2-b0fd-4d39-a1d5-8668de3a0be3
 
 <sub>İngilizce seslendirme ve örnek veriler. [Türkçe altyazıyla izle](https://ahmedkececi.github.io/ultimate-orchestration-skills/?lang=tr#film).</sub>
 
