@@ -667,6 +667,42 @@ class RelayPanelTests(unittest.TestCase):
                                        dict(action="limit", pool="codex:work", limit=0, target="")])
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_managers_name_both_quotas(self):
+        page = """
+            go("managers");
+            const note=pool=>find("manager-"+pool).textContent;
+            out.push(note("codex:work"),note("claude:main"),find("route-current").textContent);
+            const row=data.relay.candidates[0];
+            row.windows=[{window:"five_hour",own:false,pct:null,reset:null},{window:"weekly",own:false,pct:20,reset:null},
+              {window:"weekly",own:true,pct:90,reset:null}];
+            render();
+            out.push(note("codex:work"));
+            row.windows=[]; render();
+            out.push(note("codex:work"));
+        """
+        for lang, (five, week, left, one) in {"en": ("5h", "Week", "left:", "66% left"),
+                                              "tr": ("5 saat", "Hafta", "kalan:", "%66 kaldı")}.items():
+            pct = (lambda n: f"%{n}") if lang == "tr" else (lambda n: f"{n}%")
+            work, full, route, own, single = self.run_page(page, lang)
+            self.assertIn(f"{left}{five}{pct(82)}{week}{pct(66)}", work)
+            self.assertNotIn(one, work)
+            self.assertIn(f"{left}{five}{pct(3)}{week}{pct(39)}", full)
+            for words in (five + pct(82), week + pct(66)):
+                self.assertIn(words, route)
+            self.assertIn(f"{left}{five}–{week}{pct(80)}Astra 6.3 · {week}{pct(10)}", own)
+            self.assertIn(one, single)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_project_list_is_as_wide_as_the_chosen_name(self):
+        page = """
+            choices={a:"UOS",b:"a-much-longer-project-name"}; current="a"; render();
+            const shown=()=>$("#project").childNodes[0].getAttribute("data-name");
+            out.push(shown()); current="b"; render(); out.push(shown());
+            choices={a:"UOS"}; render(); out.push($("#project").childNodes[0].getAttribute("data-name") ?? null);
+        """
+        self.assertEqual(self.run_page(page), ["UOS", "a-much-longer-project-name", None])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
     def test_api_manager_controls_and_cost(self):
         page = """
             data.demo=false;

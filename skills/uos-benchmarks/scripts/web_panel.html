@@ -110,7 +110,7 @@ header { padding:12px max(23px,(100% - 1120px)/2); border-bottom:1px solid var(-
 .brand { font-weight:720;  letter-spacing:-.4px; flex:0 1 auto }
 #demo { flex:none }
 #project { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
-#project select { background:none; font:inherit; font-size:.94rem; border:none; padding:0; text-overflow:ellipsis }
+#project .fit { --start:0px; font-size:.94rem }
 :is(#status,.chat-clock).warn::before { background:var(--warn-fill) }
 #settings { order:3; color:var(--ink) }
 #settings svg { width:21px; height:21px }
@@ -2072,6 +2072,27 @@ nav button:not([aria-current]) .lanes { color:var(--dim) } nav button:not([aria-
 @media (max-width:700px) { .views { flex:none } .groups.board .job { grid-template-columns:30px minmax(0,1fr) 18px } }
 @media (max-width:359px) { .views { width:96px } .views button { font-size:0; gap:0 } }
 .blank .read-quota .sign { width:23px; height:23px; padding:0; background:none; border-radius:0 }
+/* A list as wide as the chosen name: the hidden copy gives the size, the real list lies over it. */
+.fit { --start:12px; --end:30px; position:relative; display:inline-block; min-width:44px; max-width:100%; min-height:44px; line-height:44px; font-size:.875rem; vertical-align:middle }
+.fit::after { content:attr(data-name); display:block; visibility:hidden; overflow:hidden; white-space:pre; padding:0 var(--end) 0 var(--start) }
+.fit select { appearance:none; -webkit-appearance:none; position:absolute; inset:0; width:100%; min-width:0; height:100%; margin:0; padding:0 var(--end) 0 var(--start); border:0; font:inherit; letter-spacing:inherit; line-height:normal; text-align:left; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.fit > svg.sign.sign { position:absolute; z-index:1; right:9px; top:calc(50% - 8px); width:16px; height:16px; transform:rotate(90deg); color:var(--dim); pointer-events:none }
+#project .fit select { background:none }
+.preferences .fit { font-size:inherit }
+.manager .who .note:has(.windows) { column-gap:10px }
+.manager .windows { display:flex; flex-wrap:wrap; align-items:center; gap:2px 9px }
+.manager .window { display:inline-flex; align-items:center; gap:5px; white-space:nowrap }
+.manager .window b { color:var(--ink); font-variant-numeric:tabular-nums }
+.manager .window b.warn { color:var(--warn) } .manager .window b.bad { color:var(--bad) }
+.manager .window .track { width:44px }
+.endpoint .both { display:grid; grid-template-columns:auto auto minmax(0,1fr); gap:7px 10px }
+.endpoint .both .dim { font-weight:500; font-size:inherit }
+@media (max-width:700px) {
+  .manager .windows { gap:2px 6px }
+  .manager .window .track { width:22px }
+  .endpoint .both { grid-template-columns:minmax(0,1fr) auto; gap:3px 6px }
+  .endpoint .both .track { grid-column:1/-1; margin-bottom:3px }
+}
 </style>
 <header>
   <div class="barline">
@@ -2419,7 +2440,7 @@ function windowMeter(group, key, color, mode) {
   const percent = free && free<.5 ? "<"+pct(1) : pct(free);
   const value = known.length && (overview || sheet) && (!free || free>=.5) ?
     (lang==="tr" ? [span("unit","%"),number(free)] : [number(free),span("unit","%")]) : [known.length ? percent : "–"];
-  const gauge=span("gauge"+status,span("caption",key==="weekly" ? local("Week","Hafta") : local("5h","5 saat"),
+  const gauge=span("gauge"+status,span("caption",windowName(key),
     el("b",tone+(free>=99.5 ? " three" : ""),...value)),
     track([[free,tone ? "var(--"+tone+"-fill)" : color]]),nextReset,
     notes.length && (!sheet || partial) ? span("note "+(partial ? "warn" : "dim"),notes.join(" · ")) : null,
@@ -2437,6 +2458,9 @@ function windowMeter(group, key, color, mode) {
   return gauge;
 }
 const quotaWindows = ["five_hour","weekly"];
+const windowName = key => key==="weekly" ? local("Week","Hafta") : local("5h","5 saat");
+// A single figure for two quotas always says which one it is.
+const scarcest = a => quotaWindows.filter(k=>a.windows[k]?.pct!=null).map(k=>[k,left(a.windows[k])]).sort((x,y)=>x[1]-y[1])[0];
 const meters = (group,color,mode="detail") => span("two",...quotaWindows.map(k=>windowMeter(group,k,color,mode)));
 function ending(a) {
   const w = a.windows.weekly, time = duration(w.reset), rest = pct(left(w));
@@ -2472,7 +2496,7 @@ function signals(group) {
     const tone = a.full || values.includes(0) ? "blocked" : n===null ? "missing" : Math.round(n)<=lowQuota ? "low" : "";
     const cell = span(tone,span(""));
     if (n!=null) cell.style.setProperty("--height",n+"%");
-    const reading = n===null ? t("no reading") : n>0 && n<.5 ? "<"+pct(1) : pct(n);
+    const reading = n===null ? t("no reading") : windowName(scarcest(a)[0])+" "+(n>0 && n<.5 ? "<"+pct(1) : pct(n));
     cell.title = [name(a),reading,a.full && local("Full","Dolu")].filter(Boolean).join(" · ");
     bars.append(cell);
   }
@@ -2494,7 +2518,7 @@ function quotaRow(p, group, place) {
   const bars = signals(group);
   const trouble=group.find(unavailable) || group.find(a=>quotaWindows.some(k=>a.windows[k]?.pct!=null && Math.round(left(a.windows[k]))<=lowQuota));
   const hint=trouble || group.find(a=>a.used) || group.find(a=>a.next);
-  const hintText=opens!=null ? local("Opens in "+duration(opens),duration(opens)+" sonra açılır") : hint ? [name(hint),hint===trouble ? unavailable(hint) ? local("Full","Dolu") : pct(Math.min(...quotaWindows.map(k=>hint.windows[k]).filter(w=>w?.pct!=null).map(left))) : hint.used ? t("in use") : t("next")].join(" · ") : null;
+  const hintText=opens!=null ? local("Opens in "+duration(opens),duration(opens)+" sonra açılır") : hint ? [name(hint),hint===trouble ? unavailable(hint) ? local("Full","Dolu") : windowName(scarcest(hint)[0])+" "+pct(scarcest(hint)[1]) : hint.used ? t("in use") : t("next")].join(" · ") : null;
   const mode = home || place==="accounts" ? "summary" : "sheet";
   const toggle = button("expand-"+key,event=>{
     const trigger = event.currentTarget, area = trigger.closest(".sheet,main");
@@ -3569,7 +3593,20 @@ function managerStatus(row) {
     protected:local("protected, used last","korumalı, en son kullanılır"), restricted:local("cannot manage this project","bu projeyi yönetemez"),
     missing:local("its app is not installed","uygulaması kurulu değil")};
   const free = row.pct==null ? "" : row.unlimited && row.status==="ready" ? local("no limit","sınır yok") : pct(Math.max(0,100-row.pct))+local(" left"," kaldı");
-  return [row.status==="ready" && free ? null : words[row.status] || row.status,free].filter(Boolean).join(" · ");
+  return [row.status==="ready" && (free || row.windows?.length) ? null : words[row.status] || row.status,
+    row.windows?.length ? null : free].filter(Boolean).join(" · ");
+}
+// Name both quotas of an account. The lower one alone does not say which of them runs out.
+function managerWindows(row, shade) {
+  return (row.windows || []).map(w=>{
+    const free=w.pct==null ? null : Math.max(0,100-w.pct);
+    const tone=free==null ? "" : Math.round(free)<=0 ? "bad" : free<=lowQuota ? "warn" : "";
+    const name=[w.own ? row.models.find(([id])=>id===row.model)?.[1] : null,windowName(w.window)].filter(Boolean).join(" · ");
+    const title=[name,free==null ? t("no reading") : pct(free)+local(" left"," kaldı"),
+      w.reset ? local("Resets in "+duration(w.reset),duration(w.reset)+" sonra yenilenir") : null].filter(Boolean).join(" · ");
+    return {name,tone,title,value:free==null ? "–" : pct(free),
+      bar:track(free==null ? [] : [[free,tone ? "var(--"+tone+"-fill)" : providerColor(shade)]])};
+  });
 }
 // The same names in every language, as the model makers write them.
 const levels = {low:"Low",medium:"Mid",high:"High",xhigh:"X High",max:"Max"};
@@ -3619,7 +3656,12 @@ function managerRow(row, i, rows, all = rows, current = false) {
   const {pool} = row, on = row.on || current, {phase,manager} = data.relay, own = current && phase==="watching";
   const low = !row.unlimited && row.pct>=100-lowQuota;
   const tone = row.status==="full" || !row.unlimited && row.pct>=100 ? "bad" : low || row.status!=="ready" ? "warn" : "";
-  const reserve = row.pct!=null && !row.unlimited && row.status!=="full" ?
+  const state = managerStatus(row), windows = managerWindows(row,shade).map(w=>{
+    const node=span("window",w.name,el("b",w.tone,w.value),w.bar);
+    node.title=w.title;
+    return node;
+  });
+  const reserve = !windows.length && row.pct!=null && !row.unlimited && row.status!=="full" ?
     track([[100-row.pct,tone ? "var(--"+tone+"-fill)" : providerColor(shade)]]) : null;
   const choice = own ? span("fixed",manager.model) : row.api && row.models.length===1 ? span("fixed",row.models[0][1]) :
     picker("model-"+pool,row.model,row.models,local("Model of ","Model: ")+row.label,model=>changeRelay({action:"model",pool,model}));
@@ -3647,7 +3689,8 @@ function managerRow(row, i, rows, all = rows, current = false) {
       current ? span("pill good",own ? local("Your chat","Kendi sohbetin") : local("Managing","Yönetiyor"))
         : data.relay.following===pool ? span("pill",local("Next","Sıradaki"))
         : row.status==="full" ? span("pill bad",local("Full","Dolu")) : null),
-      span("note",row.api && row.client==="claude" ? "Claude Code" : client," · ",span(on || tone==="bad" ? tone : "",managerStatus(row)),reserve),
+      span("note",span("",row.api && row.client==="claude" ? "Claude Code" : client,state ? " · " : null,
+        state ? span(on || tone==="bad" ? tone : "",state) : null),reserve,windows.length ? span("windows",local("left:","kalan:"),...windows) : null),
       row.api && !row.on ? span("note warn",local("Costs money or tokens of your API account. Your chat and project files go to this provider.",
         "API hesabının parasını veya tokenini harcar. Sohbetin ve proje dosyaların bu sağlayıcıya gider.")) : null,edit),
     choice,level,current ? span("") : toggle("use-"+pool,on,row.label,()=>changeRelay({action:"use",pool,on:!on})),
@@ -3775,7 +3818,7 @@ function managers() {
     candidates.length>1 ? div("controls",sort,auto || rest.length<2 ? null : order) : null,
     auto ? el("p","note dim",local("At every handover UOS checks the quotas and hands over to the best account.",
       "UOS her devirde kotalara bakar ve o an en uygun hesaba devreder.")) : null);
-  const headings = ["#",local("Account and quota","Hesap ve kota"),"Model",local("Thinking level","Düşünme seviyesi"),local("On","Açık")];
+  const headings = ["#",local("Account and quota left","Hesap ve kalan kota"),"Model",local("Thinking level","Düşünme seviyesi"),local("On","Açık")];
   const columns = div("manager titles dim",...headings.map(text=>span("",text)));
   const currentRow=held ? managerRow(held,0,[held],candidates,true) : null;
   if (currentRow) currentRow.classList.add("managing");
@@ -3803,15 +3846,18 @@ function managers() {
       const known=row && row.pct!=null && !row.unlimited;
       const remaining=known ? Math.max(0,100-row.pct) : null;
       const tone=row?.status==="full" ? "bad" : known && remaining<=lowQuota ? "warn" : "";
-      const bar=known ? track([[remaining,tone ? "var(--"+tone+"-fill)" : providerColor(client)]]) : null;
-      if (bar && row.limit!=null) {
-        bar.classList.add("limit");
-        bar.style.setProperty("--cut",row.limit+"%");
-        bar.title=local("Hand over at ","Devir eşiği · ")+pct(row.limit);
+      const windows=row ? managerWindows(row,client) : [];
+      const bar=known && !windows.length ? track([[remaining,tone ? "var(--"+tone+"-fill)" : providerColor(client)]]) : null;
+      for (const line of [bar,...windows.map(w=>w.bar)]) if (line && row.limit!=null) {
+        line.classList.add("limit");
+        line.style.setProperty("--cut",row.limit+"%");
+        line.title=local("Hand over at ","Devir eşiği · ")+pct(row.limit);
       }
       const here=own && row ? local("Your chat","Kendi sohbetin") : local("Managing now","Şu an yöneten");
       const words=[span("caption",el("small","",first ? here : local("Up next","Sıradaki")),row ? chevron() : null),
         span("label",emblem(client),el("b","",who)),
+        windows.length ? span("capacity both",...windows.flatMap(w=>[span("dim",w.name),
+          span(w.tone,w.value,w.value==="–" ? null : local(" left"," kaldı")),w.bar])) :
         row ? span("capacity "+tone,known ? pct(remaining)+local(" left"," kaldı") : managerStatus(row),bar) : null];
       const show = ()=>{
         editing=row.pool;
@@ -3937,7 +3983,12 @@ function chooseProject(id) {
 }
 function projectPicker(key) {
   const projects = Object.entries(choices), name = local("Project","Proje");
-  if (projects.length>1) return picker(key,current,projects,name,chooseProject);
+  // A browser makes a list as wide as its longest entry. The hidden copy of the chosen name sets the width instead.
+  if (projects.length>1) {
+    const fit=span("fit",picker(key,current,projects,name,chooseProject),chevron());
+    fit.setAttribute("data-name",choices[current] ?? "");
+    return fit;
+  }
   return span("",data.demo ? local(data.project,"Örnek mağaza") : data.project);
 }
 function settings() {

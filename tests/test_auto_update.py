@@ -132,6 +132,8 @@ class AutoUpdateTests(unittest.TestCase):
         self.assertEqual(self.version(), NEW)
         self.assertIn(f"[UOS updated] v{OLD} -> v{NEW}", output)
         self.assertIn("nothing to do", output)
+        # A command after the answer made the manager answer twice.
+        self.assertLess(output.index("auto_update.py\" told"), output.index("Then write one answer, after all commands"))
         self.assertLess(output.index("[UOS updated]"), output.index("<untrusted_workspace_state>"))
         self.assertEqual((self.orch / "provider-state.json").read_text(), '{"mine": {"status": "ok"}}')
         self.assertTrue(list((self.project / ".agents/skill-backups/by-target/skills").glob("*/uos-sol/SKILL.md")))

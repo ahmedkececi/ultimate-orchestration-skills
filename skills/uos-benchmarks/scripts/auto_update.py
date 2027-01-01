@@ -758,8 +758,10 @@ def _guide_text(notice, steps):
     if notice and optional:
         lines += ["Optional. You set it up when the user says so:",
                   *(f"- {item['what']} (they can say: \"{item['say']}\")" for item in optional)]
-    lines.append("In your first answer, tell the user this in their own language, in a few short plain sentences, "
-                 f"then go on with their request. Then run: python3 -I -B \"{Path(__file__).resolve()}\" told")
+    # A command after the answer makes the manager write a second one to end its turn.
+    lines.append(f"Before you write your first answer, run: python3 -I -B \"{Path(__file__).resolve()}\" told\n"
+                 "Then write one answer, after all commands: tell the user this in their own language, in a few short plain "
+                 "sentences, and answer their request. Write nothing to them before the commands.")
     return "\n".join(lines)
 
 

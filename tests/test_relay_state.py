@@ -583,7 +583,7 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(rows["gemini"]["model"], "gemini-4-neon")
         self.assertEqual(rows["gemini"]["client"], "agy")
         self.assertEqual(rows["codex:one"]["model"], "gpt-6.3-astra")
-        self.assertEqual(set(rows["claude"]), set("pool label client model effort efforts recommended fast models paid unsure charges wish status pct reset on place".split()))
+        self.assertEqual(set(rows["claude"]), set("pool label client model effort efforts recommended fast models paid unsure charges wish status pct windows reset on place".split()))
         self.assertFalse((relay.folder(ws) / "settings.json").exists())
         relay.set_enabled(ws, True)
         self.codex("two")
@@ -801,6 +801,27 @@ class RelayTests(unittest.TestCase):
                           run={"kind": "quota", "ended": stamp(-1)})
         self.assertEqual(self.rows()["codex:one"]["status"], "full")
 
+    def test_both_quotas_of_an_account_are_kept_apart(self):
+        self.claude()
+        self.codex("a")
+        soon, later = stamp(40), stamp(200)
+        self.quotas({"claude": {"five_hour_pct": 19, "five_hour_resets_at": soon, "weekly_pct": 87, "weekly_resets_at": later},
+                     "codex-a": {"weekly_pct": 30, "source_time": stamp()}})
+        rows = self.rows()
+        self.assertEqual(rows["claude"]["pct"], 87)  # The handover still follows the fuller one.
+        self.assertEqual(rows["claude"]["windows"], [dict(window="five_hour", own=False, pct=19, reset=soon),
+                                                     dict(window="weekly", own=False, pct=87, reset=later)])
+        self.assertEqual([(w["window"], w["pct"]) for w in rows["codex:a"]["windows"]], [("five_hour", None), ("weekly", 30)])
+        now = datetime.now(timezone.utc)
+        found = relay.quota_windows([{"five_hour_pct": 5, "weekly_pct": 20}, {"supported_windows": ["weekly"], "weekly_pct": 60}],
+                                    "claude", now)
+        self.assertEqual([(w["window"], w["own"], w["pct"]) for w in found],
+                         [("five_hour", False, 5), ("weekly", False, 20), ("weekly", True, 60)])
+        # A limit that the user wrote for all Codex accounts counts when it is fuller.
+        found = relay.quota_windows([{"weekly_pct": 20}, {}, {"weekly_pct": 55}], "codex", now)
+        self.assertEqual([(w["window"], w["pct"]) for w in found], [("five_hour", None), ("weekly", 55)])
+        self.assertEqual(relay.quota_windows([{}, {}], "claude", now), [])
+
     def test_quota_refusal_overrides_an_assumed_zero(self):
         self.codex("a")
         self.quotas({"codex-a": {"five_hour_pct": None, "five_hour_resets_at": stamp(-2),
@@ -809,6 +830,7 @@ class RelayTests(unittest.TestCase):
         unit.append_event(self.ws / unit.LOG, "job", "started", account="codex-a",
                           run={"kind": "quota", "ended": stamp(-1)})
         self.assertEqual(self.rows()["codex:a"]["status"], "full")
+        self.assertEqual(self.rows()["codex:a"]["windows"], [])  # Old readings would contradict the refusal.
         self.assertIsNone(relay.successor(self.ws)[0])
         self.quotas({"codex-a": {"five_hour_pct": 12, "source_time": stamp()}})
         self.assertEqual(self.rows()["codex:a"]["status"], "ready")

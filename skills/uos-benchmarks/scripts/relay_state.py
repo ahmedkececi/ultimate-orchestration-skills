@@ -1077,10 +1077,9 @@ def _accounts(ws):
             yield key, home, True
 
 
-def _quota(entries, provider, now):
+def _readings(entries, provider, now):
     """Keep limits separate. A passed five-hour reset says nothing about the weekly counter."""
-    readings = []
-    for entry in entries:
+    for place, entry in enumerate(entries):
         for window in entry.get("supported_windows", lanes.QUOTA_WINDOWS):
             observation = lanes._quota_observation(entry, window)
             pct = observation["pct"]
@@ -1090,8 +1089,25 @@ def _quota(entries, provider, now):
                 if pct is None or source is None or source < reset:
                     pct = 0 if provider == "codex" else None
                 reset = None
-            if pct is not None:
-                readings.append((pct, reset))
+            yield place, window, pct, reset
+
+
+def quota_windows(entries, provider, now):
+    """What the panel shows: each window by itself. A model's own quota stays apart from that of the account."""
+    found = {}
+    for place, window, pct, reset in _readings(entries, provider, now):
+        own = place == 1  # See quota_entries().
+        if own and pct is None:
+            continue
+        old = found.get((own, window))
+        if old is None or pct is not None and (old["pct"] is None or pct > old["pct"]):
+            found[own, window] = dict(window=window, own=own, pct=pct, reset=lanes.format_iso_precise(reset) if reset else None)
+    rows = [found[key] for key in sorted(found, key=lambda key: (key[0], lanes.QUOTA_WINDOWS.index(key[1])))]
+    return rows if any(row["pct"] is not None for row in rows) else []
+
+
+def _quota(entries, provider, now):
+    readings = [(pct, reset) for _, _, pct, reset in _readings(entries, provider, now) if pct is not None]
     peak = max((pct for pct, _ in readings), default=None)
     if peak is not None and peak >= 90:
         blocking = [reset for pct, reset in readings if reset and pct >= 90]
@@ -1328,6 +1344,7 @@ def _candidates(ws, only=None):
                     pass
         entries = quota_entries(pools, pool, model, account)
         pct, reset = _quota(entries, provider, now)
+        windows = quota_windows(entries, provider, now)
         label = LABELS[provider] + (" · " + name if name else "")
         failed = max((failures[k] for k in (key, pool, label) if k in failures), default=None)
         if failed and failed <= now < failed + timedelta(minutes=15):
@@ -1339,6 +1356,7 @@ def _candidates(ws, only=None):
                 refusal = refusal or failed + timedelta(minutes=15)
         if refusal and (pct is None or pct < 90):
             pct, reset = 100, min(refusal, reset) if reset else refusal
+            windows = []  # Claude or Codex refused work, so the saved readings are too old to show.
 
         modes = (limits.get(provider), limits.get(key), limits.get(pool))
         if not shutil.which(client) and not (client == "agy" and read_quota.find_agy()):
@@ -1359,7 +1377,8 @@ def _candidates(ws, only=None):
             status = "unknown" if pct is None else "ready"
         rows[pool] = dict(pool=pool, label=label, client=client, model=model, models=list(models),
                           effort=choice.get("effort", models[model]), efforts=list(efforts(provider)),
-                          recommended=models[model], fast=choice.get("fast", False), status=status, pct=pct, on=choice.get("on", initial),
+                          recommended=models[model], fast=choice.get("fast", False), status=status, pct=pct,
+                          windows=windows, on=choice.get("on", initial),
                           paid=[model for model, by in cover.items() if by == "credits"],
                           unsure=[model for model, by in cover.items() if by == "unknown"],
                           charges=usage_credits.charges(account), wish=wish, reset=lanes.format_iso_precise(reset) if reset else None)

@@ -114,12 +114,14 @@ class DemoRelay:
         levels = ["low", "medium", "high", "xhigh", "max"]
         self.rows = [dict(pool=pool, label=label, client=client, model=models[0], effort="high", models=models,
                           recommended="high", efforts=levels[:4] if client == "agy" else levels, fast=False,
-                          status=status, pct=pct, reset=utc(now + timedelta(hours=2)), on=on)
-                     for pool, label, client, models, status, pct, on in (
-                         ("codex:work", "Work", "codex", astra, "ready", 34, True),
-                         ("claude:second", "Second account", "claude", opus, "ready", 12, True),
-                         ("claude:main", "Main account", "claude", opus, "full", 97, True),
-                         ("gemini:main", "Google account", "agy", ["gemini-4-neon"], "login", None, False))]
+                          status=status, pct=max(used, default=None), reset=utc(now + timedelta(hours=2)), on=on,
+                          windows=[dict(window=window, own=False, pct=pct, reset=utc(now + wait)) for window, pct, wait in
+                                   zip(("five_hour", "weekly"), used, (timedelta(hours=2), timedelta(days=3)))])
+                     for pool, label, client, models, status, used, on in (
+                         ("codex:work", "Work", "codex", astra, "ready", (18, 34), True),
+                         ("claude:second", "Second account", "claude", opus, "ready", (12, 9), True),
+                         ("claude:main", "Main account", "claude", opus, "full", (97, 61), True),
+                         ("gemini:main", "Google account", "agy", ["gemini-4-neon"], "login", (), False))]
         self.row("claude:second").update(models=opus[:1], paid=opus[1:])
         self.data = {"enabled": True, "handover": True, "mode": "ask", "refresh": False, "automatic": False, "compacting": False, "credits": False, "adapt": False, "phase": "running", "until": None,
                      "reason": None, "context": [61_000, 258_400], "until_full": None,
@@ -655,6 +657,7 @@ class Reader:
                                         paid=[model_name(model) for model in row.get("paid", ())],
                                         unsure=[model_name(model) for model in row.get("unsure", ())],
                                         charges=row.get("charges", False),
+                                        windows=[dict(w, reset=moment(w["reset"])) for w in row.get("windows", ())],
                                         unlimited=row.get("unlimited", False),
                                         reset=moment(row["reset"]), models=[[model, model_name(model)] for model in
                                                                             dict.fromkeys([*row["models"], row["model"]])])
