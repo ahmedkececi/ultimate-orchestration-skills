@@ -43,7 +43,7 @@ DOWNLOADS = f"https://github.com/{check_updates.DEFAULT_REPO}/releases/download"
 KNOWN = ("uos-add-provider", "uos-astra", "uos-awake", "uos-benchmarks", "uos-close", "uos-fable", "uos-memory", "uos-neon",
          "uos-opus", "uos-overnight", "uos-panel", "uos-protect", "uos-sol", "uos-update")
 MANAGERS = ("astra", "fable", "neon", "opus", "sol")
-# Updaters before 4.6.0 leave the panel out of their fingerprint. The released panels: 4.6.0 to 4.10.0, and the one after.
+# Updaters before 4.6.0 leave the panel out of their fingerprint. The released panels: 4.6.0 to 4.10.0, and from 4.10.1.
 PANEL_SHA256 = ("ee5fec327734a708c95f627042e6355f379002b7c5e86608cee325c3fc4b7e42",
                 "081a16a62906e97868849a853c76052ef3a18e5afb933a94bbcbe9e7d5bf70ec")
 MAX_DOWNLOAD = 30 * 1024 * 1024

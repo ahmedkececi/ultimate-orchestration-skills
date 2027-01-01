@@ -1,4 +1,10 @@
 {
+  "4.10.1": {
+    "automatic": [
+      "The skill texts say more clearly what they change and when you approve. UOS works as before."
+    ],
+    "optional": []
+  },
   "4.10.0": {
     "automatic": [
       "Every install and update now sets up the UOS hooks by itself. Your other settings stay as they are."

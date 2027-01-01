@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [4.10.1] - 2027-01-01
+
+You do not need to do anything. UOS works as before.
+
+### Changed
+
+- **Clearer skill texts.** The skills now say plainly what they change on your computer, what stays as it is and when you approve something. This covers the panel, overnight mode, the memory review, the account check at the first setup, and keeping the computer awake, closing and protecting a pool. A security scanner had flagged some of these sentences.
+
 ## [4.10.0] - 2027-01-01
 
 You do not need to do anything, except in Codex: type `/hooks` once and trust the UOS hooks.
