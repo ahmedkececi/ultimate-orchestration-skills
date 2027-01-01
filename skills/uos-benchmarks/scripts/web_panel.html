@@ -26,7 +26,7 @@
   color-scheme:light;
   --page:#f7f8fa; --nav:white; --card:white; --hover:#f0f2f5; --on:#e9ecf1; --track:#e4e8ec;
   --rule:#e5e8ec; --edge:#c6cdd4; --ink:#10262a; --dim:#43595d; --sub:#4f666a;
-  --good:#007a4d; --bad:#d6173a; --warn:#ad4a00; --alert:#fff59a; --amber:#ffd52e; --amber-line:#f2d73c; --focus:#2a7a00; --full:#b04600;
+  --good:#007a4d; --bad:#d6173a; --warn:#ad4a00; --alert:#fffdf3; --amber:#ffe680; --amber-line:#f3e08a; --focus:#2a7a00; --full:#b04600;
   --claude:#ff8d57; --codex:#2ed3a0; --gemini:#a08aff; --other:#52b8f4;
   --warn-fill:#ffc53d; --bad-fill:#ff6c86; --fill:#90df35;
   --accent:#2a7a00; --lime:#b4f653; --shade:0 2px 4px #1a233008,0 5px 16px #1a233008; --mist:transparent; --tint:14%; --line:48%;
@@ -35,8 +35,11 @@
 }
 :root[data-theme=light] .switch[aria-checked=true] span { background:#3dab22 }
 :root[data-theme=light] .switch[aria-checked=true] span::before { background:white }
-:root[data-theme=light] :is(.round.send,.check[aria-checked=true] .tick) { background:#3dab22; color:white }
-/* Small text on the strong yellow needs darker colors. */
+/* A label is small, so it keeps a fuller yellow than the cards. */
+[data-theme=light] :is(.pill.warn,.expiry,.lost) { background:#fff3b0 }
+[data-theme=light] :is(nav .pill.warn,.groups .timing,.quick .timing,.job-state) { --amber:var(--warn-fill); }
+[data-theme=light] nav .pill.warn { background:var(--warn-fill) }
+/* Small text on yellow needs darker colors. */
 [data-theme=light] :is(.ask,.hint,.preview,.alert,.pill.warn,.expiry,.lost,.groups .waiting .card) { --warn:#7a3b00; --good:#005c3b; --bad:#a80f2b; --dim:#3d4a3f; --sub:#3d4a3f }
 [hidden],nav:empty,main > :empty { display:none !important }
 body { display:flex; flex-direction:column; overflow:hidden; position:relative; top:var(--shift,0px);
