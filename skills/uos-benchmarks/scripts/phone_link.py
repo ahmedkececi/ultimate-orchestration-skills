@@ -21,6 +21,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import auto_update
 from shared_quota import write_file
 from state_lock import state_lock
 
@@ -292,6 +293,13 @@ def store():
 
 def _digest(value):
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def outdated(data):
+    """Whether the phone server that started last belongs to an older UOS. Before v4.9.1 it left no record."""
+    row = data.get("server") or {}
+    return bool(data.get("listener")) and (
+        row.get("port") != data["listener"] or auto_update.newer(auto_update.version_of(), str(row.get("version"))))
 
 
 def project_id(workspace):

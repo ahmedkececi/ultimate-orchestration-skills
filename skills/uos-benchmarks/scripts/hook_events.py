@@ -3362,18 +3362,27 @@ def _memory_notice(workspace, quiet, client, payload):
 
 
 def _start_phone(client, payload, root):
-    """Start the phone server with the user's chat, if the user turned this on in Settings."""
+    """Start the phone server with the user's chat, if the user turned this on in Settings.
+
+    A server that an older UOS left running is replaced for everybody."""
     with suppress(Exception):
         config = os.environ.get("XDG_CONFIG_HOME")
         file = (Path(config).expanduser() if config else Path.home() / ".config") / "uos/phone.json"
-        if (not file.is_file() or json.loads(file.read_bytes()).get("start") is not True
-                or os.environ.get("UOS_RELAY_TURN") or not _manager_session(client, payload)):
+        if not file.is_file():
+            return
+        import phone_link
+
+        data = json.loads(file.read_bytes())
+        start = data.get("start") is True
+        if not start and not phone_link.outdated(data) or os.environ.get("UOS_RELAY_TURN") or not _manager_session(client, payload):
             return
         import phone_server
 
-        # A second working copy of a project is not a project of its own.
-        phone_server.start(root, listed=not (Path(root) / ".git").is_file())
-
+        if start:
+            # A second working copy of a project is not a project of its own.
+            phone_server.start(root, listed=not (Path(root) / ".git").is_file())
+        else:
+            phone_server.renew()
 
 def _stop_reminder(client, payload, workspace):
     if not _can_remind_at_stop(client, payload) or not _manager_session(client, payload):

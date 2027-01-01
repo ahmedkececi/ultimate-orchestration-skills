@@ -3,6 +3,7 @@
 import contextlib
 import io
 from pathlib import Path
+import os
 import subprocess
 import sys
 import tempfile
@@ -232,6 +233,7 @@ class ChangedTests(unittest.TestCase):
         with mock.patch.object(run_parallel, "TESTS_DIR", self.tests), \
                 mock.patch.object(subprocess, "check_output", side_effect=self.git) as git, \
                 mock.patch.object(run_parallel, "prepare"), \
+                mock.patch.dict(os.environ), \
                 mock.patch.object(run_parallel, "run_suite", return_value=0) as suite, \
                 contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
             rc = run_parallel.main(["--changed", *args])

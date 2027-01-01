@@ -531,7 +531,8 @@ class WebPanelTests(unittest.TestCase):
         code = "\n".join(re.search(r"^async function " + name + r"\(.*?^}$", page, re.M | re.S)[0]
                          for name in ("request", "load", "update"))
         script = """
-            const render = () => {}, setTimeout = () => 0, document = {};
+            const render = () => {}, setTimeout = () => 0, document = {}, phone = false;
+            let newerPage;
             let marks = {}, data = {project:"Last project"}, problem = "", tab="general", response;
             const fetch = async () => response;
             const reply = (status, body) => ({
@@ -646,5 +647,16 @@ class Palette(unittest.TestCase):
         rows = [v for names, key, v in self.rules if key == "grid-template-columns" and ".model.plain" in names]
         self.assertEqual([len(re.sub(r"\([^)]*\)", "", v).split()) for v in rows], [3, 3])
         self.assertIn('div("money model"+(cards ? "" : " plain")', self.page)
+        # 100% fell below its name while the figure beside it stayed up. Now all of them shrink together.
+        figures = [names for names, key, _ in self.rules if key == "font-size" and ".quota-toggle .gauge" in names and re.search(r"\bb$", names)
+                   and names.startswith(".quota")]
+        self.assertEqual(figures, [".quota .quota-toggle .gauge b", ".quota:has(.gauge b.three) .quota-toggle .gauge b"])
+        self.assertIn('free>=99.5 ? " three"', self.page)
+        # The frame after a number key is the border of the slanted shape itself.
+        self.assertEqual(value("nav:has(button[aria-current]:focus-visible)::before", "border"), ["2px solid var(--ink)"])
+        self.assertEqual(value("nav:has(button[aria-current]:focus-visible) button", "outline"), ["none"])
+        # Each key number is shown, also beside a count. "3 late" next to the key 4 looked like the key 3.
+        self.assertIn(("nav:is(:hover,:focus-within) kbd", "display", "block"), self.rules)
+        self.assertIn(("nav :is(.pill,.run,kbd)", "text-box", "trim-both cap alphabetic"), self.rules)
         # A rule for the arrow of a job also moved the sign inside its tile.
         self.assertFalse([names for names, key, _ in self.rules if key == "grid-area" and re.search(r"\.job svg|\.emblem svg", names)])

@@ -146,7 +146,12 @@ nav .nav-label { letter-spacing:-.02em }
 nav .nav-label small { display:none }
 nav button[aria-current] { font-weight:750; color:var(--accent-ink) }
 nav button[aria-current] svg { stroke-width:2.15 }
-nav .pill,nav .run { font-size:.7rem; text-align:center; line-height:17px; min-width:17px; border-radius:9px; padding:0 4px; white-space:nowrap; font-weight:740; background:var(--on); color:var(--ink) }
+/* One shape for every number: filled for what waits, outlined for the key that opens the page. */
+nav :is(.pill,.run,kbd) { box-sizing:border-box; font:740 .7rem/16px system-ui,sans-serif; letter-spacing:0; text-align:center; min-width:18px; border-radius:9px; padding:0 4px 2px; white-space:nowrap }
+@supports (text-box:trim-both cap alphabetic) and (height:1cap) {  /* The digit itself is in the middle, not its line. */
+  nav :is(.pill,.run,kbd) { text-box:trim-both cap alphabetic; padding-block:calc((18px - 1cap)/2) }
+}
+nav .pill,nav .run { background:var(--on); color:var(--ink) }
 nav .pill.warn,nav .late .run { background:var(--warn-fill); color:var(--accent-ink) }
 nav [aria-current] .glyph :is(.pill,.run) { background:var(--accent-ink); color:var(--lime) }
 nav .glyph:has(.run) > svg { display:none }
@@ -462,7 +467,7 @@ svg.sign { fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:roun
   .dock { order:4; width:min(550px,calc(100% - 20px)); margin:10px auto max(9px,env(safe-area-inset-bottom)) }
   nav { display:grid; grid-template-columns:repeat(var(--tabs,5),minmax(44px,1fr)) }
   nav button { flex-direction:column; min-height:60px; font-size:clamp(.695rem,3.15vw,.82rem) }
-  nav .nav-label { text-align:center; width:max-content; max-width:100% }
+  nav .nav-label { text-align:center; width:max-content; max-width:100%; line-height:round(1.25em,2px) }  /* Whole pixels, or the numbers sit off the middle. */
   nav button[aria-current] .glyph,nav button[aria-current] .nav-label { transform:translateY(-4px) }
   nav button[aria-current]::before { content:""; position:absolute; inset:-5px 0 0 }
   body:has(div.chat) .barline { display:none }
@@ -570,25 +575,24 @@ body { background:radial-gradient(ellipse 90% 460px at 62% 0,var(--mist),transpa
   header { grid-row:1/-1; background:var(--nav); border:0; border-right:1px solid var(--rule); flex-direction:column; align-items:stretch; flex-wrap:nowrap; padding:26px 14px 14px; gap:12px; overflow:auto }
   header > * { flex:none }
   .brand { flex:none; max-width:none; padding:0 10px 19px; border-bottom:1px solid var(--rule); font-size:1rem; flex-wrap:wrap; gap:8px }
-  #project { flex:1 1 7rem; white-space:normal;  line-height:1.22 }
+  #project { flex:1 1 7rem; white-space:normal; line-height:1.22; line-height:round(1.22em,2px) }
+  #demo { line-height:round(1.4em,2px) }
   .brand:has(#demo:not([hidden])) #project { flex-basis:auto; font-size:1rem }
   .dock { margin:6px 0 auto; gap:16px }
   nav { flex-direction:column; border-radius:20px }
   nav::before { top:calc(var(--position) + 3px); left:-5px; bottom:auto; width:calc(100% + 3px); height:calc(var(--slot) - 6px); transform:skewX(-6deg); border-radius:16px }
   nav button,#settings { display:flex; justify-content:flex-start; padding:0 9px; gap:9px; font-size:clamp(.85rem,1.2vw,.97rem); min-height:48px }
-  nav button { height:clamp(58px,8.2vh,74px); padding-left:12px }
+  nav button { height:clamp(58px,8.2vh,74px); height:round(clamp(58px,8.2vh,74px),2px); padding-left:12px }
   nav button[aria-current]::before { content:""; position:absolute; inset:0 0 0 -6px }
-  nav .glyph { width:27px }
-  nav button[aria-current] .nav-label { transform:translateX(-3px) }
-  nav :is(.has-request,:has(.run)) .nav-label { padding-right:28px }
+  nav .glyph { width:27px; height:26px; margin-right:2px }
   nav .nav-label { display:grid; gap:3px; flex:1 }
   nav .nav-label small { display:block; font-size:.76rem; font-weight:480; color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; letter-spacing:0 }
   nav :is(.has-request,.late):not([aria-current]) small { color:var(--warn); font-weight:560 }
   nav [aria-current] small { color:inherit }
-  nav .glyph > :is(.pill,.run) { position:absolute; right:11px; top:50%; transform:translateY(-50%) }
-  nav:is(:hover,:focus-within) button:not(.has-request,:has(.run)) kbd {
-    display:block; font:500 .75rem/1.5 ui-monospace,Consolas,monospace; border:1px solid currentColor; border-radius:5px; padding-inline:4px
-  }
+  nav .glyph { position:relative }
+  nav .glyph > :is(.pill,.run) { position:absolute; left:calc(50% + 1px); top:-8px; box-shadow:0 0 0 1.5px var(--card) }
+  nav [aria-current] .glyph > :is(.pill,.run) { box-shadow:none }
+  nav:is(:hover,:focus-within) kbd { display:block; flex:none; margin-right:2px; font-weight:600; box-shadow:inset 0 0 0 1px currentColor }
   .preview .hint { display:grid; gap:5px; padding:14px }
   .preview .reply-link { margin-left:0; min-height:22px }
   .preview .hint .question { -webkit-line-clamp:3; margin-top:4px }
@@ -1197,7 +1201,9 @@ nav [aria-current] .totals > .missing { border-color:var(--accent-ink) }
 .pools .pool .readout:has(.quota-toggle:hover) { border-color:var(--state) }
 .quota .quota-toggle .two { gap:16px }
 .quota .quota-toggle .gauge .caption { flex-wrap:wrap; gap:0 4px; font-weight:560 }
-.quota .quota-toggle .gauge b { font-size:clamp(1.8rem,3.05vw,2.65rem); line-height:1.08; font-weight:730; letter-spacing:-.045em }
+.quota { --figure:clamp(1.8rem,3.05vw,2.65rem) }
+.quota .quota-toggle .gauge { container-type:inline-size }
+.quota .quota-toggle .gauge b { font-size:var(--figure); line-height:1.08; font-weight:730; letter-spacing:-.045em }
 .quota .quota-toggle .gauge .track { height:18px; margin:8px 2px 0 }
 .quota .quota-toggle .gauge .note { margin-top:7px; font-size:.785rem; line-height:1.3; color:var(--dim) }
 .quota .quota-toggle .gauge .note.warn { color:var(--warn) }
@@ -1231,6 +1237,7 @@ nav [aria-current] .totals > .missing { border-color:var(--accent-ink) }
 .sheet-quota .signals > span,.account-book .signals > span { width:6px; height:22px }
 .sheet-quota .signals + small { margin-left:0 }
 .sheet-quota .readings .signals,.account-book .readings .signals { margin-left:3px }
+@media (min-width:1040px) {  /* Below this, each pool is a row. */
 @container overview (min-width:795px) {
   .pools:not(:has(.pool:nth-child(4))) { grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px }
   .pools:not(:has(.pool:nth-child(3))) { grid-template-columns:repeat(2,minmax(0,1fr)) }
@@ -1246,9 +1253,10 @@ nav [aria-current] .totals > .missing { border-color:var(--accent-ink) }
   .pools .readings .provider .two { gap:12px }
   .pools .readings .provider .note { font-size:.76rem }
 }
+}
 @container overview (min-width:795px) and (max-width:939px) {
   .pools .pool .readout { padding-inline:11px }
-  .quota .quota-toggle .gauge b { font-size:1.5rem }
+  .quota { --figure:1.5rem }
   .quota .quota-toggle .two { gap:11px }
 }
 @container overview (max-width:794px) {
@@ -1257,7 +1265,7 @@ nav [aria-current] .totals > .missing { border-color:var(--accent-ink) }
   .pools .pool .readout { padding-inline:14px; border-radius:15px }
   .pools .pool-name { font-size:1.01rem }
   .pools .quota-toggle { padding:10px 0 9px; gap:5px }
-  .quota .quota-toggle .gauge b { font-size:1.75rem }
+  .quota { --figure:1.75rem }
   .quota .quota-toggle .gauge .track { height:12px; margin-top:5px }
   .quota .quota-toggle .gauge .note { margin-top:5px; font-size:.75rem }
   .pools .account-link { min-height:44px; font-size:.78rem }
@@ -1932,7 +1940,7 @@ nav [aria-current] .allocation { border:1px solid var(--accent-ink); box-shadow:
   .pools .pool-name { font-size:1.06rem; gap:8px }
   .pools .pool-name .emblem { width:28px; height:28px }
   .pools .pool-name .emblem svg { width:22px; height:22px }
-  .quota .quota-toggle .gauge .caption b { font-size:1.45rem }
+  .quota { --figure:1.45rem }
   .quota .quota-toggle .gauge .caption { font-size:.84rem }
   .quota .quota-toggle .two { gap:20px }
   .pools .quota-toggle { padding:12px 31px 11px 2px }
@@ -1950,7 +1958,7 @@ nav [aria-current] .allocation { border:1px solid var(--accent-ink); box-shadow:
   .pools .pool-name .emblem { width:15px; height:15px }
   .pools .pool-name .pill { padding:2px 3px; font-size:.67rem }
   .quota .quota-toggle .two { gap:8px }
-  .quota .quota-toggle .gauge .caption b { font-size:.99rem }
+  .quota { --figure:.99rem }
   .quota .quota-toggle .gauge .caption { font-size:.705rem }
   .quota .quota-toggle .gauge .note svg { display:none }
   .quota .quota-toggle .gauge .note { margin-top:3px }
@@ -1988,7 +1996,10 @@ nav [aria-current] .allocation { border:1px solid var(--accent-ink); box-shadow:
 button:focus-visible,select:focus-visible,summary:focus-visible,input:focus-visible {
   outline:2px solid var(--focus); outline-offset:2px
 }
-nav button[aria-current]:focus-visible,.primary:focus-visible,.round.send:focus-visible { outline:2px solid var(--accent-ink); outline-offset:-4px }
+/* The frame of the open page follows the slanted green shape. */
+nav:has(button[aria-current]:focus-visible)::before { box-sizing:border-box; border:2px solid var(--ink) }
+nav:has(button[aria-current]:focus-visible) button { outline:none }
+.primary:focus-visible,.round.send:focus-visible { outline:2px solid var(--accent-ink); outline-offset:-4px }
 .sheet-head button:focus-visible,.bar button:focus-visible,.quota-toggle:focus-visible { outline-offset:-2px }
 button:not(:disabled,[aria-disabled=true]):active { filter:brightness(.91) }
 /* In the light theme a pressed button must not turn gray. */
@@ -2033,12 +2044,19 @@ nav button:not([aria-current]) .lanes { color:var(--dim) } nav button:not([aria-
 .overview-lists .quick .job .timing { display:contents }
 .overview-lists .quick .job .timing small { text-align:right; margin:0 }
 .overview-lists .quick .job .timing .track { grid-column:2/-1; position:relative; height:6px; margin-top:6px; border-radius:2px }
+.quick { container:quick / inline-size }
+@container quick (max-width:270px) {
+  .overview-lists .quick .job-title,.overview-lists .quick .job .timing small { grid-column:2/-1; justify-self:start }
+  .overview-lists .quick .job .timing small { margin-top:3px }
+}
+/* A figure of three digits is wider. All figures shrink together, so that the cards stay level. */
+.quota:has(.gauge b.three) .quota-toggle .gauge b { font-size:min(var(--figure),max(1rem,39cqi - 20px)) }
 /* Columns of the job list start at the same place in every group. */
 @media (min-width:1001px), (min-width:851px) and (pointer:fine) {
   .jobs .groups:not(.board) .job { display:grid; grid-template-columns:34px minmax(0,1fr) minmax(190px,300px) 18px }
   .jobs .groups:not(.board) .job > :nth-child(3) { width:auto; max-width:none; justify-self:stretch }
   nav .glyph .lanes { flex:none }
-  .overview .quota .quota-toggle .gauge b { font-size:clamp(2rem,3.4vw,3.1rem) }
+  .overview .quota { --figure:clamp(2rem,3.4vw,3.1rem) }
   .account-book .readings { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:26px }
   .account-book .readings > .segments,.account-book .readings:not(:has(.provider + .provider)) .provider { grid-column:1/-1 }
   .account-book .readings .provider { border-top:0 } .account-book .readings .provider:nth-child(n+3 of .provider) { border-top:1px solid var(--rule) }
@@ -2070,6 +2088,7 @@ nav button:not([aria-current]) .lanes { color:var(--dim) } nav button:not([aria-
 "use strict";
 const $ = selector => document.querySelector(selector);
 const phone = document.documentElement.hasAttribute("data-phone");
+const pageId = document.documentElement.getAttribute("data-phone");
 if (!phone) {
   try {
     if (/^\/[\w-]{43}\/(p\/[0-9a-f]{16}\/)?$/.test(location.pathname)) {
@@ -2130,13 +2149,26 @@ function button(key, action, cls, ...children) {
 function section(title, rows, detail="") {
   return el("section","",el("h2","",title,detail ? el("small","",detail) : null),div("card",...rows));
 }
+// After an update the computer sends another page. Load it when that cannot lose a text. The chat keeps its own.
+let newerPage = null;
+function loadNewer() {
+  if (!newerPage || newerPage===pageId || relaySending || todoSending || document.activeElement?.matches("input,textarea,select")) return;
+  if (Array.from(document.querySelectorAll("input,textarea")).some(node=>node.value && !["checkbox","radio"].includes(node.type) && !node.closest(".composer"))) return;
+  try {
+    if (sessionStorage.getItem("uos-page")===newerPage) return;  // Only once, if something in between keeps the old page.
+    sessionStorage.setItem("uos-page",newerPage);
+  } catch { return }
+  location.reload();
+}
 async function request(route, options={}) {
   const controller=new AbortController();
   // A paid trial can take 90 seconds per model. A browser timeout could invite a second charge.
   const timeout=route==="api" ? null : setTimeout(()=>controller.abort(),route==="phone" ? 30000 : 6000);
   try {
     if (request.prefix && !route.startsWith("/")) route=request.prefix+route;
-    const response=await fetch(route,{cache:"no-store",signal:controller.signal,redirect:"error",...options});
+    const response=await fetch(route,{cache:"no-store",signal:controller.signal,redirect:"error",...options,
+      ...(phone ? {headers:{...options.headers,"X-UOS-Page":pageId}} : {})});
+    newerPage=phone ? response.headers.get("X-UOS-Page") : null;
     if (request.prefix && phone && [401,404].includes(response.status)) location.replace("/");
     if (!response.headers.get("Content-Type")?.includes("application/json")) return [response,null];
     const result=await response.json().catch(error=>{
@@ -2388,7 +2420,7 @@ function windowMeter(group, key, color, mode) {
   const value = known.length && (overview || sheet) && (!free || free>=.5) ?
     (lang==="tr" ? [span("unit","%"),number(free)] : [number(free),span("unit","%")]) : [known.length ? percent : "–"];
   const gauge=span("gauge"+status,span("caption",key==="weekly" ? local("Week","Hafta") : local("5h","5 saat"),
-    el("b",tone,...value)),
+    el("b",tone+(free>=99.5 ? " three" : ""),...value)),
     track([[free,tone ? "var(--"+tone+"-fill)" : color]]),nextReset,
     notes.length && (!sheet || partial) ? span("note "+(partial ? "warn" : "dim"),notes.join(" · ")) : null,
     known.length ? quotaDelta(group,key,free) : null);
@@ -5111,6 +5143,7 @@ async function load() {
 }
 async function update() {
   await load();
+  if (phone) loadNewer();
   if (data && tab==="settings" && !phone && !data.demo && (!phones.ready || phones.pending || phones.devices?.length) && Date.now()-phonesRead>4500) {
     phonesRead=Date.now();
     managePhone();

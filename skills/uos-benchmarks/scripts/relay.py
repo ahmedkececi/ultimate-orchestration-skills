@@ -45,7 +45,7 @@ import unit
 import work_queue
 from catalogs import _configure_stdio, safe_output
 from plan import unique_keys
-from state_lock import file_mutex, state_lock
+from state_lock import file_mutex, holders, state_lock
 from uos import command_language
 
 
@@ -2315,25 +2315,7 @@ def owns_watch(ws, pid):
             return False
     except TimeoutError:
         pass
-    if sys.platform == "darwin":
-        found = subprocess.run(["/usr/sbin/lsof", "-nPt", str(lock)], capture_output=True, timeout=2)
-        return found.returncode == 0 and found.stdout.split() == [str(pid).encode()]
-    if sys.platform.startswith("linux"):
-        info = lock.stat()
-        key = f"{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino}"
-        return any(line.split()[1:6] == ["FLOCK", "ADVISORY", "WRITE", str(pid), key]
-                   for line in Path("/proc/locks").read_text().splitlines())
-    if os.name == "nt":
-        import ctypes as ct
-        import msvcrt
-
-        # FileProcessIdsUsingFileInformation lists our query handle too.
-        query = ct.windll.ntdll.NtQueryInformationFile
-        status, data = (ct.c_size_t * 2)(), (ct.c_size_t * 65)()
-        with lock.open("rb") as stream:
-            handle = ct.c_void_p(msvcrt.get_osfhandle(stream.fileno()))
-            return (query(handle, status, data, ct.sizeof(data), 47) == 0 and pid in data[1:1 + (data[0] & 0xFFFFFFFF)])
-    return False
+    return holders(lock) == {pid} if sys.platform == "darwin" else pid in holders(lock)
 
 
 def _journal(ws):

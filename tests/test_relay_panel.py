@@ -306,7 +306,7 @@ class RelayPanelTests(unittest.TestCase):
     def test_phone_wait_uses_only_the_selected_project_reader(self):
         import phone_server
 
-        handler = unittest.mock.Mock(headers={"X-UOS-Chat": "7"})
+        handler = unittest.mock.Mock(headers={"X-UOS-Chat": "7", "X-UOS-Page": "new"})
         key = "a" * 16
         reader = web_panel.Reader(self.ws, False)
         handler.project = lambda *args: web_panel.Handler.project(handler, *args)

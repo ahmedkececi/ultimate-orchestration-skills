@@ -11,8 +11,10 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -408,7 +410,14 @@ def main(argv=None):
         if requested == []:
             return 0
     prepare(TESTS_DIR.parent)
-    return run_suite(TESTS_DIR, jobs=args.jobs, requested=requested, shard=args.shard)
+    # A test that forgets its own home folder must not reach the user's chats, accounts or running phone server.
+    home = str(Path(tempfile.mkdtemp(prefix="uos-tests-")).resolve())
+    os.environ.update(HOME=home, USERPROFILE=home)
+    os.environ.pop("XDG_CONFIG_HOME", None)
+    try:
+        return run_suite(TESTS_DIR, jobs=args.jobs, requested=requested, shard=args.shard)
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
 
 
 if __name__ == "__main__":

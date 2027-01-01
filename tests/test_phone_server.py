@@ -1,7 +1,7 @@
 """Real loopback requests, fake Tailscale and push, and the panel and worker in Node."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, suppress
 from http.client import HTTPConnection
 import json
 import os
@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -79,8 +80,9 @@ class PhoneTests(unittest.TestCase):
                 body = json.dumps(fields).encode()
                 conn.putheader("Content-Type", "application/json")
                 conn.putheader("Content-Length", str(len(body)))
-            for name, value in headers:
-                conn.putheader(name, value)
+            for name, value in headers if any(name == "X-UOS-Page" for name, _ in headers) else [("X-UOS-Page", "open"), *headers]:
+                if value is not None:
+                    conn.putheader(name, value)
             conn.endheaders(body)
             response = conn.getresponse()
             return response.status, response.headers, response.read()
@@ -398,6 +400,46 @@ class PhoneTests(unittest.TestCase):
                 release.set()
             self.assertEqual(slow.result(), 200)
 
+    def test_an_open_page_learns_that_there_is_a_newer_one(self):
+        server = self.serve()
+        cookie = self.pair()
+        path = f"/p/{link.project_id(self.ws)}/data"
+        status, headers, page = self.http("/", cookie)
+        self.assertEqual((status, headers["X-UOS-Page"]), (200, server.page_id))
+        self.assertIn(f' data-phone="{server.page_id}">'.encode(), page)
+        self.assertEqual(self.http(path, cookie)[1]["X-UOS-Page"], server.page_id)
+        self.assertEqual(self.http(path, cookie, headers=[("X-UOS-Page", None)])[0], 404)  # Pages up to v4.9.0 then load "/".
+
+    def test_only_an_older_server_is_replaced(self):
+        import hook_events as hook
+
+        mine = app.version_of()
+        for data, old in (({}, False), ({"listener": 1}, True), ({"listener": 1, "server": {"port": 2, "version": mine}}, True),
+                          ({"listener": 1, "server": {"port": 1, "version": "4.9.0"}}, app.link.auto_update.newer(mine, "4.9.0")),
+                          ({"listener": 1, "server": {"port": 1, "version": mine}}, False),
+                          ({"listener": 1, "server": {"port": 1, "version": "99.0.0"}}, False)):
+            self.assertIs(link.outdated(data), old, data)
+        payload = {"session_id": "chat", "cwd": str(self.ws)}
+        with link.store() as data:
+            data["listener"] = 1
+        with patch.object(app, "launch") as launch, patch.object(app, "running", return_value=True) as running, \
+                patch.object(hook, "_manager_session", return_value=True) as manager:
+            for client in ("claude", "codex", "antigravity"):
+                hook._start_phone(client, payload, self.ws)  # Also if the phone does not start with the chat.
+            self.assertEqual(launch.call_count, 3)
+            running.return_value = False
+            hook._start_phone("claude", payload, self.ws)  # A server that was off stays off.
+            running.return_value, manager.return_value = True, False
+            hook._start_phone("claude", payload, self.ws)
+            manager.return_value = True
+            with patch.dict(os.environ, UOS_RELAY_TURN="1"):
+                hook._start_phone("claude", payload, self.ws)  # It has the sign-in of one account only.
+            with link.store() as data:
+                data["server"] = {"port": 1, "version": mine}
+            hook._start_phone("claude", payload, self.ws)
+            self.assertEqual(launch.call_count, 3)
+            self.assertEqual(app.projects(), {})
+
     def test_real_lifetime_lock_and_last_phone_leaving(self):
         ready = Queue()
         self.mock(patch.object(app, "print", create=True, side_effect=lambda line, **kw: ready.put(json.loads(line))))
@@ -622,6 +664,108 @@ class PhoneTests(unittest.TestCase):
         self.assertNotIn("secret123", link._path().read_text())
 
 
+# The real functions ask Tailscale.
+TAILSCALE = """
+
+def tailscale():
+    return "invented"
+
+
+def _run(program, *args):
+    file = config_dir() / "tailscale.json"
+    if args[0] == "status":
+        return {"BackendState": "Running", "Self": {"DNSName": "pc.tail1.ts.net."}}
+    if args[:2] == ("serve", "status"):
+        return json.loads(file.read_text()) if file.exists() else {}
+    web = {"TCP": {"17443": {"HTTPS": True}}, "Web": {"pc.tail1.ts.net:17443": {"Handlers": {"/": {"Proxy": args[-1]}}}}}
+    file.write_text("{}" if args[-1] == "off" else json.dumps(web))
+    return {}
+"""
+
+
+class UpdateTests(unittest.TestCase):
+    """Real servers from a copy of the files that changes like in an update."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        home = Path(folder.name).resolve()
+        change = patch.dict(os.environ, HOME=str(home), USERPROFILE=str(home), XDG_CONFIG_HOME=str(home / "config"),
+                            UOS_RELAY_HOME=str(home / "relay"), ORCHESTRATION_SHARED_QUOTA=str(home / "quota.json"))
+        change.start()
+        self.addCleanup(change.stop)
+        self.scripts = home / "skills/uos-benchmarks/scripts"
+        shutil.copytree(app.HERE.parent, self.scripts.parent, ignore=shutil.ignore_patterns("__pycache__"))
+        (self.scripts.parent / "VERSION").write_text("9.9.9")
+        with (self.scripts / "phone_link.py").open("a", encoding="utf-8") as stream:
+            stream.write(TAILSCALE)
+        server = self.scripts / "phone_server.py"
+        server.write_text(server.read_text(encoding="utf-8").replace("SETTLED = 5 ", "SETTLED = 1 "), encoding="utf-8")
+        with link.store() as data:
+            data["devices"] = [dict(id="a" * 32, name="Phone", hash="b" * 64)]
+        self.addCleanup(self.wait, lambda: not app.running())
+        self.addCleanup(self.leave)
+
+    def leave(self):
+        with link.store() as data:
+            data["devices"] = []
+
+    def start(self):
+        result = subprocess.run([sys.executable, "-B", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import phone_server as p\n"
+                                 "print(p.json.dumps(p.launch(wait=True)))", str(self.scripts)], capture_output=True, encoding="utf-8", timeout=60)
+        self.assertEqual(json.loads(result.stdout or "{}"), {"origin": "https://pc.tail1.ts.net:17443"}, result.stderr)
+        return self.listener()
+
+    def listener(self):
+        with link.store() as data:
+            return data.get("listener")
+
+    def worker(self):
+        port = self.listener()
+        with link.store() as data:
+            host = data["serve"]["address"]
+        with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as conn:
+            conn.request("GET", "/worker.js", headers={"Host": host})
+            response = conn.getresponse()
+            return response.status, response.read()
+
+    def wait(self, test, seconds=30):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            with suppress(OSError):
+                if test():
+                    return True
+            time.sleep(0.05)
+        return False
+
+    def test_an_update_reaches_a_running_server(self):
+        first = self.start()
+        self.assertEqual(self.start(), first)  # The same version stays.
+        worker = self.scripts / "phone_worker.js"
+        worker.write_bytes(worker.read_bytes() + b"// next\n")
+        self.assertTrue(self.wait(lambda: self.worker()[1].endswith(b"// next\n")))
+        second = self.listener()
+        self.assertNotEqual(first, second)
+        # A new server that cannot start does not take the phone away.
+        server = self.scripts / "phone_server.py"
+        good = server.read_bytes()
+        server.write_bytes(b"broken(")
+        time.sleep(5)
+        self.assertEqual((self.listener(), self.worker()[0]), (second, 200))
+        server.write_bytes(good)
+        self.assertTrue(self.wait(lambda: self.listener() != second and self.worker()[0] == 200))
+
+    def test_a_server_from_before_the_update_is_replaced(self):
+        first = self.start()
+        with link.store() as data:
+            del data["server"]  # As with v4.9.0.
+        second = self.start()
+        self.assertNotEqual(first, second)
+        self.assertEqual(self.worker()[0], 200)
+        with self.assertRaises(OSError), closing(HTTPConnection("127.0.0.1", first, timeout=5)) as conn:
+            conn.connect()
+
+
 @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
 class PageTests(unittest.TestCase):
     def node(self, source):
@@ -637,11 +781,28 @@ class PageTests(unittest.TestCase):
         data["demo"] = False
         browser = panel.BROWSER.replace("const fetch=", "let fetch=")
         self.node('const LANG="en", DATA=' + json.dumps(data) + ";\n" + browser + """
-            const reply=(status,result)=>({status,ok:status===200,headers:{get:()=>"application/json"},json:async()=>result});
+            const reply=(status,result)=>({status,ok:status===200,headers:{get:name=>name==="X-UOS-Page" ? null : "application/json"},json:async()=>result});
             const history={replaceState(...args){sent.push(args);location.hash=""}};
             location.pathname="/"; location.search="";
             location.replace=path=>sent.push(path);
             """ + setup + "\n" + code + "\nawait tick(); await tick();\n" + checks)
+
+    def test_a_newer_page_waits_until_no_text_can_be_lost(self):
+        self.page("""
+            let reloads=0; location.reload=()=>reloads++;
+        """, """
+            let fields=[]; document.activeElement=null;
+            document.querySelectorAll=()=>fields;
+            const offer=id=>{newerPage=id; loadNewer(); return reloads}, field=(value,chat)=>({value,type:"text",closest:()=>chat});
+            assert.equal(offer(null),0);
+            assert.equal(offer(pageId),0);
+            fields=[field("half a task",null)]; assert.equal(offer("b"),0);
+            fields=[]; document.activeElement={matches:()=>true}; assert.equal(offer("b"),0);
+            document.activeElement=null; relaySending=true; assert.equal(offer("b"),0);
+            relaySending=false; fields=[field("kept by the chat",{})]; assert.equal(offer("b"),1);
+            assert.equal(offer("b"),1);  // Never again and again.
+            assert.equal(offer("c"),2);
+        """)
 
     def test_api_key_clears_before_reply_and_cost_precedes_trial(self):
         self.page("""

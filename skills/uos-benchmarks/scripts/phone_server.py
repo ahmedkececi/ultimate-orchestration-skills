@@ -2,11 +2,13 @@
 
 import argparse
 from contextlib import ExitStack, suppress
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import secrets
+import signal
 import subprocess
 import sys
 import threading
@@ -14,11 +16,11 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from auto_update import DETACHED
+from auto_update import DETACHED, version_of
 import phone_link as link
 from phone_link import PhoneError
 import qr
-from state_lock import file_mutex
+from state_lock import file_mutex, holders
 import web_panel
 import web_push
 
@@ -26,6 +28,7 @@ import web_push
 FAILED = "The phone server could not start. Try again."
 HERE = Path(__file__).resolve().parent
 COOKIE = "__Host-uos"
+SETTLED = 5  # Seconds without a change, so that an update is complete.
 ICONS = [{"src": f"/uos-{n}.png", "sizes": f"{n}x{n}", "type": "image/png"} for n in (180, 192, 512)]
 MANIFEST = {"name": "UOS", "short_name": "UOS", "display": "standalone", "id": "/", "scope": "/", "start_url": "/",
             "theme_color": "#0d0f13", "background_color": "#f2f4f8", "icons": ICONS}
@@ -52,8 +55,8 @@ def control():
     return file_mutex(link._path().with_name("phone-control.lock"), timeout_sec=25)
 
 
-def lifetime():
-    return file_mutex(link._path().with_name("phone-server.lock"), timeout_sec=0)
+def lifetime(seconds=0):
+    return file_mutex(link._path().with_name("phone-server.lock"), timeout_sec=seconds)
 
 
 def running():
@@ -62,6 +65,54 @@ def running():
             return False
     except TimeoutError:
         return True
+
+
+def files():
+    """Changes with every update of this UOS folder. None while it is being replaced."""
+    with suppress(OSError):
+        rows = [(path.name, path.stat()) for path in HERE.iterdir() if path.suffix in (".py", ".html", ".js", ".png")]
+        return version_of(), sorted((name, info.st_mtime_ns, info.st_size) for name, info in rows)
+
+
+def server_process():
+    """The process that holds the lifetime lock. Another program can have the file open for a moment."""
+    found = []
+    for pid in holders(link._path().with_name("phone-server.lock")):
+        if sys.platform == "darwin":
+            command = subprocess.run(["/bin/ps", "-ww", "-o", "command=", "-p", str(pid)], stdin=subprocess.DEVNULL,
+                                     capture_output=True, timeout=5).stdout
+        elif sys.platform.startswith("linux"):
+            command = Path(f"/proc/{pid}/cmdline").read_bytes()
+        else:
+            command = b"phone_server.py"
+        if b"phone_server.py" in command:
+            found.append(pid)
+    return found[0] if len(found) == 1 else None
+
+
+def stop_older():
+    """End the server of an older UOS, which would show its old page until the computer restarts.
+
+    The phones stay paired and the address stays the same. Return whether its place is free."""
+    with suppress(OSError, ValueError, subprocess.SubprocessError), ExitStack() as held:
+        with link.store() as data:
+            if not link.outdated(data):
+                return False
+        link.status()  # The new server could not start without Tailscale.
+        for ws in projects().values():
+            if web_panel.relay_state and (web_panel.relay_state.folder(ws) / "state.json").is_file():
+                held.enter_context(web_panel.relay_state._locked(ws, quick=True))  # It cannot be in the middle of a write now.
+        pid = server_process()
+        if pid:
+            os.kill(pid, signal.SIGTERM)
+            return True
+    return False
+
+
+def renew():
+    """Called by the first chat after an update. A server that does not run stays off."""
+    if running():
+        launch()
 
 
 def launch(wait=False):
@@ -87,8 +138,8 @@ def start(ws, listed=True):
         with link.store() as data:
             if listed and (enabled or (ws / ".orchestration").is_dir()):
                 link.remember(data, ws, data.get("auto", True))
-            needed = bool(data["devices"] or data.get("serve"))
-        if needed and not running():
+            needed, old = bool(data["devices"] or data.get("serve")), link.outdated(data)
+        if needed and (old or not running()):
             launch()
 
 
@@ -176,6 +227,7 @@ class Handler(web_panel.Handler):
     timeout = 5
 
     def end_headers(self):
+        self.send_header("X-UOS-Page", self.server.page_id)
         if self.key:
             self.send_header("Set-Cookie", f"{COOKIE}={self.key}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=31536000")
         super().end_headers()
@@ -277,6 +329,8 @@ class Handler(web_panel.Handler):
         route = re.fullmatch(r"/p/([0-9a-f]{16})/(relay|todo|quota|data|" + web_panel.HISTORY + ")", path)
         if not route or post != (route[2] in ("relay", "todo", "quota")):
             return self.reply(404)
+        if route[2] == "data" and self.headers.get("X-UOS-Page") is None:
+            return self.reply(404)  # A page from before v4.9.1 is still open. It answers this by loading the new page.
         self.project(projects(), *route.groups())
 
 
@@ -286,7 +340,8 @@ class Server(web_panel.Projects):
     def __init__(self, port=0):
         self.changed = threading.Event()
         page = (HERE / "web_panel.html").read_bytes().replace(b"<!-- app -->", HEAD)
-        self.page = page.replace(b'<html lang="en">', b'<html lang="en" data-phone>')
+        self.page_id = hashlib.sha256(page).hexdigest()[:12]
+        self.page = page.replace(b'<html lang="en">', f'<html lang="en" data-phone="{self.page_id}">'.encode())
         self.pairing = self.page.split(b"// Panel only")[0] + b"showPairing();\n</script></html>"
         self.assets = {"/manifest.webmanifest": (json.dumps(MANIFEST).encode(), "application/manifest+json"),
                        "/worker.js": ((HERE / "phone_worker.js").read_bytes(), "text/javascript")}
@@ -295,9 +350,35 @@ class Server(web_panel.Projects):
         super().__init__(("127.0.0.1", port), Handler)
 
 
+def publish(server, version):
+    origin = link.serve(server.server_port)
+    with link.store() as data:
+        data["listener"] = server.server_port
+        data["server"] = {"port": server.server_port, "version": version}
+    return origin
+
+
+def hand_over(place, server, version):
+    """Let the updated files take over. Without a working new server this one goes on."""
+    place.close()
+    with suppress(OSError, ValueError):
+        if "origin" in launch(wait=True):
+            return True
+    try:
+        with control():
+            place.enter_context(lifetime())
+            publish(server, version)
+    except TimeoutError:
+        return True  # Another server has started.
+    except PhoneError:
+        pass  # Without Tailscale. Opening the panel tries again.
+    return False
+
+
 def run():
     # The short control lock protects handoff. The lifetime lock also works after a crash.
     with ExitStack() as owner:
+        place = owner.enter_context(ExitStack())
         with control():
             with link.store() as data:
                 needed = active(data)
@@ -305,27 +386,40 @@ def run():
                 disconnect()
                 return
             try:
-                owner.enter_context(lifetime())
+                place.enter_context(lifetime())
             except TimeoutError:
-                # Recheck ownership before showing another QR. Off and a new pairing
-                # can both happen before the old listener's next check.
-                origin = link.serve(data["listener"])
-                print(json.dumps({"origin": origin}), flush=True)
-                return
+                if stop_older():
+                    place.enter_context(lifetime(10))
+                else:
+                    # Recheck ownership before showing another QR. Off and a new pairing
+                    # can both happen before the old listener's next check.
+                    with link.store() as data:
+                        port = data["listener"]
+                    print(json.dumps({"origin": link.serve(port)}), flush=True)
+                    return
+            loaded = seen = files()
+            version = version_of()
             server = owner.enter_context(Server())
-            origin = link.serve(server.server_port)
-            with link.store() as data:
-                data["listener"] = server.server_port
+            origin = publish(server, version)
             threading.Thread(target=server.serve_forever, daemon=True).start()
             owner.callback(server.shutdown)
             print(json.dumps({"origin": origin}), flush=True)
+        since = time.monotonic()
         while True:
             server.changed.wait(2)
             server.changed.clear()
             server.expire_readers()
+            found = files()
+            if found != seen:
+                seen, since = found, time.monotonic()
             with link.store() as data:
-                if active(data):
-                    continue
+                stays = active(data)
+            if stays and found and found != loaded and time.monotonic() - since > SETTLED:
+                loaded = found
+                if hand_over(place, server, version):
+                    break
+            if stays:
+                continue
             with control():
                 with link.store() as data:
                     if active(data):
