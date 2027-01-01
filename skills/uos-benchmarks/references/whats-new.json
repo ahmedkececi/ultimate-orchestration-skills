@@ -1,4 +1,27 @@
 {
+  "4.9.0": {
+    "automatic": [
+      "The panel has a new look on the computer and on the phone. Every page starts with the answer.",
+      "You can write to your own chat from the panel and choose its model there, without turning on the handover.",
+      "One panel shows all projects that use UOS. Each project joins the list when you open its panel.",
+      "UOS uses models that need usage credits only if you allow it under Managers.",
+      "A manager that takes over keeps your decisions, your open questions and your last messages."
+    ],
+    "optional": [
+      {
+        "what": "An AI with your own API key as worker or manager, with a limit you set",
+        "say": "connect another AI with my API key"
+      },
+      {
+        "what": "The best account at every handover, chosen by its quota",
+        "say": "choose the handover order automatically"
+      },
+      {
+        "what": "The phone connection starts together with your chat",
+        "say": "start the phone connection with my chat"
+      }
+    ]
+  },
   "4.8.1": {
     "automatic": [
       "The hook around each tool call takes about half as long.",

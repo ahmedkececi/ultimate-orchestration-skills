@@ -13,6 +13,7 @@
   --rule:#293b41; --edge:#3b5159; --track:#30454b; --ink:#f3f8f6; --dim:#b2c4c9; --sub:#a4b9bd;
   --good:#72e5bb; --bad:#ff9a98; --warn:#ffca74; --alert:#302718; --focus:#b7f45e; --full:#ffbb7a;
   --claude:#ff9967; --codex:#48dbaa; --gemini:#b09aff; --other:#94b8cb;
+  --warn-fill:var(--warn); --bad-fill:var(--bad); --fill:var(--lime);
   --lime:#bbf567; --accent:var(--lime); --accent-ink:#172509; --amber:#ffca74;
   --shade:0 4px 14px #03090b26; --mist:#a9f7b208;
   background:var(--page); color:var(--ink); font:100%/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;
@@ -23,11 +24,13 @@
 }
 :root[data-theme=light] {
   color-scheme:light;
-  --page:#f1f4f2; --nav:#fcfdf9; --card:white; --hover:#edf2ef; --on:#dce9e3; --track:#dce6e3;
-  --rule:#dde5e1; --edge:#c3d1cb; --ink:#122528; --dim:#45595c; --sub:#506464;
-  --good:#066544; --bad:#aa2739; --warn:#804600; --alert:#fff4d9; --focus:#346512; --full:#994006;
-  --claude:#d96529; --codex:#088762; --gemini:#7654d3; --other:#507787;
-  --accent:#376508; --lime:#b1ef59; --shade:0 2px 4px #18312606,0 5px 16px #18312604; --mist:#76ac3410
+  --page:#f5f9f6; --nav:#fdfffb; --card:white; --hover:#edf5f0; --on:#d9efe3; --track:#e1ebe7;
+  --rule:#dfe8e3; --edge:#bfd2c9; --ink:#10262a; --dim:#43595d; --sub:#4f666a;
+  --good:#00764f; --bad:#cf1f3c; --warn:#9c5200; --alert:#fff3cf; --focus:#2c7500; --full:#b04600;
+  --claude:#ff8248; --codex:#22c993; --gemini:#9478ff; --other:#62a5c6;
+  --warn-fill:#ffb224; --bad-fill:#f5506a; --fill:#82d41f;
+  --accent:#2c7500; --lime:#b4f653; --shade:0 2px 4px #18312606,0 5px 16px #18312604; --mist:#8ade3a14;
+  --soft:color-mix(in srgb,var(--fill) 15%,var(--card))
 }
 [hidden],nav:empty,main > :empty { display:none !important }
 body { display:flex; flex-direction:column; overflow:hidden; position:relative; top:var(--shift,0px);
@@ -208,7 +211,8 @@ nav kbd { display:none }
 .api .stack { display:grid; gap:12px; justify-items:start } .api .stack[hidden] { display:none } .api .stack > :not(button) { width:100% } .api .stack > * + * { margin-top:0 }
 .api input:not([type=checkbox]),.api select { display:block; width:100%; margin-top:5px }
 .api-list { max-height:32vh; overflow:auto }
-.api [type=checkbox] { min-width:44px; cursor:pointer }
+.api [type=checkbox] { flex:none; width:20px; height:20px; min-width:0; min-height:0; margin:0; accent-color:var(--focus) }
+.api label:has(> [type=checkbox]) { min-height:44px; cursor:pointer }
 .api button:disabled { color:var(--dim); background:var(--hover) }
 .devices .setting { padding-block:10px }
 .devices .setting + .pairing { border-top:1px solid var(--rule); margin-top:6px; padding-top:16px }
@@ -610,7 +614,7 @@ button.counts svg { width:15px; margin-left:-5px }
 .budget .caption { margin-top:6px }
 .budget .label { font-weight:630 }
 .budget .label small { font-weight:450 }
-.budget:has(.bad) .track span { background:var(--bad) }
+.budget:has(.bad) .track span { background:var(--bad-fill) }
 /* A pair of calibrated meters is the common unit across all three quota views. */
 .pool + .pool,.reason + .pool { border-top:1px solid var(--rule) }
 .pool { position:relative }
@@ -633,8 +637,6 @@ button.counts svg { width:15px; margin-left:-5px }
 @media (max-width:850px), (max-width:1000px) and (pointer:coarse) {
   .barline { background:var(--nav); border-bottom:1px solid var(--rule);  padding:10px 16px; gap:1px 8px }
   .brand { font-size:1.1875rem }
-  .brand .signal { height:22px; gap:2px }
-  .signal span { width:5px }
   #status { margin-left:37px }
   body:has(.subhead) .barline { padding-block:6px; margin:0 0 6px }
   body:has(.subhead) #status { margin-left:2px }
@@ -744,9 +746,9 @@ button.counts svg { width:15px; margin-left:-5px }
 .pool-name { flex-wrap:wrap }
 .quota-toggle .gauge .note { font-size:.765rem; font-weight:450 }
 .gauge b.warn { color:var(--warn) }
-.gauge.scarce .track { background:color-mix(in srgb,var(--warn) 18%,var(--card)) }
-.gauge.scarce .track span { background:var(--warn) }
-.gauge.spent .track { mask:none; background:repeating-linear-gradient(115deg,var(--danger) 0 4px,color-mix(in srgb,var(--bad) 57%,var(--card)) 4px 6px) }
+.gauge.scarce .track { background:color-mix(in srgb,var(--warn-fill) 22%,var(--card)) }
+.gauge.scarce .track span { background:var(--warn-fill) }
+.gauge.spent .track { mask:none; background:repeating-linear-gradient(115deg,var(--danger) 0 4px,color-mix(in srgb,var(--bad-fill) 57%,var(--card)) 4px 6px) }
 .gauge.unknown .track { background:transparent; box-shadow:inset 0 0 0 1px var(--track); mask:none }
 .sheet-quota .pool:has(.readings) { margin-bottom:5px }
 .chat:has(.sheet:not([hidden])) .flow { pointer-events:none }
@@ -844,7 +846,8 @@ button.counts svg { width:15px; margin-left:-5px }
   .pool-name > svg,.manager .edit svg { transition:transform .16s ease-out }
 }
 /* Signal. Project identity, navigation and availability. */
-.wordmark { display:flex; align-items:center; gap:10px }
+.wordmark { display:flex; align-items:center; gap:10px; flex:none }
+.logo { width:34px; height:34px; flex:none }
 .wordmark strong { display:none }
 @media (min-width:1001px), (min-width:851px) and (pointer:fine) {
   .wordmark { width:100%; padding-bottom:14px }
@@ -1063,8 +1066,8 @@ button.counts svg { width:15px; margin-left:-5px }
 .signals { display:flex;  flex-wrap:wrap;  justify-content:flex-end; margin-inline:4px 8px }
 .signals > span { position:relative;  background:color-mix(in srgb,var(--c) 15%,var(--card)) }
 .signals > span > span { position:absolute; bottom:0; width:100%; height:var(--height); min-height:3px; background:var(--c); border-radius:2px }
-.signals .low > span { background:var(--warn); min-height:4px }
-.signals .blocked > span { background:var(--bad) }
+.signals .low > span { background:var(--warn-fill); min-height:4px }
+.signals .blocked > span { background:var(--bad-fill) }
 .signals .missing { border:1px dashed var(--sub); background:none }
 .signals .missing > span { display:none }
 .context { border-radius:5px }
@@ -1137,7 +1140,7 @@ nav [aria-current] .totals > .missing { border-color:var(--accent-ink) }
 .overview-lists .budget .track { margin-top:7px; height:7px }
 .overview-lists .budget+.budget { border-top:1px solid var(--rule) }
 .overview-lists .budget:last-child { padding-bottom:0 }
-.overview-lists .budget:has(.warn) .track span { background:var(--warn) }
+.overview-lists .budget:has(.warn) .track span { background:var(--warn-fill) }
 .pools .pool { --surface:var(--card); border:none }
 .pools .pool .readout {
   display:flex; flex-direction:column; padding:0 16px; margin:0; border-radius:18px;
@@ -1259,9 +1262,9 @@ nav [aria-current] .totals > .missing { border-color:var(--accent-ink) }
 .sheet-quota .readings .gauge .caption { font-size:.77rem }
 .sheet-quota .readings .provider .note { font-size:.75rem }
 .sheet:not(.menu) .usage .caption { margin:0 0 6px }
-.context,.ring { --meter:var(--accent) }
-:is(.context,.ring).bad { --meter:var(--bad) }
-:is(.context,.ring).warn { --meter:var(--warn) }
+.context,.ring { --meter:var(--fill) }
+:is(.context,.ring).bad { --meter:var(--bad-fill) }
+:is(.context,.ring).warn { --meter:var(--warn-fill) }
 .context { position:relative; background:linear-gradient(90deg,var(--meter) var(--used),var(--track) 0) }
 .threshold::before { content:""; position:absolute; top:-2px; bottom:-2px; left:var(--limit); border-radius:3px; width:2px; background:var(--ink); box-shadow:0 0 0 1px var(--card) }
 .context-actions .big { background:var(--hover); border:1px solid var(--edge); border-radius:12px }
@@ -1281,7 +1284,7 @@ nav [aria-current] .totals > .missing { border-color:var(--accent-ink) }
 .bar .chip:not(.used) { border-radius:12px }
 .bar .chip.used:hover { background:var(--hover) }
 .box { padding:5px 9px 9px; border-radius:20px }
-.composer .round.send svg { transform:rotate(-22deg); stroke-width:2.1 }
+.composer .round.send svg { transform:translateX(1px); stroke-width:2.1 }
 .box:focus-within { box-shadow:0 0 0 3px var(--soft) }
 .ask { padding:15px 17px; border-radius:18px }
 .ask .request-title { gap:6px; font-size:.81rem }
@@ -1985,7 +1988,7 @@ main:has(.read-quota[aria-busy=true]) :is(.gauge .track,.signals > span) { posit
 /* Lanes of the running jobs, in the bar and on the first page */
 nav .glyph .lanes { display:grid; gap:3px; width:20px }
 nav .lanes span { height:4.5px; border-radius:1.5px; transform:skewX(-13deg); background:linear-gradient(90deg,currentColor var(--done),color-mix(in srgb,currentColor 25%,transparent) 0) }
-nav button:not([aria-current]) .lanes { color:var(--dim) } nav button:not([aria-current]) .lanes .late { color:var(--warn) }
+nav button:not([aria-current]) .lanes { color:var(--dim) } nav button:not([aria-current]) .lanes .late { color:var(--warn-fill) }
 nav .run::before { display:none }
 .overview-lists .quick .job { display:grid; grid-template-columns:30px minmax(0,1fr) auto; gap:0 11px; align-items:center; padding-block:9px }
 .overview-lists .quick .job .timing { display:contents }
@@ -2016,7 +2019,7 @@ nav .run::before { display:none }
 </style>
 <header>
   <div class="barline">
-    <div class="brand"><span id="project"></span><span id="demo" class="pill warn" hidden>Demo</span></div>
+    <div class="brand"><span class="wordmark"><svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect x="5" y="5" width="502" height="502" rx="112" fill="#131a2a" stroke="#33405e" stroke-width="10"/><g fill="none" stroke-linecap="round"><path d="M148 142V270A108 108 0 0 0 179.6 346.4" stroke="#f0a077" stroke-width="78"/><path d="M205.3 365.4A108 108 0 0 0 332.4 346.4" stroke="#131a2a" stroke-width="104"/><path d="M205.3 365.4A108 108 0 0 0 332.4 346.4" stroke="#5fd0ad" stroke-width="78"/><path d="M359.8 299.8A108 108 0 0 0 364 270V142" stroke="#131a2a" stroke-width="104"/><path d="M359.8 299.8A108 108 0 0 0 364 270V142" stroke="#9a98ff" stroke-width="78"/></g></svg><strong>UOS</strong></span><span id="project"></span><span id="demo" class="pill warn" hidden>Demo</span></div>
     <span id="status"></span>
     <button id="settings" class="icon" hidden></button>
   </div>
@@ -2348,7 +2351,7 @@ function windowMeter(group, key, color, mode) {
     (lang==="tr" ? [span("unit","%"),number(free)] : [number(free),span("unit","%")]) : [known.length ? percent : "–"];
   const gauge=span("gauge"+status,span("caption",key==="weekly" ? local("Week","Hafta") : local("5h","5 saat"),
     el("b",tone,...value)),
-    track([[free,tone ? "var(--"+tone+")" : color]]),nextReset,
+    track([[free,tone ? "var(--"+tone+"-fill)" : color]]),nextReset,
     notes.length && (!sheet || partial) ? span("note "+(partial ? "warn" : "dim"),notes.join(" · ")) : null,
     known.length ? quotaDelta(group,key,free) : null);
   if (held && overview) {
@@ -3193,7 +3196,7 @@ function todoSection() {
   const heading = tab==="todo" ? div("task-stats",
     div("caption",el("h2","",sign(icons.tasks),open.length+local(open.length===1 ? " open task" : " open tasks"," açık görev")),
       el("small","",t("todo finished")+" · "+closed.length)),
-    total ? track([[closed.length*100/total,"var(--accent)"]]) : null)
+    total ? track([[closed.length*100/total,"var(--fill)"]]) : null)
     : button("todo-list",()=>go("todo"),"caption",el("h2","",sign(icons.tasks),t("todo")),span("end",count,chevron()));
   const sectionNode = div("card tasks",heading,form,feedback,rows,folded);
   sectionNode.setAttribute("aria-busy",todoSending);
@@ -3546,7 +3549,7 @@ function managerRow(row, i, rows, all = rows, current = false) {
   const low = !row.unlimited && row.pct>=100-lowQuota;
   const tone = row.status==="full" || !row.unlimited && row.pct>=100 ? "bad" : low || row.status!=="ready" ? "warn" : "";
   const reserve = row.pct!=null && !row.unlimited && row.status!=="full" ?
-    track([[100-row.pct,tone ? "var(--"+tone+")" : providerColor(shade)]]) : null;
+    track([[100-row.pct,tone ? "var(--"+tone+"-fill)" : providerColor(shade)]]) : null;
   const choice = own ? span("fixed",manager.model) : row.api && row.models.length===1 ? span("fixed",row.models[0][1]) :
     picker("model-"+pool,row.model,row.models,local("Model of ","Model: ")+row.label,model=>changeRelay({action:"model",pool,model}));
   const level = own ? span("fixed dim",levels[manager.effort] ? levelName(manager.effort) : manager.effort) :
@@ -3729,7 +3732,7 @@ function managers() {
       const known=row && row.pct!=null && !row.unlimited;
       const remaining=known ? Math.max(0,100-row.pct) : null;
       const tone=row?.status==="full" ? "bad" : known && remaining<=lowQuota ? "warn" : "";
-      const bar=known ? track([[remaining,tone ? "var(--"+tone+")" : providerColor(client)]]) : null;
+      const bar=known ? track([[remaining,tone ? "var(--"+tone+"-fill)" : providerColor(client)]]) : null;
       if (bar && row.limit!=null) {
         bar.classList.add("limit");
         bar.style.setProperty("--cut",row.limit+"%");
@@ -4996,7 +4999,6 @@ function render() {
     if (selection && document.activeElement.key===focus) document.activeElement.setSelectionRange(...selection);
   }
 }
-$(".brand").prepend(span("wordmark",span("signal",span(""),span(""),span("")),el("strong","","UOS")));
 $("#settings").append(sign(icons.settings),span("settings-label"));
 $("#settings").onclick=()=>go(tab==="settings" ? returnTab : "settings");
 addEventListener("hashchange",()=>{if (data && shortcuts().includes(linkedTab())) go(linkedTab())});
