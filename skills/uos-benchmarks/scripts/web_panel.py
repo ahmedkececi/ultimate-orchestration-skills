@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import secrets
 import shlex
+from socketserver import TCPServer
 import subprocess
 import sys
 import threading
@@ -1146,6 +1147,11 @@ class Projects(ThreadingHTTPServer):
         self.lock = threading.Lock()
         self.readers = {}
         super().__init__(*args)
+
+    def server_bind(self):
+        """Without HTTPServer's question for the name of this computer. In some networks the answer takes half a minute."""
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def expire_readers(self):
         cutoff = time.monotonic() - 300

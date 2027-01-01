@@ -9,6 +9,7 @@ import queue
 import re
 import secrets
 import socket
+from socketserver import TCPServer
 import sys
 import threading
 from urllib.parse import urlsplit
@@ -239,6 +240,11 @@ class Try:
 
 class Bridge(ThreadingHTTPServer):
     timeout = 1  # Fallback if the wakeup connection fails.
+
+    def server_bind(self):
+        """Without HTTPServer's question for the name of this computer. In some networks the answer takes half a minute."""
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def serve(self):
         while self.active:

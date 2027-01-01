@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import test_phone_link
 import test_relay_panel as panel
+import api_bridge
 import notify
 import phone_link as link
 import phone_server as app
@@ -108,6 +109,13 @@ class PhoneTests(unittest.TestCase):
             for kind in ("models", "replace", "try", "remove"):
                 self.assertEqual(self.http(path, cookie, {"action": kind, "key": "invented"})[0], 404)
             action.assert_not_called()
+
+    def test_no_server_asks_the_network_for_a_name(self):
+        """On GitHub's Macs that answer took 36 seconds for each new server."""
+        with patch("socket.getfqdn", side_effect=AssertionError):
+            for kind in (app.web_panel.Projects, api_bridge.Bridge):
+                with kind(("127.0.0.1", 0), app.Handler) as server:
+                    self.assertEqual(server.server_port, server.server_address[1])
 
     def test_wrong_guesses_only_lock_out_the_sender(self):
         self.serve()
