@@ -105,6 +105,22 @@ class WebPanelTests(unittest.TestCase):
         for lang, text in reasons.items():
             self.assertEqual({row for rows in data["reasons"][lang].values() for row in rows}, {text})
 
+    def test_the_user_can_ask_for_the_quota_now(self):
+        self.serve(False)
+        reader = self.server.reader
+        with patch.object(reader.screen, "start", side_effect=lambda name, *_: reader.screen.processes.update({name: None})) as start:
+            self.assertEqual(self.post({"all": True}, path="quota")[0], 400)
+            self.assertEqual(self.post({}, path="quota", origin="http://outside.invalid")[0], 403)
+            start.assert_not_called()
+            for _ in range(2):  # A second press does not start a second reading.
+                status, _, body = self.post({}, path="quota", headers=(("Accept-Language", "tr"),))
+                self.assertEqual((status, json.loads(body)["message"]), (200, "Kotalar okunuyor."))
+            start.assert_called_once_with("asked", "dashboard.py", "--refresh", "--unlisted")
+            self.assertTrue(reader.reading())
+            reader.screen.processes.clear()
+            self.assertFalse(reader.reading())
+            self.assertEqual(json.loads(self.post({}, path="quota")[2])["message"], "The quota was read just now.")
+
     def test_todo_edits_only_the_page_project_and_shows_handoff(self):
         self.serve(False)
         other = self.root / "second"
@@ -449,7 +465,7 @@ class WebPanelTests(unittest.TestCase):
         code = "\n".join(re.search(rule, page, re.M | re.S)[0] for rule in (
             r"^const accountOf = .*?;$", r"^const phrase = .*?;$", r"^const place = .*?;$", r"^function jobRow\(.*?^}$"))
         script = """
-            const data = {groups:{}}, t = word => word, marker = () => "", providerColor = () => "", chevron = () => "";
+            const data = {groups:{}}, t = word => word, marker = () => "", emblem = () => "", overdue = () => false, providerColor = () => "", chevron = () => "";
             const span = (cls, ...children) => children.join(""), button = (key, action, cls, ...children) => children.join("");
             const el = (tag, cls, ...children) => children.join("");
             const job = {id:"u1", kind:"check", words:["no result"], model:"Opus 5.6", connection:"Night shift"};

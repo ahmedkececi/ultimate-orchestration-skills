@@ -587,9 +587,14 @@ class DashboardTests(unittest.TestCase):
             client.assert_not_called()
 
     def test_refresh_reads_every_listed_account(self):
-        with patch.object(unit, "refresh_quota", side_effect=lambda ws, key: key != "codex-pc1") as read:
+        def read(ws, key, ask, now):
+            if key == "codex-pc1":
+                raise unit.read_quota.QuotaError("no answer")
+
+        with patch.object(unit, "keep_fresh", side_effect=read) as fresh:
             self.assertEqual(dashboard.refresh([self.ws]), ["codex-pc1"])
-        self.assertEqual({call.args[1] for call in read.call_args_list}, set(self.pools))
+        self.assertEqual({call.args[1] for call in fresh.call_args_list}, set(self.pools))
+        self.assertTrue(all(call.kwargs == {"ask": True, "now": True} for call in fresh.call_args_list))
 
     def test_local_refresh_only_reads_local_files(self):
         with patch.object(unit, "refresh_quota") as live, patch.object(unit, "keep_fresh") as local:

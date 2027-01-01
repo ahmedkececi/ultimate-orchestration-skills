@@ -670,18 +670,16 @@ def refresh(workspaces, now=True, ask=True):
     for ws in workspaces:
         keys = listed_keys(ws)
         tasks += [(ws, key) for key in keys]
-        if not now and ask:
+        if ask:
             tasks += [(None, login) for login in relay_logins(ws, keys)]
 
     def read(task):
         ws, key = task
         try:
             if ws is None:
-                logins.read_paced(key)
-            elif now and ask:
-                return unit.refresh_quota(ws, key)
+                logins.read_paced(key, now)
             else:
-                unit.keep_fresh(ws, key, ask=ask)
+                unit.keep_fresh(ws, key, ask=ask, now=now and ask)
             return True
         except (*BROKEN, unit.read_quota.QuotaError):
             return False
@@ -722,7 +720,7 @@ def relay_logins(ws, keys):
         return []
 
 
-def find_unlisted(workspaces):
+def find_unlisted(workspaces, now=False):
     """Logins for a project that no manager has set up yet. They are shown and never written to the project."""
     listed = set()
     for ws in workspaces:
@@ -732,7 +730,7 @@ def find_unlisted(workspaces):
 
     def read(login):
         try:
-            return logins.read_paced(login)
+            return logins.read_paced(login, now)
         except (*BROKEN, unit.read_quota.QuotaError):
             return {}
 
@@ -2358,7 +2356,7 @@ def main(argv=None):
     failed, found = refresh(workspaces, not (args.due or args.local), not args.local), None
     if args.unlisted and not args.local:
         try:
-            found = find_unlisted(workspaces)
+            found = find_unlisted(workspaces, not args.due)
         except BROKEN:
             found = []
     print(json.dumps({"failed": failed, "found": found, "watch": watched(workspaces)}))

@@ -715,8 +715,8 @@ def login_of(ws, pool):
     return live_quota.login_name("codex", home) if home else None
 
 
-def keep_fresh(ws, pool, ask=True):
-    """Refresh an account when its turn has come. Else take newer facts from local files or another project."""
+def keep_fresh(ws, pool, ask=True, now=False):
+    """Refresh an account when its turn has come or the user asks for it `now`. Else take newer facts from local files or another project."""
     if pool and pool.startswith("api:"):
         return
     login = login_of(ws, pool)
@@ -724,15 +724,15 @@ def keep_fresh(ws, pool, ask=True):
         return
     local = (lambda: read_pool(ws, pool, live=False)) if login.startswith("codex|") else None
     if ask:
-        reading = live_quota.paced(login, lambda: read_pool(ws, pool), local, lambda: login_of(ws, pool), project=f"{ws}|{pool}")
+        reading = live_quota.paced(login, lambda: read_pool(ws, pool), local, lambda: login_of(ws, pool), project=f"{ws}|{pool}", now=now)
     else:
         reading = live_quota.nearby(login, local)
     if not reading or login.startswith("gemini|") and login_of(ws, pool) != login:
         return
     known = read_quota.load_state(ws / lanes.WORKSPACE_STATE).get(pool)
     if isinstance(known, dict) and known.get("source_time") == reading.get("source_time"):
-        seen, now = lanes._quota_time(known.get("observed_at")), datetime.now(timezone.utc)
-        if seen and timedelta(0) <= now - seen < timedelta(minutes=1):
+        seen, clock = lanes._quota_time(known.get("observed_at")), datetime.now(timezone.utc)
+        if seen and timedelta(0) <= clock - seen < timedelta(minutes=1):
             return
     store_reading(ws, {**reading, "provider": pool, "warnings": list(reading.get("warnings") or ())})
 

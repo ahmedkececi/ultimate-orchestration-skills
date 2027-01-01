@@ -33,6 +33,7 @@ import usage_credits
 GAP = {"codex": 15, "gemini": 8, "claude": 5}
 IDLE = {"codex": 60, "gemini": 60, "claude": 120}
 OFFLINE = 15
+PRESSED = 5  # Seconds. When the user asks for a reading, a younger one is new enough.
 AGAIN = 30  # One more look when the last question came right after the use: the provider may count late.
 REFUSED = {"codex": 30, "gemini": 40, "claude": 120}  # The first pause after a refusal. It doubles up to four times this.
 # Claude answers about eight quick questions and then one in two minutes. So questions are saved up without use:
@@ -109,40 +110,44 @@ def _prune(folder, day, current):
                     path.unlink()
 
 
-def due(login, project=None):
-    """Whether this account may be asked now. If so, the question counts from now on."""
+def due(login, project=None, now=False):
+    """Whether this account may be asked now. If so, the question counts from now on. `now` means that the user asks for it."""
     try:
         path = _path(login)
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         _prune(path.parent, int(time.time() // 86400), login)
         with file_mutex(path.with_suffix(".lock"), timeout_sec=0 if login.startswith("gemini|") else 2):
-            return _due(login, project is not None and switched(project, login))
+            return _due(login, project is not None and switched(project, login), now)
     except TimeoutError:
         return not login.startswith("gemini|")  # Another panel is asking Gemini.
     except OSError:
         return True  # Without a place for notes there is no pace.
 
 
-def _due(login, force=False):
-    provider, data, now = login.partition("|")[0], _read(login), time.time()
+def _due(login, force=False, now=False):
+    provider, data, clock = login.partition("|")[0], _read(login), time.time()
     asked, used = _number(data, "tried", 0), activity(login)
     new = used > asked
     soon = new or used > asked - 3
     gap = _number(data, "wait", 0) or (GAP[provider] if new else AGAIN if soon else IDLE[provider])
-    elapsed = now - asked
+    elapsed = clock - asked
+    if now and not force:  # After a refusal the provider still gets a short rest.
+        if 0 <= elapsed < (min(60, _number(data, "wait", 0)) or PRESSED):
+            return False
+        force = True
     if provider == "gemini" and data.get("acp") == asked and 0 <= elapsed < GAP[provider]:
         return False  # Even a project that just switched to this login has its new answer.
     if not force and 0 <= elapsed < gap:
         return False
     if provider == "claude":
-        saved = min(BURST, _number(data, "saved", BURST) + max(0, now - _number(data, "counted", now)) / REFILL)
+        saved = min(BURST, _number(data, "saved", BURST) + max(0, clock - _number(data, "counted", clock)) / REFILL)
         # After a long pause without a question one is always allowed.
         needed = BURST - 1 if not soon else 1 if _number(data, "top", 0) >= 80 else 1 + SPARE
         expired = "expired" in data  # Then Claude was not asked, only the sign-in was looked up.
         if not force and not expired and 0 <= elapsed < 2 * REFILL and saved < needed:
             return False
-        data.update(saved=saved if expired else max(0, saved - 1), counted=now)
-    _write(login, {**data, "tried": now})
+        data.update(saved=saved if expired else max(0, saved - 1), counted=clock)
+    _write(login, {**data, "tried": clock})
     return True
 
 
@@ -348,12 +353,12 @@ def nearby(login, local=None):
         return None
 
 
-def paced(login, read, local=None, current=None, project=None):
+def paced(login, read, local=None, current=None, project=None, now=False):
     """Read an account when its turn has come. Else take what is nearby.
 
     `current` names the login again after the question. Someone may have signed in with another account meanwhile.
     """
-    if not due(login, project):
+    if not due(login, project, now):
         return nearby(login, local)
     started = time.monotonic()
     value = sign_in = None

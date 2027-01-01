@@ -43,6 +43,10 @@ class Node {
   get parentElement() { return this.parent }
   get offsetWidth() { return 100 } get offsetHeight() { return 44 }
   append(...nodes) { for (const n of nodes) { n.remove(); n.parent=this; this.childNodes.push(n) } }
+  prepend(...nodes) { const old=this.childNodes[0]; for (const n of nodes) this.insertBefore(n,old) }
+  replaceChildren(...nodes) { for (const n of [...this.childNodes]) n.remove(); this.append(...nodes) }
+  get children() { return this.childNodes.filter(n=>n.nodeType===1) }
+  get classList() { return {add:(...names)=>{ this.className=[...new Set([...this.className.split(" ").filter(Boolean),...names])].join(" ") }} }
   insertBefore(n,old) { n.remove(); n.parent=this; this.childNodes.splice(old ? this.childNodes.indexOf(old) : this.childNodes.length,0,n) }
   remove() { if (this.parent) this.parent.childNodes.splice(this.parent.childNodes.indexOf(this),1); this.parent=null }
   replaceWith(n) { n.remove(); this.parent.childNodes[this.parent.childNodes.indexOf(this)]=n; n.parent=this.parent; this.parent=null }
@@ -55,13 +59,15 @@ class Node {
     for (let n=this.parent; parts.length && n; n=n.parent) if (fits(n,parts[parts.length-1])) parts.pop();
     return !parts.length }) }
   closest(list) { for (let n=this; n; n=n.parent) if (n.matches(list)) return n; return null }
-  querySelector(s) { return this.all().find(n=>n.matches(s)) }
+  querySelector(s) { return this.all().find(n=>n.matches(s)) || null }
+  querySelectorAll(s) { return this.all().filter(n=>n.matches(s)) }
   getBoundingClientRect() { const list=body.all().filter(n=>n.matches(".message"));
     return {left:0,width:375,top:this.matches("body,.flow") ? 0 : this.matches(".composer") ? 520 : list.indexOf(this.closest(".message"))*100-flowTop} }
   get scrollHeight() { return flowHeight } get clientHeight() { return 600 }
   get scrollTop() { return flowTop }
   set scrollTop(v) { if (this.matches(".flow")) { flowTop=Math.max(0,Math.min(v,flowHeight-600)); scrolls.push(flowTop) } }
   focus() { document.activeElement=this }
+  click() { this.onclick?.({currentTarget:this}) }
   setPointerCapture() {}
   blur() { document.activeElement=body }
   scrollIntoView() { jumped=this }
@@ -75,7 +81,9 @@ const document={body, activeElement:body, cookie:"", documentElement:new Node("h
   querySelector:s=>s==="body" ? body : body.all().find(n=>n.matches(s)) || null, querySelectorAll:s=>body.all().filter(n=>n.matches(s)),
   addEventListener:(name,f)=>{listeners[name]=f}};
 for (const id of ["project","demo","status","settings","theme-color","alert","toast"]) { const n=new Node("div"); n.id=id; body.append(n) }
-body.append(new Node("header"),new Node("nav"),new Node("main"));
+body.append(new Node("header"),new Node("main"));
+for (const name of ["brand","settings-label","dock","preview"]) { const n=new Node("div"); n.className=name; (name==="preview" ? body.lastChild : body).append(n) }
+body.lastChild.append(new Node("nav"));
 let scrollY=0, innerHeight=600, flowTop=0, flowHeight=600, scrolls=[];
 let innerWidth=800, selected, jumped, fine=true;
 const window={scrollTo() {},getSelection:()=>selected};
@@ -85,7 +93,7 @@ const select=(from,text,to=from)=>{
   listeners.selectionchange();
 };
 let visualViewport=null;
-const addEventListener=(name,f)=>{listeners[name]=f}, matchMedia=q=>({matches:q!=="(pointer:fine)" || fine}), setTimeout=()=>0, clearTimeout=()=>{};
+const addEventListener=(name,f)=>{listeners[name]=f}, matchMedia=q=>({matches:q!=="(pointer:fine)" || fine}), setTimeout=()=>1, clearTimeout=()=>{};
 const stored={}, sessionStorage={getItem:k=>stored[k] ?? null, setItem:(k,v)=>{stored[k]=v}, removeItem:k=>{delete stored[k]}};
 const location={hash:"#"+LANG,pathname:"/token/"}, navigator={language:LANG};
 let sent=[], answer=null, pages=[], reads=[];
@@ -495,14 +503,18 @@ class RelayPanelTests(unittest.TestCase):
         self.assertEqual(out[10:], ["spend", "jobs", ["tab-general", "tab-jobs", "tab-spend"], "general", "codex", "general", True])
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
-    def test_remaining_bars_use_known_readings_and_match_account_dots(self):
+    def test_remaining_bars_use_known_readings_and_open_to_every_account(self):
         out = self.run_page('''
             const parts=n=>n.querySelector(".track").childNodes.map(s=>[parseFloat(s.style.width),s.style.props["--c"]]);
-            out.push(parts(find("pool-claude")).map(p=>p[0]),find("pool-codex").textContent.includes("desk-2"));
+            const closed=find("general-codex");
+            out.push(parts(find("general-claude"))[0][0],closed.textContent.includes("desk-2 · 60% expires in 18h"),
+              closed.textContent.includes("1/6 full"),closed.querySelectorAll(".signals span").length,!!closed.querySelector(".readings"));
+            await press("expand-general-codex");
+            out.push(find("general-codex").querySelectorAll(".readings .provider").length);
+            await press("fold-general-codex"); out.push(!!find("general-codex").querySelector(".readings"));
             go("claude");
-            const rows=document.querySelectorAll(".provider");
-            out.push(parts(rows[0]).map(p=>p[0]),parts(rows[0]).every((p,i)=>p[1]===rows[i+1].querySelector(".dot").style.props["--c"]));
-            out.push(rows.slice(1).map(n=>parts(n)[0][0]),rows[0].textContent.includes("72%"));
+            const rows=document.querySelectorAll(".readings .provider");
+            out.push(rows.map(n=>parts(n)[0][0]),$(".quota-toggle").textContent.includes("72%"));
             const group=data.groups.claude;
             group[0].windows.five_hour.pct=null;
             group[1].windows.five_hour.held=90;
@@ -514,10 +526,85 @@ class RelayPanelTests(unittest.TestCase):
             await press("view-board"); out.push(!!$(".board"),text().includes("expected"));
             await press("job-login"); out.push(text().includes("$1.42"));
             await press("back"); out.push(!!$(".board"));''')
-        self.assertEqual(out[:7], [[72], True, [46, 26], True, [92, 52], True, [0]])
-        self.assertIn("1/2 read", out[7])
-        self.assertIn("no reading", out[8])
-        self.assertEqual(out[9:], [False, False, True, True, True, True, True])
+        self.assertEqual(out[:10], [72, True, True, 12, False, 6, False, [92, 52], True, [0]])
+        self.assertIn("1/2 read", out[10])
+        self.assertIn("no reading", out[11])
+        self.assertEqual(out[12:], [False, True, True, True, True, True, True])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_every_page_opens_with_its_answer(self):
+        script = '''const top=()=>$("h1").textContent;
+            go("jobs"); out.push(top());
+            data.jobs=data.jobs.filter(j=>j.kind!=="waiting"); for (const j of data.jobs) j.elapsed=1; render(); out.push(top());
+            data.jobs=[]; render(); out.push(top());
+            go("spend"); out.push(top().includes("510"));
+            data.spend=null; render(); out.push(top());
+            go("general"); out.push(top());
+            for (const a of data.groups.codex) for (const w of Object.values(a.windows)) w.pct=100;
+            data.groups.codex.forEach((a,i)=>{ a.windows.five_hour.reset=600*(i+1); a.windows.weekly.reset=7200*(9-i) });
+            render(); out.push(find("pool-codex").textContent);
+            for (const a of Object.values(data.groups).flat()) for (const w of Object.values(a.windows)) Object.assign(w,{pct:20,age:99999});
+            render(); out.push(top());
+            data.groups={}; render(); out.push(top(),!!find("read-quota"));'''
+        english, turkish = self.run_page(script), self.run_page(script, "tr")
+        self.assertEqual(english[:6], ["1 job waits for you and 2 are late.", "Everything is on time.", "Jobs", True, "Spend",
+                                       "8 of 9 accounts have room."])
+        self.assertEqual(turkish[:6], ["1 iş seni bekliyor, 2 iş gecikti.", "Her şey zamanında.", "İşler", True, "Harcama",
+                                       "9 hesaptan 8 tanesinde yer var."])
+        # An account works again when both of its used-up windows have opened, here the last one after 7200*4 seconds.
+        self.assertIn("Opens in 8h", english[6])
+        self.assertIn("8 sa sonra açılır", turkish[6])
+        self.assertEqual(english[7:], ["The readings are old. Update the quotas.", "No quota accounts yet", True])
+        self.assertEqual(turkish[7:], ["Ölçümler eski. Kotaları güncelle.", "Henüz kota hesabı yok", True])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_the_quota_button_asks_once_and_shows_what_changed(self):
+        out = self.run_page('''data.demo=false; answer=[true,{message:"Reading the quota of every account."}];
+            const asker=()=>find("read-quota");
+            const firstTap=readQuota(), secondTap=readQuota(); out.push(asker().getAttribute("aria-busy"),asker().textContent);
+            await firstTap; await secondTap; out.push(sent.map(([route])=>route),$("#toast").textContent);
+            DATA.reading=true; await load(); out.push(asker().getAttribute("aria-busy"));
+            DATA.reading=false; for (const a of DATA.groups.claude) a.windows.five_hour.pct+=10;
+            await load(); out.push(asker().getAttribute("aria-busy"),$(".read-status").textContent.includes("Checked just now"),
+              find("general-claude").textContent.includes("−10"));
+            answer=[false,{message:"Not now."}]; await readQuota(); out.push(asker().getAttribute("aria-busy"),$("#toast").textContent);
+            go("claude"); out.push(!!asker()); go("chat"); sheet("quota"); out.push(!!asker());''')
+        self.assertEqual(out, ["true", "Reading…All accounts", ["quota"], "Reading the quota of every account.", "true",
+                               "false", True, True, "false", "Not now.", True, True])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_missing_readings_promise_nothing(self):
+        out = self.run_page('''const top=()=>$("h1").textContent, all=()=>Object.values(data.groups).flat();
+            go("general"); data.advice.en.general=""; data.groups.claude[0].windows.weekly=null; data.groups.claude[0].ending=true;
+            data.groups.claude[1].windows.five_hour.pct=null; render();
+            out.push(top(),find("general-claude").textContent.includes("expires"));
+            go("claude"); out.push(!!$(".readings .expiry")); go("general");
+            for (const a of data.groups.codex) { a.full=true; for (const w of Object.values(a.windows)) Object.assign(w,{pct:100,reset:1800}) }
+            render(); out.push(find("pool-codex").textContent.includes("Opens in 30m"),find("pool-codex").getAttribute("aria-label").includes("Opens in 30m"));
+            data.groups.codex[3].windows.weekly.reset=null; render(); out.push(find("pool-codex").textContent.includes("Opens in"));
+            for (const a of all()) for (const w of Object.values(a.windows)) if (w) Object.assign(w,{pct:20,age:99999});
+            data.groups.claude[1].windows.weekly.age=1; render(); out.push(top());
+            data.jobs=data.jobs.filter(j=>j.kind==="running").slice(0,1); data.jobs[0].expected=null; go("jobs"); out.push(top());''')
+        self.assertEqual(out, ["At least 6 of 9 accounts have room.", False, False, True, True, False,
+                               "The readings are old or incomplete. Update the quotas.", "1 job is running."])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_a_quick_reading_or_an_older_server_does_not_keep_the_button_busy(self):
+        out = self.run_page('''data.demo=false; answer=[true,{message:"ok"}]; delete DATA.reading; delete data.reading;
+            const busy=()=>find("read-quota").getAttribute("aria-busy");
+            await readQuota(); out.push(busy()); await load(); out.push(busy());
+            comparisonTimer=null; askedRead=Date.parse(data.time); await load(); out.push(busy());
+            DATA.time=new Date(Date.parse(data.time)+3000).toISOString(); await load(); out.push(busy());''')
+        self.assertEqual(out, ["true", "false", "true", "false"])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_focus_returns_after_a_choice(self):
+        out = self.run_page('''go("chat"); const at=()=>document.activeElement.key;
+            await press("relay-asks"); find("mode-ask").focus(); await press("mode-ask"); out.push(at());
+            answer=[true,{message:"ok"}]; await press("relay-asks"); find("mode-auto").focus(); await press("mode-auto"); out.push(at());
+            go("managers"); find("mode-auto").focus(); await press("mode-auto"); out.push(at());
+            data.demo=false; data.api={accounts:[]}; go("api"); out.push(at());''')
+        self.assertEqual(out, ["relay-asks", "relay-asks", "mode-auto", "accounts-back"])
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
     def test_clock_runs_while_selected_and_only_a_new_snapshot_restarts_it(self):
@@ -608,13 +695,13 @@ class RelayPanelTests(unittest.TestCase):
         for words in ("Hand over automatically when quota runs out", "Hand over now", "Second account", "Astra 6.3", "full until",
                       "sign in needed", "Ask me", "Approve for me", "Full access", "Next"):
             self.assertIn(words, managers)
-        for words in ("Work manages now", "How should customers get their invoice?", "As a download", "4 steps", "Started a job", "+148", "Only four fields", "Quota left", "Waits for your answer.",
+        for words in ("Work manages now", "How should customers get their invoice?", "As a download", "4 steps", "Started a job", "+148", "Only four fields", "Avg. quota left", "Reply needed.",
                       "search-index"):
             self.assertIn(words, chat)
         turkish = self.run_page(script, "tr")
         for words in ("Kota bitince otomatik devret", "Şimdi devret", "giriş gerekli", "Bana sor", "Benim yerime onayla", "Tam yetki", "Sıradaki"):
             self.assertIn(words, turkish[0])
-        for words in ("Müşteriler faturalarını nasıl alsın?", "İndirerek", "4 adım", "İş verdi", "Kalan kota", "Bana sor", "Yalnızca dört alan"):
+        for words in ("Müşteriler faturalarını nasıl alsın?", "İndirerek", "4 adım", "İş verdi", "Ort. kalan kota", "Bana sor", "Yalnızca dört alan"):
             self.assertIn(words, turkish[1])
         for page in (managers, chat, *turkish):
             self.assertNotRegex(page, r"undefined|null|NaN|\[object|gpt-|claude-|gemini-|codex:")
@@ -661,7 +748,7 @@ class RelayPanelTests(unittest.TestCase):
             }''', change=lambda relay: relay.update(phase="finished", question=None))
         self.assertIn("Hand over now", out[0])
         for sheet in out[1:]:
-            for words in ("Who manages", "My own chat", "Refresh now"):
+            for words in ("Manager", "My own chat", "Refresh now"):
                 self.assertIn(words, sheet)
         self.assertIn("Compact", out[1])
         self.assertNotIn("Compact", out[2])

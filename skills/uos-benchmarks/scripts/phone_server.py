@@ -274,8 +274,8 @@ class Handler(web_panel.Handler):
             else:
                 return self.reply(400)
             return self.json({})
-        route = re.fullmatch(r"/p/([0-9a-f]{16})/(relay|todo|data|" + web_panel.HISTORY + ")", path)
-        if not route or post != (route[2] in ("relay", "todo")):
+        route = re.fullmatch(r"/p/([0-9a-f]{16})/(relay|todo|quota|data|" + web_panel.HISTORY + ")", path)
+        if not route or post != (route[2] in ("relay", "todo", "quota")):
             return self.reply(404)
         self.project(projects(), *route.groups())
 

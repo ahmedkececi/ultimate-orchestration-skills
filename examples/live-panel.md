@@ -62,12 +62,13 @@ Use `--port 8765` to choose a port or `--no-open` to open the printed link yours
 Keep the link private. It contains the access token. Stop the server with `Ctrl-C`.
 
 The panel reads the quota by itself, like the terminal panel. The page is updated every second while you look at it, without using AI quota. A slow computer updates less often, at least every five seconds. Spend uses the same local logs and cache as the terminal.
-Tabs are at the top on a computer and at the bottom on a phone. They hide while you type on a phone. The number keys from `1` to `9` open the tabs in order, then the provider accounts and other pages. Use the arrow keys on the tabs and `Escape` to close a menu or go back.
+The tabs are at the side on a computer and at the bottom on a phone. Their signs show your quota, running jobs and spending as they are. While you type on a phone, the bar becomes smaller. The number keys from `1` to `9` open the tabs in order, then the provider accounts and other pages. Use the arrow keys on the tabs and `Escape` to close a menu or go back.
 
-- **General** shows the quota left after reservations. Select a provider to see each account’s share in its own color and when it resets. Only accounts with readings count toward each average. Look here for full accounts, late jobs and weekly quota about to expire.
+- **General** shows one card for each provider, with the average quota left after reservations and the time of the next reset. Open the card to see every account. The small bars below show all accounts at once. They lead to the page of the provider, where you can show only the accounts that need attention. Only accounts with readings count toward each average. Look here for full accounts, late jobs and weekly quota about to expire.
+- **Update quotas** reads all accounts of all providers now, without using AI quota. You also find it on the account pages and under the model name in **Chat**, on the computer and on the phone. For half a minute the panel then shows what changed.
 - Tap a manager’s question to open it in **Chat**. In **Managers**, choose **Change order** to show or hide the arrows. These two tabs appear when the relay is available.
 - In **To-do**, choose **Start** beside a task. Open **•••** to finish or drop it.
-- Switch between the list and board in **Jobs**. Open a job for files, checks, tokens and estimated cost.
+- Switch between the list and board in **Jobs**, or show only waiting, running or late jobs. The line on a bar marks the expected time. Open a job for files, checks, tokens and estimated cost.
 - Open **Settings** with the sliders button to change the language or choose System, Light or Dark. The browser remembers both choices in cookies. Pair a phone here on the computer. On your phone you can turn on notices.
 - New here? **General** shows your next step, one at a time. **Guide** in Settings lists what you can do, with the text to copy.
 - Change projects with the name at the top left, on the computer and on the phone. A project joins the list when you open its panel once. To choose the projects for the phone yourself, turn off **Add projects automatically** in Settings.

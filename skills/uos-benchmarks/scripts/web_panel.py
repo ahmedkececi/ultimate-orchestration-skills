@@ -48,8 +48,10 @@ IDLE = 600  # Seconds without an open page. Browsers slow down hidden tabs, so t
 RELAY = Path(__file__).with_name("relay.py")
 BEAT = 180  # Seconds. An older sign of life means that the watcher does not run.
 SOON = 45  # The same when the user has just written something. The watcher writes every 15 seconds, except in a long step.
+PRESSED = 5  # Seconds between two readings of the quota that the user asks for.
 HISTORY = r"history\?before=([1-9][0-9]{0,15})"
 
+QUOTA_WORDS = {"The quota is being read.": "Kotalar okunuyor.", "The quota was read just now.": "Kotalar az önce okundu."}
 WAITING = "Asked for, waiting for the manager."
 RELAY_WORDS = {
     WAITING: todo.WORDS[WAITING],
@@ -463,6 +465,7 @@ class Reader:
         self.branch_read = float("-inf"), ""
         self.starter, self.started, self.starts = None, 0.0, 0
         self.new, self.quota_read = not demo, False
+        self.pressed = float("-inf")
         if demo:
             self.samples = {
                 "The checkout page is being built now.": "Ödeme sayfası şu an yapılıyor.",
@@ -537,6 +540,22 @@ class Reader:
             if manager_lock.get_status(self.workspace)["active"]:
                 client = None
         return todo.panel_action(self.workspace, action, text if action == "add" else number, client)
+
+    def reading(self):
+        """Whether the quota is being read because the user asked for it."""
+        return time.monotonic() - self.pressed < 2 if self.demo else "asked" in self.screen.processes
+
+    def read_quota(self):
+        """Ask for the quota of every account now. This does not count as model use."""
+        with self.read_lock:
+            if self.reading():
+                return "The quota is being read."
+            if time.monotonic() - self.pressed < PRESSED:
+                return "The quota was read just now."
+            self.pressed = time.monotonic()
+            if not self.demo:
+                self.screen.start("asked", "dashboard.py", "--refresh", "--unlisted")
+            return "The quota is being read."
 
     def guide(self):
         """What a new user has done already. The page shows the next step from this.
@@ -784,7 +803,7 @@ class Reader:
                 api = api_accounts.snapshot(self.workspace)
         return {"demo": self.demo, "samples": self.samples if self.demo else None, "api": api,
                 "project": "Sample shop" if self.demo else screen.workspaces[0].name,
-                "time": now.isoformat(), "groups": groups, "hints": self.hints(), "reasons": self.reasons(), "managers": screen.data["managers"],
+                "time": now.isoformat(), "groups": groups, "reading": self.reading(), "hints": self.hints(), "reasons": self.reasons(), "managers": screen.data["managers"],
                 "old": dashboard.OLD, "full": dashboard.FULL,
                 "advice": {"en": advice(screen, now, "en", dashboard.EN, "No recent quota readings."),
                            "tr": advice(screen, now, "tr", dashboard.TR, "Güncel kota ölçümü yok.")},
@@ -976,8 +995,9 @@ class Handler(BaseHTTPRequestHandler):
         relay = path == server.path + "relay" and reader is not None and reader.relay is not None
         phone = path == server.path + "phone" and reader is not None and not reader.demo
         api = path == server.path + "api" and reader is not None and not reader.demo
-        other = self.other("(relay|todo|phone|api)", path) if reader and not reader.demo else None
-        if not relay and not phone and not api and not other and (path != server.path + "todo" or reader is None):
+        other = self.other("(relay|todo|quota|phone|api)", path) if reader and not reader.demo else None
+        quota = path == server.path + "quota" and reader is not None
+        if not relay and not phone and not api and not quota and not other and (path != server.path + "todo" or reader is None):
             return self.answer(405, "This request is not allowed.", "Bu isteğe izin verilmiyor.")
         if not self.local_host() or self.headers.get_all("Origin") != ["http://" + self.headers["Host"]]:
             return self.answer(403, "This page cannot make that change.", "Bu sayfa o değişikliği yapamaz.")
@@ -994,7 +1014,19 @@ class Handler(BaseHTTPRequestHandler):
                 result = manage(choices[other[1]] if other else reader.workspace, fields)
                 self.reply(200 if result is not None else 400, json.dumps(result).encode(), "application/json")
             return
-        self.panel_action(reader, relay)
+        self.quota_action(reader) if quota else self.panel_action(reader, relay)
+
+    def quota_action(self, reader):
+        fields = self.read_json(1)
+        if fields is None:
+            return
+        if fields:
+            return self.answer(400, "The request could not be read.", "İstek okunamadı.")
+        self.server.used = time.monotonic()
+        word = reader.read_quota()
+        reader.due = 0.0
+        self.server.changed.set()
+        self.answer(200, word, QUOTA_WORDS[word])
 
     def api_action(self, workspace):
         fields = self.read_json(16)
@@ -1047,6 +1079,8 @@ class Handler(BaseHTTPRequestHandler):
             reader = self.server.readers[ws]
             reader.users += 1
         try:
+            if route == "quota":
+                return self.quota_action(reader)
             if route in ("relay", "todo"):
                 return self.panel_action(reader, route == "relay")
             if before:

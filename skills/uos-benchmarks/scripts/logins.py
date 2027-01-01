@@ -107,8 +107,8 @@ def name_of(login):
     return live_quota.login_name(login["pool"], login["folder"] if login["pool"] == "codex" or login["own"] else None)
 
 
-def read_paced(login):
-    """The quota of one login, asked no more often than its provider allows."""
+def read_paced(login, now=False):
+    """The quota of one login, asked no more often than its provider allows. `now` means that the user asks for it."""
     codex = login["pool"] == "codex"
 
     def ask(live=True):
@@ -116,7 +116,7 @@ def read_paced(login):
             live_quota.ask_codex(login["folder"])
         return measure(login, datetime.now(timezone.utc))
 
-    reading = live_quota.paced(name_of(login), ask, (lambda: ask(False)) if codex else None, lambda: name_of(login))
+    reading = live_quota.paced(name_of(login), ask, (lambda: ask(False)) if codex else None, lambda: name_of(login), now=now)
     return as_entry(login, reading) if reading else {}
 
 

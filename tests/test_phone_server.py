@@ -228,6 +228,34 @@ class PhoneTests(unittest.TestCase):
         self.assertFalse(link.devices())
         self.assertFalse(app.projects())
 
+    def test_the_quota_can_be_read_now_from_the_phone_and_for_another_project(self):
+        started = []
+        self.mock(patch.object(app.web_panel.dashboard.Dashboard, "start", lambda screen, *call: started.append((screen.workspaces[0], *call))))
+        self.serve()
+        a, b = map(link.project_id, (self.ws, self.second))
+        quota = "/p/" + a + "/quota"
+        self.assertEqual(self.http(quota, fields={})[0], 401)
+        cookie = self.pair()
+        self.assertEqual(self.http(quota, cookie)[0], 404)
+        self.assertEqual(self.http(quota, cookie, {}, origin="http://" + self.address)[0], 403)
+        self.assertEqual(self.http(quota, cookie, {"project": "shop"})[0], 400)
+        self.assertFalse(started)
+        app.start(self.second)
+        call = "asked", "dashboard.py", "--refresh", "--unlisted"
+        for key, ws in ((a, self.ws), (b, self.second)):
+            self.assertEqual(self.http("/p/" + key + "/quota", cookie, {})[0], 200)
+            self.assertEqual(self.http("/p/" + key + "/quota", cookie, {})[0], 200)  # A second press starts nothing.
+            self.assertEqual(started, [(ws, *call)])
+            started.clear()
+
+        desktop = self.serve(app.web_panel.Server(0, app.web_panel.Reader(self.ws, False)))
+        self.addCleanup(desktop.stop_readers)
+        host = f"127.0.0.1:{self.port_number}"
+        for path, ws in ((desktop.path, self.ws), (desktop.root + f"p/{b}/", self.second)):
+            self.assertEqual(self.http(path + "quota", fields={}, host=host, origin="http://" + host)[0], 200)
+            self.assertEqual(started, [(ws, *call)])
+            started.clear()
+
     def test_start_watch_and_restart_on_new_port(self):
         first = self.serve()
         cookie = self.pair()
@@ -759,7 +787,7 @@ class PageTests(unittest.TestCase):
             assert.equal(rootNode.getAttribute("data-theme"),"light");
             const field=find("relay-text");
             field.focus(); listeners.focusin({target:field});
-            assert(hidden());
+            assert(!hidden());
             field.value="Later"; field.oninput({target:field});
             innerHeight=340; listeners.resize(); await load();
             assert(hidden()); assert.equal(find("relay-text"),field);
@@ -767,10 +795,10 @@ class PageTests(unittest.TestCase):
             listeners.focusin({target:field}); listeners.focusout({target:field}); assert(!hidden());
             go("settings");
             assert(find("settings-project")); assert(!find("phone-pair"));
-            find("appearance").oninput({target:{value:"dark"}});
+            await press("appearance-dark");
             assert.match(document.cookie,/uos_theme=dark/);
             assert.equal(rootNode.getAttribute("data-theme"),"dark");
-            find("language").oninput({target:{value:"tr"}});
+            await press("language-tr");
             assert.match(document.cookie,/uos_lang=tr/);
             assert(text().includes("Görünüm"));
             await press("settings-back");
@@ -927,7 +955,7 @@ class PageTests(unittest.TestCase):
             assert(text().includes("Connected phones"));
             assert.equal($("main a").href,approval);
             assert.equal($("main a").rel,"noopener noreferrer");
-            find("language").oninput({target:{value:"tr"}});
+            await press("language-tr");
             assert(text().includes("Bağlı telefonlar"));
             assert(text().includes("Onayla"));
             answer=[true,{ready:true,shared:true,devices:[{id:"a",name:"iPhone",installed:true,notices:true}]}];

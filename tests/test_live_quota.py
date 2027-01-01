@@ -499,6 +499,22 @@ os._exit(17)
             self.assertGreaterEqual(wait("claude||"), 480)
             self.assertLessEqual(wait("claude||"), 120)
 
+    def test_a_reading_that_the_user_asks_for_does_not_wait_for_its_turn(self):
+        for login in ("claude||", "codex||", "gemini||"):
+            with self.subTest(login), patch.object(live_quota.time, "time", return_value=10_000) as clock:
+                self.assertTrue(live_quota.due(login))
+                live_quota.note(login, [20, 20])
+                clock.return_value += live_quota.PRESSED - 1
+                self.assertFalse(live_quota.due(login, now=True))
+                clock.return_value += 1
+                self.assertFalse(live_quota.due(login))
+                self.assertTrue(live_quota.due(login, now=True))
+                live_quota.note(login, None)  # Refused: asking on would only make the pause longer.
+                clock.return_value += live_quota.PRESSED
+                self.assertFalse(live_quota.due(login, now=True))
+                clock.return_value += 60
+                self.assertTrue(live_quota.due(login, now=True))
+
     def test_claude_can_be_asked_after_the_clock_goes_back(self):
         with patch.object(live_quota.time, "time", return_value=10_000):
             self.assertTrue(live_quota.due("claude||"))
@@ -552,7 +568,10 @@ os._exit(17)
         dashboard.refresh([one, two], now=False)
         self.assertEqual((self.pct(one), self.pct(two), self.asked()), (40, 40, 1))
         self.answer(41)
-        self.assertEqual(dashboard.refresh([one]), [])  # A key press asks at once.
+        self.assertEqual(dashboard.refresh([one]), [])
+        self.assertEqual(self.asked(), 1)  # The last answer is a moment old.
+        with patch.object(live_quota, "PRESSED", 0):
+            self.assertEqual(dashboard.refresh([one]), [])  # A key press does not wait for the next turn.
         self.assertEqual((self.pct(one), self.asked()), (41, 2))
 
     def test_another_account_in_the_same_folder_shares_nothing(self):
