@@ -15,7 +15,7 @@
   --claude:#ff9967; --codex:#48dbaa; --gemini:#b09aff; --other:#94b8cb;
   --warn-fill:var(--warn); --bad-fill:var(--bad); --fill:var(--lime);
   --lime:#bbf567; --accent:var(--lime); --accent-ink:#172509; --amber:#ffca74;
-  --shade:0 4px 14px #03090b26; --mist:#a9f7b208;
+  --shade:0 4px 14px #03090b26; --mist:#a9f7b208; --tint:11%; --line:35%;
   background:var(--page); color:var(--ink); font:100%/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;
   -webkit-font-smoothing:antialiased; font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
   --soft:color-mix(in srgb,var(--accent) 10%,var(--card));
@@ -24,14 +24,20 @@
 }
 :root[data-theme=light] {
   color-scheme:light;
-  --page:#f5f9f6; --nav:#fdfffb; --card:white; --hover:#edf5f0; --on:#d9efe3; --track:#e1ebe7;
-  --rule:#dfe8e3; --edge:#bfd2c9; --ink:#10262a; --dim:#43595d; --sub:#4f666a;
-  --good:#00764f; --bad:#cf1f3c; --warn:#9c5200; --alert:#fff3cf; --focus:#2c7500; --full:#b04600;
-  --claude:#ff8248; --codex:#22c993; --gemini:#9478ff; --other:#62a5c6;
-  --warn-fill:#ffb224; --bad-fill:#f5506a; --fill:#82d41f;
-  --accent:#2c7500; --lime:#b4f653; --shade:0 2px 4px #18312606,0 5px 16px #18312604; --mist:#8ade3a14;
-  --soft:color-mix(in srgb,var(--fill) 15%,var(--card))
+  --page:#f7f8fa; --nav:white; --card:white; --hover:#f0f2f5; --on:#e9ecf1; --track:#e4e8ec;
+  --rule:#e5e8ec; --edge:#c6cdd4; --ink:#10262a; --dim:#43595d; --sub:#4f666a;
+  --good:#007a4d; --bad:#d6173a; --warn:#ad4a00; --alert:#fff59a; --amber:#ffd52e; --amber-line:#f2d73c; --focus:#2a7a00; --full:#b04600;
+  --claude:#ff8d57; --codex:#2ed3a0; --gemini:#a08aff; --other:#52b8f4;
+  --warn-fill:#ffc53d; --bad-fill:#ff6c86; --fill:#90df35;
+  --accent:#2a7a00; --lime:#b4f653; --shade:0 2px 4px #1a233008,0 5px 16px #1a233008; --mist:transparent; --tint:14%; --line:48%;
+  --soft:color-mix(in srgb,var(--fill) 15%,var(--card));
+  --danger:color-mix(in srgb,var(--bad-fill) 15%,var(--card))
 }
+:root[data-theme=light] .switch[aria-checked=true] span { background:#3dab22 }
+:root[data-theme=light] .switch[aria-checked=true] span::before { background:white }
+:root[data-theme=light] :is(.round.send,.check[aria-checked=true] .tick) { background:#3dab22; color:white }
+/* Small text on the strong yellow needs darker colors. */
+[data-theme=light] :is(.ask,.hint,.preview,.alert,.pill.warn,.expiry,.lost,.groups .waiting .card) { --warn:#7a3b00; --good:#005c3b; --bad:#a80f2b; --dim:#3d4a3f; --sub:#3d4a3f }
 [hidden],nav:empty,main > :empty { display:none !important }
 body { display:flex; flex-direction:column; overflow:hidden; position:relative; top:var(--shift,0px);
    height:calc(100dvh - var(--keyboard,0px)); font-size:.9375rem;
@@ -622,7 +628,7 @@ button.counts svg { width:15px; margin-left:-5px }
 .pool-name > svg { transform:rotate(90deg); margin-left:auto; color:var(--dim) }
 [aria-expanded=true] .pool-name > svg { transform:rotate(-90deg) }
 .pool-name small { color:var(--dim); font-weight:450; letter-spacing:0 }
-.emblem { color:var(--c); flex:none; display:grid; place-items:center; width:34px; height:34px; border-radius:10px; background:color-mix(in srgb,var(--c) 12%,var(--card)) }
+.emblem { color:var(--c); flex:none; display:grid; place-items:center; width:34px; height:34px; border-radius:10px; background:color-mix(in srgb,var(--c) calc(var(--tint) + 1%),var(--card)) }
 .emblem svg.sign { width:22px; height:22px; stroke-width:2.3 }
 .quota-toggle { width:100%; display:grid;  padding:16px 0 20px; border-radius:9px }
 .track { border-radius:3px; margin-top:6px }
@@ -660,7 +666,7 @@ button.counts svg { width:15px; margin-left:-5px }
   .quick,.tasks { padding-block:4px }
 }
 /* Conversation and controls */
-.head .emblem { color:var(--c); background:color-mix(in srgb,var(--c) 12%,var(--card)) }
+.head .emblem { color:var(--c); background:color-mix(in srgb,var(--c) calc(var(--tint) + 1%),var(--card)) }
 .head h1 { font-size:1rem }
 .chat .top { border:0 }
 .head { padding:16px 0; border-bottom:1px solid var(--rule) }
@@ -813,7 +819,7 @@ button.counts svg { width:15px; margin-left:-5px }
 .money.model:not(.titles) { padding-block:10px }
 .money.model + .model { border-top:1px solid var(--rule) }
 .chart [aria-pressed=true] { color:var(--accent); background:var(--soft) }
-.chart .bars { opacity:.82 }
+.chart .bars { opacity:.82 } [data-theme=light] .chart .bars { opacity:1 }
 .daily .caption b { font-size:1.05rem }
 .chart { margin-inline:-6px; flex-wrap:wrap }
 @media (max-width:850px), (max-width:1000px) and (pointer:coarse) {
@@ -922,11 +928,11 @@ button.counts svg { width:15px; margin-left:-5px }
 .quota .quota-toggle .gauge .caption,.account-book .quota-toggle .gauge .caption { font-weight:580; font-size:.85rem }
 .readout { position:relative; background:var(--surface,var(--card)); border-radius:10px }
 .pool { --state:var(--c) }
-.pool.exhausted { --state:var(--bad) }
-.pool.limited { --state:var(--warn) }
+.pool.exhausted { --state:var(--bad-fill) }
+.pool.limited { --state:var(--warn-fill) }
 .pool.highlighted .readout {
-  background:linear-gradient(100deg,color-mix(in srgb,var(--state) 9%,var(--surface,var(--card))),var(--surface,var(--card)));
-  box-shadow:0 0 0 1px color-mix(in srgb,var(--state) 33%,var(--surface,var(--card)));
+  background:linear-gradient(100deg,color-mix(in srgb,var(--state) var(--tint),var(--surface,var(--card))),var(--surface,var(--card)));
+  box-shadow:0 0 0 1px color-mix(in srgb,var(--state) var(--line),var(--surface,var(--card)));
   border-radius:11px
 }
 .pool.highlighted .readout { padding-inline:10px; margin:6px -8px }
@@ -1144,8 +1150,8 @@ nav [aria-current] .totals > .missing { border-color:var(--accent-ink) }
 .pools .pool { --surface:var(--card); border:none }
 .pools .pool .readout {
   display:flex; flex-direction:column; padding:0 16px; margin:0; border-radius:18px;
-  background:linear-gradient(125deg,color-mix(in srgb,var(--state) 10%,var(--card)),var(--card) 72%);
-  border:1px solid color-mix(in srgb,var(--state) 23%,var(--rule)); box-shadow:var(--shade)
+  background:linear-gradient(125deg,color-mix(in srgb,var(--state) var(--tint),var(--card)),var(--card) 72%);
+  border:1px solid color-mix(in srgb,var(--state) calc(var(--line) - 12%),var(--rule)); box-shadow:var(--shade)
 }
 .pools .highlighted .readout { border-color:color-mix(in srgb,var(--state) 65%,var(--rule)) }
 .pools .pool:has(.readings) .readout { box-shadow:inset 0 3px var(--state) }
@@ -1297,6 +1303,7 @@ nav [aria-current] .totals > .missing { border-color:var(--accent-ink) }
 .ask .option .number { background:var(--hover); color:var(--ink) }
 .chat .log .steps { border-radius:12px }
 .message.mine > .text { background:color-mix(in srgb,var(--lime) 10%,var(--card)) }
+[data-theme=light] .message.mine > .text { background:color-mix(in srgb,var(--lime) 26%,var(--card)); border-color:color-mix(in srgb,var(--fill) 45%,var(--card)) }
 @media (min-width:1050px) {
   div.chat { max-width:900px }
   .sheet-body:has(.choices) { grid-template-columns:48% 52% }
@@ -1600,7 +1607,7 @@ nav [aria-current] .totals > .missing { border-color:var(--accent-ink) }
   .sheet-pools .pool { display:contents }
   .sheet-quota .sheet-pools .pool .readout {
     position:relative; top:auto; margin:0; padding:0; display:flex; border-radius:11px; box-shadow:none;
-    border:1px solid color-mix(in srgb,var(--state) 34%,var(--rule)); background:color-mix(in srgb,var(--state) 6%,var(--card))
+    border:1px solid color-mix(in srgb,var(--state) var(--line),var(--rule)); background:color-mix(in srgb,var(--state) calc(var(--tint) - 5%),var(--card))
   }
   .sheet-quota .sheet-pools .pool:has(.readings) .readout { box-shadow:inset 0 3px var(--state); border-color:var(--state) }
   .sheet-pools .quota-toggle { padding:8px; gap:4px; align-content:start }
@@ -1688,8 +1695,8 @@ nav [aria-current] .totals > .missing { border-color:var(--accent-ink) }
 .pathway > .sign { align-self:center; width:26px; height:26px; color:var(--accent) }
 .endpoint {
   display:flex; flex-direction:column; justify-content:center; gap:8px; padding:16px 21px; border-radius:17px;
-  background:linear-gradient(115deg,color-mix(in srgb,var(--c) 11%,var(--card)),var(--card));
-  border:1px solid color-mix(in srgb,var(--c) 35%,var(--rule))
+  background:linear-gradient(115deg,color-mix(in srgb,var(--c) var(--tint),var(--card)),var(--card));
+  border:1px solid color-mix(in srgb,var(--c) var(--line),var(--rule))
 }
 .endpoint:only-child { grid-column:1/-1 }
 .endpoint .caption { width:100%; color:var(--dim) }
@@ -2061,7 +2068,7 @@ const dark = matchMedia("(prefers-color-scheme:dark)");
 function appearance() {
   const mode = theme==="system" ? (dark.matches ? "dark" : "light") : theme;
   root.setAttribute("data-theme",mode);
-  $("#theme-color").setAttribute("content",mode==="dark" ? "#0b1317" : "#f1f4f2");
+  $("#theme-color").setAttribute("content",mode==="dark" ? "#0b1317" : "#f7f8fa");
 }
 appearance();
 dark.addEventListener?.("change",appearance);
