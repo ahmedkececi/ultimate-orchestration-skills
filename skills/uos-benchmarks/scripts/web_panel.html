@@ -26,17 +26,17 @@
   color-scheme:light;
   --page:#f7f8fa; --nav:white; --card:white; --hover:#f0f2f5; --on:#e9ecf1; --track:#e4e8ec;
   --rule:#e5e8ec; --edge:#c6cdd4; --ink:#10262a; --dim:#43595d; --sub:#4f666a;
-  --good:#007a4d; --bad:#d6173a; --warn:#ad4a00; --alert:#fffdf3; --amber:#ffe680; --amber-line:#f3e08a; --focus:#2a7a00; --full:#b04600;
+  --good:#007a4d; --bad:#d6173a; --warn:#ad4a00; --alert:#fffdf3; --amber:#ffe680; --amber-line:#f3e08a; --focus:#2a7a00; --full:var(--warn);
   --claude:#ff8d57; --codex:#2ed3a0; --gemini:#a08aff; --other:#52b8f4;
   --warn-fill:#ffc53d; --bad-fill:#ff6c86; --fill:#90df35;
   --accent:#2a7a00; --lime:#b4f653; --shade:0 2px 4px #1a233008,0 5px 16px #1a233008; --mist:transparent; --tint:14%; --line:48%;
   --soft:color-mix(in srgb,var(--fill) 15%,var(--card));
   --danger:color-mix(in srgb,var(--bad-fill) 15%,var(--card))
 }
-:root[data-theme=light] .switch[aria-checked=true] span { background:#3dab22 }
+:root[data-theme=light] .switch[aria-checked=true] span { background:color-mix(in srgb,var(--fill),var(--good)) }
 :root[data-theme=light] .switch[aria-checked=true] span::before { background:white }
 /* A label is small, so it keeps a fuller yellow than the cards. */
-[data-theme=light] :is(.pill.warn,.expiry,.lost) { background:#fff3b0 }
+[data-theme=light] :is(.pill.warn,.expiry,.lost) { background:color-mix(in srgb,var(--amber) 60%,var(--card)) }
 [data-theme=light] :is(nav .pill.warn,.groups .timing,.quick .timing,.job-state) { --amber:var(--warn-fill); }
 [data-theme=light] nav .pill.warn { background:var(--warn-fill) }
 /* Small text on yellow needs darker colors. */
@@ -1515,9 +1515,9 @@ nav [aria-current] .totals > .missing { border-color:var(--accent-ink) }
 }
 .theme button:nth-child(2) .miniature { background:white }
 .theme button:last-child .miniature { background:#142227 }
-.miniature span { height:6px; transform:skewX(-13deg); background:linear-gradient(90deg,#ed8549 var(--free,68%),#73838238 var(--free,68%)) }
-.miniature span:nth-child(2) { background:linear-gradient(90deg,#21bd90 var(--free,43%),#73838238 var(--free,43%)) }
-.miniature span:last-child { background:linear-gradient(90deg,#997dee var(--free,85%),#73838238 var(--free,85%)) }
+.miniature span { height:6px; transform:skewX(-13deg); background:linear-gradient(90deg,var(--claude) var(--free,68%),#73838238 var(--free,68%)) }
+.miniature span:nth-child(2) { background:linear-gradient(90deg,var(--codex) var(--free,43%),#73838238 var(--free,43%)) }
+.miniature span:last-child { background:linear-gradient(90deg,var(--gemini) var(--free,85%),#73838238 var(--free,85%)) }
 .preferences .setting.project .label svg,.preferences .setting.language .label svg,.preferences .setting.theme .label svg,.preferences .setting.notice .label svg,.preferences .setting.guide .label svg { width:22px; height:22px }
 .settings .preferences .setting.project { min-height:74px; font-size:1.035rem }
 .settings .preferences .project > :last-child { font-weight:650 }
@@ -2000,6 +2000,16 @@ nav .glyph .lanes { display:grid; gap:3px; width:20px }
 nav .lanes span { height:4.5px; border-radius:1.5px; transform:skewX(-13deg); background:linear-gradient(90deg,currentColor var(--done),color-mix(in srgb,currentColor 25%,transparent) 0) }
 nav button:not([aria-current]) .lanes { color:var(--dim) } nav button:not([aria-current]) .lanes .late { color:var(--warn-fill) }
 nav .run::before { display:none }
+[data-theme=light] :is(#status,.chat-clock).good { color:color-mix(in srgb,var(--fill) 12%,var(--good)); font-weight:600 }
+[data-theme=light] :is(#status,.chat-clock).good::before { background:var(--codex); box-shadow:0 0 0 4px color-mix(in srgb,var(--codex) 24%,transparent) }
+/* In the light theme the signs in the bar share the colors of the quota bars. */
+[data-theme=light] nav button:not([aria-current]) :is(.glyph,.run) { color:var(--ink) }
+[data-theme=light] nav button:not([aria-current]) .of-chat .sign { color:var(--other) }
+[data-theme=light] nav button:not([aria-current]) .of-managers .sign { color:var(--gemini) }
+[data-theme=light] nav button:not([aria-current]) .of-jobs .sign { color:var(--claude) }
+[data-theme=light] nav button:not([aria-current]) .lanes span { color:var(--claude) }
+[data-theme=light] nav button:not([aria-current]) .lanes span:nth-child(2) { color:var(--codex) }
+[data-theme=light] nav button:not([aria-current]) .lanes span:nth-child(3) { color:var(--gemini) }
 .overview-lists .quick .job { display:grid; grid-template-columns:30px minmax(0,1fr) auto; gap:0 11px; align-items:center; padding-block:9px }
 .overview-lists .quick .job .timing { display:contents }
 .overview-lists .quick .job .timing small { text-align:right; margin:0 }
@@ -4933,7 +4943,7 @@ function navigation(settings) {
     const status=asks ? local(asks===1 ? "1 pending request" : asks+" pending requests",asks+" istek bekliyor")
       : work ? local(running===1 ? "1 job running" : running+" jobs running",running+" iş çalışıyor") : "";
     const mix=p==="spend" && spendRing(data.spend?.periods?.[7],true);
-    const glyph=span("glyph",p==="general" ? poolIcon() : mix || (work ? jobLanes() : sign(asks ? icons.question : icons[p])),
+    const glyph=span("glyph of-"+p,p==="general" ? poolIcon() : mix || (work ? jobLanes() : sign(asks ? icons.question : icons[p])),
       asks ? span("pill warn",requests) : work ? span(running>9 ? "run many" : "run",running>99 ? "99+" : running) : null);
     if (p==="managers" && activeManager) fill(glyph,providerColor(own ? relay.delivery?.client : manager.pool?.split(/[:-]/)[0]));
     const node=button("tab-"+p,()=>go(p),asks ? "has-request" : work && late ? "late" : "",
