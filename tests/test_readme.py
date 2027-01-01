@@ -6,10 +6,10 @@ import re
 import sys
 import unittest
 from urllib.parse import unquote, urlsplit
-import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_skills import REPO_ROOT, extract_markdown_heading_anchors, strip_fenced_code_blocks
+from api_accounts import PROVIDERS
 
 
 SITE = "https://ahmedkececi.github.io/ultimate-orchestration-skills/"
@@ -21,7 +21,6 @@ class Page(HTMLParser):
     def __init__(self, text):
         super().__init__()
         self.ids = set()
-        self.features = []
         self.links = []
         self.feed(text)
         self.close()
@@ -30,8 +29,6 @@ class Page(HTMLParser):
         attrs = dict(attrs)
         if "id" in attrs:
             self.ids.add(attrs["id"])
-        if tag == "a" and re.fullmatch(r"f\d+", attrs.get("data-i18n", "")):
-            self.features.append(attrs["data-file"])
         for key in ("href", "src"):
             if key in attrs:
                 self.links.append(attrs[key])
@@ -50,7 +47,7 @@ def destination(link):
     if link.startswith(SITE):
         return link.replace("?lang=tr&", "?").replace("?lang=tr#", "#").removesuffix("?lang=tr")
     return (link.partition("#")[0].replace("README.tr.md", "README.md")
-            .replace("features.tr.md", "features.md").replace("panel-web.tr.png", "panel-web.png").replace("handoff-tr-", "handoff-en-"))
+            .replace("features.tr.md", "features.md").replace(".tr.webp", ".en.webp"))
 
 
 class ReadmeTests(unittest.TestCase):
@@ -66,27 +63,41 @@ class ReadmeTests(unittest.TestCase):
         }
 
     def test_feature_guides(self):
-        page = Page((REPO_ROOT / "docs/index.html").read_text(encoding="utf-8"))
-        self.assertEqual(len(page.features), 48, "docs/index.html")
-        for lang, text in self.features.items():
+        def guides(lang):
+            text = self.features[lang]
+            groups = re.findall(r"<details>\s*<summary>(.*?)</summary>(.*?)</details>", text, re.S)
+            self.assertEqual(len(groups), 8, FEATURES[lang])
+            ordered = []
+            for title, body in groups:
+                entries = re.findall(r"^- \[.*?\]\(([^)]+)\)", body, re.M)
+                self.assertTrue(entries, title)
+                self.assertRegex(title, rf"\({len(entries)}\) · \S.+")
+                ordered.append([destination(link) for link in entries])
+            flat = [guide for group in ordered for guide in group]
+            self.assertEqual(len(flat), 48, FEATURES[lang])
+            self.assertEqual(flat.count("../skills/uos-awake/SKILL.md"), 1)
+            return ordered
+
+        self.assertEqual(guides("en"), guides("tr"))
+
+    def test_no_trial_history(self):
+        caveat = re.compile(
+            r"\b(?:not yet|tried|tested on|untested|what (?:was|is) measured|henüz|denendi|denenmedi|"
+            r"test edildi|test edilmedi|neler ölçülüyor)\b|#(?:what-is-measured|neler-ölçülüyor)", re.I)
+        for files, texts in ((READMES, self.readmes), (FEATURES, self.features)):
+            for lang, text in texts.items():
+                with self.subTest(file=files[lang]):
+                    self.assertNotRegex(text, caveat)
+
+    def test_api_providers(self):
+        for lang, text in self.readmes.items():
             with self.subTest(lang=lang):
-                self.assertIn(f"({FEATURES[lang]})", self.readmes[lang])
-                heading = "All features" if lang == "en" else "Tüm özellikler"
-                section = text.split("# " + heading + "\n", 1)[1].split("\n## ", 1)[0]
-                groups = re.findall(r"<details>\s*<summary>(.*?)</summary>(.*?)</details>", section, re.S)
-                self.assertEqual(len(groups), 8)
-                guides = []
-                for title, body in groups:
-                    entries = re.findall(r"^- \[.*?\]\(([^)]+)\)", body, re.M)
-                    self.assertTrue(entries, title)
-                    self.assertTrue(title.endswith(f"({len(entries)})"), title)
-                    # Each translation links to its own section of the same guide.
-                    guides.extend(link.partition("#")[0].removeprefix("../") for link in entries)
-                self.assertEqual(len(guides), 48)
-                self.assertEqual(guides, page.features)
-                self.assertEqual(guides.count("skills/uos-awake/SKILL.md"), 1)
-                caveat = "not yet" if lang == "en" else "henüz"
-                self.assertEqual(section.lower().count(caveat), 7)
+                label = "Works with" if lang == "en" else "Birlikte çalışır"
+                line = next((line for line in text.splitlines() if line.startswith(f"**{label}**")), "")
+                clients = line.split(" · ")[1:]
+                self.assertEqual(clients[:3], ["Claude Code", "Codex", "Antigravity (Gemini)"])
+                # The last two entries are compatible addresses and local models.
+                self.assertCountEqual(clients[3:-2], list(PROVIDERS))
 
     def test_matching_destinations(self):
         for texts in (self.readmes, self.features):
@@ -130,38 +141,30 @@ class ReadmeTests(unittest.TestCase):
             with self.subTest(lang=lang):
                 header = text.split("\n## ", 1)[0]
                 navigation = links(header)
-                self.assertIn(READMES["tr" if lang == "en" else "en"], navigation)
-                self.assertLessEqual(len(navigation), 5)
                 target = SITE + ("?lang=tr" if lang == "tr" else "")
+                install, gains, other = (("#quick-install", "#what-you-gain", "tr") if lang == "en"
+                                         else ("#hızlı-kurulum", "#ne-kazanırsın", "en"))
+                self.assertEqual(navigation, [target, install, gains, FEATURES[lang], READMES[other]])
                 picture = re.search(r'<a href="([^"]+)">\s*<picture>(.*?)</picture>\s*</a>', text, re.S)
                 self.assertIsNotNone(picture)
                 self.assertEqual(picture[1], target)
-                sources = re.findall(r'<source media="([^"]+)" srcset="([^"]+)">', picture[2])
-                self.assertEqual(sources, [
-                    ("(max-width: 600px) and (prefers-color-scheme: dark)", f"assets/handoff-{lang}-dark-phone.svg"),
-                    ("(max-width: 600px)", f"assets/handoff-{lang}-light-phone.svg"),
-                    ("(prefers-color-scheme: dark)", f"assets/handoff-{lang}-dark.svg"),
-                ])
-                self.assertIn(f'src="assets/handoff-{lang}-light.svg"', picture[2])
-                self.assertRegex(picture[2], r'<img\b[^>]*\balt="[^"]+"')
-
-    def test_handoff_svgs_are_self_contained(self):
-        for lang in READMES:
-            for theme in ("light", "dark", "light-phone", "dark-phone"):
-                path = REPO_ROOT / "assets" / f"handoff-{lang}-{theme}.svg"
-                with self.subTest(file=path.name):
-                    source = path.read_text(encoding="utf-8")
-                    self.assertNotRegex(source, r"(?i)<!DOCTYPE|<\?xml-stylesheet")
-                    root = ET.fromstring(source)
-                    self.assertEqual(root.tag, "{http://www.w3.org/2000/svg}svg")
-                    for node in root.iter():
-                        self.assertNotIn(node.tag.split("}")[-1].lower(), ("script", "foreignobject"))
-                        for attr in node.attrib:
-                            name = attr.split("}")[-1].lower()
-                            self.assertFalse(name.startswith("on"), attr)
-                            self.assertNotIn(name, ("href", "src", "base"))
-                        for value in [node.text or "", node.tail or "", *node.attrib.values()]:
-                            self.assertNotRegex(value, r"(?i)//|@import|url\s*\((?!#\w+\))|(?:javascript|data|file):")
+                pictures = re.findall(r"<picture>(.*?)</picture>", text, re.S)
+                names = ["panel-general", "panel-managers", "panel-chat", "phone-chat"]
+                self.assertEqual(len(pictures), len(names))
+                self.assertEqual(pictures[0], picture[2])
+                for name, body in zip(names, pictures):
+                    dark = "(prefers-color-scheme: dark)"
+                    phone = "(max-width: 600px)"
+                    expected = []
+                    if name == "panel-general":
+                        expected.extend([
+                            (f"{phone} and {dark}", f"docs/phone-chat-dark.{lang}.webp"),
+                            (phone, f"docs/phone-chat-light.{lang}.webp"),
+                        ])
+                    expected.append((dark, f"docs/{name}-dark.{lang}.webp"))
+                    self.assertEqual(re.findall(r'<source media="([^"]+)" srcset="([^"]+)">', body), expected)
+                    self.assertIn(f'<img src="docs/{name}-light.{lang}.webp"', body)
+                    self.assertRegex(body, r'<img\b[^>]*\balt="[^"]+"')
 
     def test_picture_starts_an_html_block(self):
         # Without the block, GitHub splits <picture> and shows the light picture in the dark theme.

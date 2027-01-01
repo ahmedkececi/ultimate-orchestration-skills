@@ -4,8 +4,6 @@ from itertools import product
 import json
 from pathlib import Path
 import re
-import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -28,23 +26,6 @@ EXAMPLE_FAMILIES = {
     "neon": "google",
 }
 ROLES = ("coding", "reasoning", "accuracy", "knowledge", "review")
-NODE = shutil.which("node")
-
-SIMULATOR_ESTIMATES = r"""
-const fs = require('node:fs');
-const vm = require('node:vm');
-const html = fs.readFileSync(process.argv[1], 'utf8');
-const inputs = JSON.parse(fs.readFileSync(0, 'utf8'));
-const script = Array.from(html.matchAll(/<script>([\s\S]*?)<\/script>/g), match => match[1])
-  .find(body => body.includes('function estimateUnitBurn('));
-if (!script) throw new Error('Simulator estimate function was not found');
-// Invoke the page's actual function in its lexical scope before DOM setup.
-const marker = /^(\s*function computeProjection\()/m;
-if (!marker.test(script)) throw new Error('Simulator estimate entry point was not found');
-const instrumented = script.replace(marker,
-  '\nreport(inputs.map(args => estimateUnitBurn(...args, null, null)));\nreturn;\n$1');
-vm.runInNewContext(instrumented, { inputs, report: result => console.log(JSON.stringify(result)) });
-"""
 
 
 def example_profile(name):
@@ -114,55 +95,23 @@ class ExampleProfileTests(unittest.TestCase):
 
 
 class BrowserSimulatorTests(unittest.TestCase):
-    def test_simulator_lanes_match_the_bundled_profiles(self):
+    def test_readme_measurements_match_published_results(self):
         page = (ROOT / "docs/index.html").read_text(encoding="utf-8")
-        catalog = page.split("const BUNDLED_CANDIDATES = [", 1)[1].split("];", 1)[0]
-        candidates = set(re.findall(r'model: "([^"]+)", display: "[^"]+", effort: "([^"]+)", pool: "([^"]+)"',
-                                    catalog))
-        defaults = json.loads((ROOT / "skills/uos-benchmarks/references/default-lanes.json").read_text(
-            encoding="utf-8"))["lanes"]
-        self.assertLessEqual({(lanes.canonical_model_id(row["model"]), row["effort"], row["pool"])
-                              for row in defaults}, candidates)
-
-        for name in EXAMPLE_FAMILIES:
-            with self.subTest(preset=name):
-                profile = example_profile(name).read_text(encoding="utf-8")
-                expected = json.loads(re.search(r"```json\s*(\[.*?\])\s*```", profile, re.S).group(1))
-                for row in expected:
-                    row.setdefault("restricted_data", False)
-                actual = re.search(rf'id: "{name}",.*?lanes: (\[\n.*?\n\s*\])', page, re.S).group(1)
-                self.assertEqual(json.loads(re.sub(r'(\w+): ', r'"\1": ', actual)), expected)
-
-    def test_measured_context_figures_match_the_skill_files(self):
-        page = (ROOT / "docs/index.html").read_text(encoding="utf-8")
-        for name in EXAMPLE_FAMILIES:
-            skill_dir = ROOT / "skills" / f"uos-{name}"
-            size = lambda path: len(path.read_bytes().replace(b"\r\n", b"\n"))  # noqa: E731
-            upfront = size(skill_dir / "SKILL.md")
-            deferred = sum(size(path) for path in (skill_dir / "references").glob("*.md"))
-            preset = page[page.index(f'id: "{name}"'):]
-            shown = float(re.search(r"measuredUpfrontPct: ([\d.]+)", preset).group(1))
-            with self.subTest(preset=name):
-                self.assertAlmostEqual(shown, 100 * deferred / (upfront + deferred), delta=1.0)
-
-    def test_simulator_skill_sizes_match_the_files(self):
-        page = (ROOT / "docs/index.html").read_text(encoding="utf-8")
-        rows = re.findall(
-            r'dir: "(uos-[a-z]+)".*?measuredUpfrontPct: ([0-9.]+),\s*skillBytes: ([0-9]+),\s*refBytes: ([0-9]+)',
-            page, re.S,
-        )
-        self.assertEqual(len(rows), 5)
-
-        def size(path):
-            return len(path.read_bytes().replace(b"\r\n", b"\n"))
-
-        for name, deferred_pct, skill_bytes, ref_bytes in rows:
-            with self.subTest(skill=name):
-                folder = ROOT / "skills" / name
-                skill = size(folder / "SKILL.md")
-                refs = sum(size(path) for path in (folder / "references").glob("*.md"))
-                self.assertEqual((int(skill_bytes), int(ref_bytes)), (skill, refs))
-                self.assertEqual(float(deferred_pct), round(100 * refs / (skill + refs), 1))
+        decisions = (ROOT / "evals/README.md").read_text(encoding="utf-8")
+        refresh = (ROOT / "evals/refresh/README.md").read_text(encoding="utf-8")
+        self.assertRegex(decisions, r"Sol, high .*?\| 72 of 84 \| 80 of 84")
+        self.assertIn("124,645 | 12,893 | 13,341", refresh)
+        self.assertIn("20 of 20 | 16 of 20 | 20 of 20", refresh)
+        for name, phrases in (("README.md", ("**80 of 84** answers with UOS and in 72 without",
+                                             "about 90% fewer tokens", "20 of 20 decisions")),
+                              ("README.tr.md", ("**84 cevabın 80’inde**, UOS olmadan 72’sinde",
+                                                "yaklaşık %90 daha az token", "20 kararın 20’sini"))):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            for phrase in phrases:
+                with self.subTest(name=name, phrase=phrase):
+                    self.assertIn(phrase, text)
+        for path in ("evals/README.md", "evals/refresh/README.md"):
+            self.assertIn(f'/blob/main/{path}"', page)
 
     def test_readme_concrete_impact_matches_measured_skill_bytes(self):
         def size(path):
@@ -200,31 +149,6 @@ class BrowserSimulatorTests(unittest.TestCase):
         for term in ("dosya boyutu", "token kullanımı", "abonelik kotası", "tahmin"):
             self.assertIn(term, tr_section.lower())
         self.assertNotRegex(tr_section, r"(?:40–65|25–45|2[.,]2×)")
-
-    @unittest.skipUnless(NODE, "Node.js is needed to execute the published simulator JavaScript")
-    def test_cold_start_burn_estimates_match_python(self):
-        models = (
-            ("codex", "gpt-6.2-sol"),
-            ("codex", "gpt-6.3-astra"),
-            ("claude", "claude-opus-5-6"),
-            ("claude", "claude-sonnet-5-6"),
-            ("gemini", "gemini-4-neon"),
-            ("gemini", "gemini-4-hydrogen"),
-            ("deepseek", "deepseek-v4.1-flash-1214"),
-        )
-        cases = [(pool, model, effort, size) for (pool, model), effort, size in product(
-            models, ("medium", "high", "xhigh"), ("xs", "s", "m", "l", "xl")
-        )]
-        proc = subprocess.run([NODE, "-e", SIMULATOR_ESTIMATES, str(ROOT / "docs/index.html")],
-                              input=json.dumps(cases), capture_output=True, text=True, timeout=60)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        simulated = json.loads(proc.stdout)
-        self.assertEqual(len(simulated), 105)
-        for case, actual in zip(cases, simulated):
-            with self.subTest(case=case):
-                # The page shows one margin. Without samples both windows use it.
-                margins = dict.fromkeys(("safety_margin_5h", "safety_margin_weekly"), actual["safety_margin"])
-                self.assertEqual({**actual, **margins}, lanes.estimate_burn(*case))
 
 
 if __name__ == "__main__":

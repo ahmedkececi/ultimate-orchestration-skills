@@ -229,19 +229,17 @@ class PublishedTextTests(unittest.TestCase):
         self.assertIn("26 Aralık 2026", page)
 
         en_block, tr_block = _extract_i18n_blocks(page)
-        for key in ("simSub", "footerLeft"):
-            with self.subTest(location=f"html:{key}"):
-                self.assertIn("Dec 26, 2026", _extract_html_i18n(page, key))
-            with self.subTest(location=f"en:{key}"):
-                self.assertIn("Dec 26, 2026", _extract_js_string(en_block, key))
-            with self.subTest(location=f"tr:{key}"):
-                self.assertIn("26 Aralık 2026", _extract_js_string(tr_block, key))
+        self.assertIn("Dec 26, 2026", _extract_html_i18n(page, "footerLeft"))
+        self.assertIn("Dec 26, 2026", _extract_js_string(en_block, "footerLeft"))
+        self.assertIn("26 Aralık 2026", _extract_js_string(tr_block, "footerLeft"))
 
         self.assertNotIn("All 20", page)
         self.assertNotIn("Tümü 20", page)
         self.assertNotIn("all 20 bundled", page)
         self.assertNotIn("20 modelin", page)
-        self.assertIn("BUNDLED_CANDIDATES.length", page)
+        self.assertNotIn("BUNDLED_CANDIDATES", page)
+        self.assertIn("See all 48 features", _extract_js_string(en_block, "features"))
+        self.assertIn("48 özelliğin tümünü", _extract_js_string(tr_block, "features"))
         self.assertNotIn("200+", page)
 
     def test_site_mentions_v31_controls_outcomes_and_evidence(self):
@@ -252,9 +250,14 @@ class PublishedTextTests(unittest.TestCase):
             with self.subTest(language=label):
                 self.assertIn("/uos-protect", block)
                 self.assertIn("/uos-close", block)
-                self.assertIn("outcomes.py", block)
-                for grade in ("strong", "fair", "weak"):
-                    self.assertIn(grade, block)
+                self.assertIn("v31OutcomesDesc", block)
+                grades = ("strong", "fair", "weak") if label == "EN" else ("güçlü", "orta", "zayıf")
+                for grade in grades:
+                    self.assertIn(grade, _extract_js_string(block, "v31EvidenceDesc"))
+                self.assertIn("--no-hooks", block)
+                self.assertIn("/hooks", block)
+                for value in ("90", "95"):
+                    self.assertIn(value, _extract_js_string(block, "limits"))
 
     def test_site_qualifies_local_weak_demotion_and_evidence_grade(self):
         with tempfile.TemporaryDirectory() as tmpdir:

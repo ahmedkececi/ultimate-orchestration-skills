@@ -1,31 +1,57 @@
 # UOS
-**Ultimate Orchestration Skills**
+<sub>Ultimate Orchestration Skills</sub>
 
-[**Simülasyonu dene**](https://ahmedkececi.github.io/ultimate-orchestration-skills/?lang=tr) · [Kurulum](#hızlı-kurulum) · [Komutlar](#günlük-komutlar) · [Neler denendi](#neler-ölçülüyor-neler-ölçülmüyor) · [English](README.md)
+[**Simülasyonu dene**](https://ahmedkececi.github.io/ultimate-orchestration-skills/?lang=tr) · [Kurulum](#hızlı-kurulum) · [Ne kazanırsın](#ne-kazanırsın) · [48 özelliğin tamamı](docs/features.tr.md) · [English](README.md)
 
 ## Kotan biter, işin sürer.
 
-UOS; **Claude Code, Codex ve Antigravity**’yi (Gemini) kendi hesaplarınla aynı projede çalıştırır. Birinin kotası bitince izin verdiğin bir başkası aynı dosyalardan devam eder. Testini UOS çalıştırır, varsayılan ayarda son sözü sen söylersin.
+**Yapay zekâ hesaplarından bir ekip kur.** Yöneticiyi sen seç. O işi dağıtır, ekip aynı anda çalışır, riskli kodu ikinci bir göz kontrol eder. Kaç hesabın varsa ekibin o kadar büyük.
+
+Örneğin Codex yönetir, Claude ödeme sayfasını yapar, ikinci Codex hesabın aramayla uğraşır, DeepSeek çevirileri hazırlar. Kimin ne yapacağı sana kalmış. Claude Code, Codex ve Antigravity’nin her biri diğerlerini yönetebilir. API anahtarıyla bağladığın bir hesap veya kendi bilgisayarındaki bir model de yönetebilir.
+
+Çalışanlardan birinin kotası yarı yolda biterse izin verdiğin başka biri aynı dosyalardan devam eder. Uygun kimse yoksa iş bekler.
+
+**Birlikte çalışır** · Claude Code · Codex · Antigravity (Gemini) · DeepSeek · Kimi · GLM · MiniMax · Qwen · OpenRouter · Mistral · xAI · EVREN · uyumlu her adres · yerel modeller. [API hesapları ve yerel modeller Claude Code veya Codex üzerinden çalışır.](skills/uos-benchmarks/references/connect-ai.md#model-bağlama)
+
+<p><a href="https://ahmedkececi.github.io/ultimate-orchestration-skills/?lang=tr"><picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/phone-chat-dark.tr.webp">
+  <source media="(max-width: 600px)" srcset="docs/phone-chat-light.tr.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/panel-general-dark.tr.webp">
+  <img src="docs/panel-general-light.tr.webp" width="1000" alt="Simülasyonu dene. UOS panelinde üç iş sürüyor, GitHub’a yüklemek için onayın bekleniyor.">
+</picture></a></p>
+
+*Örnek verilerle UOS paneli. Codex yönetiyor, Claude, Codex ve DeepSeek birer işte çalışıyor, yönetici yüklemeden önce sana soruyor. [Simülasyonda kendin dene](https://ahmedkececi.github.io/ultimate-orchestration-skills/?lang=tr).*
+
+## Ne kazanırsın
+
+| UOS olmadan | UOS ile |
+| --- | --- |
+| Kotan biter, iş yarıda kalır. | **Başka bir hesap** aynı dosyalardan **devam eder.** |
+| Tek sohbet, aynı anda tek iş. | **Tek yönetici, aynı anda birçok iş.** |
+| En iyi hesabının kotası kod yazmaya gider. | Kodu diğerleri yazar. O yönetir ve karar verir. |
+| Bir aboneliğin biter, diğerleri boş durur. | Örneğin üç eşit abonelik, tek aboneliğin **3 katına yakın kota** verir ([tahmin](skills/uos-benchmarks/references/quota-routing.md#use-current-readings), her biri işi yapabiliyorsa 2,7 ile 2,85 kat). |
+| Yapay zekâ “bitti” der, sen inanmak zorunda kalırsın. | İşten önce de sonra da **senin testin karar verir.** |
+| Ödeme kodunu yazan, kendini kontrol eder. | Başka aileden bir model kontrol eder. |
+| Kötü bir değişikliği elle ayıklarsın. | **Tek komut** yalnızca o işi geri alır. |
+| API faturası seni şaşırtır. | Dolar veya token olarak sınırı sen koyarsın. |
+| Uzun sohbet kotanı yer. | Tazelenen Codex sohbeti, sonraki cevabına kadar **yaklaşık %90 daha az token** harcadı ve 20 kararın 20’sini korudu ([ayrıntılar](evals/refresh/README.md)). |
+| Bir soru seni masaya bağlar. | Telefondan cevaplarsın, listen de gece boyunca yapılır. |
+
+UOS yöneticiye proje kurallarını da öğretir. [Yazılı 28 durumda](evals/README.md#27-aralık-2026-sonucu) Sol, UOS ile **84 cevabın 80’inde**, UOS olmadan 72’sinde beklenen kararı verdi. UOS’un kendi yönergeleri de biraz kota harcar.
+
+## Filmi izle
 
 https://github.com/user-attachments/assets/f7f67a7c-6658-47b4-a35f-8ff25e0b0485
 
-<sub>37 saniye, sesli. Konuşma İngilizce, [Türkçe altyazılısı sayfada](https://ahmedkececi.github.io/ultimate-orchestration-skills/?lang=tr#film). Veriler uydurma.</sub>
+<sub>İngilizce seslendirme ve örnek veriler. [Türkçe altyazıyla izle](https://ahmedkececi.github.io/ultimate-orchestration-skills/?lang=tr#film).</sub>
 
-**Burada ne oluyor?** Claude yarım bir sayfayla duruyor. Codex bitiriyor. Codex yanlış bir toplamla “bitti” derse testin bunu yakalar ve Codex bir düzeltme hakkı alır. Simülasyonda bunu da görürsün. Ödeme sayfası gibi riskli kodu başka bir model ailesi inceler. Sonra UOS sana sorar.
-
-<p><a href="https://ahmedkececi.github.io/ultimate-orchestration-skills/?lang=tr"><picture>
-  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/handoff-tr-dark-phone.svg">
-  <source media="(max-width: 600px)" srcset="assets/handoff-tr-light-phone.svg">
-  <source media="(prefers-color-scheme: dark)" srcset="assets/handoff-tr-dark.svg">
-  <img src="assets/handoff-tr-light.svg" width="1000" alt="Ödeme sayfası istiyorsun. Claude’un kotası işin yarısında bitiyor, toplam ve ödeme düğmesi eksik kalıyor. Codex aynı dosyalardan devam edip sayfayı bitiriyor. Testin 60 ₺ bekliyordu, 60 ₺ çıktı. Gemini kodu onayladı. GitHub’a yüklenip yüklenmeyeceğine sen karar veriyorsun.">
-</picture></a></p>
-
-Uygun başka bir model yoksa iş bekler. UOS kredi satın almaz. Resim ve [simülasyon](https://ahmedkececi.github.io/ultimate-orchestration-skills/?lang=tr) uydurma veri kullanır. Simülasyonda [dosyayı özel yapıp](https://ahmedkececi.github.io/ultimate-orchestration-skills/?lang=tr&case=private#lab) işin neden Claude’u beklediğini de görebilirsin.
+10 ₺’lik kupa, 20 ₺’lik kitap ve 30 ₺’lik lamba toplam **60 ₺** tutuyor. Claude ödeme sayfasını yaparken kotası bitiyor. İşi devralan Codex kupayı atlayınca toplam **50 ₺** çıkıyor ve testin hatayı yakalıyor. Tek düzeltmeyle tutar **60 ₺** oluyor. Gemini kodu inceliyor, GitHub’a yükleyip yüklememeye sen karar veriyorsun.
 
 ## Hızlı kurulum
-Python 3.9 veya üzeri, Git geçmişinde en az bir kayıt (commit) olan bir proje ve oturum açtığın bir araç yeterli. Tek hesapla başlayabilirsin. Devir için izin verdiğin ikinci bir model gerekir. Aşağıdaki komutlardan **birini** seç. Terminal komutlarını proje klasöründe çalıştır. Windows’ta Git Bash kullan.
 
-**Claude Code** · Eklentiyi kurmak için sohbete yapıştır.
+Python 3.9 veya üstü, en az bir commit’i olan bir Git projesi ve oturum açtığın bir uygulama yeterli. Terminal komutlarını proje klasöründe çalıştır (Windows’ta Git Bash kullan).
+
+**Claude Code** · Sohbete yapıştır.
 ```text
 /plugin install ultimate-orchestration-skills --marketplace ahmedkececi/ultimate-orchestration-skills
 ```
@@ -38,135 +64,137 @@ curl -fsSL https://raw.githubusercontent.com/ahmedkececi/ultimate-orchestration-
 curl -fsSL https://raw.githubusercontent.com/ahmedkececi/ultimate-orchestration-skills/main/install.sh | sh -s -- --client antigravity
 ```
 
-Çalıştırmadan önce [kurulum betiğini incele](install.sh). Betik, yayımlanan son sürümün arşivini SHA-256 ile doğrular, becerileri kopyalar ve `uos` komutunu eklemeyi dener. Bittiğinde **Done!** yazısını görürsün. UOS [kancalarını](examples/autonomous-and-hooks.md#türkçe) da projendeki araç ayarlarına ekler. Kancalar işlemleri denetler ve sohbetini panele bağlar. Diğer ayarların olduğu gibi kalır. Kanca istemiyorsan `--no-hooks` ekle. Claude eklentisi kendi kancalarıyla gelir.
+Önce [kurulum betiğini incele](install.sh). Betik son sürümün arşivini SHA-256 ile doğrular, becerileri kopyalar ve `uos` komutunu eklemeyi dener. `--no-hooks` eklemezsen işlemleri denetleyen ve sohbetini panele bağlayan [kancaları](examples/autonomous-and-hooks.md#türkçe) da kurar. Claude eklentisi kendi kancalarıyla gelir. **Codex’te bir kez `/hooks` yazıp UOS kancalarına izin ver.**
 
-<details><summary>Codex için npx ve diğer kurulum seçenekleri</summary>
+<details><summary>Diğer seçenekler ve Codex için npx</summary>
 
-Node.js ve Skills CLI kullanıyorsan Codex becerilerini şu komutla da kurabilirsin.
+Node.js ve Skills CLI kullanıyorsan bu komutu çalıştır.
 ```sh
 npx skills add ahmedkececi/ultimate-orchestration-skills --agent codex --copy \
   --skill uos-sol --skill uos-astra --skill uos-overnight \
   --skill uos-memory --skill uos-benchmarks --skill uos-update --skill uos-protect --skill uos-close --skill uos-panel --skill uos-awake
 ```
 
-Eklenti ve Skills CLI dosyaları depodan alır. Claude Code’da doğrulanmış sürümü kurmak için Codex terminal komutunda `--client codex` yerine `--client claude` yaz. Önce nelerin kurulacağını görmek için sonuna `--dry-run` ekle. Geliştirme sürümünü seçen `--ref main` seçeneği arşiv doğrulamasını atlar.
+Eklenti ve Skills CLI dosyaları depodan alır. Claude Code’a doğrulanmış sürümü kurmak için Codex’in terminal komutunda `--client codex` yerine `--client claude` yaz. Betiğin ne yapacağını önceden görmek için `--dry-run` ekle. Geliştirme sürümünü kuran `--ref main` seçeneği sürüm doğrulamasını atlar.
 
-[Araç kurulumu ve oturum açma](examples/workspace-and-faq.md#cli-kurulum-ve-oturum-açma-başvurusu) · [Yerel kopyayla tek mesajda kurulum](examples/start-remove-safety.md#türkçe)
+[Uygulama kurulumu ve oturum açma](examples/workspace-and-faq.md#cli-kurulum-ve-oturum-açma-başvurusu) · [Yerel kopyayla kurulum](examples/start-remove-safety.md#türkçe)
 
 </details>
 
-## Projede ilk adım
-Projende **yeni bir sohbet** aç. Kullandığın aracın satırını mesaj olarak gönder.
+## İlk çalıştırma
 
-**Claude Code**
-```text
-/uos-opus Bu projede UOS ayarlarını yap. Profili kaydetmeden önce hesapları, erişim izni verilecek dosyaları ve kontrolleri bana göster. İşe başlamak için benden haber bekle.
-```
-**Codex**
-```text
-$uos-sol Bu projede UOS ayarlarını yap. Profili kaydetmeden önce hesapları, erişim izni verilecek dosyaları ve kontrolleri bana göster. İşe başlamak için benden haber bekle.
-```
-**Antigravity**
-```text
-/uos-neon Bu projede UOS ayarlarını yap. Profili kaydetmeden önce hesapları, erişim izni verilecek dosyaları ve kontrolleri bana göster. İşe başlamak için benden haber bekle.
-```
+Projede yeni bir sohbet açıp uygulamana uygun mesajı gönder.
 
-Oturumu kullandığın araçta kendin aç. Yalnızca istediğin hesaplara ve dosyalara izin ver, özel dosyaları işaretle. UOS onları kendiliğinden tanımaz. Kuralların `.orchestration/project-profile.md` dosyasına, yerel kota bilgisi `.orchestration/provider-state.json` dosyasına kaydedilir.
-
-**`uos` komutunu hazırla.** Eklenti veya `npx` ile kurduysan sohbette bir kez `/uos-panel` aç (Codex’te `$uos-panel`). Panel bağlantısını paylaşma. Panel sıradaki adımını gösterir, ayarlarındaki **Rehber** de başka neler yapabileceğini anlatır. Sonra `uos why --role coding --unit-size m` orta büyüklükte bir iş için hangi modelde yer olduğunu gösterir. Bir sorun varsa `uos doctor` çalıştır. Terminal `uos` komutunu bulamıyorsa sohbette [komutun bulunduğu klasörü kontrol etmesini](examples/live-panel.md#paneli-açma) iste.
-
-**İlk işi ver.** Projende başarısız olan bir test seç. Aynı sohbette şöyle yazabilirsin.
-
-> Geçmeyen testi ve değiştirmeyi planladığın dosyaları göster. Onayımı alınca düzeltmeyi UOS ile ayrı bir kopyada bir modele devret. Teste dokunma. Değişiklikleri projeye aktarmadan önce hangi satırların değiştiğini ve testin her iki sonucunu da göster. Kabul ve commit işini bana bırak.
-
-**Ne göreceksin?**
-1. Testinin işten önceki sonucu.
-2. Seçilen model ve nedeni.
-3. Değişen dosyalar.
-4. Aynı testin işten sonraki sonucu, değişiklik riskliyse inceleme.
-5. Kabul edip etmediğin sorusu. İstersen geri de alabilirsin.
-
-### Koordinatör seçimi
-<details><summary>Projeni yönetebilecek her model için bir sohbet komutu, toplam beş</summary>
-
-Koordinatör, sohbetinde projeyi yöneten modeldir. Kullandığın araçta seçtiğin modele uygun komutu yaz. Hangi modellerden yardım isteyebileceğini proje profilinde görebilirsin.
-
-| Araç | Sohbet komutu ve model |
+| Uygulama | Mesaj |
 | --- | --- |
-| Claude Code | Claude Opus 5.6 için [`/uos-opus`](skills/uos-opus/SKILL.md) · Mythos veya Fable için [`/uos-fable`](skills/uos-fable/SKILL.md) |
-| Codex | `gpt-6.2-sol` için [`$uos-sol`](skills/uos-sol/SKILL.md) · `gpt-6.3-astra` için [`$uos-astra`](skills/uos-astra/SKILL.md) |
-| Antigravity | `gemini-4-neon` için [`/uos-neon`](skills/uos-neon/SKILL.md) |
+| Claude Code | `/uos-opus UOS’u ayarla. Hesapları, izin verilen dosyaları ve kontrolleri göster. Kaydetmeden önce onayımı bekle.` |
+| Codex | `$uos-sol UOS’u ayarla. Hesapları, izin verilen dosyaları ve kontrolleri göster. Kaydetmeden önce onayımı bekle.` |
+| Antigravity | `/uos-neon UOS’u ayarla. Hesapları, izin verilen dosyaları ve kontrolleri göster. Kaydetmeden önce onayımı bekle.` |
+
+Oturumu kendin aç. Proje profilini onaylamadan önce özel dosyalarını işaretle. UOS onları kendiliğinden tanımaz. Eklenti veya `npx` ile kurduysan [komutu kullanıma hazırlamak](examples/live-panel.md#paneli-açma) için sohbette bir kez `/uos-panel` yaz (Codex’te `$uos-panel`).
+
+**İlk kontrol** · Terminalde çalıştır.
+
+```sh
+uos why --role coding --unit-size m
+```
+
+Orta büyüklükte bir kodlama işini hangi modelin alabileceğini, izninin ve kotasının yeterli olup olmadığını ya da işin neden beklediğini görürsün.
+
+**İlk iş** · Geçmeyen bir test seç ve sohbete yaz.
+
+> Geçmeyen testi ve değiştireceğin dosyaları göster. Onay verirsem düzeltmeyi ayrı bir kopyada bir işçiye yaptır. Teste dokunma. İki test sonucunu ve değişen satırları göster.
+
+Kimin hangi satırları değiştirdiğini ve testin artık geçip geçmediğini görürsün. API üzerinden çalışan işçiler ayrı kopya kullanamaz ve kod inceleyemez.
+
+<a id="koordinatör-seçimi"></a>
+<details><summary>Yönetici seçmek için beş yerleşik sohbet komutu</summary>
+
+| Uygulama | Seçtiğin modele göre komut |
+| --- | --- |
+| Claude Code | Opus 5.6 için [`/uos-opus`](skills/uos-opus/SKILL.md) · Mythos veya Fable için [`/uos-fable`](skills/uos-fable/SKILL.md) |
+| Codex | Sol 6.2 için [`$uos-sol`](skills/uos-sol/SKILL.md) · Astra 6.3 için [`$uos-astra`](skills/uos-astra/SKILL.md) |
+| Antigravity | Gemini 4 Neon için [`/uos-neon`](skills/uos-neon/SKILL.md) |
+
+Bir API hesabının yönetici olabilmesi için bilgisayarında [Yöneticiler](skills/uos-benchmarks/references/relay.md#devir-sırası) sayfasından hesabı ekle ve aç.
 
 </details>
 
-## Sana göre mi?
-- **Evet,** bu araçlardan birden fazlasını kullanıyorsan, sık sık kota sınırına geliyorsan ya da işi kabul etmeden önce bir testin ve ikinci bir modelin bakmasını istiyorsan.
-- **Pek değil,** tek hesap sana yetiyorsa ve işlerin küçükse. UOS araya adımlar ekler, talimatları da biraz kota harcar.
+## Panel
+
+[Paneli](examples/live-panel.md#canlı-panel) açmak için `uos` yaz. Sol üstteki proje adına basarak projeler arasında geçiş yapabilirsin.
+
+- **Genel** sayfasında hesaplarının kalan kotasını ve API bütçelerini görürsün.
+- **Sohbet** sayfasında yöneticiye yanıt verir, uzayan Claude Code veya Codex sohbetini tazelersin.
+- **Yöneticiler** sayfasında kimin ne zaman devralacağını seçersin.
+- **İşler** sayfasında süren, geciken ve bekleyen işlerin dosyalarını ve kontrollerini görürsün.
+- **Harcama**, aynı kullanımın API fiyatlarıyla kaça mal olacağını hesaplar.
+- **Ayarlar** bölümünde telefonunu eşleştirebilir ve rehberi açabilirsin.
+
+<p><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/panel-managers-dark.tr.webp">
+  <img src="docs/panel-managers-light.tr.webp" width="1000" alt="Yöneticiler sayfasında şu anki yönetici, sıradaki hesap ve devir sırası görünüyor.">
+</picture></p>
+
+*Şu an “Work” (Codex) yönetiyor. Sırada “Second account” (Claude) var. API hesaplarını da sıraya ekleyebilirsin.*
+
+<p><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/panel-chat-dark.tr.webp">
+  <img src="docs/panel-chat-light.tr.webp" width="600" alt="Bilgisayardaki sohbet GitHub’a yüklemek için izin istiyor.">
+</picture> <picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/phone-chat-dark.tr.webp">
+  <img src="docs/phone-chat-light.tr.webp" width="196" alt="Aynı soru telefonda, reddet ve izin ver düğmeleriyle.">
+</picture></p>
+
+*Aynı yükleme isteğini bilgisayarından da telefonundan da onaylayabilir veya reddedebilirsin.*
 
 ## Nasıl çalışır?
-1. **Seçim.** Çalışabilecek modelleri ve geçmesi gereken testi sen söylersin. UOS kurallarına, model puanlarına ve kotaya bakar. Mevcut ya da tahmini kullanım beş saatlik veya haftalık kotanın %90’ına ulaşınca başka bir model arar. %95’te o modele yeni iş vermez.
-2. **Çalışma.** UOS bir geri alma noktası kaydeder ve test baştan geçiyorsa bunu söyler. Kota işin ortasında biterse izin verdiğin sıradaki model dosyaları ve son mesajı alır. Küçük ve net bir düzeltmeyi koordinatör kendisi yapabilir.
-3. **Kontrol.** UOS testini işten önce ve sonra çalıştırır. İşten sonra geçmezse model bir düzeltme hakkı alabilir. Testin geçmesi yalnızca o testin baktığını kanıtlar. Oturum açma veya ödeme kodu gibi riskli değişiklikleri varsayılan ayarda başka bir model ailesi incelemek zorundadır. UOS bunları çoğunlukla dosya adından tanır, diğer riskli işleri `--high-stakes` ile sen işaretle. Sonradan dosya değişirse inceleme geçersiz olur.
-4. **Karar.** Kabul eder, reddeder veya geri alırsın. Git’in yok saydığı dosyalar geri alınmaz.
 
-**İki tür devir var.** *İşçi* tek bir işi yapar, yarım kalan dosyaları başka bir modele geçebilir. *Yönetici* senin sohbetindir. Devri açarsan sohbetinin kotası bitince başka bir yapay zekâ bütün projeyi devralabilir. *Bu, gerçekten biten bir kotayla henüz denenmedi.* “Şimdi devret” ile elle de yapabilirsin.
+1. **Seç.** Modeli sen seç ya da izinlere, puanlara ve kotaya göre UOS seçsin. Gerçek veya tahmini kullanım %90’a gelince UOS işi başka hesaba yönlendirir, %95’te o hesaba yeni iş vermez.
+2. **Başlat.** UOS geri alma noktası oluşturur ve dosyalar değişmeden önce testini çalıştırır.
+3. **Kontrol et.** UOS aynı testi yeniden çalıştırır. Test geçmezse işçiye bir düzeltme hakkı verebilir. Adından riski anlaşılmayan dosyalar için `--high-stakes` kullan.
+4. **Karar ver.** İşi kabul et, reddet veya geri al. Geri alma Git’in yok saydığı dosyaları kapsamaz.
 
-**Ne zaman sorar?** Varsayılan ayar “Bana sor”. “Benim yerime onayla” seçeneğinde yönetici commit’i kendisi yapar, uzak depoya göndermeden veya yayınlamadan önce sorar. “Tam yetki” sekiz saat boyunca bunlara da izin verir.
+**Yönetici ne zaman sorar?** Varsayılan **Bana sor** ayarında karar vermeden ve commit etmeden önce sana sorar. **Benim yerime onayla** ile kararları kendisi verir ve commit eder. Uzak depoya göndermeden veya yayımlamadan önce izin ister. **Tam yetki** ile bunları da sekiz saat boyunca sormadan yapabilir. Bu yetki yalnızca uzak depoya bağlı mevcut dal için geçerlidir.
 
-**Telefonundan.** Bir kez eşleştir, aynı panelde sohbet et ve soruları yanıtla. Bunun için Tailscale ve açık kalan bir bilgisayar gerekir. Telefon ve yönetici devri küçük bir arka plan programını açık tutar. Normal işler için gerekmez. *iPhone’da denendi, Android’de henüz denenmedi.*
+**Devir** · İşçi yarım kalan işi, yönetici ise devir notuyla birlikte projeyi devreder. Hemen devredebilir ya da otomatik devri açabilirsin. Sırayı sen belirle veya UOS kalan kotaya ve yenilenme saatine göre seçsin.
 
-**Sen uyurken.** `uos queue work` listendeki işleri sırayla yapar. Uzak depoya gönderme, yayınlama ve harcama seni bekler.
+**Bilgisayar başında değilken** · Telefonunu Tailscale üzerinden eşleştir ve bilgisayarını açık tut. Gece `uos queue work --until 07:00` ile kuyruğu başlatırsan sabah yediden sonra yeni iş başlamaz.
 
 [Başlatma, sürdürme, ayrı kopya ve geri alma](skills/uos-benchmarks/references/run.md#bir-birimi-kanıtlanmış-sonuca-götürün) · [Birden çok işi planlama](skills/uos-benchmarks/references/planning.md) · [Devir ve telefon](skills/uos-benchmarks/references/relay.md#yönetici-devri-ve-telefon) · [Gece çalışması](skills/uos-overnight/SKILL.md)
 
-### Canlı izle
-Projende `uos` yaz. Kalan kotayı, süren işleri ve seni bekleyen her şeyi görürsün.
-
-[![Kurgusal verilerle UOS paneli. Dokuz hesaptan sekizinde yer var. Çubuklar Claude, Codex ve Gemini için beş saatlik ve haftalık kotayı gösteriyor.](docs/panel-web.tr.png)](examples/live-panel.md#canlı-panel)
-
 ## Günlük komutlar
-Bu komutları **projenin terminalinde** çalıştır. Her işin (*unit*) bir adı, değiştirebileceği dosyalar ve bir kontrolü vardır.
 
-| Ne yapmak istiyorsun? | Komut |
+| Proje klasöründe terminale yaz | Ne yaparsın? |
 | --- | --- |
-| Kotayı, işleri ve kontrolleri görmek | Tarayıcıda `uos` · terminalde `uos t` · [Panel kılavuzu](examples/live-panel.md#canlı-panel) |
-| Açık görevleri görmek veya bir iş eklemek | `uos todo` · `uos todo "CSV dosyasının son satırını kontrol et"` · [Yapılacaklar](skills/uos-benchmarks/references/todo.md#yapılacaklar) |
-| Bir işi baştan kontrol edilmiş sonuca götürmek | `uos run start` · [Örnekli kılavuz](skills/uos-benchmarks/references/run.md#bir-birimi-kanıtlanmış-sonuca-götürün) |
-| Bir işi geri almak | `uos undo --unit AD` |
-| Listedeki işleri gece de sırayla yaptırmak | `uos queue add`, sonra `uos queue work` · sohbette [`/uos-overnight`](skills/uos-overnight/SKILL.md) |
-| Sohbetimin kotası bitince başka bir yapay zekâ devam etsin | Panelde **Yöneticiler** veya `uos relay on` · [Telefonu da anlatan kılavuz](skills/uos-benchmarks/references/relay.md#yönetici-devri-ve-telefon) |
-| Bir modelin neden seçildiğini veya her iş için sıradaki adımı görmek | `uos why` · `uos status` |
-| Hiçbir şeyi değiştirmeden sorunları bulmak veya inceleme ayarına bakmak | `uos doctor` · `uos review` |
+| `uos` · `uos t` | Paneli tarayıcıda veya terminalde açarsın |
+| `uos todo` · `uos todo "Toplamları kontrol et"` | [Yapılacakları](skills/uos-benchmarks/references/todo.md#yapılacaklar) görür veya listeye iş eklersin |
+| `uos run start --help` · `uos undo --unit AD` | [İş başlatmak](skills/uos-benchmarks/references/run.md#bir-birimi-kanıtlanmış-sonuca-götürün) için gerekenleri görür veya adını verdiğin işi geri alırsın |
+| `uos queue add --help` · `uos queue work` | Kuyruğa iş eklemek için gerekenleri görür veya kuyruğu başlatırsın |
+| `uos relay on` | Yönetici devrini açarsın |
+| `uos why` · `uos status` | Son seçimin nedenini öğrenir veya işleri listelersin |
+| `uos doctor` · `uos review` | Kurulumu kontrol eder veya inceleme ayarını görürsün |
 
-**Sohbette** `/uos-protect claude` yazarsan Claude’un kotası başka hesapların üstlenemediği işler için saklanır. `/uos-close claude` ise Claude’a yeni iş verilmesini tamamen durdurur. Ayarı geri almak için sırasıyla `/uos-protect off claude` veya `/uos-close off claude` kullan. **Codex’te** `/` yerine `$` yaz. Açık sohbetin ve başlamış işler devam edebilir.
+Sohbette `/uos-protect claude` ile Claude’u başkasının yapamayacağı işlere saklarsın. `/uos-close claude` ile yeni iş almasını durdurursun. Geri almak için sırasıyla `/uos-protect off claude` veya `/uos-close off claude` yaz. Codex’te `/` yerine `$` kullan.
 
-**Oturum açmadan dene.** Bu deponun bir kopyasında `python3 -I -B skills/uos-benchmarks/scripts/web_panel.py --demo` komutu paneli örnek verilerle açar. <kbd>Ctrl</kbd>+<kbd>C</kbd> ile durdur ve terminaldeki bağlantıyı paylaşma. [Örnek dosyalarla model seçimini de deneyebilir](examples/first-run.md#türkçe-kısa-başlangıç) veya [simülatör dosyasını](docs/index.html) indirip tarayıcıda açabilirsin.
+**Oturum açmadan dene** · [Örnek bir model seçimini incele](examples/first-run.md#türkçe-kısa-başlangıç), [simülatörü](docs/index.html) indir veya deponun bir kopyasında `python3 -I -B skills/uos-benchmarks/scripts/web_panel.py --demo` çalıştır. Ctrl+C ile durdur.
 
-## Tüm özellikler
-[**48 özelliğin tamamı, her biri kendi kılavuzuna bağlı**](docs/features.tr.md): model seçimi, işin yapılması, kotanın bitmesi veya senin uzakta olman, sonucun kanıtı, hesaplar ve paylaşım, diğer modeller ve maliyet, takip, hafıza ve güvenlik.
+## Sana göre mi?
 
-## Neler ölçülüyor, neler ölçülmüyor
-| | Durum |
-| --- | --- |
-| İşten önce ve sonra test, bir düzeltme hakkı, geri alma, yarım dosyaların devri | macOS, Windows ve Linux’taki otomatik testler denetliyor |
-| Gerçek yapay zekâ işleri | macOS’te yapıldı, Windows ve Linux’ta henüz denenmedi |
-| Telefon uygulaması ve bildirimler | iPhone’da denendi, Android’de henüz denenmedi |
-| Otomatik yönetici devri | Gerçekten biten bir kotayla henüz denenmedi |
-| İkinci bir gerçek Claude veya Gemini hesabı, iki bilgisayar, bulut işleri, ücretli API hesabı | Henüz denenmedi |
-
-**Kararlar.** Yazılı 28 durumda ve üçer yanıtta Sol, UOS ile **84 yanıtın 80’inde** beklenen kararı verdi, UOS olmadan 72’sinde. Astra UOS ile **81**, UOS olmadan 71 yanıtta beklenen kararı verdi. Kazanç, müşteri dosyasını kimin okuyabileceği gibi UOS’un kendi kurallarından geliyor. Diğer durumlarda kazanç yok. UOS böyle bir karara yaklaşık 19.000 girdi tokenı ekliyor. [Yöntem ve sınırlar](evals/README.md#27-aralık-2026-sonucu)
-
-Üç eşit hesapla tek hesabın **3 katına** yakın kota kullanırsın, hesap ekledikçe artar. Bu bir tahmin: UOS yeni işi %90’da başka hesaba kaydırır, %95’te durdurur, yani 2,7 ile 2,85 kat. İşi hepsinin yapabildiği varsayılır.
+Kotan sık sık bitiyorsa ya da kodu başka bir modelin de incelemesini istiyorsan UOS işine yarar. Küçük düzeltmelerde kurulum işin kendisinden uzun sürebilir.
 
 ## Güvenlik
-- Onayladığın sağlayıcılar gönderdiğin işi görür. Görev metinlerine ve test komutlarına gizli bilgi yazma. [Yerel dosyalarını](examples/workspace-and-faq.md#çalışma-alanı-dosyaları) gizli tut ve Git’e ekleme. Bunlara görev talimatları, model çıktıları, günlükler, kontrol sonuçları, kota verileri ve kilit dosyaları da girer. [`.gitignore` dosyana eklenecek satırlar](examples/workspace-and-faq.md#gitignore-dosyana-eklenecek-satırlar)
-- İşi yapan modelin uzak depoya kod göndermesi, yayın yapması, para harcaması ve canlı sistemleri değiştirmesi yasaktır. Onay istemlerini ve aracın dosya ve komut kısıtlamalarını açık tut. UOS [kancaları](examples/autonomous-and-hooks.md#türkçe) işlemleri sen çalışırken denetler. `orchestration_hook.py` yaygın komutları yakalar ama bazılarını kaçırabilir. [Güvenlik politikası](SECURITY.md)
+
+Sağlayıcılar gönderdiğin işi görür. Mesajlara ve testlere gizli bilgi yazma. Panel bağlantını paylaşma. [Yerel kayıtları](examples/workspace-and-faq.md#çalışma-alanı-dosyaları) [Git’in dışında tut](examples/workspace-and-faq.md#gitignore-dosyana-eklenecek-satırlar). API üzerinden çalışan bir yönetici işçiden daha çok token harcayabilir. Kesin sınırı sağlayıcıda belirle. Kancalar bazı komutları kaçırabilir, uygulamanın izin denetimlerini açık tut. [Güvenlik politikası](SECURITY.md)
 
 ## Güncelleme
-Claude eklentisi için Claude Code’un eklenti yöneticisini kullan. Kopyalanan becerileri güncellemek için sohbette `/uos-update`, Codex’te `$uos-update` yaz. Önce değişiklikleri gösterir ve onayını ister. Oturum başlangıcında çalışan kanca veya oturum denetimi de açık iş kalmadığında imzalı güncellemeleri oturumlar arasında kurabilir. [Otomatik güncellemeyi kapatma ve yedekten dönme](examples/workspace-and-faq.md#güncelleme-ve-v3-geçişi).
+
+Claude Code’un eklenti yöneticisini kullan. Becerileri kopyaladıysan sohbette `/uos-update` yaz (Codex’te `$uos-update`). [Otomatik güncellemeyi yönetme ve yedekten dönme](examples/workspace-and-faq.md#güncelleme-ve-v3-geçişi)
 
 ## Kaldırma
-Çalışan işleri durdur. Kuyrukta Ctrl+C’ye, `uos t` içinde `q` tuşuna bas. Panel sekmesini kapat. `.orchestration/` klasörünü yedekle. Eklentiyi Claude Code’dan kaldır. Dosyaları betikle veya `npx` ile kurduysan önce [kancaları çıkar](examples/autonomous-and-hooks.md#i̇stemciye-göre-etkinleştirme), sonra `.agents/skills/` veya `.claude/skills/` altında yalnızca kurduğun UOS klasörlerini kaldır. Başka projeler kullanıyorsa `uos` komutunu koru. Hesap dosyalarına dokunma. [Kaldırma listesi](examples/start-remove-safety.md#3-uosu-kaldır) eklentileri, paylaşılan dosyaları ve yedekleri de kapsar.
+
+İşleri durdur ve `.orchestration/` klasörünü yedekle. Eklentiyi kaldır. Becerileri kopyaladıysan UOS klasörlerini silmeden önce [kancaları çıkar](examples/autonomous-and-hooks.md#i̇stemciye-göre-etkinleştirme). [Kaldırma listesi](examples/start-remove-safety.md#3-uosu-kaldır)
 
 ## Lisans
-[Güncelleme](#güncelleme) · [Kaldırma](#kaldırma) · [MIT](LICENSE) · [Sürüm notları](CHANGELOG.md) · [Katkıda bulun](CONTRIBUTING.md) · [English](README.md)
+
+[MIT](LICENSE) · [Sürüm notları](CHANGELOG.md) · [Katkıda bulun](CONTRIBUTING.md) · [English](README.md)
