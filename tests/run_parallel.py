@@ -3,8 +3,10 @@
 
 import argparse
 import ast
+import compileall
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
@@ -34,35 +36,50 @@ _LIST_TESTS_SCRIPT = (
     "json.dump([t.id() for t in tests], out)\n"
 )
 
-# Known slow modules start first so no single straggler holds up the tail.
+# Modules that take longer than 15 seconds, slowest first. They start first and run in parts,
+# so that no single straggler holds up the tail. The runner prints the slowest units at the end.
 SLOW_FIRST = (
     "test_codex_pool",
-    "test_audit6",
+    "test_run",
+    "test_unit",
+    "test_workcopy",
+    "test_auto_update",
+    "test_relay_publish",
+    "test_receipt",
+    "test_relay",
     "test_session_audit",
-    "test_hooks",
-    "test_updater",
-    "test_memory_audit",
-    "test_resolve_lanes_quota",
-    "test_read_quota",
-    "test_resolve_lanes",
-    "test_router3",
-    "test_reject_tracker",
-    "test_skills",
-    "test_install_transactions",
-    "test_reader2",
-    "test_seats2",
-    "test_audit5",
     "test_records_commit_guard",
+    "test_cloud_unit",
+    "test_hooks",
+    "test_unit_stages",
+    "test_audit5",
+    "test_work_queue",
+    "test_updater",
+    "test_resolve_lanes_quota",
+    "test_audit6",
+    "test_install_transactions",
+    "test_read_quota",
+    "test_shared_quota",
+    "test_relay_panel",
+    "test_memory_audit",
+    "test_live_quota",
+    "test_night_ready",
     "test_manager_lock",
-    "test_brief_lint",
+    "test_todo",
+    "test_memory_due",
+    "test_phone_server",
+    "test_accounts",
+    "test_seats2",
+    "test_script_isolation",
+    "test_relay_hook",
+    "test_memory_clients",
     "test_json_query",
 )
-SPLIT_MODULES = ("test_codex_pool", "test_audit6")
 MAX_TESTS_PER_UNIT = 10
 
 
 def default_jobs():
-    return min(os.cpu_count() or 1, 8)
+    return min(os.cpu_count() or 1, 12)
 
 
 def _discover_test_files(tests_dir):
@@ -184,6 +201,17 @@ def _normalize_requested(name, tests_dir):
     return cleaned
 
 
+def prepare(root):
+    """Save work that every helper process would otherwise repeat."""
+    # A script started with -B compiles each module it imports, unless the compiled file is there.
+    compileall.compile_dir(str(root / "skills"), quiet=2, workers=0)
+    if sys.platform == "darwin":  # The git in /usr/bin looks for the real one at each start.
+        with suppress(OSError, subprocess.CalledProcessError):
+            folder = subprocess.check_output(["git", "--exec-path"], text=True, stderr=subprocess.DEVNULL).strip()
+            if os.path.exists(os.path.join(folder, "git")):
+                os.environ["PATH"] = folder + os.pathsep + os.environ.get("PATH", "")
+
+
 def _run_python(cwd, *args):
     env = os.environ.copy()
     env.setdefault("PYTHONIOENCODING", "utf-8")
@@ -249,14 +277,14 @@ def discover_units(tests_dir, requested=None):
 
     pkg = tests_dir.name
     cwd = tests_dir.parent
-    units = []
-    for mod in modules:
-        if mod in SPLIT_MODULES and mod in paths:
-            units.extend(split_module(cwd, pkg, mod))
-        else:
-            target = f"{pkg}.{mod}"
-            units.append((target, [target]))
-    return units
+
+    def parts(mod):
+        if mod in SLOW_FIRST and mod in paths:
+            return split_module(cwd, pkg, mod)
+        return [(f"{pkg}.{mod}", [f"{pkg}.{mod}"])]
+
+    with ThreadPoolExecutor(default_jobs()) as pool:
+        return [unit for units in pool.map(parts, modules) for unit in units]
 
 
 def run_unit(cwd, label, targets):
@@ -275,10 +303,10 @@ def run_unit(cwd, label, targets):
     return label, True, ran, "", proc.stdout, proc.stderr
 
 
-def run_suite(tests_dir=TESTS_DIR, jobs=None, requested=None):
+def run_suite(tests_dir=TESTS_DIR, jobs=None, requested=None, shard=(1, 1)):
     tests_dir = Path(tests_dir).resolve()
     jobs = default_jobs() if jobs is None else jobs
-    units = discover_units(tests_dir, requested=requested)
+    units = discover_units(tests_dir, requested=requested)[shard[0] - 1::shard[1]]
     if not units:
         print(f"FAILED: 0 tests (no test modules found in {tests_dir})")
         return 1
@@ -288,9 +316,17 @@ def run_suite(tests_dir=TESTS_DIR, jobs=None, requested=None):
     start = time.monotonic()
     total_tests = 0
     failures = 0
+    seconds = {}
+
+    def timed(label, targets):
+        began = time.monotonic()
+        try:
+            return run_unit(cwd, label, targets)
+        finally:
+            seconds[label] = time.monotonic() - began
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [pool.submit(run_unit, cwd, label, targets) for label, targets in units]
+        futures = [pool.submit(timed, label, targets) for label, targets in units]
         for fut in as_completed(futures):
             label, ok, count, reason, stdout, stderr = fut.result()
             total_tests += count
@@ -303,11 +339,21 @@ def run_suite(tests_dir=TESTS_DIR, jobs=None, requested=None):
                     print(stderr, end="" if stderr.endswith("\n") else "\n")
 
     elapsed = time.monotonic() - start
+    slowest = sorted(seconds.items(), key=lambda pair: -pair[1])[:10]
+    print("Slowest: " + ", ".join(f"{label} {took:.0f}s" for label, took in slowest))
     if failures:
         print(f"FAILED: {total_tests} tests, {failures} failed in {elapsed:.1f}s ({workers} workers)")
         return 1
     print(f"OK: {total_tests} tests in {elapsed:.1f}s ({workers} workers)")
     return 0
+
+
+def _shard(text):
+    """Read "2/3" as the second of three parts."""
+    part, _, parts = text.partition("/")
+    if not (part.isdecimal() and parts.isdecimal() and 1 <= int(part) <= int(parts)):
+        raise argparse.ArgumentTypeError("use K/N, for example 1/2")
+    return int(part), int(parts)
 
 
 def parse_args(argv=None):
@@ -317,7 +363,7 @@ def parse_args(argv=None):
         "--jobs",
         type=int,
         default=default_jobs(),
-        help="Worker process count (default: min(cpu_count, 8)).",
+        help="Worker process count (default: min(cpu_count, 12)).",
     )
     parser.add_argument(
         "--changed",
@@ -325,6 +371,13 @@ def parse_args(argv=None):
         const=True,
         metavar="BASE",
         help="Run tests affected since BASE (default: merge base with origin/main).",
+    )
+    parser.add_argument(
+        "--shard",
+        type=_shard,
+        default=(1, 1),
+        metavar="K/N",
+        help="Run only part K of N, so that several machines share the suite.",
     )
     parser.add_argument(
         "modules",
@@ -354,7 +407,8 @@ def main(argv=None):
             return 2
         if requested == []:
             return 0
-    return run_suite(TESTS_DIR, jobs=args.jobs, requested=requested)
+    prepare(TESTS_DIR.parent)
+    return run_suite(TESTS_DIR, jobs=args.jobs, requested=requested, shard=args.shard)
 
 
 if __name__ == "__main__":

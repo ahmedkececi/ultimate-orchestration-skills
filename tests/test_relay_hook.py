@@ -26,11 +26,11 @@ from receipt import utc_now
 
 
 def remove(folder):
-    """On Windows a program that just ended can still hold its files."""
+    """A helper that a hook left behind can still write there, and on Windows one that just ended still holds its files."""
     for _ in range(50):
         try:
             return folder.cleanup()
-        except PermissionError:
+        except OSError:
             time.sleep(.1)
     folder.cleanup()
 

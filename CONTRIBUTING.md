@@ -24,6 +24,6 @@ python3 -B skills/uos-benchmarks/scripts/refresh.py \
 ```
 
 The runner finds `test*.py` files with valid Python module names in `tests/` and its subpackages. Each subpackage needs an `__init__.py`.
-Pass `-j N` to `tests/run_parallel.py` to set the worker count, or run a single module with `python3 -B -m unittest tests.<module>`.
+Pass `-j N` to `tests/run_parallel.py` to set the worker count or `--shard K/N` to run one of N parts, or run a single module with `python3 -B -m unittest tests.<module>`.
 
 Keep examples free of credentials, account identifiers and private source material. Check that any change to user-facing instructions includes matching updates in English and Turkish: [README.md](README.md) with [README.tr.md](README.tr.md), and both sections of the files under `examples/`.

@@ -81,7 +81,7 @@ class RunParallelTests(unittest.TestCase):
     def test_split_module_sys_exit_at_import_does_not_terminate_runner(self):
         with tempfile.TemporaryDirectory() as tmp:
             tests_dir = self._make_tests_dir(tmp)
-            # test_codex_pool is in SPLIT_MODULES; sys.exit(0) at import must stay isolated.
+            # test_codex_pool is in SLOW_FIRST; sys.exit(0) at import must stay isolated.
             (tests_dir / "test_codex_pool.py").write_text(
                 "import sys\nsys.exit(0)\n",
                 encoding="utf-8",
@@ -128,6 +128,18 @@ class RunParallelTests(unittest.TestCase):
             units = run_parallel.discover_units(tests_dir)
             self.assertNotIn("tests.test_codex_pool", sys.modules)
             self.assertEqual(len(units), 3)
+
+            halves = []
+            for part in ((1, 2), (2, 2)):
+                with mock.patch.object(run_parallel, "run_unit", side_effect=lambda cwd, label, targets: (
+                        label, True, 1, "", "", "")) as run, contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(run_parallel.run_suite(tests_dir, jobs=2, shard=part), 0)
+                halves.append({call.args[1] for call in run.call_args_list})
+            self.assertEqual(halves[0] | halves[1], {label for label, _ in units})
+            self.assertFalse(halves[0] & halves[1])
+            for wrong in ("0/2", "3/2", "1", "a/b"):
+                with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                    run_parallel.parse_args(["--shard", wrong])
 
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
@@ -219,6 +231,7 @@ class ChangedTests(unittest.TestCase):
         buf = io.StringIO()
         with mock.patch.object(run_parallel, "TESTS_DIR", self.tests), \
                 mock.patch.object(subprocess, "check_output", side_effect=self.git) as git, \
+                mock.patch.object(run_parallel, "prepare"), \
                 mock.patch.object(run_parallel, "run_suite", return_value=0) as suite, \
                 contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
             rc = run_parallel.main(["--changed", *args])

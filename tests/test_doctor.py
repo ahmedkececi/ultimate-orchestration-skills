@@ -51,7 +51,8 @@ class DoctorTests(unittest.TestCase):
         self.state = {"codex": {"five_hour_pct": 5, "weekly_pct": 10, "observed_at": self.now.isoformat()}}
         self.write(str(lanes.WORKSPACE_STATE), json.dumps(self.state))
         for mock in (
-            patch.dict(doctor.os.environ, {"CODEX_POOL_CONFIG": str(self.root / ".orchestration/codex-pool.json")}),
+            patch.dict(doctor.os.environ, {"CODEX_POOL_CONFIG": str(self.root / ".orchestration/codex-pool.json"),
+                                             "XDG_CONFIG_HOME": str(self.root / "config")}),  # No phone of the person who tests.
             patch.object(doctor, "git", side_effect=lambda ws, *args: str(ws) if "--show-toplevel" in args else "head"),
             patch.object(doctor.logins, "find", return_value=[{"pool": "codex"}]),
             patch.object(doctor.shutil, "which", side_effect=lambda name: name if name == "codex" else None),
