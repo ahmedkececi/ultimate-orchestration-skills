@@ -2571,19 +2571,25 @@ sys.exit(hook.main(["--client", sys.argv[2], "--event", "permission-request"]))
         store.save_state(self.ws, phase="watching", manager=relay.manager(self.pools[0]))
         with patch.object(relay.Watcher, "tick", return_value=False), patch.object(relay, "watch_chat"):
             relay.watch(self.ws, "en")
-        warnings = [row for row in store.chat(self.ws) if "codex-hooks.json" in row["text"]]
+        warnings = [row for row in store.chat(self.ws) if "hooks missing" in row["text"]]
         self.assertEqual(len(warnings), 1)
         output = io.StringIO()
         with redirect_stdout(output):
             self.assertEqual(relay.main(["--workspace", str(self.ws), "--lang", "tr"]), 0)
         self.assertIn("kanca", output.getvalue().lower())
-        self.assertIn(".codex/hooks.json", output.getvalue())
+        self.assertIn("--client codex", output.getvalue())  # No UOS folder for Codex here yet.
+        script = self.ws / ".agents/skills/uos-benchmarks/scripts/auto_update.py"
+        script.parent.mkdir(parents=True)
+        script.touch()
+        with redirect_stdout(output):
+            relay.main(["--workspace", str(self.ws), "--lang", "tr"])
+        self.assertIn(f'"{script}" hooks on', output.getvalue())
         path = self.ws / ".codex/hooks.json"
         path.parent.mkdir()
         path.write_bytes((SCRIPTS.parents[2] / "examples/hooks/codex-hooks.json").read_bytes())
         with redirect_stdout(io.StringIO()) as clean:
             self.assertEqual(relay.main(["--workspace", str(self.ws), "--lang", "en"]), 0)
-        self.assertNotIn("codex-hooks.json", clean.getvalue())
+        self.assertNotIn("hooks missing", clean.getvalue())
 
     def test_job_limit_checks_review_and_reports_across_restart(self):
         script = self.ws / "fake_run.py"

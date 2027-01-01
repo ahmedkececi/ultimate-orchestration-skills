@@ -2249,7 +2249,7 @@ class Watcher:
 
 def hook_warning(ws, current):
     """Look for the interactive manager's prompt and stop hooks without running the client."""
-    from auto_update import _hook_events
+    from client_hooks import FILES, _hook_events, has_plugin
 
     if not store.settings(ws)["enabled"]:
         return
@@ -2270,39 +2270,30 @@ def hook_warning(ws, current):
     if not pool or pool == "unknown":
         pool = "codex" if os.getenv("CODEX_THREAD_ID") else "claude" if os.getenv("CLAUDECODE") else None
     client = turn.get("client") or {"gemini": "antigravity"}.get(pool, pool)
-    hint = ("", "")
-    if client == "claude":
-        home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-        paths = [ws / ".claude/settings.json", ws / ".claude/settings.local.json", home / "settings.json"]
-        install = "/plugin install ultimate-orchestration-skills --marketplace ahmedkececi/ultimate-orchestration-skills"
-    elif client in ("codex", "antigravity"):
-        folder = ".codex" if client == "codex" else ".agents"
-        target = folder + "/hooks.json"
-        paths = [ws / target]
-        source = Path(__file__).resolve().parents[3] / "examples/hooks" / (client + "-hooks.json")
-        if not source.is_file():
-            source = Path("UOS/examples/hooks") / source.name
-            hint = (" Use your UOS source folder for UOS.", " UOS yerine UOS kaynak klasörünü yaz.")
-        install = (f'New-Item -Force -ItemType Directory {folder} | Out-Null; '
-                   f'if (!(Test-Path {target})) {{ Copy-Item "{source}" {target} }}' if os.name == "nt" else
-                   f'mkdir -p {folder} && cp -n "{source}" {target}')
-        if client == "codex":
-            hint = (hint[0] + " Review with /hooks.", hint[1] + " /hooks ile incele.")
-    else:
+    if client not in FILES or client == "claude" and has_plugin(ws):
         return
     events = set()
-    for path in paths:
+    for name in FILES[client]:
         with suppress(OSError, ValueError, TypeError, AttributeError):
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
-            if client == "claude" and any(name.startswith("ultimate-orchestration-skills@") and enabled
-                                          for name, enabled in data.get("enabledPlugins", {}).items()):
-                return
+            events.update(event for event, _ in _hook_events(json.loads((ws / name).read_text(encoding="utf-8-sig")), client))
+    if client == "claude":
+        with suppress(OSError, ValueError, TypeError, AttributeError):
+            home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+            data = json.loads((home / "settings.json").read_text(encoding="utf-8-sig"))
             events.update(event for event, _ in _hook_events(data, client))
     prompt = "PreInvocation" if client == "antigravity" else "UserPromptSubmit"
     if not {prompt, "Stop"} <= events:
-        return (f"UOS hooks missing for {client}. The relay may miss this chat. Merge any existing hooks.{hint[0]}\n{install}",
-                f"{client} için UOS kancaları eksik. Devir bu sohbeti göremeyebilir. "
-                f"Varsa mevcut kancalarla birleştir.{hint[1]}\n{install}")
+        script = ws / (".claude" if client == "claude" else ".agents") / "skills/uos-benchmarks/scripts/auto_update.py"
+        if script.is_file():
+            install = f'python3 -I -B "{script}" hooks on'
+        elif client == "claude":
+            install = "/plugin install ultimate-orchestration-skills --marketplace ahmedkececi/ultimate-orchestration-skills"
+        else:
+            install = ("curl -fsSL https://raw.githubusercontent.com/ahmedkececi/ultimate-orchestration-skills/main/install.sh"
+                       f" | sh -s -- --client {client}")
+        hint = (" Then review them with /hooks.", " Ardından /hooks ile incele.") if client == "codex" else ("", "")
+        return (f"UOS hooks missing for {client}. The relay may miss this chat. This sets them up:{hint[0]}\n{install}",
+                f"{client} için UOS kancaları eksik. Devir bu sohbeti göremeyebilir. Bu komut kurar:{hint[1]}\n{install}")
 
 
 def owns_watch(ws, pid):

@@ -26,7 +26,7 @@ These apply to the update by hand below.
 
 1. **Never delete existing skill folders with `rm -rf`.** Always let `install.sh` move each replaced folder to `<skills parent>/skill-backups/` (outside `skills/`, so clients never load duplicates).
 2. **Never modify `.orchestration/`.** Preserve `.orchestration/project-profile.md`, `backlog.md`, `target-rejects.json`, `provider-state.json` (including `_calibration` and `_pending`), `orchestration-checkpoint.md`, `orchestration-ledger.md`, `model-measurements.md`, `provider-catalogs.json`, `manager-lock.json`, `manager-claims/`, `update-check.json`, `autonomous-*.md`, `session-stamp.json`, `pool-limits.json`, `codex-pool.json`, and `skill-local/` untouched.
-3. **Hook files.** The update by hand never changes `.codex/hooks.json` or `.agents/hooks.json` without operator approval and a `trust_review` of template diffs. Automatic updates (`auto_update.py`) add missing UOS lines once to a hook file already running the UOS hook, with a backup.
+3. **Hook files.** `install.sh` adds missing UOS hooks to `.claude/settings.json`, `.codex/hooks.json` or `.agents/hooks.json` once, keeps every other entry and saves a copy. Name this in the preview. Do not write these files yourself. If the operator does not want hooks, add `--no-hooks`.
 4. **Always preview (`--dry-run`) and get explicit operator approval** before writing or moving files.
 
 ## 5-step update workflow
@@ -76,7 +76,7 @@ Show the operator:
 - Target ref, the full commit SHA that will be installed, and destination directory (`.agents/skills` or `.claude/skills`)
 - Exact skills to be updated and their backup destinations (copy the paths that `--dry-run` prints; the layout under `skill-backups/` depends on the release)
 - Any `warning: project-local file not in upstream:` lines reported by `--dry-run`
-- If upstream `hooks/hooks.json` or `examples/hooks/*.json` templates changed (or new optional hook templates are available and not yet configured), remind the operator to perform a `trust_review` of the diff as a separate optional step before adopting any hook changes.
+- If upstream `hooks/hooks.json` or `examples/hooks/*.json` templates changed (or new optional hook templates are available and not yet configured), show the operator the diff. In Codex, the operator reviews new or changed hooks with `/hooks`. Codex skips them until then.
 
 **Pause and wait for explicit operator approval before continuing.** If the operator declines, remove `<tmp_dir>` and stop.
 

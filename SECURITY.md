@@ -53,7 +53,7 @@ Helper scripts perform **no network access by default** except for the explicitl
 
 ## `PreToolUse` Accident Guards
 
-When lifecycle hooks are enabled (see [Lifecycle Hooks & Autonomous `/goal` Guide](examples/autonomous-and-hooks.md)), [`orchestration_hook.py`](skills/uos-benchmarks/scripts/orchestration_hook.py) checks tool calls before they execute. This best-effort check can miss commands hidden in scripts or aliases and files deleted by programs on their own. Use client permissions, OS isolation and scoped credentials against deliberate bypass.
+`install.sh` adds the UOS hooks to the client settings of the project, keeps every other entry and saves a copy. `--no-hooks` skips this. A model has to ask before it turns them off. When lifecycle hooks are enabled (see [Lifecycle Hooks & Autonomous `/goal` Guide](examples/autonomous-and-hooks.md)), [`orchestration_hook.py`](skills/uos-benchmarks/scripts/orchestration_hook.py) checks tool calls before they execute. This best-effort check can miss commands hidden in scripts or aliases and files deleted by programs on their own. Use client permissions, OS isolation and scoped credentials against deliberate bypass.
 
 Current checks:
 

@@ -20,6 +20,7 @@ WITH_PROVIDER=0
 DRY_RUN=0
 ROLLBACK=0
 ROLLBACK_SKILL=""
+NO_HOOKS=0
 
 usage() {
   cat <<'EOF'
@@ -47,6 +48,9 @@ Options:
   --ref <branch|tag>  Clone a Git ref instead of installing the latest release.
                         main is the development state.
   --source <path>     Copy from a local clone instead of cloning from GitHub
+  --no-hooks          Leave the client's settings alone. By default the installer
+                        adds the UOS hooks for the project to them and keeps
+                        every other entry. The choice holds for later updates.
   --dry-run           Print what would be installed or rolled back without writing files
   -h, --help          Show this help message
 
@@ -127,6 +131,10 @@ while [ "$#" -gt 0 ]; do
       case "${2:-}" in ""|-*) fail "--source requires a value" ;; esac
       SOURCE_DIR="$2"
       shift 2
+      ;;
+    --no-hooks)
+      NO_HOOKS=1
+      shift
       ;;
     --dry-run)
       DRY_RUN=1
@@ -689,6 +697,10 @@ if [ "$ROLLBACK" -eq 0 ]; then
         fi
       fi
     done
+    case " $SKILLS " in
+      *" uos-benchmarks "*)
+        [ "$NO_HOOKS" -eq 1 ] || printf 'Would add missing UOS hooks to the client settings of the project and keep every other entry\n' ;;
+    esac
     exit 0
   fi
 fi
@@ -781,6 +793,29 @@ if [ "$ROLLBACK" -eq 0 ]; then
     fi
   done
 fi
+# The hooks connect the client to UOS. Every install and update comes through here, so nobody is left without them.
+# After a step back, the newer script takes out the hooks that the older version does not know.
+updater="$TARGET_PATH/uos-benchmarks/scripts/auto_update.py"
+if [ "$ROLLBACK" -eq 1 ]; then
+  hooks="prune"
+  updater="$commit/uos-benchmarks/scripts/auto_update.py"
+elif [ "$NO_HOOKS" -eq 1 ]; then hooks="never"
+else hooks="setup"; fi
+case " $(printf '%s' "$SELECTED" | tr '\n' ' ') " in
+  *" uos-benchmarks "*)
+    # Older versions have no such command, and Windows may offer a python3 that only opens the Store.
+    if [ -f "${updater%/*}/client_hooks.py" ]; then
+      ready=0
+      for python in python3 python; do
+        if "$python" -I -c 'import sys; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1; then
+          if "$python" -I -B "$updater" hooks "$hooks" --skills "$TARGET_PATH"; then ready=1; fi
+          break
+        fi
+      done
+      [ "$ready" -eq 1 ] || printf 'warning: the UOS hooks were not set up. Python 3.9 or newer is needed.\n' >&2
+    fi
+    ;;
+esac
 # The short command `uos` opens the panel. The install is complete without it.
 opener="$TARGET_PATH/uos-benchmarks/scripts/uos.py"
 if [ "$ROLLBACK" -eq 0 ] && [ -f "$opener" ] && command -v python3 >/dev/null 2>&1; then

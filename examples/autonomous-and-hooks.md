@@ -36,11 +36,20 @@ Prompt rules guide agents; **lifecycle hooks check tool calls against fixed rule
 
 #### Enable per client
 
-| Client | How to enable | Template / location |
+UOS sets its hooks up by itself. `install.sh` does it for every install and update. After `npx skills`, the first session audit of a manager does it. Other entries in the file stay, and a copy of the old file goes to `skill-backups/auto-update/`. A hook that you take out stays out. UOS leaves a file alone if it is a link or not valid JSON.
+
+Turn the hooks off or on again in the project. `<skills>` is `.claude/skills` or `.agents/skills`.
+
+```sh
+python3 -I -B <skills>/uos-benchmarks/scripts/auto_update.py hooks off
+python3 -I -B <skills>/uos-benchmarks/scripts/auto_update.py hooks on
+```
+
+| Client | How it works | Template / location |
 | --- | --- | --- |
-| **Claude Code** | Bundled automatically when installed via `/plugin install ultimate-orchestration-skills --marketplace ahmedkececi/ultimate-orchestration-skills` | [`hooks/hooks.json`](../hooks/hooks.json) |
-| **Codex CLI** | Copy the template to `.codex/hooks.json` in your repo root, trust the project, then review & trust the hooks with `/hooks` inside Codex. Codex ignores project hooks in an untrusted project | [`examples/hooks/codex-hooks.json`](hooks/codex-hooks.json) |
-| **Antigravity (`agy`)** | Copy the template to `.agents/hooks.json` in your repo root (Antigravity resolves `./skills/...` relative to `.agents/`) | [`examples/hooks/antigravity-hooks.json`](hooks/antigravity-hooks.json) |
+| **Claude Code** | The plugin brings them. For copied skills they are in `.claude/settings.json` | [`hooks/hooks.json`](../hooks/hooks.json) |
+| **Codex CLI** | They are in `.codex/hooks.json`. **You do one step:** trust the project, then review and trust the hooks with `/hooks` inside Codex. Codex skips them until then | [`examples/hooks/codex-hooks.json`](hooks/codex-hooks.json) |
+| **Antigravity (`agy`)** | They are in `.agents/hooks.json` (Antigravity resolves `./skills/...` relative to `.agents/`) | [`examples/hooks/antigravity-hooks.json`](hooks/antigravity-hooks.json) |
 | **Git pre-commit (optional)** | Copy to `.git/hooks/pre-commit` (`chmod +x`) to cap records-only commits to 1 per session. The commit that removes `AUTONOMOUS ACTIVE` is always allowed; override others with `RECORDS_COMMIT_REASON="..."`, which is added to the ledger in the same commit. If Git aborts that commit, the next run removes the line | [`examples/hooks/pre-commit-records-guard.sh`](hooks/pre-commit-records-guard.sh) |
 
 #### Windows
@@ -220,11 +229,20 @@ Prompt kuralları ajana yol gösterir; **yaşam döngüsü kancaları (hooks) is
 
 #### İstemciye göre etkinleştirme
 
-| İstemci | Nasıl etkinleştirilir? | Şablon / konum |
+UOS kancalarını kendisi kurar. `install.sh` bunu her kurulumda ve güncellemede yapar. `npx skills` ile kurduysan yöneticinin ilk oturum denetimi yapar. Dosyadaki diğer kayıtlar kalır, eski dosyanın bir kopyası `skill-backups/auto-update/` klasörüne konur. Çıkardığın bir kanca geri gelmez. UOS, bağlantı olan veya geçerli JSON olmayan bir dosyaya dokunmaz.
+
+Kancaları projede kapatıp yeniden açabilirsin. `<skills>` yerine `.claude/skills` veya `.agents/skills` yaz.
+
+```sh
+python3 -I -B <skills>/uos-benchmarks/scripts/auto_update.py hooks off
+python3 -I -B <skills>/uos-benchmarks/scripts/auto_update.py hooks on
+```
+
+| İstemci | Nasıl çalışır? | Şablon / konum |
 | --- | --- | --- |
-| **Claude Code** | `/plugin install ultimate-orchestration-skills --marketplace ahmedkececi/ultimate-orchestration-skills` ile kurulduğunda otomatik gelir | [`hooks/hooks.json`](../hooks/hooks.json) |
-| **Codex CLI** | Şablonu repo kökünde `.codex/hooks.json` olarak kopyala, projeye güven, ardından kancaları Codex içinde `/hooks` ile inceleyip onayla. Codex, güvenilmeyen projedeki kancaları yok sayar | [`examples/hooks/codex-hooks.json`](hooks/codex-hooks.json) |
-| **Antigravity (`agy`)** | Şablonu repo kökünde `.agents/hooks.json` olarak kopyala (Antigravity `./skills/...` yolunu `.agents/` dizinine göre çözer) | [`examples/hooks/antigravity-hooks.json`](hooks/antigravity-hooks.json) |
+| **Claude Code** | Eklentiyle birlikte gelir. Kopyalanan becerilerde `.claude/settings.json` içindedir | [`hooks/hooks.json`](../hooks/hooks.json) |
+| **Codex CLI** | `.codex/hooks.json` içindedir. **Sana tek adım kalır:** projeye güven, ardından kancaları Codex içinde `/hooks` ile inceleyip onayla. Codex o zamana kadar kancaları atlar | [`examples/hooks/codex-hooks.json`](hooks/codex-hooks.json) |
+| **Antigravity (`agy`)** | `.agents/hooks.json` içindedir (Antigravity `./skills/...` yolunu `.agents/` dizinine göre çözer) | [`examples/hooks/antigravity-hooks.json`](hooks/antigravity-hooks.json) |
 | **Git pre-commit (isteğe bağlı)** | Oturum başına yalnızca-kayıt commit’lerini 1 ile sınırlamak için `.git/hooks/pre-commit` olarak kopyala (`chmod +x`; `AUTONOMOUS ACTIVE` işaretini kaldıran commit’e her zaman izin verilir; diğerleri için `RECORDS_COMMIT_REASON="..."` kullan, gerekçe aynı commit’teki ledger’a eklenir; Git o commit’i iptal ederse satır sonraki çalıştırmada kaldırılır) | [`examples/hooks/pre-commit-records-guard.sh`](hooks/pre-commit-records-guard.sh) |
 
 #### Windows

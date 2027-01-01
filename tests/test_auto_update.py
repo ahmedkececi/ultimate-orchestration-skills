@@ -131,7 +131,8 @@ class AutoUpdateTests(unittest.TestCase):
         output = self.hook()
         self.assertEqual(self.version(), NEW)
         self.assertIn(f"[UOS updated] v{OLD} -> v{NEW}", output)
-        self.assertIn("nothing to do", output)
+        self.assertIn("UOS set up its hooks for Codex", output)
+        self.assertIn("1. Codex: type /hooks", output)
         # A command after the answer made the manager answer twice.
         self.assertLess(output.index("auto_update.py\" told"), output.index("Then write one answer, after all commands"))
         self.assertLess(output.index("[UOS updated]"), output.index("<untrusted_workspace_state>"))
@@ -513,13 +514,19 @@ class AutoUpdateTests(unittest.TestCase):
         self.assertEqual(json.loads(path.read_text())["hooks"]["PostToolUse"], [custom, *expected])
         self.assertEqual(auto_update.complete_hooks(self.project, state, self.skills), [])
 
-    def test_a_first_install_and_foreign_hooks_stay_quiet(self):
+    def test_hooks_come_once_beside_foreign_ones(self):
         hooks = self.project / ".codex/hooks.json"
         hooks.parent.mkdir()
         hooks.write_text('{"hooks": {"SessionStart": [{"hooks": [{"command": "date"}]}]}}')
+        text = auto_update.guide(self.project, self.skills)
+        self.assertIn("UOS set up its hooks for Codex.", text)
+        self.assertIn("1. Codex: type /hooks", text)
+        saved = json.loads(hooks.read_text())["hooks"]
+        self.assertEqual(saved["SessionStart"][0], {"hooks": [{"command": "date"}]})
+        self.assertEqual(len(saved["SessionStart"]), 2)
+        auto_update.told(self.skills)
         self.assertIsNone(auto_update.guide(self.project, self.skills))
-        self.assertIn("date", hooks.read_text())
-        self.assertNotIn("Stop", hooks.read_text())
+        self.assertEqual(json.loads(hooks.read_text())["hooks"], saved)
 
     def test_unread_news_is_joined_with_the_next_update(self):
         auto_update.save_state({"told": "4.3.1"}, self.skills)

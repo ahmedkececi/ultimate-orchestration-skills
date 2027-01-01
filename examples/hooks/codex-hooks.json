@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/skills/uos-benchmarks/scripts/orchestration_hook.py\" --client codex --event session-start",
+            "command": "python3 -I -B -c \"import os,runpy,sys; p=sys.argv.pop(1); os.path.isfile(p) and runpy.run_path(p,run_name='__main__')\" \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/skills/uos-benchmarks/scripts/orchestration_hook.py\" --client codex --event session-start",
             "commandWindows": "python -I -B -c \"import runpy,shutil,subprocess,sys; del sys.argv[5:]; git=shutil.which('git'); p=git and subprocess.run([git,'rev-parse','--show-toplevel'],stdin=subprocess.DEVNULL,capture_output=True); root=p.stdout.decode().rstrip() if p and not p.returncode else '.'; runpy.run_path(root+'/.agents/skills/uos-benchmarks/scripts/orchestration_hook.py',run_name='__main__')\" --client codex --event session-start ; exit (Get-Variable LASTEXITCODE -ValueOnly)",
             "timeout": 10
           }
@@ -19,7 +19,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/skills/uos-benchmarks/scripts/orchestration_hook.py\" --client codex --event pre-tool-use",
+            "command": "python3 -I -B -c \"import os,runpy,sys; p=sys.argv.pop(1); os.path.isfile(p) and runpy.run_path(p,run_name='__main__')\" \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/skills/uos-benchmarks/scripts/orchestration_hook.py\" --client codex --event pre-tool-use",
             "commandWindows": "python -I -B -c \"import runpy,shutil,subprocess,sys; del sys.argv[5:]; git=shutil.which('git'); p=git and subprocess.run([git,'rev-parse','--show-toplevel'],stdin=subprocess.DEVNULL,capture_output=True); root=p.stdout.decode().rstrip() if p and not p.returncode else '.'; runpy.run_path(root+'/.agents/skills/uos-benchmarks/scripts/orchestration_hook.py',run_name='__main__')\" --client codex --event pre-tool-use ; exit (Get-Variable LASTEXITCODE -ValueOnly)",
             "timeout": 10
           }
@@ -31,7 +31,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/skills/uos-benchmarks/scripts/orchestration_hook.py\" --client codex --event permission-request",
+            "command": "python3 -I -B -c \"import os,runpy,sys; p=sys.argv.pop(1); os.path.isfile(p) and runpy.run_path(p,run_name='__main__')\" \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/skills/uos-benchmarks/scripts/orchestration_hook.py\" --client codex --event permission-request",
             "commandWindows": "python -I -B -c \"import runpy,shutil,subprocess,sys; del sys.argv[5:]; git=shutil.which('git'); p=git and subprocess.run([git,'rev-parse','--show-toplevel'],stdin=subprocess.DEVNULL,capture_output=True); root=p.stdout.decode().rstrip() if p and not p.returncode else '.'; runpy.run_path(root+'/.agents/skills/uos-benchmarks/scripts/orchestration_hook.py',run_name='__main__')\" --client codex --event permission-request ; exit (Get-Variable LASTEXITCODE -ValueOnly)",
             "timeout": 630
           }
@@ -43,7 +43,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/skills/uos-benchmarks/scripts/orchestration_hook.py\" --client codex --event user-prompt-submit",
+            "command": "python3 -I -B -c \"import os,runpy,sys; p=sys.argv.pop(1); os.path.isfile(p) and runpy.run_path(p,run_name='__main__')\" \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/skills/uos-benchmarks/scripts/orchestration_hook.py\" --client codex --event user-prompt-submit",
             "commandWindows": "python -I -B -c \"import runpy,shutil,subprocess,sys; del sys.argv[5:]; git=shutil.which('git'); p=git and subprocess.run([git,'rev-parse','--show-toplevel'],stdin=subprocess.DEVNULL,capture_output=True); root=p.stdout.decode().rstrip() if p and not p.returncode else '.'; runpy.run_path(root+'/.agents/skills/uos-benchmarks/scripts/orchestration_hook.py',run_name='__main__')\" --client codex --event user-prompt-submit ; exit (Get-Variable LASTEXITCODE -ValueOnly)",
             "timeout": 10
           }
@@ -55,7 +55,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/skills/uos-benchmarks/scripts/orchestration_hook.py\" --client codex --event stop",
+            "command": "python3 -I -B -c \"import os,runpy,sys; p=sys.argv.pop(1); os.path.isfile(p) and runpy.run_path(p,run_name='__main__')\" \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/skills/uos-benchmarks/scripts/orchestration_hook.py\" --client codex --event stop",
             "commandWindows": "python -I -B -c \"import runpy,shutil,subprocess,sys; del sys.argv[5:]; git=shutil.which('git'); p=git and subprocess.run([git,'rev-parse','--show-toplevel'],stdin=subprocess.DEVNULL,capture_output=True); root=p.stdout.decode().rstrip() if p and not p.returncode else '.'; runpy.run_path(root+'/.agents/skills/uos-benchmarks/scripts/orchestration_hook.py',run_name='__main__')\" --client codex --event stop ; exit (Get-Variable LASTEXITCODE -ValueOnly)",
             "timeout": 10
           }
@@ -67,7 +67,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/skills/uos-benchmarks/scripts/orchestration_hook.py\" --client codex --event post-tool-use",
+            "command": "python3 -I -B -c \"import os,runpy,sys; p=sys.argv.pop(1); os.path.isfile(p) and runpy.run_path(p,run_name='__main__')\" \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/skills/uos-benchmarks/scripts/orchestration_hook.py\" --client codex --event post-tool-use",
             "commandWindows": "python -I -B -c \"import runpy,shutil,subprocess,sys; del sys.argv[5:]; git=shutil.which('git'); p=git and subprocess.run([git,'rev-parse','--show-toplevel'],stdin=subprocess.DEVNULL,capture_output=True); root=p.stdout.decode().rstrip() if p and not p.returncode else '.'; runpy.run_path(root+'/.agents/skills/uos-benchmarks/scripts/orchestration_hook.py',run_name='__main__')\" --client codex --event post-tool-use ; exit (Get-Variable LASTEXITCODE -ValueOnly)",
             "timeout": 10
           }

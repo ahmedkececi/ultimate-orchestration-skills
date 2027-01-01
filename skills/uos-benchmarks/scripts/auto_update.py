@@ -28,6 +28,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import check_updates  # noqa: E402
+import client_hooks  # noqa: E402
+from client_hooks import complete_hooks  # noqa: E402
 from resolve_lanes import _write_json_atomic, format_iso_precise, parse_iso_utc  # noqa: E402
 from state_lock import file_mutex  # noqa: E402
 
@@ -48,6 +50,7 @@ MAX_UNPACKED = 120 * 1024 * 1024
 RETRY = timedelta(hours=6)
 FORGOTTEN_UNIT = timedelta(days=3)
 MAX_NOTICES = 3
+CODEX_STEP = "Codex: type /hooks and review the new or changed hooks. Codex skips them until you trust them."
 QUIET = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
 # CREATE_NO_WINDOW instead of DETACHED_PROCESS, or each program that the installer starts opens a console window.
 DETACHED = ({"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
@@ -547,121 +550,6 @@ def follow(report, workspace, skills=SKILLS, spawn=_spawn_stage, signers=SIGNERS
     return f"[Update] UOS v{latest} is being downloaded. It installs itself when a later session starts. Nothing to do."
 
 
-def _hook_events(data, client):
-    """Yield (event, hook) for each of our hooks in a client's hook file."""
-    groups = [data.get("hooks")] if client == "codex" else list(data.values())
-    for group in groups:
-        for event, entries in (group.items() if isinstance(group, dict) else ()):
-            for entry in entries if isinstance(entries, list) else ():
-                for hook in entry.get("hooks", [entry]) if isinstance(entry, dict) else ():
-                    command = hook.get("command") if isinstance(hook, dict) else None
-                    if isinstance(command, str) and "orchestration_hook.py" in command:
-                        yield event, hook
-
-
-# Lifecycle additions: client, file, client event, hook event.
-NEW_HOOKS = (
-    ("codex", Path(".codex") / "hooks.json", "Stop", "stop"),
-    ("codex", Path(".codex") / "hooks.json", "PostToolUse", "post-tool-use"),
-    ("codex", Path(".codex") / "hooks.json", "PermissionRequest", "permission-request"),
-    ("antigravity", Path(".agents") / "hooks.json", "PreInvocation", "user-prompt-submit"),
-    ("antigravity", Path(".agents") / "hooks.json", "Stop", "stop"),
-)
-CODEX_EVENTS = {"SessionStart": "session-start", "PreToolUse": "pre-tool-use", "PostToolUse": "post-tool-use",
-                "UserPromptSubmit": "user-prompt-submit", "Stop": "stop", "PermissionRequest": "permission-request"}
-CODEX_SCRIPT = "/.agents/skills/uos-benchmarks/scripts/orchestration_hook.py"
-CODEX_COMMAND = f'python3 -I -B "$(git rev-parse --show-toplevel 2>/dev/null || pwd){CODEX_SCRIPT}" --client codex --event '
-# PowerShell needs an explicit exit to preserve code 2. cmd.exe passes that suffix as extra arguments.
-CODEX_WINDOWS = (
-    'python -I -B -c "import runpy,shutil,subprocess,sys; del sys.argv[5:]; '
-    "git=shutil.which('git'); p=git and subprocess.run([git,'rev-parse','--show-toplevel'],"
-    "stdin=subprocess.DEVNULL,capture_output=True); "
-    "root=p.stdout.decode().rstrip() if p and not p.returncode else '.'; "
-    f"runpy.run_path(root+'{CODEX_SCRIPT}',run_name='__main__')\" --client codex --event {{}} "
-    "; exit (Get-Variable LASTEXITCODE -ValueOnly)"
-)
-AGY_RELAY_TOOLS = "write_to_file|call_mcp_tool|manage_task|schedule"
-AGY_PRE_TOOL_MATCHER = ("run_command|read_file|write_file|edit_file|view_file|replace_file_content|"
-                        "multi_replace_file_content|apply_patch|grep_search|find_by_name|invoke_subagent|mcp[_.:/].*")
-AGY_OLD_MATCHERS = (AGY_PRE_TOOL_MATCHER, AGY_PRE_TOOL_MATCHER.removesuffix("|mcp[_.:/].*"),
-                    AGY_PRE_TOOL_MATCHER.partition("|grep_search")[0])
-
-
-def complete_hooks(workspace, state, skills=SKILLS):
-    """Add new reminders to a hook file that already runs our hook. Return the clients that changed.
-
-    Each reminder is added once. One that the user removes later stays removed.
-    """
-    changed = []
-    # Older scripts do not know the new events, so touch only hooks that run this install.
-    if (Path(workspace) / ".agents" / "skills").resolve() != skills.resolve():
-        return changed
-    here = Path(workspace).resolve()
-    matcher_mark = f"antigravity:PreToolUse:relay:{here}"
-    windows_mark = f"codex:commandWindows:{here}"
-    for client, relative, event, argument in NEW_HOOKS:
-        path = Path(workspace) / relative
-        mark = f"{client}:{event}:{here}"
-        recorded = state.get("hooks", [])
-        update_matcher = client == "antigravity" and event == "Stop" and matcher_mark not in recorded
-        update_windows = client == "codex" and windows_mark not in recorded
-        if (mark in recorded and not update_matcher and not update_windows or not path.is_file() or path.is_symlink()
-                or path.parent.is_symlink()):
-            continue
-        try:
-            raw = path.read_bytes()
-            data = json.loads(raw)
-            ours = list(_hook_events(data, client)) if isinstance(data, dict) else []
-        except (OSError, ValueError, RecursionError):
-            continue
-        start = next((hook["command"] for name, hook in ours if name == "SessionStart"), None)
-        if not start or start.count("--event session-start") != 1:
-            continue
-        edited = mark not in recorded and not any(name == event for name, _ in ours)
-        if edited:
-            hook = {"type": "command", "command": start.replace("--event session-start", f"--event {argument}"),
-                    "timeout": 630 if event == "PermissionRequest" else 10}
-            if client == "codex":
-                if start == CODEX_COMMAND + "session-start":
-                    hook["commandWindows"] = CODEX_WINDOWS.format(argument)
-                data["hooks"].setdefault(event, []).append({"hooks": [hook]})
-                ours.append((event, hook))
-            else:
-                data.setdefault("orchestration-context", {}).setdefault(event, []).append(hook)
-        if update_windows:
-            for name, hook in ours:
-                arg = CODEX_EVENTS.get(name)
-                if arg and hook["command"] == CODEX_COMMAND + arg and "commandWindows" not in hook:
-                    hook["commandWindows"] = CODEX_WINDOWS.format(arg)
-                    edited = True
-        if update_matcher:
-            gate = data.get("orchestration-safety-gate")
-            entries = gate.get("PreToolUse") if isinstance(gate, dict) else None
-            command = start.replace("--event session-start", "--event pre-tool-use")
-            for group in entries if isinstance(entries, list) else ():
-                if not isinstance(group, dict) or group.get("matcher") not in AGY_OLD_MATCHERS:
-                    continue
-                hooks = group.get("hooks")
-                if isinstance(hooks, list) and any(isinstance(hook, dict) and hook.get("command") == command for hook in hooks):
-                    group["matcher"] = f"{AGY_PRE_TOOL_MATCHER}|{AGY_RELAY_TOOLS}"
-                    edited = True
-        if edited:
-            if client not in changed:
-                home(skills).mkdir(parents=True, exist_ok=True)
-                stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-                (home(skills) / f"{client}-hooks-{stamp}.json").write_bytes(raw)
-                changed.append(client)
-            _write_json_atomic(path, data)
-        recorded = state.setdefault("hooks", [])
-        if mark not in recorded:
-            recorded.append(mark)
-        if update_matcher:
-            recorded.append(matcher_mark)
-        if update_windows:
-            recorded.append(windows_mark)
-    return changed
-
-
 def _previous(state, skills):
     """The version before this one: the last one announced, or the newest backup."""
     if state.get("told"):
@@ -699,6 +587,60 @@ def news(before, now, path=NEWS):
     return [x for e in picked for x in e["automatic"]], [x for e in picked for x in e["optional"]]
 
 
+def set_up_hooks(workspace, state, skills=SKILLS, skipped=None):
+    """Set up what is missing and keep the words for the user until somebody has passed them on."""
+    changed = complete_hooks(workspace, state, skills, home(skills), skipped)
+    steps, notes = state.setdefault("steps", []), state.setdefault("notes", [])
+    if changed:
+        names = " and ".join(client_hooks.CLIENTS[client] for client in changed)
+        notes.append(f"UOS set up its hooks for {names}. They ask before risky commands, protect secret files and connect "
+                     "the chat to the UOS panel.")
+    if "codex" in changed and CODEX_STEP not in steps:
+        steps.append(CODEX_STEP)
+    for key in ("steps", "notes"):
+        if not state[key]:
+            del state[key]
+    return changed
+
+
+def manage_hooks(action, skills=SKILLS):
+    """Run one `hooks` command for the project that holds this skills folder. Return the lines to print."""
+    workspace, skipped = skills.parent.parent, []
+    if (skills.parent / ".claude-plugin" / "plugin.json").is_file():
+        return []
+    with _change_state(skills, timeout_sec=5) as state:
+        if action == "prune":  # After a step back to an older version.
+            client_hooks.remove_hooks(workspace, state, skills, only_unknown=True)
+            return []
+        if action == "off":
+            changed = client_hooks.remove_hooks(workspace, state, skills)
+            state["hooks_off"] = True
+            for key in ("steps", "notes"):
+                state.pop(key, None)
+            return [f"Took the UOS hooks out of {', '.join(map(client_hooks.CLIENTS.get, changed))}." if changed else
+                    "UOS hooks are off."]
+        if action == "never":
+            state["hooks_off"] = True
+        if action == "on":
+            state.pop("hooks_off", None)
+        command = f'python3 -I -B "{skills / "uos-benchmarks" / "scripts" / "auto_update.py"}" hooks'
+        if state.get("hooks_off"):
+            return [f"UOS hooks are off. Turn them on: {command} on"]
+        changed = set_up_hooks(workspace, state, skills, skipped)
+    lines = []
+    if changed:
+        files = ", ".join(client_hooks.FILES[client][0] for client in changed)
+        lines += [f"Set up the UOS hooks in {files}. They ask before risky commands, protect secret files and connect "
+                  "your chat to the UOS panel.", f"Turn them off: {command} off"]
+    if "codex" in changed:
+        lines.append(CODEX_STEP)
+    lines += [f"No UOS hooks for {client_hooks.CLIENTS[client]}: {path} was not changed, because {reason}."
+              for client, path, reason in skipped]
+    if not client_hooks.clients(workspace, skills):
+        lines.append("No UOS hooks were set up, because this is not the skills folder of a project.")
+    return lines
+
+
 def guide(workspace, skills=SKILLS):
     """After an update, tell the manager what changed and what the user still has to do. None when there is nothing."""
     owner = placement(skills)
@@ -713,10 +655,8 @@ def guide(workspace, skills=SKILLS):
         state = load_state(skills_home)
         now = version_of(skills)
         saved = json.dumps(state, sort_keys=True)
-        hooks = complete_hooks(workspace, state, skills)
+        set_up_hooks(workspace, state, skills)
         steps = state.setdefault("steps", [])
-        if "codex" in hooks:
-            steps.append("Codex: type /hooks and review the new or changed hooks. Codex skips them until you trust them.")
         if now and state.get("told") != now:
             # News that nobody has passed on yet is joined with the new one.
             before = (state.get("notice") or {}).get("from") or _previous(state, skills_home)
@@ -731,29 +671,30 @@ def guide(workspace, skills=SKILLS):
             state["told"] = now
         notice = state.get("notice")
         text = None
-        if notice or steps:
+        if notice or steps or state.get("notes"):
             shown = (notice or state).get("shown", 0)
             if shown >= MAX_NOTICES:
-                for key in ("notice", "steps", "shown"):
+                for key in ("notice", "steps", "notes", "shown"):
                     state.pop(key, None)
             else:
                 (notice or state)["shown"] = shown + 1
-                text = _guide_text(notice, steps)
+                text = _guide_text(notice, steps, state.get("notes", []))
         if json.dumps(state, sort_keys=True) != saved:
             save_state(state, skills_home)
     return text
 
 
-def _guide_text(notice, steps):
+def _guide_text(notice, steps, notes=()):
     lines = []
     if notice:
         automatic, optional = news(notice["from"], notice["to"])
         lines.append(f"[UOS updated] v{notice['from']} -> v{notice['to']}. Your old files are kept in skill-backups.")
         if automatic:
             lines += ["Works from now on, without a step:", *(f"- {item}" for item in automatic)]
+    lines += notes
     if steps:
         lines += ["The user still has to do this, one step at a time:", *(f"{n}. {s}" for n, s in enumerate(steps, 1))]
-    elif notice:
+    else:
         lines.append("The user has nothing to do.")
     if notice and optional:
         lines += ["Optional. You set it up when the user says so:",
@@ -769,7 +710,7 @@ def told(skills=SKILLS):
     for place in (skills, Path.home() / ".claude" / "uos-plugin" / "skills"):
         if (home(place) / "state.json").is_file():
             with _change_state(place, timeout_sec=5) as state:
-                for key in ("notice", "steps", "shown"):
+                for key in ("notice", "steps", "notes", "shown"):
                     state.pop(key, None)
 
 
@@ -799,8 +740,14 @@ def main(argv=None):
     commands.add_parser("told", help="Mark the news and steps as told to the user.")
     commands.add_parser("stage", help="Download and verify one release now.").add_argument("version")
     commands.add_parser("apply", help="Install the downloaded release now, if no work is open.")
+    hooks = commands.add_parser("hooks", help="Set up the UOS hooks of this project, or take them out.")
+    hooks.add_argument("action", choices=("setup", "on", "off", "never", "prune"))
+    hooks.add_argument("--skills", type=Path, default=SKILLS, help="The installed skills folder")
     args = parser.parse_args(argv)
     try:
+        if args.command == "hooks":
+            print("\n".join(manage_hooks(args.action, args.skills.absolute())))
+            return 0
         if args.command == "stage":
             if check_updates.parse_semver(args.version) is None:
                 parser.error("expected a version like 4.4.0")

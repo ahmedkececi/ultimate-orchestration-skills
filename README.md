@@ -38,7 +38,7 @@ curl -fsSL https://raw.githubusercontent.com/ahmedkececi/ultimate-orchestration-
 curl -fsSL https://raw.githubusercontent.com/ahmedkececi/ultimate-orchestration-skills/main/install.sh | sh -s -- --client antigravity
 ```
 
-[Inspect the installer](install.sh) before running it. It checks the latest release archive’s SHA-256, copies the skills and tries to add the `uos` command. Look for **Done!** The Claude plugin includes [hooks](examples/autonomous-and-hooks.md#english) that check actions as you work. The shell installer leaves them off.
+[Inspect the installer](install.sh) before running it. It checks the latest release archive’s SHA-256, copies the skills and tries to add the `uos` command. Look for **Done!** It also adds the UOS [hooks](examples/autonomous-and-hooks.md#english) to your project’s client settings. They check actions as you work and connect your chat to the panel. Your other settings stay, and `--no-hooks` skips them. The Claude plugin brings its own.
 
 <details><summary>Other options, including npx for Codex</summary>
 
@@ -160,13 +160,13 @@ With three equal plans you get close to **3 times** the quota of one. Every furt
 
 ## Safety
 - Approved providers receive the work you send them. Keep secrets out of briefs and check commands. Keep [local files](examples/workspace-and-faq.md#workspace-files) private and out of Git. These include task instructions, model output, logs, check results, quota readings and locks. [Lines for your `.gitignore`](examples/workspace-and-faq.md#lines-for-your-gitignore)
-- Worker instructions forbid pushing, publishing, spending and changing live systems. Keep approval prompts and the client’s file and command restrictions on. The Claude plugin includes [hooks](examples/autonomous-and-hooks.md#english) that check actions as you work. The shell installer leaves them off. `orchestration_hook.py` catches common commands and can miss others. [Security policy](SECURITY.md)
+- Worker instructions forbid pushing, publishing, spending and changing live systems. Keep approval prompts and the client’s file and command restrictions on. UOS [hooks](examples/autonomous-and-hooks.md#english) check actions as you work. `orchestration_hook.py` catches common commands and can miss others. [Security policy](SECURITY.md)
 
 ## Updates
 For the Claude plugin, use Claude Code’s plugin manager. For copied skills, use `/uos-update` in chat (`$uos-update` in Codex). It previews changes and asks before applying them. With the session hook or session audit, signed updates can also install between sessions when work is idle. [Disable automatic updates or restore a backup](examples/workspace-and-faq.md#updating-installed-skills).
 
 ## Removal
-Stop active work. Press Ctrl+C in a running queue and `q` in `uos t`. Close the panel tab. Back up `.orchestration/`. Uninstall the plugin in Claude Code, or remove the UOS folders you installed from `.agents/skills/` or `.claude/skills/`. Remove only UOS hook entries. Keep the `uos` command if other projects use it. Leave account files alone. The [removal checklist](examples/start-remove-safety.md#3-remove-uos) covers plugins, shared files and backups.
+Stop active work. Press Ctrl+C in a running queue and `q` in `uos t`. Close the panel tab. Back up `.orchestration/`. Uninstall the plugin in Claude Code. For copied skills, [take the hooks out](examples/autonomous-and-hooks.md#enable-per-client) first, then remove the UOS folders you installed from `.agents/skills/` or `.claude/skills/`. Keep the `uos` command if other projects use it. Leave account files alone. The [removal checklist](examples/start-remove-safety.md#3-remove-uos) covers plugins, shared files and backups.
 
 ## License
 [Update](#updates) · [Remove](#removal) · [MIT](LICENSE) · [Release notes](CHANGELOG.md) · [Contribute](CONTRIBUTING.md) · [Türkçe](README.tr.md)

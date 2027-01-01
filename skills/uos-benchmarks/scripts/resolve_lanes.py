@@ -1569,7 +1569,7 @@ def estimate_burn(
     }
 
 
-def _write_json_atomic(path, payload):
+def _write_json_atomic(path, payload, *, indent=2, ensure_ascii=True):
     """Atomically write JSON to path, preserving mode/umask and rejecting symlinks."""
     target = Path(path)
     if target.is_symlink() or target.parent.is_symlink():
@@ -1580,7 +1580,7 @@ def _write_json_atomic(path, payload):
     if target.parent.is_symlink():
         raise ValueError(f"Refusing to write provider state through symlink parent: {target.parent}")
     mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else None
-    contents = json.dumps(payload, indent=2, ensure_ascii=True, allow_nan=False) + "\n"
+    contents = json.dumps(payload, indent=indent, ensure_ascii=ensure_ascii, allow_nan=False) + "\n"
     if mode is None:
         # Exclusive creation lets the OS apply the process umask without changing it.
         temp = target.with_name(".uos-" + os.urandom(12).hex())

@@ -1314,7 +1314,7 @@ class RelayHookTests(unittest.TestCase):
         original = json.loads(template.read_text())
         old = json.loads(template.read_text())
         old["orchestration-context"].pop("Stop")
-        old["orchestration-safety-gate"]["PreToolUse"][0]["matcher"] = auto_update.AGY_PRE_TOOL_MATCHER
+        old["orchestration-safety-gate"]["PreToolUse"][0]["matcher"] = auto_update.client_hooks.AGY_PRE_TOOL_MATCHER
         old["custom"] = {"Stop": [{"command": "custom-hook"}]}
         path.write_text(json.dumps(old))
         state = {"hooks": [f"antigravity:PreInvocation:{self.root}"]}

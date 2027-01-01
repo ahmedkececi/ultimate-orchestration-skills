@@ -1084,6 +1084,9 @@ def _command_writes_protected_hook_path(command, commands, root, start):
             if hit:
                 return hit
 
+        for script, *action in zip(cmd.args, cmd.args[1:], cmd.args[2:]):
+            if script.endswith("auto_update.py") and action[0] == "hooks" and action[1] in ("off", "never", "prune"):
+                return "the UOS hooks"  # They hold this check.
         if cmd.prog in SHELL_PROGS:
             parts = [part for part in cmd.args + cmd.bodies
                      if not (part in _shell_scripts(cmd) and _script_only_reads(part))]

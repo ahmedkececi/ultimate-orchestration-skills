@@ -38,7 +38,7 @@ curl -fsSL https://raw.githubusercontent.com/ahmedkececi/ultimate-orchestration-
 curl -fsSL https://raw.githubusercontent.com/ahmedkececi/ultimate-orchestration-skills/main/install.sh | sh -s -- --client antigravity
 ```
 
-Çalıştırmadan önce [kurulum betiğini incele](install.sh). Betik, yayımlanan son sürümün arşivini SHA-256 ile doğrular, becerileri kopyalar ve `uos` komutunu eklemeyi dener. Bittiğinde **Done!** yazısını görürsün. Claude eklentisi, işlem sırasında devreye giren [kontrollerle](examples/autonomous-and-hooks.md#türkçe) gelir. Kurulum betiği bunları kapalı bırakır.
+Çalıştırmadan önce [kurulum betiğini incele](install.sh). Betik, yayımlanan son sürümün arşivini SHA-256 ile doğrular, becerileri kopyalar ve `uos` komutunu eklemeyi dener. Bittiğinde **Done!** yazısını görürsün. UOS [kancalarını](examples/autonomous-and-hooks.md#türkçe) da projendeki araç ayarlarına ekler. Kancalar işlemleri denetler ve sohbetini panele bağlar. Diğer ayarların olduğu gibi kalır. Kanca istemiyorsan `--no-hooks` ekle. Claude eklentisi kendi kancalarıyla gelir.
 
 <details><summary>Codex için npx ve diğer kurulum seçenekleri</summary>
 
@@ -160,13 +160,13 @@ Bu komutları **projenin terminalinde** çalıştır. Her işin (*unit*) bir ad�
 
 ## Güvenlik
 - Onayladığın sağlayıcılar gönderdiğin işi görür. Görev metinlerine ve test komutlarına gizli bilgi yazma. [Yerel dosyalarını](examples/workspace-and-faq.md#çalışma-alanı-dosyaları) gizli tut ve Git’e ekleme. Bunlara görev talimatları, model çıktıları, günlükler, kontrol sonuçları, kota verileri ve kilit dosyaları da girer. [`.gitignore` dosyana eklenecek satırlar](examples/workspace-and-faq.md#gitignore-dosyana-eklenecek-satırlar)
-- İşi yapan modelin uzak depoya kod göndermesi, yayın yapması, para harcaması ve canlı sistemleri değiştirmesi yasaktır. Onay istemlerini ve aracın dosya ve komut kısıtlamalarını açık tut. Claude eklentisi işlem sırasında devreye giren [kontrollerle](examples/autonomous-and-hooks.md#türkçe) gelir. Kurulum betiği bunları kapalı bırakır. `orchestration_hook.py` yaygın komutları yakalar ama bazılarını kaçırabilir. [Güvenlik politikası](SECURITY.md)
+- İşi yapan modelin uzak depoya kod göndermesi, yayın yapması, para harcaması ve canlı sistemleri değiştirmesi yasaktır. Onay istemlerini ve aracın dosya ve komut kısıtlamalarını açık tut. UOS [kancaları](examples/autonomous-and-hooks.md#türkçe) işlemleri sen çalışırken denetler. `orchestration_hook.py` yaygın komutları yakalar ama bazılarını kaçırabilir. [Güvenlik politikası](SECURITY.md)
 
 ## Güncelleme
 Claude eklentisi için Claude Code’un eklenti yöneticisini kullan. Kopyalanan becerileri güncellemek için sohbette `/uos-update`, Codex’te `$uos-update` yaz. Önce değişiklikleri gösterir ve onayını ister. Oturum başlangıcında çalışan kanca veya oturum denetimi de açık iş kalmadığında imzalı güncellemeleri oturumlar arasında kurabilir. [Otomatik güncellemeyi kapatma ve yedekten dönme](examples/workspace-and-faq.md#güncelleme-ve-v3-geçişi).
 
 ## Kaldırma
-Çalışan işleri durdur. Kuyrukta Ctrl+C’ye, `uos t` içinde `q` tuşuna bas. Panel sekmesini kapat. `.orchestration/` klasörünü yedekle. Eklentiyi Claude Code’dan kaldır. Dosyaları betikle veya `npx` ile kurduysan `.agents/skills/` veya `.claude/skills/` altında yalnızca kurduğun UOS klasörlerini kaldır. Yalnızca UOS’a ait kanca kayıtlarını sil. Başka projeler kullanıyorsa `uos` komutunu koru. Hesap dosyalarına dokunma. [Kaldırma listesi](examples/start-remove-safety.md#3-uosu-kaldır) eklentileri, paylaşılan dosyaları ve yedekleri de kapsar.
+Çalışan işleri durdur. Kuyrukta Ctrl+C’ye, `uos t` içinde `q` tuşuna bas. Panel sekmesini kapat. `.orchestration/` klasörünü yedekle. Eklentiyi Claude Code’dan kaldır. Dosyaları betikle veya `npx` ile kurduysan önce [kancaları çıkar](examples/autonomous-and-hooks.md#i̇stemciye-göre-etkinleştirme), sonra `.agents/skills/` veya `.claude/skills/` altında yalnızca kurduğun UOS klasörlerini kaldır. Başka projeler kullanıyorsa `uos` komutunu koru. Hesap dosyalarına dokunma. [Kaldırma listesi](examples/start-remove-safety.md#3-uosu-kaldır) eklentileri, paylaşılan dosyaları ve yedekleri de kapsar.
 
 ## Lisans
 [Güncelleme](#güncelleme) · [Kaldırma](#kaldırma) · [MIT](LICENSE) · [Sürüm notları](CHANGELOG.md) · [Katkıda bulun](CONTRIBUTING.md) · [English](README.md)

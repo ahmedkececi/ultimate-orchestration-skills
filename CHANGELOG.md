@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Hooks for everyone.** Until now only the Claude plugin came with the UOS hooks. They ask before risky commands, protect secret files, and connect your chat to the panel and the phone. The installer now sets them up for Claude Code, Codex and Antigravity, and the next update brings them to projects that have none. After `npx skills`, your manager sets them up at the start. Your other settings stay, and the old file is kept in `skill-backups`. In Codex one step is left for you: type `/hooks` and trust them.
+- **Turning the hooks off.** `auto_update.py hooks off` takes out only the UOS hooks, `hooks on` brings them back, and `install.sh --no-hooks` leaves them out. Updates keep your choice. A hook that you take out yourself stays out.
+
+### Fixed
+
+- **Hooks without the skills.** If the UOS folder was removed but its hooks stayed in the settings, Codex could refuse every command. New hooks then do nothing.
+
 ## [4.9.2] - 2027-01-01
 
 You do not need to do anything.

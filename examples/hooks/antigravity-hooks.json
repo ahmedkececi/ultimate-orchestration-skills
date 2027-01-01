@@ -3,7 +3,7 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "python3 -I -B ./skills/uos-benchmarks/scripts/orchestration_hook.py --client antigravity --event session-start",
+        "command": "python3 -I -B -c \"import os,runpy; p='./skills/uos-benchmarks/scripts/orchestration_hook.py'; os.path.isfile(p) and runpy.run_path(p,run_name='__main__')\" --client antigravity --event session-start",
         "timeout": 10
       }
     ]
@@ -15,7 +15,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B ./skills/uos-benchmarks/scripts/orchestration_hook.py --client antigravity --event pre-tool-use",
+            "command": "python3 -I -B -c \"import os,runpy; p='./skills/uos-benchmarks/scripts/orchestration_hook.py'; os.path.isfile(p) and runpy.run_path(p,run_name='__main__')\" --client antigravity --event pre-tool-use",
             "timeout": 10
           }
         ]
@@ -26,14 +26,14 @@
     "PreInvocation": [
       {
         "type": "command",
-        "command": "python3 -I -B ./skills/uos-benchmarks/scripts/orchestration_hook.py --client antigravity --event user-prompt-submit",
+        "command": "python3 -I -B -c \"import os,runpy; p='./skills/uos-benchmarks/scripts/orchestration_hook.py'; os.path.isfile(p) and runpy.run_path(p,run_name='__main__')\" --client antigravity --event user-prompt-submit",
         "timeout": 10
       }
     ],
     "Stop": [
       {
         "type": "command",
-        "command": "python3 -I -B ./skills/uos-benchmarks/scripts/orchestration_hook.py --client antigravity --event stop",
+        "command": "python3 -I -B -c \"import os,runpy; p='./skills/uos-benchmarks/scripts/orchestration_hook.py'; os.path.isfile(p) and runpy.run_path(p,run_name='__main__')\" --client antigravity --event stop",
         "timeout": 10
       }
     ]
