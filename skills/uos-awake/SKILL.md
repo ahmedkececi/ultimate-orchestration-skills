@@ -18,5 +18,5 @@ description: >-
 Add `--lang tr` or `--lang en` for the language of this chat. In Codex, run the command outside the sandbox with a request for approval.
 
 - When the operator says they are leaving, run it without asking and tell them the printed line. Do not run it for a short break or if they want the computer to sleep.
-- It ends by itself after 12 hours. It changes no system setting and the screen may still turn off.
+- It is a temporary request to the computer, not a setting. It ends with `off` or by itself after 12 hours. It changes no system setting and the screen may still turn off.
 - Never say it works with a closed laptop lid.

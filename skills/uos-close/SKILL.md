@@ -11,6 +11,8 @@ The operator decides which pool to close. Never close or open one yourself. A co
 
 `<skills>` is the folder that holds this skill. The script belongs to `uos-benchmarks`, which must be installed beside it. Run it from the project root.
 
+This changes one preference of this project, in `.orchestration/pool-limits.json`. It does not touch the subscription, its sign-in or workers that already run, and `off` ends it.
+
 | Operator writes | Command |
 | --- | --- |
 | `/uos-close claude` (or `chatgpt`, `gemini`, `deepseek`) | `python3 -I -B <skills>/uos-benchmarks/scripts/pool_limits.py --workspace . close claude` |

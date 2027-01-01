@@ -48,9 +48,9 @@ python3 -I -c "import subprocess, sys; subprocess.run(sys.argv[2:], timeout=int(
 
 ## Push with the safety hook
 
-`orchestration_hook.py` blocks `git push` by default.
+`orchestration_hook.py` blocks `git push` by default. The operator chooses the push policy before the night starts, and the default is `no-push`. That choice is the approval for the pushes of this run.
 
-- `branch-only`: `ORCHESTRATION_ALLOW_PUSH=1 git push -u origin autonomous/<YYYYMMDD-HHMM>`. The hook lets this inline form pass only while the `AUTONOMOUS ACTIVE` line in the checkpoint says push `branch-only`, and only to `autonomous/<YYYYMMDD-HHMM>` without force or delete.
+- `branch-only`: `ORCHESTRATION_ALLOW_PUSH=1 git push -u origin autonomous/<YYYYMMDD-HHMM>`. This form does not switch the hook off. The hook still checks the command and lets it pass only while the `AUTONOMOUS ACTIVE` line in the checkpoint says push `branch-only`, and only to `autonomous/<YYYYMMDD-HHMM>` without force or delete.
 - `main`: the operator must start the client with `ORCHESTRATION_ALLOW_PUSH=1` in its environment.
 
 ## Rejections

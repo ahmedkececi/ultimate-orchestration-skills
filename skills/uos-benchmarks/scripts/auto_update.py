@@ -43,8 +43,9 @@ DOWNLOADS = f"https://github.com/{check_updates.DEFAULT_REPO}/releases/download"
 KNOWN = ("uos-add-provider", "uos-astra", "uos-awake", "uos-benchmarks", "uos-close", "uos-fable", "uos-memory", "uos-neon",
          "uos-opus", "uos-overnight", "uos-panel", "uos-protect", "uos-sol", "uos-update")
 MANAGERS = ("astra", "fable", "neon", "opus", "sol")
-# The panel in 4.6.0 and 4.6.1 was missing from fingerprints written by earlier updaters.
-PANEL_SHA256 = "ee5fec327734a708c95f627042e6355f379002b7c5e86608cee325c3fc4b7e42"
+# Updaters before 4.6.0 leave the panel out of their fingerprint. The released panels: 4.6.0 to 4.10.0, and the one after.
+PANEL_SHA256 = ("ee5fec327734a708c95f627042e6355f379002b7c5e86608cee325c3fc4b7e42",
+                "683d69e44d99767be6ec3e8901845a7ae000555d105cca47440e3893f8e6c034")
 MAX_DOWNLOAD = 30 * 1024 * 1024
 MAX_UNPACKED = 120 * 1024 * 1024
 RETRY = timedelta(hours=6)
@@ -218,7 +219,7 @@ def edited(known, skills=SKILLS, pending=None):
         return True
     for name in set(current) - set(names):
         digest = fingerprint(skills, [name])
-        if name == "uos-panel" and digest == PANEL_SHA256:
+        if name == "uos-panel" and digest in PANEL_SHA256:
             continue
         if name in hashes:
             if hashes[name] != digest:

@@ -32,6 +32,6 @@ Set `<updater-skill-dir>` to the installed sibling [uos-benchmarks](../uos-bench
    python3 -I <updater-skill-dir>/scripts/catalogs.py register --workspace /path/to/project --input provider.json
    ```
 
-4. Offer to [connect the selected models](../uos-benchmarks/references/connect-ai.md) with `<updater-skill-dir>/scripts/connect_ai.py`. Ask for the key variable name only. Show the estimate and wait for approval before a paid trial.
+4. Offer to [connect the selected models](../uos-benchmarks/references/connect-ai.md) with `<updater-skill-dir>/scripts/connect_ai.py`. This is a separate, optional step. Ask for the key variable name only, never for the key. Show the estimate and wait for approval before a paid trial.
 
 Report added models, score gaps, prices, provider docs and setup needs. Under `.orchestration/`, registration writes `provider-catalogs.json` and refresh writes `model-measurements.md` and `api-prices.json`. The project profile governs runner authorization, credentials, private data and budget.
