@@ -5,7 +5,7 @@
 
 ## Kotan biter, işin sürer.
 
-**Yapay zekâların sırayla çalışır. Birinin kotası bitince diğeri devam eder.** Yöneticiyi sen seç. O işi dağıtır, ekip aynı anda çalışır, riskli kodu ikinci bir göz kontrol eder.
+**Yapay zekâların aynı anda ve sırayla çalışır. Birinin kotası bitince diğeri devam eder.** Yöneticiyi sen seç. O işi dağıtır, ekip aynı anda çalışır, riskli kodu ikinci bir göz kontrol eder.
 
 Örneğin Codex yönetir, Claude ödeme sayfasını yapar, Gemini aramayla uğraşır, DeepSeek çevirileri hazırlar. Kimin ne yapacağı sana kalmış. Claude Code, Codex ve Antigravity’nin her biri diğerlerini yönetebilir. API anahtarıyla bağladığın bir hesap veya kendi bilgisayarındaki bir model de yönetebilir.
 

@@ -5,7 +5,7 @@
 
 ## Your quota runs out. Your work goes on.
 
-**Your AIs take turns. When one runs out, the next one carries on.** You pick the manager. It hands out the work, the team works in parallel, and a second pair of eyes checks risky code.
+**Your AIs work side by side and take turns. When one runs out, the next one carries on.** You pick the manager. It hands out the work, the team works in parallel, and a second pair of eyes checks risky code.
 
 For example, Codex manages while Claude builds the checkout page, Gemini works on the search and DeepSeek translates. Who does what is up to you. Claude Code, Codex and Antigravity can each manage the others. So can an account with an API key or a model on your own computer.
 
