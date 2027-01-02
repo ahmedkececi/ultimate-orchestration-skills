@@ -29,6 +29,7 @@ If a worker runs out of quota halfway, another one you allow goes on from the sa
 | Your quota ends and the job stops halfway. | **The next AI goes on** from the same files. |
 | One chat does one thing at a time. | **One manager, several jobs** at the same time. |
 | Your best account spends its quota writing code. | The others write. It manages and decides. |
+| One AI does everything while the others sit idle. | The work is shared out by skill and quota. |
 | The AI says “done” and you hope so. | **Your own test decides,** before and after the work. |
 | The author checks its own payment code. | A model from another family checks it. |
 | You untangle a bad change by hand. | **One command** takes back just that job. |

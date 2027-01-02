@@ -29,6 +29,7 @@
 | Kotan biter, iş yarıda kalır. | **Sıradaki yapay zekâ** aynı dosyalardan **devam eder.** |
 | Tek sohbet, aynı anda tek iş. | **Tek yönetici, aynı anda birçok iş.** |
 | En iyi hesabının kotası kod yazmaya gider. | Kodu diğerleri yazar. O yönetir ve karar verir. |
+| Bir yapay zekâ çalışır, diğerleri boş durur. | İş, becerilerine ve kotalarına göre paylaşılır. |
 | Yapay zekâ “bitti” der, sen inanmak zorunda kalırsın. | İşten önce de sonra da **senin testin karar verir.** |
 | Ödeme kodunu yazan, kendini kontrol eder. | Başka aileden bir model kontrol eder. |
 | Kötü bir değişikliği elle ayıklarsın. | **Tek komut** yalnızca o işi geri alır. |

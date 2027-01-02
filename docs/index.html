@@ -440,7 +440,7 @@
   <main class="wrap" id="intro">
     <div class="intro">
       <h1 data-i18n="headline">Your quota runs out. Your work goes on.</h1>
-      <p><strong data-i18n="lead">Quebee (say Q-bee): your AIs take turns. When one runs out, the next one carries on.</strong> <span data-i18n="leadWork">You pick the manager. It hands out the work, the team works in parallel, and a second pair of eyes checks risky code.</span></p>
+      <p><strong data-i18n="lead">Your AIs take turns. When one runs out, the next one carries on.</strong> <span data-i18n="leadWork">You pick the manager. It hands out the work, the team works in parallel, and a second pair of eyes checks risky code.</span></p>
     </div>
     <section id="sim" class="interactive" aria-labelledby="tag">
       <div class="sim-head">
@@ -582,7 +582,7 @@
       </div>
       <div lang="tr">
         <h2>Kotan biter, işin sürer.</h2>
-        <p><strong>Quebee (kyubi diye okunur): yapay zekâların sırayla çalışır. Birinin kotası bitince diğeri devam eder.</strong> Yöneticiyi sen seç. O işi dağıtır, ekip aynı anda çalışır, riskli kodu ikinci bir göz kontrol eder.</p>
+        <p><strong>Yapay zekâların sırayla çalışır. Birinin kotası bitince diğeri devam eder.</strong> Yöneticiyi sen seç. O işi dağıtır, ekip aynı anda çalışır, riskli kodu ikinci bir göz kontrol eder.</p>
         <ol id="tr-story">
           <li><b>Ödeme sayfasını yap.</b> Kodu Claude yazacak, Gemini inceleyecek. Aynı anda ikinci Codex hesabın aramayla uğraşıyor, Kimi çevirileri yapıyor, Qwen de adres formunun testlerini yazıyor. Kupa 10 ₺, kitap 20 ₺, lamba 30 ₺.</li>
           <li><b>Codex işi Claude’a veriyor.</b> Testin 60 ₺ bekliyor. Henüz toplam yok. checkout.py · test_checkout_total</li>
@@ -600,7 +600,7 @@
       <div class="gains">
         <article class="gain card">
           <p data-i18n="filesTitle">Your quota ends and the job stops halfway.</p>
-          <h3 data-i18n="filesText">Another account goes on from the same files.</h3>
+          <h3 data-i18n="filesText">The next AI goes on from the same files.</h3>
           <div class="sample">
             <div class="mini">
               <div class="row"><code>checkout.py</code><span class="pill" data-i18n="saved">Undo point saved</span></div>
@@ -627,10 +627,10 @@
           </div>
         </article>
         <article class="gain card">
-          <p data-i18n="plansTitle">An AI reaches its limit.</p>
-          <h3 data-i18n="plansText">Another AI takes its turn and keeps the work going.</h3>
+          <p data-i18n="plansTitle">One AI does everything while the others sit idle.</p>
+          <h3 data-i18n="plansText">The work is shared out by skill and quota.</h3>
           <div class="sample">
-            <div class="row"><b class="estimate" data-i18n="handoff">Handoff</b><span class="pill" data-i18n="inProgress">In progress</span></div>
+            <div class="row"><b class="estimate" data-i18n="handoff">Shared work</b><span class="pill" data-i18n="inProgress">In progress</span></div>
             <div class="row" aria-hidden="true">
               <span class="track claude"><i style="width:90%"></i></span>
               <span class="track codex"><i style="width:92%"></i></span>
@@ -788,7 +788,7 @@
       dark: "Use dark theme",
       light: "Use light theme",
       headline: "Your quota runs out. Your work goes on.",
-      lead: "Quebee (say Q-bee): your AIs take turns. When one runs out, the next one carries on.",
+      lead: "Your AIs take turns. When one runs out, the next one carries on.",
       leadWork: "You pick the manager. It hands out the work, the team works in parallel, and a second pair of eyes checks risky code.",
       tag: "Simulation · sample numbers",
       manager: "Who manages?",
@@ -903,12 +903,12 @@
       assigned: "{manager} → {first} · checkout.py",
       gains: "What you gain",
       filesTitle: "Your quota ends and the job stops halfway.",
-      filesText: "Another account goes on from the same files.",
+      filesText: "The next AI goes on from the same files.",
       mainTitle: "One chat does one thing at a time.",
       mainText: "One manager, several jobs at the same time.",
-      plansTitle: "An AI reaches its limit.",
-      plansText: "Another AI takes its turn and keeps the work going.",
-      handoff: "Handoff",
+      plansTitle: "One AI does everything while the others sit idle.",
+      plansText: "The work is shared out by skill and quota.",
+      handoff: "Shared work",
       inProgress: "In progress",
       testTitle: "The AI says “done” and you hope so.",
       testText: "Your own test decides, before and after the work.",
@@ -984,7 +984,7 @@
       dark: "Koyu temaya geç",
       light: "Açık temaya geç",
       headline: "Kotan biter, işin sürer.",
-      lead: "Quebee (kyubi diye okunur): yapay zekâların sırayla çalışır. Birinin kotası bitince diğeri devam eder.",
+      lead: "Yapay zekâların sırayla çalışır. Birinin kotası bitince diğeri devam eder.",
       leadWork: "Yöneticiyi sen seç. O işi dağıtır, ekip aynı anda çalışır, riskli kodu ikinci bir göz kontrol eder.",
       tag: "Simülasyon · örnek değerler",
       manager: "Kim yönetsin?",
@@ -1099,12 +1099,12 @@
       assigned: "{manager} → {first} · checkout.py",
       gains: "Ne kazanırsın?",
       filesTitle: "Kotan biter, iş yarıda kalır.",
-      filesText: "Başka bir hesap aynı dosyalardan devam eder.",
+      filesText: "Sıradaki yapay zekâ aynı dosyalardan devam eder.",
       mainTitle: "Tek sohbet, aynı anda tek iş.",
       mainText: "Tek yönetici, aynı anda birçok iş.",
-      plansTitle: "Bir yapay zekânın kotası biter.",
-      plansText: "Sıradaki yapay zekâ işi sürdürür.",
-      handoff: "Devir",
+      plansTitle: "Bir yapay zekâ çalışır, diğerleri boş durur.",
+      plansText: "İş, becerilerine ve kotalarına göre paylaşılır.",
+      handoff: "Paylaşılan iş",
       inProgress: "Sürüyor",
       testTitle: "Yapay zekâ “bitti” der, sen inanmak zorunda kalırsın.",
       testText: "İşten önce de sonra da senin testin karar verir.",
