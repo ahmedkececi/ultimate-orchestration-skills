@@ -41,7 +41,7 @@ Quebee yöneticiye proje kurallarını da öğretir. [Yazılı 28 durumda](evals
 
 ## Filmi izle
 
-https://github.com/user-attachments/assets/d6f263f2-b0fd-4d39-a1d5-8668de3a0be3
+https://github.com/user-attachments/assets/17579ebb-13d9-4b55-95ea-e1ef612717e8
 
 <sub>İngilizce seslendirme ve örnek veriler. [Türkçe altyazıyla izle](https://ahmedkececi.github.io/quebee/?lang=tr#film).</sub>
 

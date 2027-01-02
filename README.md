@@ -41,7 +41,7 @@ Quebee also teaches the manager your project rules. In [28 written situations](e
 
 ## Watch the film
 
-https://github.com/user-attachments/assets/d6f263f2-b0fd-4d39-a1d5-8668de3a0be3
+https://github.com/user-attachments/assets/17579ebb-13d9-4b55-95ea-e1ef612717e8
 
 <sub>With sound and sample data. [Watch with subtitles](https://ahmedkececi.github.io/quebee/#film).</sub>
 
