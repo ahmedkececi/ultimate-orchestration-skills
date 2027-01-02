@@ -1,4 +1,10 @@
 {
+  "5.0.0": {
+    "automatic": [
+      "UOS is now called Quebee. Type qb in the terminal and use the qb- skills in chat, for example /qb-panel."
+    ],
+    "optional": []
+  },
   "4.10.1": {
     "automatic": [
       "The skill texts say more clearly what they change and when you approve. Quebee works as before."

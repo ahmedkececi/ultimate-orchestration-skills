@@ -7,14 +7,14 @@
   },
   "metadata": {
     "description": "Quebee lets your AIs work side by side and take turns. When one runs out of quota, another can carry on.",
-    "version": "4.10.1"
+    "version": "5.0.0"
   },
   "plugins": [
     {
       "name": "quebee",
       "source": "./",
       "description": "Quebee lets your AIs work side by side and take turns. When one runs out of quota, another can carry on. Includes coordinator presets, model scores and provider setup.",
-      "version": "4.10.1",
+      "version": "5.0.0",
       "author": {
         "name": "Ahmed Kececi",
         "url": "https://ahmedkececi.com"

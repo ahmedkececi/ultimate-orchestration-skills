@@ -6,13 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [5.0.0] - 2027-01-02
+
+Ultimate Orchestration Skills (UOS) is now **Quebee**. Say Q-bee: queue and bee. Your AIs work side by side and take turns.
+
+**Coming from UOS?** UOS cannot update itself to Quebee. Install Quebee once with the command in the README. The installer backs up the `uos-*` skills, takes them out and replaces the UOS hooks. The panel starts with new settings. To keep the old ones, close the old panel and rename `~/.config/uos` to `~/.config/quebee` before you open the new one.
+
 ### Changed
 
-- **Quebee.** The project has a new name. Use `qb` in the terminal and `qb-*` skills in chat.
-
+- **New name and logo.** Seven honeycomb cells make the Q.
+- **Shorter commands.** Type `qb` in the terminal and use the `qb-*` skills in chat, for example `/qb-panel` or `/qb-opus`.
 - **New README.** It opens with the team idea, shows what you gain in one table and uses pictures of the new panel on the computer and the phone.
 - **New simulation.** It looks like the panel. You choose who manages and who writes, and see other accounts work on their own jobs at the same time.
-- **Film.** One new line says that you can add all your AIs, even your own, and ten lights draw the logo together.
+- **Film.** One new line says that you can add all your AIs, even your own, and ten lights fill the new logo together.
 
 ## [4.10.1] - 2027-01-01
 

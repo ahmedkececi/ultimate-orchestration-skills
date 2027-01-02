@@ -205,8 +205,8 @@ class PageTests(unittest.TestCase):
         self.assertNotIn("src", films[0])
         self.assertNotIn(".play()", self.script)
         self.assertEqual([attrs for tag, attrs in self.tags if tag == "source"], [{
-            "type": "video/mp4", "src": "https://github.com/ahmedkececi/ultimate-orchestration-skills"
-                                        "/releases/download/v4.10.1/uos-film.mp4"}])
+            "type": "video/mp4", "src": "https://github.com/ahmedkececi/quebee"
+                                        "/releases/download/v5.0.0/quebee-film.mp4"}])
         tracks = [a for tag, a in self.tags if tag == "track"]
         self.assertEqual([(a["src"], a["kind"], a["srclang"]) for a in tracks],
                          [(f"film.{lang}.vtt", "subtitles", lang) for lang in LANGS])
