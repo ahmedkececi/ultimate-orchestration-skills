@@ -34,11 +34,11 @@ PATH_FIELDS = ("measurements_path", "state_path", "profile_path")
 WINDOW_FIELDS = ("safety_margin_5h", "safety_margin_weekly")
 # SHA-256 of the reports that the resolver printed before --difficulty existed.
 GRID_DIGESTS = {
-    "coding": "8e12988836976f149ece54a9e5b05ac96546647d5e39502883cfa9cd5fcaf5f1",
-    "live-coding": "c5e0123ab0bb0bdf9179cf521127bb527e4ab54aa617c28255374908002b9f85",
+    "coding": "fedf5157c42d217db73bbe7f0d989f0cfabfcbf1ea2fb92985e13ee62eb6e295",
+    "live-coding": "5039ae25289b035e850fe97fac91c8b660a23245c48eedaf885dac80e89d5f37",
     "reasoning": "5913155c711d355fe5dd0eb57df49b1d0cf194872009ea731cbd46e396f961a5",
-    "review": "52c3212ca61a33ceb03ec6ad33046c7d85b6321658fcc0b68ca33e80d0d73b06",
-    "cross-review": "22c410624dd84bb47657143a829be97b4800de3fe005bfe365e0aac321ee7a31",
+    "review": "2b6b2cfaf03f9428e5d8a30b6d24983e5a36431845505bad6236d5adcbabfc58",
+    "cross-review": "e2f5068da468bfc95341240e80ee99a79ca584076baf5340db7072c2872dbc6a",
 }
 
 

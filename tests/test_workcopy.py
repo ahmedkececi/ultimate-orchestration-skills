@@ -418,13 +418,13 @@ class WorkcopyTests(unittest.TestCase):
             self.workcopy.snapshot(self.ws, "U-1", ["src"])
         self.workcopy.snapshot(self.ws, "U-2", ["src"])
         self.git("update-ref", "refs/other/keep", self.base)
-        before = self.git("for-each-ref", "refs/qb")
+        before = self.git("for-each-ref", "refs/quebee")
         result = self.cli("prune")
         self.assertEqual(result["refs"], ["refs/quebee/pre-U-1"])
-        self.assertEqual(self.git("for-each-ref", "refs/qb"), before)
+        self.assertEqual(self.git("for-each-ref", "refs/quebee"), before)
         self.cli("prune", "--delete")
-        self.assertNotIn(b"refs/quebee/pre-U-1", self.git("for-each-ref", "refs/qb"))
-        self.assertIn(b"refs/quebee/pre-U-2", self.git("for-each-ref", "refs/qb"))
+        self.assertNotIn(b"refs/quebee/pre-U-1", self.git("for-each-ref", "refs/quebee"))
+        self.assertIn(b"refs/quebee/pre-U-2", self.git("for-each-ref", "refs/quebee"))
         self.assertIn(b"refs/other/keep", self.git("for-each-ref", "refs/other"))
 
     def test_symlink_changes_do_not_follow_targets(self):

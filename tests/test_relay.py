@@ -14,7 +14,7 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-import _test_env  # noqa: F401
+import _test_env
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/qb-benchmarks/scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -2739,7 +2739,8 @@ r.receipt.run_check = execute
 r.watch(Path.cwd().resolve(), "en")
 """
         child = subprocess.run([sys.executable, "-I", "-B", "-c", script, str(Path(__file__).resolve().parent)],
-                               cwd=self.ws, timeout=20)
+                               cwd=self.ws, timeout=20,
+                               env=dict(os.environ, _QUEBEE_TEST_REAL_HOME=str(_test_env.REAL_HOME)))
         self.assertEqual(child.returncode, 23)
         self.assertEqual((self.ws / "effects").read_text(), "python3\n")
         self.watcher = relay.Watcher(self.ws, "en")

@@ -5,7 +5,11 @@ Claude Code spends them without a question in print mode, which Quebee uses. No 
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 import json
+import os
 import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from config_folder import config_dir
 
