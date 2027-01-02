@@ -10,6 +10,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import _test_env  # noqa: F401
+
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
@@ -1017,7 +1019,7 @@ class DispatchOkTests(unittest.TestCase):
             result = run_script(
                 "resolve_lanes.py",
                 "--workspace", str(REPO_ROOT),
-                "--profile", str(REPO_ROOT / "skills" / "uos-astra" / "project-profile.example.md"),
+                "--profile", str(REPO_ROOT / "skills" / "qb-astra" / "project-profile.example.md"),
                 "--role", "coding",
                 "--state", str(state_path),
                 "--now", "2026-11-21T16:00:00Z",
@@ -1050,7 +1052,7 @@ class DispatchOkTests(unittest.TestCase):
                     res = run_script(
                         "resolve_lanes.py",
                         "--workspace", str(REPO_ROOT),
-                        "--profile", str(REPO_ROOT / "skills" / "uos-astra" / "project-profile.example.md"),
+                        "--profile", str(REPO_ROOT / "skills" / "qb-astra" / "project-profile.example.md"),
                         "--role", "coding",
                         "--state", str(state_path),
                         "--now", "2026-11-21T16:00:00Z",

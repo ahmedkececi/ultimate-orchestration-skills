@@ -3,7 +3,9 @@
 from pathlib import Path
 import unittest
 
-SCRIPTS = Path(__file__).resolve().parent.parent / "skills/uos-benchmarks/scripts"
+import _test_env  # noqa: F401
+
+SCRIPTS = Path(__file__).resolve().parent.parent / "skills/qb-benchmarks/scripts"
 
 
 class StdioTests(unittest.TestCase):

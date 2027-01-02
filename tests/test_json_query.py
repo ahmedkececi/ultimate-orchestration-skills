@@ -8,9 +8,11 @@ import sys
 import tempfile
 import unittest
 
+import _test_env  # noqa: F401
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = REPO_ROOT / "skills" / "uos-benchmarks" / "scripts" / "json_query.py"
+SCRIPT = REPO_ROOT / "skills" / "qb-benchmarks" / "scripts" / "json_query.py"
 SPEC = importlib.util.spec_from_file_location("json_query", SCRIPT)
 json_query = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(json_query)

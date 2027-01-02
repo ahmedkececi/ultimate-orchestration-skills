@@ -1,4 +1,4 @@
-"""Zero-dependency unit and CLI tests for uos-benchmarks."""
+"""Zero-dependency unit and CLI tests for qb-benchmarks."""
 
 import json
 import os
@@ -11,10 +11,12 @@ import tempfile
 import time
 import unittest
 
+import _test_env  # noqa: F401
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS_DIR = REPO_ROOT / "skills" / "uos-benchmarks" / "scripts"
-REFS_DIR = REPO_ROOT / "skills" / "uos-benchmarks" / "references"
+SCRIPTS_DIR = REPO_ROOT / "skills" / "qb-benchmarks" / "scripts"
+REFS_DIR = REPO_ROOT / "skills" / "qb-benchmarks" / "references"
 EXAMPLE_MEASUREMENTS = REPO_ROOT / "examples" / "measurements.json"
 
 sys.path.insert(0, str(SCRIPTS_DIR))
@@ -92,9 +94,9 @@ def sample_measurement(
 
 class ReleaseTests(unittest.TestCase):
     def test_update_skill_uses_published_releases_for_both_lookups(self):
-        skill = (REPO_ROOT / "skills/uos-update/SKILL.md").read_text(encoding="utf-8")
+        skill = (REPO_ROOT / "skills/qb-update/SKILL.md").read_text(encoding="utf-8")
         self.assertIn("gh release view", skill)
-        self.assertIn("https://api.github.com/repos/ahmedkececi/ultimate-orchestration-skills/releases/latest", skill)
+        self.assertIn("https://api.github.com/repos/ahmedkececi/quebee/releases/latest", skill)
         self.assertNotIn("git ls-remote", skill)
         self.assertIn("SHA256SUMS", skill)
         self.assertIn("git get-tar-commit-id", skill)
@@ -388,7 +390,7 @@ class CliIntegrationTests(unittest.TestCase):
             self.assertEqual({row["id"] for row in catalogs.registry(ws)[1]}, {"one", "two"})
 
     def test_profiles_and_measurements_from_different_releases_keep_their_lanes(self):
-        profile_text = (REPO_ROOT / "skills" / "uos-astra" / "project-profile.example.md").read_text(encoding="utf-8")
+        profile_text = (REPO_ROOT / "skills" / "qb-astra" / "project-profile.example.md").read_text(encoding="utf-8")
         old_profile_text = profile_text.replace("opus-5-6", "opus-5-5").replace("sonnet-5-6", "sonnet-5-5")
         self.assertNotEqual(old_profile_text, profile_text)
         with tempfile.TemporaryDirectory() as td:

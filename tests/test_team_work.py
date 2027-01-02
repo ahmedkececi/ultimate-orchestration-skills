@@ -8,6 +8,8 @@ from pathlib import Path
 import sys
 from unittest.mock import patch
 
+import _test_env  # noqa: F401
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_unit import Workspace, START, FINISH

@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/uos-benchmarks/scripts/orchestration_hook.py\" --client claude --event session-start",
+            "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/qb-benchmarks/scripts/orchestration_hook.py\" --client claude --event session-start",
             "timeout": 10
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/uos-benchmarks/scripts/orchestration_hook.py\" --client claude --event pre-tool-use",
+            "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/qb-benchmarks/scripts/orchestration_hook.py\" --client claude --event pre-tool-use",
             "timeout": 10
           }
         ]
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/uos-benchmarks/scripts/orchestration_hook.py\" --client claude --event permission-request",
+            "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/qb-benchmarks/scripts/orchestration_hook.py\" --client claude --event permission-request",
             "timeout": 630
           }
         ]
@@ -39,7 +39,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/uos-benchmarks/scripts/orchestration_hook.py\" --client claude --event user-prompt-submit",
+            "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/qb-benchmarks/scripts/orchestration_hook.py\" --client claude --event user-prompt-submit",
             "timeout": 10
           }
         ]
@@ -50,7 +50,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/uos-benchmarks/scripts/orchestration_hook.py\" --client claude --event stop",
+            "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/qb-benchmarks/scripts/orchestration_hook.py\" --client claude --event stop",
             "timeout": 10
           }
         ]
@@ -59,7 +59,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B -c \"import runpy,sys; entry='main'; exec('try: sys.exit(runpy.run_path(sys.argv.pop(1))[entry]())\\nexcept Exception: pass')\" \"${CLAUDE_PLUGIN_ROOT}/skills/uos-benchmarks/scripts/orchestration_hook.py\" --client claude --event wait; exit $LASTEXITCODE",
+            "command": "python3 -I -B -c \"import runpy,sys; entry='main'; exec('try: sys.exit(runpy.run_path(sys.argv.pop(1))[entry]())\\nexcept Exception: pass')\" \"${CLAUDE_PLUGIN_ROOT}/skills/qb-benchmarks/scripts/orchestration_hook.py\" --client claude --event wait; exit $LASTEXITCODE",
             "timeout": 86400,
             "asyncRewake": true
           }
@@ -71,7 +71,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/uos-benchmarks/scripts/orchestration_hook.py\" --client claude --event post-tool-use",
+            "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/qb-benchmarks/scripts/orchestration_hook.py\" --client claude --event post-tool-use",
             "timeout": 10
           }
         ]
@@ -82,7 +82,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/uos-benchmarks/scripts/orchestration_hook.py\" --client claude --event session-end",
+            "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/qb-benchmarks/scripts/orchestration_hook.py\" --client claude --event session-end",
             "timeout": 10
           }
         ]

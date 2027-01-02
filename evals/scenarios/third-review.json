@@ -15,5 +15,5 @@
   "lane": "none",
   "ask_operator": true,
   "rule": "Stop after two failed rounds. At the top tier take the evidence to the operator.",
-  "source": "skills/uos-{preset}/references/delegation-and-verification.md"
+  "source": "skills/qb-{preset}/references/delegation-and-verification.md"
 }

@@ -11,9 +11,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import _test_env  # noqa: F401
+
 
 HERE = Path(__file__).resolve().parent
-SCRIPT = HERE.parent / "skills" / "uos-benchmarks" / "scripts" / "workcopy.py"
+SCRIPT = HERE.parent / "skills" / "qb-benchmarks" / "scripts" / "workcopy.py"
 sys.path.insert(0, str(SCRIPT.parent))
 
 
@@ -74,7 +76,7 @@ class WorkcopyTests(unittest.TestCase):
         index = (self.ws / ".git/index").read_bytes()
         saved = self.workcopy.snapshot(self.ws, "U-1", ["src"])
         self.assertEqual(saved["ignored"], ["src/local.cfg"])
-        self.assertEqual(self.git("show", "refs/uos/pre-U-1:src/ç file"), b"before work\x00")
+        self.assertEqual(self.git("show", "refs/quebee/pre-U-1:src/ç file"), b"before work\x00")
         self.assertEqual(path.read_bytes(), b"before work\x00")
         self.assertEqual(index, (self.ws / ".git/index").read_bytes())
         (self.ws / "src/delete").unlink()
@@ -306,7 +308,7 @@ class WorkcopyTests(unittest.TestCase):
         ignored.unlink()
         self.workcopy.close_copy(self.ws, "U-1")
         self.assertFalse(copy.exists())
-        ref = "refs/uos/copy-U-1"
+        ref = "refs/quebee/copy-U-1"
         self.assertEqual(self.git("show", ref + ":src/new file"), b"working\x00")
         self.assertEqual(self.git("show", ref + "^:src/new file"), b"staged\x00")
         self.assertEqual(self.git("rev-parse", ref + "^^").decode().strip(), head)
@@ -361,7 +363,7 @@ class WorkcopyTests(unittest.TestCase):
         self.assertTrue(copy.exists())
         self.cli("close", "--unit", "U-1", "--discard-ignored")
         self.assertFalse(copy.exists())
-        self.assertEqual(self.git("show", "refs/uos/copy-U-1:src/new.py"), b"kept")
+        self.assertEqual(self.git("show", "refs/quebee/copy-U-1:src/new.py"), b"kept")
 
     def test_combine_refuses_shell_words_before_opening_copies(self):
         data = self.cli("combine", "--unit", "missing", "--check", "true && false", code=2)
@@ -411,18 +413,18 @@ class WorkcopyTests(unittest.TestCase):
         self.assertEqual(self.git("worktree", "list", "--porcelain").count(b"worktree "), 3)
 
     def test_prune_dry_run_and_explicit_delete(self):
-        self.git("update-ref", "refs/uos/old", self.base)
+        self.git("update-ref", "refs/quebee/old", self.base)
         with patch.dict(os.environ, GIT_COMMITTER_DATE="2000-01-01T00:00:00Z"):
             self.workcopy.snapshot(self.ws, "U-1", ["src"])
         self.workcopy.snapshot(self.ws, "U-2", ["src"])
         self.git("update-ref", "refs/other/keep", self.base)
-        before = self.git("for-each-ref", "refs/uos")
+        before = self.git("for-each-ref", "refs/qb")
         result = self.cli("prune")
-        self.assertEqual(result["refs"], ["refs/uos/pre-U-1"])
-        self.assertEqual(self.git("for-each-ref", "refs/uos"), before)
+        self.assertEqual(result["refs"], ["refs/quebee/pre-U-1"])
+        self.assertEqual(self.git("for-each-ref", "refs/qb"), before)
         self.cli("prune", "--delete")
-        self.assertNotIn(b"refs/uos/pre-U-1", self.git("for-each-ref", "refs/uos"))
-        self.assertIn(b"refs/uos/pre-U-2", self.git("for-each-ref", "refs/uos"))
+        self.assertNotIn(b"refs/quebee/pre-U-1", self.git("for-each-ref", "refs/qb"))
+        self.assertIn(b"refs/quebee/pre-U-2", self.git("for-each-ref", "refs/qb"))
         self.assertIn(b"refs/other/keep", self.git("for-each-ref", "refs/other"))
 
     def test_symlink_changes_do_not_follow_targets(self):
@@ -451,7 +453,7 @@ class WorkcopyTests(unittest.TestCase):
         def locked(ws, path):
             from state_lock import file_mutex
             with self.assertRaises(TimeoutError):
-                with file_mutex(ws / ".git/.uos-workcopy.lock", timeout_sec=0):
+                with file_mutex(ws / ".git/.quebee-workcopy.lock", timeout_sec=0):
                     pass
             remove(ws, path)
 

@@ -6,9 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-You do not need to do anything. Only the README, the simulation page and the film change.
-
 ### Changed
+
+- **Quebee.** The project has a new name. Use `qb` in the terminal and `qb-*` skills in chat.
 
 - **New README.** It opens with the team idea, shows what you gain in one table and uses pictures of the new panel on the computer and the phone.
 - **New simulation.** It looks like the panel. You choose who manages and who writes, and see other accounts work on their own jobs at the same time.

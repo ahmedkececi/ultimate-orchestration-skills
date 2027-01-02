@@ -7,8 +7,10 @@ import tempfile
 import unittest
 from unittest import mock
 
+import _test_env  # noqa: F401
 
-SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "skills" / "uos-benchmarks" / "scripts"
+
+SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "skills" / "qb-benchmarks" / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
@@ -88,7 +90,7 @@ class WorkerHookTests(unittest.TestCase):
         self.check_commands("allow", ("gemini --help", "gemini -p 'LANE: gemini 10%'", "swarm --help",
                                       "codex exec 'LANE: gpt-6.2-sol:high 5h 0% wk 0%'",
                                       "claude -p 'LANE: claude:work 5h 12%'",
-                                      "uos run start --unit a", "python3 run.py start", "python3 unit.py start"))
+                                      "qb run start --unit a", "python3 run.py start", "python3 unit.py start"))
         self.assertEqual(self.action("swarm", action="add", brief="work"), "deny")
         self.assertEqual(self.action("swarm", action="add", brief="ŞERİT: gemini %5"), "allow")
         self.assertEqual(self.action("swarm", action="title", name="team"), "allow")

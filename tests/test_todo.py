@@ -10,7 +10,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "skills/uos-benchmarks/scripts"
+import _test_env  # noqa: F401
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills/qb-benchmarks/scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 
@@ -191,7 +193,7 @@ class TodoTests(unittest.TestCase):
 
         todo.add(self.root, "private item; $(some command)")
         capture = []
-        with patch("uos.command_language", return_value="en"), patch("uos.window", side_effect=lambda *a: capture.append(a) or True):
+        with patch("qb.command_language", return_value="en"), patch("qb.window", side_effect=lambda *a: capture.append(a) or True):
             with patch("shutil.which", side_effect=lambda name: name):
                 self.assertEqual(todo.main(["--workspace", str(self.root), "start", "1", "--window", "--client", "codex"]), 0)
         command, workspace = capture.pop()
@@ -210,7 +212,7 @@ class TodoTests(unittest.TestCase):
 
         todo.add(self.root, "Test")
         todo.startup(self.root, "antigravity", manager=lambda: True)
-        with patch("uos.command_language", return_value="en"), patch("shutil.which", side_effect=lambda name: name):
+        with patch("qb.command_language", return_value="en"), patch("shutil.which", side_effect=lambda name: name):
             with patch("sys.stdout", new_callable=io.StringIO) as output:
                 self.assertEqual(todo.main(["--workspace", str(self.root), "start", "1"]), 0)
         lines = output.getvalue().splitlines()

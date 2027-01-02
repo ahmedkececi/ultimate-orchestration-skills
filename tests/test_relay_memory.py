@@ -7,7 +7,9 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "uos-benchmarks" / "scripts"))
+import _test_env  # noqa: F401
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "qb-benchmarks" / "scripts"))
 
 import relay_memory as memory
 import relay_state as store
@@ -96,9 +98,9 @@ class MemoryTests(unittest.TestCase):
 
     def test_words_match_in_turkish_with_other_endings(self):
         rows = talk(("user", "Fatura PDF'lerini hiçbir zaman e-postaya ekleme"), ("manager", "Tamam"),
-                    ("user", "İstatistik sayfası uos_panel.py içinde kalsın"), ("user", "devam et"))
+                    ("user", "İstatistik sayfası quebee_panel.py içinde kalsın"), ("user", "devam et"))
         self.assertEqual([row["id"] for row in memory.related(rows, "faturanın pdf indirmesi bozuk", 4)], [1])
-        self.assertEqual([row["id"] for row in memory.related(rows, "uos_panel.py yavaş", 4)], [3])
+        self.assertEqual([row["id"] for row in memory.related(rows, "quebee_panel.py yavaş", 4)], [3])
         self.assertEqual(memory.fold("IŞIK İstatistik"), memory.fold("ışık istatistik"))
 
     def test_the_small_model_can_only_point_at_what_the_user_wrote(self):
@@ -183,7 +185,7 @@ class RecallTests(unittest.TestCase):
         self.assertEqual([row["id"] for row in rows], [1, 2, 4])
         self.assertEqual([item["id"] for item in memory.valid(rows, memory.decisions(self.ws))], [2])
 
-    def test_what_the_user_wrote_before_uos_joined_comes_along_once(self):
+    def test_what_the_user_wrote_before_quebee_joined_comes_along_once(self):
         lines = [{"type": "user", "timestamp": store.utc_now(), "message": {"content": text}} for text in (
             "Use port 4417.", "<command-name>/model</command-name>", "The shop is called Fern.", "go on", "later")]
         self.old.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")

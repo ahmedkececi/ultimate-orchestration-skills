@@ -12,9 +12,11 @@ import time
 import unittest
 from unittest import mock
 
+import _test_env  # noqa: F401
+
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "skills" / "uos-benchmarks" / "scripts" / "long_output.py"
+SCRIPT = ROOT / "skills" / "qb-benchmarks" / "scripts" / "long_output.py"
 sys.path.insert(0, str(SCRIPT.parent))
 import long_output  # noqa: E402
 
@@ -33,7 +35,7 @@ class LongOutputTests(unittest.TestCase):
         self.project = Path(tmp.name) / "private-project"
         self.home.mkdir()
         self.project.mkdir()
-        self.store = self.home / ".uos-long-output"
+        self.store = self.home / ".quebee-long-output"
         self.env = dict(os.environ, HOME=str(self.home), CLAUDE_PROJECT_DIR=str(self.project))
 
     def run_script(self, *args, payload=""):
@@ -79,7 +81,7 @@ class LongOutputTests(unittest.TestCase):
         self.assertEqual(self.run_script(payload="{"), "")
         for payload in (None, [], {}, event("ü" * 12000), event(12), event(text, interrupted=True),
                         event(text, isImage=True), event(text, persistedOutputPath="already-saved"),
-                        event(text, command="UOS_FULL_OUTPUT=1 run-checks"),
+                        event(text, command="QUEBEE_FULL_OUTPUT=1 run-checks"),
                         dict(event(text), hook_event_name="PreToolUse"), dict(event(text), tool_name="Read"),
                         dict(event(text), tool_input={}), dict(event(text), tool_response=text)):
             self.assertEqual(self.hook(payload), "")
@@ -137,7 +139,7 @@ class LongOutputTests(unittest.TestCase):
         self.assertEqual(self.hook(event(text, f'cat "{path}"')), "")
         self.assertEqual(self.hook(event("private", f'head "{path}"')), "")
         self.assertEqual(self.hook(event(text, f'cat "{path}"', persistedOutputPath="client-copy")), "")
-        self.assertEqual(self.hook(event(text, "UOS_FULL_OUTPUT=1 run-checks")), "")
+        self.assertEqual(self.hook(event(text, "QUEBEE_FULL_OUTPUT=1 run-checks")), "")
         totals = {"shortened": 1, "characters_before": len(text), "characters_after": len(short), "opened": 3}
         self.assertEqual(json.loads(self.run_script("report")), totals)
         self.run_script("clean")

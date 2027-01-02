@@ -1,4 +1,4 @@
-"""Offline checks for the bilingual UOS page, including its actual simulation."""
+"""Offline checks for the bilingual Quebee page, including its actual simulation."""
 
 from html import unescape
 from html.parser import HTMLParser
@@ -10,6 +10,8 @@ import shutil
 import struct
 import subprocess
 import unittest
+
+import _test_env  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGE = ROOT / "docs" / "index.html"
@@ -150,7 +152,7 @@ class PageTests(unittest.TestCase):
         cards = re.findall(r'<article class="gain card">(.*?)</article>', section, re.S)
         self.assertEqual(len(cards), 6)
         for lang, readme in READMES.items():
-            table = re.search(r"^\| (?:Without UOS|UOS olmadan) .+?\n\| --- .*?\n(.+?)\n\n",
+            table = re.search(r"^\| (?:Without Quebee|Quebee olmadan) .+?\n\| --- .*?\n(.+?)\n\n",
                               readme, re.M | re.S).group(1)
             table = re.sub(r"\[([^]]+)\]\([^)]+\)", r"\1", table.replace("**", ""))
             # The README adds the details of the estimate in brackets.
@@ -208,7 +210,7 @@ class PageTests(unittest.TestCase):
         tracks = [a for tag, a in self.tags if tag == "track"]
         self.assertEqual([(a["src"], a["kind"], a["srclang"]) for a in tracks],
                          [(f"film.{lang}.vtt", "subtitles", lang) for lang in LANGS])
-        for name in ["film.jpg", "icon.png", *(a["src"] for a in tracks)]:
+        for name in ["film.jpg", "logo.svg", *(a["src"] for a in tracks)]:
             self.assertTrue(PAGE.with_name(name).is_file(), name)
         for name in ("README.md", "README.tr.md"):
             self.assertRegex((ROOT / name).read_text(encoding="utf-8"),
@@ -220,7 +222,7 @@ class PageTests(unittest.TestCase):
                         if tag == "use":
                             self.assertRegex(attrs[key], r"^#\w+-mark$")
                         else:
-                            self.assertIn(attrs[key], {"icon.png", "panel-general-dark.en.webp"})
+                            self.assertIn(attrs[key], {"logo.svg", "panel-general-dark.en.webp"})
             self.assertNotIn("ping", attrs)
         self.assertNotRegex(self.html, r"(?i)@import\b|\burl\s*\((?!location\.href)")
         self.assertNotRegex(self.script, r"\b(?:fetch|import|sendBeacon)\s*\(|\b(?:XMLHttpRequest|WebSocket|EventSource)\b")

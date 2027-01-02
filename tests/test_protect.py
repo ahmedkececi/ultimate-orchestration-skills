@@ -7,6 +7,8 @@ import sys
 import tempfile
 import unittest
 
+import _test_env  # noqa: F401
+
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
@@ -80,9 +82,9 @@ class ProtectTests(unittest.TestCase):
 
     def test_a_busy_pool_is_suggested_once_and_not_when_protected(self):
         self.usage(claude=10, codex=82, gemini=10)
-        self.assertEqual(sum("/uos-protect chatgpt" in warning for warning in self.resolve()["suggestions"]), 1)
+        self.assertEqual(sum("/qb-protect chatgpt" in warning for warning in self.resolve()["suggestions"]), 1)
         self.write({"codex": None})
-        self.assertFalse(any("/uos-protect" in warning for warning in self.resolve()["suggestions"]))
+        self.assertFalse(any("/qb-protect" in warning for warning in self.resolve()["suggestions"]))
 
     def test_a_closed_pool_gets_no_work_at_all(self):
         self.write({"claude": None}, "close")
@@ -93,7 +95,7 @@ class ProtectTests(unittest.TestCase):
 
     def test_close_is_suggested_at_ninety(self):
         self.usage(claude=10, codex=91, gemini=10)
-        self.assertTrue(any("`/uos-close chatgpt`" in warning for warning in self.resolve()["suggestions"]))
+        self.assertTrue(any("`/qb-close chatgpt`" in warning for warning in self.resolve()["suggestions"]))
 
     def test_command(self):
         self.assertIn("No pool", self.protect("status").stdout)

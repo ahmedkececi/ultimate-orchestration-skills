@@ -16,14 +16,16 @@ from threading import Event
 import unittest
 from unittest import mock
 
+import _test_env  # noqa: F401
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = REPO_ROOT / "skills" / "uos-benchmarks" / "scripts"
+SCRIPTS = REPO_ROOT / "skills" / "qb-benchmarks" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import auto_update  # noqa: E402
 import manager_lock  # noqa: E402
 
-NAMES = ("uos-sol", "uos-astra", "uos-benchmarks", "uos-update", "uos-overnight", "uos-memory", "uos-protect",
-         "uos-close", "uos-panel", "uos-awake")
+NAMES = ("qb-sol", "qb-astra", "qb-benchmarks", "qb-update", "qb-overnight", "qb-memory", "qb-protect",
+         "qb-close", "qb-panel", "qb-awake")
 OLD, NEW = "4.4.0", "4.5.0"
 
 
@@ -50,15 +52,15 @@ class AutoUpdateTests(unittest.TestCase):
 
     @classmethod
     def signers(cls, path):
-        path.write_bytes(b"uos-release " + cls.key.with_suffix(".pub").read_bytes())
+        path.write_bytes(b"quebee-release " + cls.key.with_suffix(".pub").read_bytes())
 
     @classmethod
     def release(cls, folder, version, change=None):
-        root = folder / f"uos-{version}"
+        root = folder / f"quebee-{version}"
         shutil.copytree(REPO_ROOT / "skills", root / "skills", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy(REPO_ROOT / "install.sh", root)
-        (root / "skills" / "uos-benchmarks" / "VERSION").write_bytes(version.encode() + b"\n")
-        cls.signers(root / "skills" / "uos-benchmarks" / "references" / "release-signers")
+        (root / "skills" / "qb-benchmarks" / "VERSION").write_bytes(version.encode() + b"\n")
+        cls.signers(root / "skills" / "qb-benchmarks" / "references" / "release-signers")
         if change:
             change(root)
         data = io.BytesIO()
@@ -66,11 +68,11 @@ class AutoUpdateTests(unittest.TestCase):
             bundle.add(root, root.name)
         archive = data.getvalue()
         sums = folder / "SHA256SUMS"
-        sums.write_bytes(f"{hashlib.sha256(archive).hexdigest()}  uos-{version}.tar.gz\n".encode())
-        subprocess.run([TOOLS[1], "-q", "-Y", "sign", "-f", str(cls.key), "-n", "uos-release", str(sums)],
+        sums.write_bytes(f"{hashlib.sha256(archive).hexdigest()}  quebee-{version}.tar.gz\n".encode())
+        subprocess.run([TOOLS[1], "-q", "-Y", "sign", "-f", str(cls.key), "-n", "quebee-release", str(sums)],
                        check=True, capture_output=True)
         return {"SHA256SUMS": sums.read_bytes(), "SHA256SUMS.sig": (folder / "SHA256SUMS.sig").read_bytes(),
-                f"uos-{version}.tar.gz": archive}
+                f"quebee-{version}.tar.gz": archive}
 
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -82,19 +84,19 @@ class AutoUpdateTests(unittest.TestCase):
         git("init", "-q", str(self.project))
         for name in NAMES:
             shutil.copytree(REPO_ROOT / "skills" / name, self.skills / name, ignore=shutil.ignore_patterns("__pycache__"))
-        (self.skills / "uos-benchmarks" / "VERSION").write_text(OLD + "\n")
+        (self.skills / "qb-benchmarks" / "VERSION").write_text(OLD + "\n")
         # On a slow computer the hook leaves the installer running after five seconds. These tests need its result.
-        script = self.skills / "uos-benchmarks" / "scripts" / "auto_update.py"
+        script = self.skills / "qb-benchmarks" / "scripts" / "auto_update.py"
         code = script.read_bytes()
         self.assertEqual(code.count(b"wait=5.0"), 1)
         script.write_bytes(code.replace(b"wait=5.0", b"wait=60"))
-        self.key_file = self.skills / "uos-benchmarks" / "references" / "release-signers"
+        self.key_file = self.skills / "qb-benchmarks" / "references" / "release-signers"
         self.signers(self.key_file)
         auto_update.remember(self.project, self.skills)
         self.trust()
 
     def trust(self):
-        """As after an update by UOS itself."""
+        """As after an update by Quebee itself."""
         with auto_update._change_state(self.skills) as state:
             state["fingerprint"] = auto_update.record(OLD, self.skills)
 
@@ -114,7 +116,7 @@ class AutoUpdateTests(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ORCHESTRATION"))}
         env["ORCHESTRATION_NO_UPDATE_CHECK"] = "1"
         result = subprocess.run(
-            [sys.executable, "-I", "-B", str(self.skills / "uos-benchmarks" / "scripts" / "orchestration_hook.py"),
+            [sys.executable, "-I", "-B", str(self.skills / "qb-benchmarks" / "scripts" / "orchestration_hook.py"),
              "--client", "codex", "--event", "session-start"],
             input=json.dumps({"cwd": str(self.project), "source": "startup", **payload}), env=env, capture_output=True,
             text=True, encoding="utf-8")
@@ -130,20 +132,20 @@ class AutoUpdateTests(unittest.TestCase):
         self.assertEqual(self.version(), OLD)
         output = self.hook()
         self.assertEqual(self.version(), NEW)
-        self.assertIn(f"[UOS updated] v{OLD} -> v{NEW}", output)
-        self.assertIn("UOS set up its hooks for Codex", output)
+        self.assertIn(f"[Quebee updated] v{OLD} -> v{NEW}", output)
+        self.assertIn("Quebee set up its hooks for Codex", output)
         self.assertIn("1. Codex: type /hooks", output)
         # A command after the answer made the manager answer twice.
         self.assertLess(output.index("auto_update.py\" told"), output.index("Then write one answer, after all commands"))
-        self.assertLess(output.index("[UOS updated]"), output.index("<untrusted_workspace_state>"))
+        self.assertLess(output.index("[Quebee updated]"), output.index("<untrusted_workspace_state>"))
         self.assertEqual((self.orch / "provider-state.json").read_text(), '{"mine": {"status": "ok"}}')
-        self.assertTrue(list((self.project / ".agents/skill-backups/by-target/skills").glob("*/uos-sol/SKILL.md")))
+        self.assertTrue(list((self.project / ".agents/skill-backups/by-target/skills").glob("*/qb-sol/SKILL.md")))
         self.assertFalse((auto_update.home(self.skills) / "staged").exists())
         # The news stops once the manager has passed it on.
-        self.assertIn("[UOS updated]", self.hook())
-        subprocess.run([sys.executable, "-I", "-B", str(self.skills / "uos-benchmarks/scripts/auto_update.py"), "told"],
+        self.assertIn("[Quebee updated]", self.hook())
+        subprocess.run([sys.executable, "-I", "-B", str(self.skills / "qb-benchmarks/scripts/auto_update.py"), "told"],
                        check=True)
-        self.assertNotIn("[UOS updated]", self.hook())
+        self.assertNotIn("[Quebee updated]", self.hook())
 
     def test_open_work_waits(self):
         self.stage()
@@ -200,9 +202,9 @@ class AutoUpdateTests(unittest.TestCase):
 
     def add_neon(self):
         subprocess.run([TOOLS[0], (REPO_ROOT / "install.sh").as_posix(), "--source", REPO_ROOT.as_posix(),
-                        "--dir", self.skills.as_posix(), "--skills", "uos-neon"],
+                        "--dir", self.skills.as_posix(), "--skills", "qb-neon"],
                        cwd=self.project, env=TOOLS[2], check=True, capture_output=True)
-        return self.skills / "uos-neon/SKILL.md"
+        return self.skills / "qb-neon/SKILL.md"
 
     def test_an_edit_to_an_added_skill_survives(self):
         path = self.add_neon()
@@ -216,7 +218,7 @@ class AutoUpdateTests(unittest.TestCase):
 
     def test_a_skill_added_after_staging_gets_the_update(self):
         def change(root):
-            (root / "skills/uos-neon/SKILL.md").write_text("new Neon text")
+            (root / "skills/qb-neon/SKILL.md").write_text("new Neon text")
 
         self.stage(files=self.release(self.project.parent / "new-neon", NEW, change))
         path = self.add_neon()
@@ -225,7 +227,7 @@ class AutoUpdateTests(unittest.TestCase):
         self.assertEqual(path.read_text(encoding="utf-8"), "new Neon text")
 
     def test_a_clean_addition_without_a_local_source_updates_automatically(self):
-        shutil.copytree(REPO_ROOT / "skills/uos-neon", self.skills / "uos-neon")
+        shutil.copytree(REPO_ROOT / "skills/qb-neon", self.skills / "qb-neon")
         calls = []
         report = {"update_available": True, "latest_version": NEW, "notice": "Update available."}
         auto_update.follow(report, self.project, self.skills, calls.append, self.key_file)
@@ -235,17 +237,17 @@ class AutoUpdateTests(unittest.TestCase):
 
     def test_a_removed_skill_stays_removed_after_staging(self):
         self.stage()
-        shutil.rmtree(self.skills / "uos-memory")
+        shutil.rmtree(self.skills / "qb-memory")
         self.assertEqual(self.apply(), NEW)
-        self.assertFalse((self.skills / "uos-memory").exists())
+        self.assertFalse((self.skills / "qb-memory").exists())
 
     def test_a_signed_baseline_still_protects_a_later_edit(self):
         def change(root):
-            (root / "skills/uos-neon/SKILL.md").write_text("older Neon text")
+            (root / "skills/qb-neon/SKILL.md").write_text("older Neon text")
 
         old = self.release(self.project.parent / "old", OLD, change)
-        path = self.skills / "uos-neon/SKILL.md"
-        shutil.copytree(self.project.parent / "old" / f"uos-{OLD}/skills/uos-neon", path.parent)
+        path = self.skills / "qb-neon/SKILL.md"
+        shutil.copytree(self.project.parent / "old" / f"quebee-{OLD}/skills/qb-neon", path.parent)
 
         def fetch(url):
             return self.fetch(old if f"/v{OLD}/" in url else self.files)(url)
@@ -256,18 +258,18 @@ class AutoUpdateTests(unittest.TestCase):
         self.assertEqual(path.read_text(), "my own rule")
 
     def forget(self):
-        """A copied install before its first session: UOS has written down nothing about it yet."""
+        """A copied install before its first session: Quebee has written down nothing about it yet."""
         shutil.rmtree(auto_update.home(self.skills))
 
     def both(self):
         """Serve the release of the installed version too, as GitHub does."""
         old = self.release(self.project.parent / "installed", OLD, lambda root: [
-            shutil.copy(self.skills / "uos-benchmarks" / name, root / "skills" / "uos-benchmarks" / name)
+            shutil.copy(self.skills / "qb-benchmarks" / name, root / "skills" / "qb-benchmarks" / name)
             for name in ("scripts/auto_update.py", "references/release-signers")])
         return lambda url: self.fetch(old if f"/v{OLD}/" in url else self.files)(url)
 
     def test_an_edit_before_the_first_record_survives(self):
-        path, fetch = self.skills / "uos-sol" / "SKILL.md", self.both()
+        path, fetch = self.skills / "qb-sol" / "SKILL.md", self.both()
         for first_session in (False, True):
             with self.subTest(first_session=first_session):
                 self.forget()
@@ -283,31 +285,31 @@ class AutoUpdateTests(unittest.TestCase):
 
     def test_a_clean_copy_without_a_record_updates_by_itself(self):
         self.forget()
-        status = [sys.executable, "-I", "-B", str(self.skills / "uos-benchmarks/scripts/auto_update.py"), "status"]
+        status = [sys.executable, "-I", "-B", str(self.skills / "qb-benchmarks/scripts/auto_update.py"), "status"]
         self.assertIn("Automatic updates: yes", subprocess.run(status, capture_output=True, text=True, check=True).stdout)
         # Git on Windows can write a project's own copy with other line ends, and the main branch can have another icon.
-        path = self.skills / "uos-sol" / "SKILL.md"
+        path = self.skills / "qb-sol" / "SKILL.md"
         path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
-        (self.skills / "uos-benchmarks" / "scripts" / "uos-180.png").write_bytes(b"\x89PNG\0another icon")
+        (self.skills / "qb-benchmarks" / "scripts" / "quebee-180.png").write_bytes(b"\x89PNG\0another icon")
         auto_update.remember(self.project, self.skills)
         self.assertIsNone(auto_update.stage(NEW, self.skills, self.key_file, self.both()))
         self.hook()
         self.assertEqual(self.version(), NEW)
 
     def test_an_edit_to_the_panel_missing_from_an_old_record_is_protected(self):
-        old = [name for name in auto_update.installed(self.skills) if name != "uos-panel"]
+        old = [name for name in auto_update.installed(self.skills) if name != "qb-panel"]
         known = {"version": OLD, "sha256": auto_update.fingerprint(self.skills, old)}
-        with (self.skills / "uos-panel/SKILL.md").open("a") as stream:
+        with (self.skills / "qb-panel/SKILL.md").open("a") as stream:
             stream.write("my own rule")
         self.assertTrue(auto_update.edited(known, self.skills))
 
     def test_bad_downloads_are_refused(self):
-        archive = f"uos-{NEW}.tar.gz"
+        archive = f"quebee-{NEW}.tar.gz"
         stranger = self.project.parent / "stranger"
         subprocess.run([TOOLS[1], "-q", "-t", "ed25519", "-N", "", "-f", str(stranger)], check=True)
         sums = self.project.parent / "SHA256SUMS"
         sums.write_bytes(self.files["SHA256SUMS"])
-        subprocess.run([TOOLS[1], "-q", "-Y", "sign", "-f", str(stranger), "-n", "uos-release", str(sums)],
+        subprocess.run([TOOLS[1], "-q", "-Y", "sign", "-f", str(stranger), "-n", "quebee-release", str(sums)],
                        check=True, capture_output=True)
         other_key = sums.with_name("SHA256SUMS.sig").read_bytes()
         cases = {
@@ -321,12 +323,12 @@ class AutoUpdateTests(unittest.TestCase):
                 self.stage(files=files)
         # A correct signature for one version does not open the door for another.
         with self.assertRaises(ValueError):
-            self.stage("4.6.0", {**self.files, "uos-4.6.0.tar.gz": self.files[archive]})
+            self.stage("4.6.0", {**self.files, "quebee-4.6.0.tar.gz": self.files[archive]})
         self.assertIsNone(self.apply())
         self.assertFalse((auto_update.home(self.skills) / "staged").exists())
 
     def test_runtime_hook_error_only_fails_smoke_run(self):
-        hook = self.skills / "uos-benchmarks/scripts/orchestration_hook.py"
+        hook = self.skills / "qb-benchmarks/scripts/orchestration_hook.py"
         hook.write_bytes(hook.read_bytes().replace(b"sys.exit(main())", b"raise RuntimeError('broken')"))
         self.assertEqual(subprocess.run([sys.executable, "-I", "-B", str(hook)]).returncode, 0)
         self.assertFalse(auto_update.runs(self.skills))
@@ -334,23 +336,23 @@ class AutoUpdateTests(unittest.TestCase):
     def test_rollback_removes_only_new_helpers(self):
         self.stage()
         staged = auto_update.home(self.skills) / "staged"
-        for name in ("uos-extra", "uos-mine"):
-            shutil.copytree(staged / "skills/uos-close", staged / "skills" / name)
-        mine = self.skills / "uos-mine"
+        for name in ("qb-extra", "qb-mine"):
+            shutil.copytree(staged / "skills/qb-close", staged / "skills" / name)
+        mine = self.skills / "qb-mine"
         mine.mkdir()
         (mine / "local").write_text("keep")
         with auto_update._change_state(self.skills) as state:
-            state["skills"].extend(["uos-extra", "uos-mine"])
+            state["skills"].extend(["qb-extra", "qb-mine"])
         with mock.patch.object(auto_update, "runs", return_value=False) as smoke:
             self.assertIsNone(self.apply())
         smoke.assert_called_once()
         self.assertEqual(self.version(), OLD)
-        self.assertFalse((self.skills / "uos-extra").exists())
+        self.assertFalse((self.skills / "qb-extra").exists())
         self.assertEqual([p.name for p in mine.iterdir()], ["local"])
 
     def test_a_release_that_does_not_run_is_not_kept(self):
         def broken(root):
-            (root / "skills/uos-benchmarks/scripts/resolve_lanes.py").write_text("raise SystemExit(3)\n")
+            (root / "skills/qb-benchmarks/scripts/resolve_lanes.py").write_text("raise SystemExit(3)\n")
 
         files = self.release(self.project.parent / "broken", NEW, broken)
         with self.assertRaisesRegex(ValueError, "does not run"):
@@ -362,38 +364,38 @@ class AutoUpdateTests(unittest.TestCase):
         self.assertIsNone(self.apply())
         self.assertEqual((self.version(), auto_update.fingerprint(self.skills)), (OLD, before))
         self.assertIn(NEW, auto_update.load_state(self.skills)["failed"])
-        report = {"update_available": True, "latest_version": NEW, "notice": "Run /uos-update."}
+        report = {"update_available": True, "latest_version": NEW, "notice": "Run /qb-update."}
         text = auto_update.follow(report, self.project, self.skills, self.fail, self.key_file)
         self.assertIn("did not install or run", text)
 
     def test_new_helper_skills_arrive_and_removed_ones_stay_away(self):
-        shutil.rmtree(self.skills / "uos-memory")
+        shutil.rmtree(self.skills / "qb-memory")
         auto_update.save_state({}, self.skills)
         auto_update.remember(self.project, self.skills)
         self.trust()
 
         def extra(root):
-            shutil.copytree(root / "skills/uos-close", root / "skills/uos-extra")
+            shutil.copytree(root / "skills/qb-close", root / "skills/qb-extra")
             script = root / "install.sh"
-            script.write_bytes(script.read_bytes().replace(b"uos-panel uos-awake\"", b"uos-panel uos-awake uos-extra\""))
-            script = root / "skills/uos-benchmarks/scripts/auto_update.py"
-            script.write_bytes(script.read_bytes().replace(b'"uos-fable", ', b'"uos-extra", "uos-fable", ', 1))
+            script.write_bytes(script.read_bytes().replace(b"qb-panel qb-awake\"", b"qb-panel qb-awake qb-extra\""))
+            script = root / "skills/qb-benchmarks/scripts/auto_update.py"
+            script.write_bytes(script.read_bytes().replace(b'"qb-fable", ', b'"qb-extra", "qb-fable", ', 1))
 
         self.stage(files=self.release(self.project.parent / "extra", NEW, extra))
         self.assertEqual(self.apply(), NEW)
-        self.assertTrue((self.skills / "uos-extra" / "SKILL.md").is_file())
-        self.assertFalse((self.skills / "uos-memory").exists())
-        # The new version knows uos-extra and the old one did not. That is no edit by hand.
-        status = subprocess.run([sys.executable, "-I", "-B", str(self.skills / "uos-benchmarks/scripts/auto_update.py"),
+        self.assertTrue((self.skills / "qb-extra" / "SKILL.md").is_file())
+        self.assertFalse((self.skills / "qb-memory").exists())
+        # The new version knows qb-extra and the old one did not. That is no edit by hand.
+        status = subprocess.run([sys.executable, "-I", "-B", str(self.skills / "qb-benchmarks/scripts/auto_update.py"),
                                  "status"], capture_output=True, text=True, check=True)
         self.assertIn("Automatic updates: yes", status.stdout)
 
     def test_an_update_from_4_5_0_is_no_edit(self):
-        old = [name for name in auto_update.installed(self.skills) if name != "uos-panel"]
+        old = [name for name in auto_update.installed(self.skills) if name != "qb-panel"]
         for names in (old, None):  # Written by 4.5.0 during the update, or by 4.6.0 after an install by hand.
             record = {"version": OLD, "sha256": auto_update.fingerprint(self.skills, names)}
             self.assertFalse(auto_update.edited(record, self.skills))
-        with (self.skills / "uos-sol" / "SKILL.md").open("a") as stream:
+        with (self.skills / "qb-sol" / "SKILL.md").open("a") as stream:
             stream.write("my own rule")
         self.assertTrue(auto_update.edited(record, self.skills))
 
@@ -404,7 +406,7 @@ class AutoUpdateTests(unittest.TestCase):
         self.assertIsNone(reason())
         with mock.patch.dict(os.environ, {"ORCHESTRATION_NO_AUTO_UPDATE": "1"}):
             self.assertEqual(reason(), "off")
-        skill = self.skills / "uos-sol" / "SKILL.md"
+        skill = self.skills / "qb-sol" / "SKILL.md"
         text = skill.read_text(encoding="utf-8")
         skill.write_text(text + "\nmy own rule\n", encoding="utf-8")
         self.assertEqual(reason(), "edited")
@@ -413,8 +415,8 @@ class AutoUpdateTests(unittest.TestCase):
         self.key_file.rename(self.key_file.with_name("gone"))
         self.assertEqual(reason(), "unsigned")
         self.key_file.with_name("gone").rename(self.key_file)
-        (self.skills / "uos-memory").rename(self.project / "moved")
-        (self.skills / "uos-memory").symlink_to(self.project / "moved")
+        (self.skills / "qb-memory").rename(self.project / "moved")
+        (self.skills / "qb-memory").symlink_to(self.project / "moved")
         self.assertEqual(reason(), "linked")
         shutil.rmtree(self.project / ".git")
         (self.project / ".git").write_text("gitdir: elsewhere\n")
@@ -423,7 +425,7 @@ class AutoUpdateTests(unittest.TestCase):
         self.assertEqual(auto_update.placement(REPO_ROOT / "skills"), "source")
 
     def test_follow_downloads_once_and_explains(self):
-        report = {"update_available": True, "latest_version": NEW, "notice": "Run /uos-update."}
+        report = {"update_available": True, "latest_version": NEW, "notice": "Run /qb-update."}
         calls = []
         self.assertIn("being downloaded", auto_update.follow(report, self.project, self.skills, calls.append, self.key_file))
         self.assertEqual(calls, [NEW])
@@ -445,7 +447,7 @@ class AutoUpdateTests(unittest.TestCase):
         data = json.loads(codex.read_text())
         data["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": "say done"}]}]
         codex.write_text(json.dumps(data))
-        backup = self.project / ".agents/skill-backups/by-target/skills/20261227T120000Z-000001/uos-benchmarks"
+        backup = self.project / ".agents/skill-backups/by-target/skills/20261227T120000Z-000001/qb-benchmarks"
         backup.mkdir(parents=True)
         (backup / "VERSION").write_text("4.3.1\n")
 
@@ -519,7 +521,7 @@ class AutoUpdateTests(unittest.TestCase):
         hooks.parent.mkdir()
         hooks.write_text('{"hooks": {"SessionStart": [{"hooks": [{"command": "date"}]}]}}')
         text = auto_update.guide(self.project, self.skills)
-        self.assertIn("UOS set up its hooks for Codex.", text)
+        self.assertIn("Quebee set up its hooks for Codex.", text)
         self.assertIn("1. Codex: type /hooks", text)
         saved = json.loads(hooks.read_text())["hooks"]
         self.assertEqual(saved["SessionStart"][0], {"hooks": [{"command": "date"}]})
@@ -531,7 +533,7 @@ class AutoUpdateTests(unittest.TestCase):
     def test_unread_news_is_joined_with_the_next_update(self):
         auto_update.save_state({"told": "4.3.1"}, self.skills)
         self.assertIn("v4.3.1 -> v4.4.0", auto_update.guide(self.project, self.skills))
-        (self.skills / "uos-benchmarks" / "VERSION").write_text(NEW)
+        (self.skills / "qb-benchmarks" / "VERSION").write_text(NEW)
         self.assertIn("v4.3.1 -> v4.5.0", auto_update.guide(self.project, self.skills))
 
     def test_own_files_stay_out_of_git(self):

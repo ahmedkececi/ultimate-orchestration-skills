@@ -11,6 +11,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import _test_env  # noqa: F401
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_session_audit import VALID_LANES_BLOCK, run_cli
 import notify
@@ -145,7 +147,7 @@ class ScheduledCheckTests(unittest.TestCase):
                 self.quota()
                 send.reset_mock()
                 self.scheduled("--notify")
-                send.assert_called_once_with("UOS", "context warnings: 1")
+                send.assert_called_once_with("Quebee", "context warnings: 1")
 
     @patch.object(notify, "send", return_value=True)
     def test_kind_changes_recovery_and_independent_weekly_reminders(self, send):
@@ -154,7 +156,7 @@ class ScheduledCheckTests(unittest.TestCase):
             send.reset_mock()
             output = self.scheduled("--notify", code=4 if archive.exists() or checkpoint.exists() else 0)
             if expected:
-                send.assert_called_once_with("UOS", expected)
+                send.assert_called_once_with("Quebee", expected)
             else:
                 send.assert_not_called()
                 self.assertEqual(output, "")

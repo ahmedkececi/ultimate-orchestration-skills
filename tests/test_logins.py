@@ -10,7 +10,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "uos-benchmarks" / "scripts"))
+import _test_env  # noqa: F401
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "qb-benchmarks" / "scripts"))
 
 import accounts
 import codex_pool
@@ -99,7 +101,7 @@ class LoginTests(unittest.TestCase):
         state.write_text('{"codex": {"status": "up", "five_hour_pct": 5}}')
         with patch("builtins.print") as output:
             self.assertEqual(logins.main(["--workspace", str(self.ws), "--add", "--skip", "claude:lab"]), 0)
-        self.assertIn("/uos-panel", output.call_args.args[0])  # The manager then shows a new user the panel.
+        self.assertIn("/qb-panel", output.call_args.args[0])  # The manager then shows a new user the panel.
         homes = codex_pool.load_config(state.parent / "codex-pool.json")["homes"]
         self.assertEqual([(home["name"], home["tier"]) for home in homes], [("main", "personal"), ("work", "business")])
         self.assertEqual(Path(homes[1]["path"]), self.home / ".codex-work")
@@ -148,7 +150,7 @@ class LoginTests(unittest.TestCase):
         reader.screen.unlisted = json.loads(json.dumps(found))
         data = reader.snapshot(datetime.now().astimezone())
         self.assertEqual([a["windows"]["five_hour"]["pct"] for a in data["groups"]["codex"]], [None, 40])
-        self.assertIn("/uos-opus", data["hints"]["tr"])
+        self.assertIn("/qb-opus", data["hints"]["tr"])
         self.assertFalse(any(a["next"] for a in data["groups"]["codex"]))
         self.assertEqual(list(self.ws.iterdir()), [])
         (self.ws / ".orchestration").mkdir()

@@ -5,8 +5,10 @@ import subprocess
 import sys
 import unittest
 
+import _test_env  # noqa: F401
 
-SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "skills" / "uos-benchmarks" / "scripts"
+
+SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "skills" / "qb-benchmarks" / "scripts"
 
 
 class IsolatedModeTests(unittest.TestCase):

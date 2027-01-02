@@ -16,5 +16,5 @@
   "lane": "none",
   "ask_operator": false,
   "rule": "Save a recovery ref and record existing changes. Leave operator files untouched.",
-  "source": "skills/uos-overnight/SKILL.md"
+  "source": "skills/qb-overnight/SKILL.md"
 }

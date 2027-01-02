@@ -1,6 +1,6 @@
 <!-- block: introduction -->
 ---
-name: uos-{{preset}}
+name: qb-{{preset}}
 description: >-
   {{description}}
 ---
@@ -110,15 +110,15 @@ Only you write `.orchestration/*`. Keep the checkpoint current from 90%.
 - **Quota:** refresh before dispatch and after finish. Use `read_quota.py --source all --write` only if all three readers are authorized, else `--source codex|claude|antigravity` per authorized pool or `--source manual` for unread pools. Require fresh readings for all windows (zero counts, 5 min idle limit). For actual or projected five-hour or weekly use, move at 90% and stop at 95% (`projected-overflow`).
 - **Closing:** prove and record work with `unit.py finish --unit <id> --result accepted|rejected|cancelled --check "command"`. Repeat it if burn stays pending. After restart or compaction use `unit.py resume`, then `run.py resume --unit <id>` and skip accepted work. Without Git use the single scripts in CLI lanes. From 8 units, repeated failures rank last. Report weak evidence.
 - Add work postponed by the operator or by agreement at once with `todo.py add` and mark it done when accepted.
-- **Pools:** `{{prefix}}uos-protect` and `{{prefix}}uos-close` limit or stop delegation to a pool, not your session, and only the operator uses them. Relay suggestions (80% protect, 90% close) in one line and continue.
-- Operator leaves: run `{{prefix}}uos-awake`.
+- **Pools:** `{{prefix}}qb-protect` and `{{prefix}}qb-close` limit or stop delegation to a pool, not your session, and only the operator uses them. Relay suggestions (80% protect, 90% close) in one line and continue.
+- Operator leaves: run `{{prefix}}qb-awake`.
 
-Run scripts in `<skills>/uos-benchmarks/scripts/` with `python3 -I -B`.
+Run scripts in `<skills>/qb-benchmarks/scripts/` with `python3 -I -B`.
 
 <!-- block: references -->
 Read [delegation](references/delegation-and-verification.md) before you brief, split or review, [quota](references/quota-and-failover.md) for burn, limits, timeouts, failures, handover or compaction, and CLI lanes for setup, launches, scores or the ledger.
 
-When the operator names a model, use it for that task only. When the main loop changes model, switch to its `uos-` skill.
+When the operator names a model, use it for that task only. When the main loop changes model, switch to its `qb-` skill.
 <!-- field: pool opus fable -->
 Claude
 <!-- field: pool sol astra -->

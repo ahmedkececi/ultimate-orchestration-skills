@@ -16,9 +16,11 @@ from urllib.error import URLError
 from urllib.request import HTTPSHandler
 from urllib.response import addinfourl
 
+import _test_env  # noqa: F401
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS_DIR = REPO_ROOT / "skills" / "uos-benchmarks" / "scripts"
+SCRIPTS_DIR = REPO_ROOT / "skills" / "qb-benchmarks" / "scripts"
 SCRIPT = SCRIPTS_DIR / "check_updates.py"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
@@ -38,7 +40,7 @@ class CheckUpdatesTests(unittest.TestCase):
 
         def fake_fetch():
             calls.append(1)
-            return ("1.6.0", "https://github.com/ahmedkececi/ultimate-orchestration-skills/releases/tag/v1.6.0")
+            return ("1.6.0", "https://github.com/ahmedkececi/quebee/releases/tag/v1.6.0")
 
         t0 = datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc)
         with tempfile.TemporaryDirectory() as tmp:
@@ -51,7 +53,7 @@ class CheckUpdatesTests(unittest.TestCase):
             self.assertTrue(r1["checked_network"])
             self.assertTrue(r1["update_available"])
             self.assertEqual(len(calls), 1)
-            self.assertIn("/uos-update", r1["notice"])
+            self.assertIn("/qb-update", r1["notice"])
 
             # 6 hours later -> within 24h cooldown, zero network calls, still surfaces cached notice
             r2 = check_updates.check_for_updates(
@@ -124,7 +126,7 @@ class CheckUpdatesTests(unittest.TestCase):
                 interval_hours=24,
                 installed_version="1.5.0",
                 now=t0,
-                fetcher=lambda: ("2.0.0-beta.1", "https://github.com/ahmedkececi/ultimate-orchestration-skills/releases/tag/v2.0.0-beta.1"),
+                fetcher=lambda: ("2.0.0-beta.1", "https://github.com/ahmedkececi/quebee/releases/tag/v2.0.0-beta.1"),
             )
             self.assertEqual(res["status"], "offline")
             self.assertFalse(res["update_available"])
@@ -135,7 +137,7 @@ class CheckUpdatesTests(unittest.TestCase):
 
         def fake_fetch():
             calls.append(1)
-            return ("2.1.0", "https://github.com/ahmedkececi/ultimate-orchestration-skills/releases/tag/v2.1.0")
+            return ("2.1.0", "https://github.com/ahmedkececi/quebee/releases/tag/v2.1.0")
 
         t0 = datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc)
         with tempfile.TemporaryDirectory() as tmp:
@@ -164,7 +166,7 @@ class CheckUpdatesTests(unittest.TestCase):
 
         def fake_fetch():
             calls.append(1)
-            return ("2.0.0", "https://github.com/ahmedkececi/ultimate-orchestration-skills/releases/tag/v2.0.0")
+            return ("2.0.0", "https://github.com/ahmedkececi/quebee/releases/tag/v2.0.0")
 
         t0 = datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc)
         with tempfile.TemporaryDirectory() as tmp:

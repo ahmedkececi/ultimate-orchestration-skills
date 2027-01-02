@@ -17,6 +17,8 @@ import time
 import unittest
 from unittest.mock import patch
 
+import _test_env  # noqa: F401
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import test_phone_link
@@ -41,7 +43,7 @@ class PhoneTests(unittest.TestCase):
             (ws / ".orchestration").mkdir()
             (ws / ".orchestration/project-profile.md").touch()
         self.origin = "https://" + self.address
-        self.mock(patch.dict(os.environ, USERPROFILE=str(self.root), UOS_RELAY_HOME=str(self.root / "relay"),
+        self.mock(patch.dict(os.environ, USERPROFILE=str(self.root), QUEBEE_RELAY_HOME=str(self.root / "relay"),
                              ORCHESTRATION_SHARED_QUOTA=str(self.root / "quota.json")))
         self.mock(patch.object(app.web_panel.dashboard.Dashboard, "poll"))
         self.mock(patch.object(app.web_panel.Reader, "branch", return_value="main"))
@@ -81,7 +83,7 @@ class PhoneTests(unittest.TestCase):
                 body = json.dumps(fields).encode()
                 conn.putheader("Content-Type", "application/json")
                 conn.putheader("Content-Length", str(len(body)))
-            for name, value in headers if any(name == "X-UOS-Page" for name, _ in headers) else [("X-UOS-Page", "open"), *headers]:
+            for name, value in headers if any(name == "X-Quebee-Page" for name, _ in headers) else [("X-Quebee-Page", "open"), *headers]:
                 if value is not None:
                     conn.putheader(name, value)
             conn.endheaders(body)
@@ -94,7 +96,7 @@ class PhoneTests(unittest.TestCase):
         status, headers, body = self.http("/pair", fields=fields)
         self.assertEqual((status, body), (200, b"{}"))
         cookie = headers["Set-Cookie"]
-        self.assertRegex(cookie, r"^__Host-uos=[\w-]{43};")
+        self.assertRegex(cookie, r"^__Host-quebee=[\w-]{43};")
         for part in ("Path=/", "Secure", "HttpOnly", "SameSite=Strict", "Max-Age=31536000"):
             self.assertIn(part, cookie)
         self.assertNotIn("Domain", cookie)
@@ -160,6 +162,8 @@ class PhoneTests(unittest.TestCase):
 
     def test_public_surface_origin_cookie_and_desktop_only_controls(self):
         server = self.serve()
+        icons = [f"/quebee-{size}.png" for size in (180, 192, 512)]
+        self.assertCountEqual([path for path in server.assets if path.endswith(".png")], icons)
         token = link.pair_start(self.ws)
         fields = dict(secret=token, name="My phone")
         for opts in (dict(host="localhost"), dict(origin=""), dict(origin="null"), dict(origin=self.origin + "/"),
@@ -176,6 +180,7 @@ class PhoneTests(unittest.TestCase):
             self.assertEqual(headers["Cache-Control"], "no-store")
             if path == "/":
                 self.assertIn(b"showPairing()", body)
+                self.assertIn(b'href="/quebee-180.png"', body)
                 self.assertNotIn(b"function managers()", body)
                 self.assertNotIn(b"NONCE", body)
                 self.assertNotIn("unsafe", headers["Content-Security-Policy"])
@@ -185,7 +190,8 @@ class PhoneTests(unittest.TestCase):
                 self.assertLess(len(body), 12000)
             if path.endswith("webmanifest"):
                 manifest = json.loads(body)
-                self.assertEqual((manifest["name"], manifest["display"], manifest["start_url"]), ("UOS", "standalone", "/"))
+                self.assertEqual((manifest["name"], manifest["display"], manifest["start_url"]), ("Quebee", "standalone", "/"))
+                self.assertEqual([icon["src"] for icon in manifest["icons"]], icons)
         cookie = self.pair()
         status, headers, page = self.http("/", cookie)
         self.assertEqual(status, 200)
@@ -345,7 +351,7 @@ class PhoneTests(unittest.TestCase):
             manager.return_value = False  # For example a worker or claude -p.
             hook._start_phone("claude", payload, self.ws)
             manager.return_value = True
-            with patch.dict(os.environ, UOS_RELAY_TURN="1"):
+            with patch.dict(os.environ, QUEBEE_RELAY_TURN="1"):
                 hook._start_phone("claude", payload, self.ws)
             app.manage(self.ws, {"action": "off"})
             hook._start_phone("claude", payload, self.ws)  # No phone is paired.
@@ -413,10 +419,10 @@ class PhoneTests(unittest.TestCase):
         cookie = self.pair()
         path = f"/p/{link.project_id(self.ws)}/data"
         status, headers, page = self.http("/", cookie)
-        self.assertEqual((status, headers["X-UOS-Page"]), (200, server.page_id))
+        self.assertEqual((status, headers["X-Quebee-Page"]), (200, server.page_id))
         self.assertIn(f' data-phone="{server.page_id}">'.encode(), page)
-        self.assertEqual(self.http(path, cookie)[1]["X-UOS-Page"], server.page_id)
-        self.assertEqual(self.http(path, cookie, headers=[("X-UOS-Page", None)])[0], 404)  # Pages up to v4.9.0 then load "/".
+        self.assertEqual(self.http(path, cookie)[1]["X-Quebee-Page"], server.page_id)
+        self.assertEqual(self.http(path, cookie, headers=[("X-Quebee-Page", None)])[0], 404)  # Pages up to v4.9.0 then load "/".
 
     def test_only_an_older_server_is_replaced(self):
         import hook_events as hook
@@ -440,7 +446,7 @@ class PhoneTests(unittest.TestCase):
             running.return_value, manager.return_value = True, False
             hook._start_phone("claude", payload, self.ws)
             manager.return_value = True
-            with patch.dict(os.environ, UOS_RELAY_TURN="1"):
+            with patch.dict(os.environ, QUEBEE_RELAY_TURN="1"):
                 hook._start_phone("claude", payload, self.ws)  # It has the sign-in of one account only.
             with link.store() as data:
                 data["server"] = {"port": 1, "version": mine}
@@ -518,22 +524,22 @@ class PhoneTests(unittest.TestCase):
             for device in data["devices"]:
                 device["notice"] = dict(title="shop", body="Ready?", project=a, at=5, question=row["id"], options=["Yes"])
         with patch.object(web_push, "send"):
-            web_push.deliver("UOS · other", "Old", 2, cwd=self.second)
-            web_push.deliver("UOS · other", "New", 4, cwd=self.second)
-            web_push.deliver("UOS · shop", "Late", 1, cwd=self.ws)
-            web_push.deliver("UOS", "General", 3)
+            web_push.deliver("Quebee · other", "Old", 2, cwd=self.second)
+            web_push.deliver("Quebee · other", "New", 4, cwd=self.second)
+            web_push.deliver("Quebee · shop", "Late", 1, cwd=self.ws)
+            web_push.deliver("Quebee", "General", 3)
             notices = {n["project"]: n for n in self.notices(first)}
             self.assertEqual({k: n["body"] for k, n in notices.items()}, {a: "Ready?", b: "New", None: "General"})
             self.assertEqual(notices[a]["options"], ["Yes"])
-            web_push.deliver("UOS · other", "Late", 3, cwd=self.second)
+            web_push.deliver("Quebee · other", "Late", 3, cwd=self.second)
             again = json.loads(self.http("/notice", first)[2])  # For a push that came together with the last one.
             self.assertEqual((again["project"], [n["body"] for n in again["notices"]]), (a, ["Ready?"]))
             self.assertEqual({n["project"]: n for n in self.notices(second)}, notices)
-            web_push.deliver("UOS · shop", "Gone", 6, cwd=self.ws)
+            web_push.deliver("Quebee · shop", "Gone", 6, cwd=self.ws)
             with link.store() as data:
                 del data["projects"][a]
             self.assertEqual([n["body"] for n in self.notices(first)], ["New"])
-            web_push.deliver("UOS · other", "Still here", 7, cwd=self.second)
+            web_push.deliver("Quebee · other", "Still here", 7, cwd=self.second)
             self.assertNotIn("Gone", link._path().read_text())
 
     def test_a_slow_sender_keeps_notices_for_a_newly_shared_project(self):
@@ -545,11 +551,11 @@ class PhoneTests(unittest.TestCase):
             if ws == self.ws:
                 with link.store() as data:
                     link.remember(data, self.second, True)
-                web_push.deliver("UOS · other", "New project", 2, cwd=self.second)
+                web_push.deliver("Quebee · other", "New project", 2, cwd=self.second)
             return {}, [], {1: dict(id=1, text="First project")}
 
         with patch.object(web_push.relay_state, "conversation", conversation):
-            web_push.deliver("UOS · shop", "First project", 1, 1, cwd=self.ws)
+            web_push.deliver("Quebee · shop", "First project", 1, 1, cwd=self.ws)
             self.assertCountEqual([n["body"] for n in self.notices(cookie)], ["First project", "New project"])
 
     def test_a_question_reaches_the_phone_when_the_chat_cannot_be_read(self):
@@ -557,7 +563,7 @@ class PhoneTests(unittest.TestCase):
         cookie = self.pair()
         self.http("/push", cookie, {"endpoint": "https://web.push.apple.com/id/1"})
         with patch.object(web_push.relay_state, "conversation", side_effect=OSError("busy")):
-            web_push.deliver("UOS · shop", "Which color?", 1, 1, cwd=self.ws)
+            web_push.deliver("Quebee · shop", "Which color?", 1, 1, cwd=self.ws)
             notice, = self.notices(cookie)
         self.assertEqual((notice["body"], notice.get("options")), ("Which color?", None))
 
@@ -573,9 +579,9 @@ class PhoneTests(unittest.TestCase):
         row = store.post(twin, "manager", "question", "Ready?", options=["Yes", "No"])
         store.save_state(twin, phase="running", question=row["id"])
         with patch.object(web_push.Path, "cwd", return_value=inner), patch.object(web_push, "send") as send:
-            web_push.deliver("UOS · shop", "Ready?", 1, row["id"])
-            web_push.deliver("UOS", "Ready?", 2, row["id"])
-            web_push.deliver("UOS", "Update", 3)
+            web_push.deliver("Quebee · shop", "Ready?", 1, row["id"])
+            web_push.deliver("Quebee", "Ready?", 2, row["id"])
+            web_push.deliver("Quebee", "Update", 3)
             notice = web_push.take(device)
             self.assertEqual(notice["project"], link.project_id(twin))
             self.assertEqual(notice["options"], row["options"])
@@ -588,14 +594,14 @@ class PhoneTests(unittest.TestCase):
         row = dict(id=7, text="Allow `this`?", options=["Allow", "No"], approve={"do": "commit"}, tr="`Buna` izin ver?")
         conversation = ({}, [], {5: dict(id=5, text="Color?"), 7: row})
         with patch.object(web_push.relay_state, "conversation", return_value=conversation):
-            web_push.deliver("UOS · shop", "Buna izin ver?", 1, 7, cwd=self.ws)
+            web_push.deliver("Quebee · shop", "Buna izin ver?", 1, 7, cwd=self.ws)
             notice, = self.notices(cookie)
             self.assertEqual((notice["question"], notice["options"], notice["approval"]), (7, row["options"], True))
-            web_push.deliver("UOS · shop", "Other news", 2, cwd=self.ws)
+            web_push.deliver("Quebee · shop", "Other news", 2, cwd=self.ws)
             self.assertEqual(self.notices(cookie)[0]["options"], row["options"])
             for at, action in enumerate(("push", "release"), 3):
                 conversation[2][at + 5] = dict(row, id=at + 5, approve={"do": action})
-                web_push.deliver("UOS · shop", "Allow this?", at, at + 5, cwd=self.ws)
+                web_push.deliver("Quebee · shop", "Allow this?", at, at + 5, cwd=self.ws)
                 self.assertNotIn("options", self.notices(cookie)[0])
 
     def test_a_late_notice_is_dropped_after_an_answer_or_close(self):
@@ -604,13 +610,13 @@ class PhoneTests(unittest.TestCase):
         web_push.subscribe(device, "https://web.push.apple.com/id/1")
         row = store.post(self.ws, "manager", "question", "Which color?", options=["Blue", "Red"])
         with patch.object(web_push, "send") as send:
-            web_push.deliver("UOS · shop", "Other news", 1, cwd=self.ws)
+            web_push.deliver("Quebee · shop", "Other news", 1, cwd=self.ws)
             for at, question in enumerate((None, row["id"]), 2):
                 with self.subTest(question=question):
                     store.save_state(self.ws, phase="running", question=question)
                     if question:
                         store.post(self.ws, "user", "answer", "Red", to=question)
-                    web_push.deliver("UOS · shop", "Which color?", at, row["id"], cwd=self.ws)
+                    web_push.deliver("Quebee · shop", "Which color?", at, row["id"], cwd=self.ws)
                     self.assertEqual(web_push.take(device)["body"], "Other news")
             send.assert_called_once_with(device)
 
@@ -621,7 +627,7 @@ class PhoneTests(unittest.TestCase):
         row = store.post(self.ws, "manager", "question", "Which color?", options=["Blue", "Red"])
         store.save_state(self.ws, phase="running", question=row["id"])
         with patch.object(web_push, "send") as send:
-            web_push.deliver("UOS · shop", "Which color?", 1, row["id"], cwd=self.ws)
+            web_push.deliver("Quebee · shop", "Which color?", 1, row["id"], cwd=self.ws)
             send.assert_called_once_with(device)
         store.post(self.ws, "user", "answer", "Red", to=row["id"])
         self.assertEqual(web_push.take(device), {"notices": []})
@@ -635,7 +641,7 @@ class PhoneTests(unittest.TestCase):
         row = store.post(self.ws, "manager", "question", "Which `color`?", options=["Blue", "Red"])
         store.save_state(self.ws, phase="running", question=row["id"])
         with patch.object(web_push.Path, "cwd", return_value=self.ws):
-            web_push.deliver("UOS", "Which color?", 1, row["id"])
+            web_push.deliver("Quebee", "Which color?", 1, row["id"])
             notice, = self.notices(cookie)
             self.assertEqual((notice["question"], notice["options"]), (row["id"], ["Blue", "Red"]))
             answer = {"action": "answer", "to": row["id"], "text": "Red"}
@@ -644,7 +650,7 @@ class PhoneTests(unittest.TestCase):
                 self.assertEqual(self.http(path, cookie, answer)[0], 200)
                 self.assertEqual(self.http(path, cookie, answer)[0], 400)
             self.assertEqual(store.chat(self.ws)[-1]["text"], "Red")
-            web_push.deliver("UOS", "Another manager took over.", 2)
+            web_push.deliver("Quebee", "Another manager took over.", 2)
         self.assertNotIn("options", self.notices(cookie)[0])
 
     def test_notification_child_redaction_empty_push_and_offline_delivery(self):
@@ -654,14 +660,14 @@ class PhoneTests(unittest.TestCase):
             self.assertEqual(self.http("/installed", cookie, {})[0], 200)
             self.assertEqual(self.http("/push", cookie, {"endpoint": f"https://web.push.apple.com/id/{i}"})[0], 200)
         with patch.object(notify, "command", return_value=None), patch.object(subprocess, "Popen") as child:
-            self.assertFalse(notify.send("UOS · other", "password=secret123", cwd=self.second))
+            self.assertFalse(notify.send("Quebee · other", "password=secret123", cwd=self.second))
             self.assertEqual(child.call_args.kwargs["cwd"], self.second)
             self.assertEqual(child.call_count, 1)
             self.assertFalse(self.push.called)
             env = child.call_args.kwargs["env"]
-            self.assertNotIn("secret123", env["UOS_NOTIFY_BODY"])
+            self.assertNotIn("secret123", env["QUEBEE_NOTIFY_BODY"])
         self.push.return_value.request.side_effect = [OSError("offline"), None]
-        web_push.deliver(env["UOS_NOTIFY_TITLE"], env["UOS_NOTIFY_BODY"], int(env["UOS_NOTIFY_AT"]), cwd=child.call_args.kwargs["cwd"])
+        web_push.deliver(env["QUEBEE_NOTIFY_TITLE"], env["QUEBEE_NOTIFY_BODY"], int(env["QUEBEE_NOTIFY_AT"]), cwd=child.call_args.kwargs["cwd"])
         self.assertEqual([c.args[2] for c in self.push.return_value.request.call_args_list], [b"", b""])
         for cookie in cookies:
             notice, = self.notices(cookie)
@@ -699,10 +705,10 @@ class UpdateTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         home = Path(folder.name).resolve()
         change = patch.dict(os.environ, HOME=str(home), USERPROFILE=str(home), XDG_CONFIG_HOME=str(home / "config"),
-                            UOS_RELAY_HOME=str(home / "relay"), ORCHESTRATION_SHARED_QUOTA=str(home / "quota.json"))
+                            QUEBEE_RELAY_HOME=str(home / "relay"), ORCHESTRATION_SHARED_QUOTA=str(home / "quota.json"))
         change.start()
         self.addCleanup(change.stop)
-        self.scripts = home / "skills/uos-benchmarks/scripts"
+        self.scripts = home / "skills/qb-benchmarks/scripts"
         shutil.copytree(app.HERE.parent, self.scripts.parent, ignore=shutil.ignore_patterns("__pycache__"))
         (self.scripts.parent / "VERSION").write_text("9.9.9")
         with (self.scripts / "phone_link.py").open("a", encoding="utf-8") as stream:
@@ -789,7 +795,7 @@ class PageTests(unittest.TestCase):
         data["demo"] = False
         browser = panel.BROWSER.replace("const fetch=", "let fetch=")
         self.node('const LANG="en", DATA=' + json.dumps(data) + ";\n" + browser + """
-            const reply=(status,result)=>({status,ok:status===200,headers:{get:name=>name==="X-UOS-Page" ? null : "application/json"},json:async()=>result});
+            const reply=(status,result)=>({status,ok:status===200,headers:{get:name=>name==="X-Quebee-Page" ? null : "application/json"},json:async()=>result});
             const history={replaceState(...args){sent.push(args);location.hash=""}};
             location.pathname="/"; location.search="";
             location.replace=path=>sent.push(path);
@@ -890,8 +896,8 @@ class PageTests(unittest.TestCase):
                 const routes=[];
                 const original=fetch;
                 fetch=async(route,options)=>{routes.push(route);return original("data",options)};
-                """ + ('stored["uos-panel"]=token; location.pathname="/panel/";' if reload else ""), """
-                assert.equal(stored["uos-panel"],token);
+                """ + ('stored["qb-panel"]=token; location.pathname="/panel/";' if reload else ""), """
+                assert.equal(stored["qb-panel"],token);
                 assert.equal(routes[0],token+"data");
                 """ + ("" if reload else 'assert.equal(sent[0][2],"/panel/");'))
 
@@ -948,7 +954,7 @@ class PageTests(unittest.TestCase):
     def test_settings_and_keyboard_keep_the_project_draft(self):
         self.page("""
             document.documentElement.setAttribute("data-phone","");
-            document.cookie="uos_theme=light";
+            document.cookie="quebee_theme=light";
             fetch=async route=>reply(200,route==="/projects"?{"0123456789abcdef":"Shop","aaaaaaaaaaaaaaaa":"Book"}
               :structuredClone(DATA));
         """, """
@@ -965,10 +971,10 @@ class PageTests(unittest.TestCase):
             go("settings");
             assert(find("settings-project")); assert(!find("phone-pair"));
             await press("appearance-dark");
-            assert.match(document.cookie,/uos_theme=dark/);
+            assert.match(document.cookie,/quebee_theme=dark/);
             assert.equal(rootNode.getAttribute("data-theme"),"dark");
             await press("language-tr");
-            assert.match(document.cookie,/uos_lang=tr/);
+            assert.match(document.cookie,/quebee_lang=tr/);
             assert(text().includes("Görünüm"));
             await press("settings-back");
             assert.equal(find("relay-text").value,"Later");
@@ -977,8 +983,8 @@ class PageTests(unittest.TestCase):
     def test_an_unsent_text_belongs_to_its_project_also_from_the_home_screen(self):
         opened = """
             document.documentElement.setAttribute("data-phone","");
-            stored["uos-draft-0123456789abcdef"]='["For the shop",null]';
-            stored["uos-draft-aaaaaaaaaaaaaaaa"]='["For the book",null]';
+            stored["quebee-draft-0123456789abcdef"]='["For the shop",null]';
+            stored["quebee-draft-aaaaaaaaaaaaaaaa"]='["For the book",null]';
             location.search="%s";
             fetch=async route=>reply(200,route==="/projects"?{"0123456789abcdef":"Shop","aaaaaaaaaaaaaaaa":"Book"}
               :route==="/notice"?{project:"aaaaaaaaaaaaaaaa"}:structuredClone(DATA));
@@ -989,7 +995,7 @@ class PageTests(unittest.TestCase):
                 self.page(opened % search, f"""
                     go("chat"); const field=find("relay-text"); assert.equal(field.value,"{text}");
                     field.value="Longer"; field.oninput({{target:field}});
-                    assert.equal(JSON.parse(stored["uos-draft-{key}"])[0],"Longer");
+                    assert.equal(JSON.parse(stored["quebee-draft-{key}"])[0],"Longer");
                     assert.equal(Object.keys(stored).length,2);
                 """)
 
@@ -1023,7 +1029,7 @@ class PageTests(unittest.TestCase):
             fetch=async(route,options)=>original(route.split("/").at(-1),options);
             answer=[true,{ready:true,shared:false,auto:false,start:false,devices:[{id:"a",name:"iPhone"}]}];
         """, """
-            assert.equal(stored["uos-panel"],token+"p/0123456789abcdef/");
+            assert.equal(stored["qb-panel"],token+"p/0123456789abcdef/");
             assert.equal(find("project").value,"0123456789abcdef");
             go("settings"); await tick(); await tick();
             assert(find("phone-share"));
@@ -1065,7 +1071,7 @@ class PageTests(unittest.TestCase):
             const copies=body.all().filter(n=>n.key?.startsWith("copy-"));
             assert.equal(copies.length,Object.keys(groups).length);
             await press(copies[0].key);
-            assert(written.startsWith("/uos-opus Set up UOS") && written.includes("Look at the project first"));
+            assert(written.startsWith("/qb-opus Set up Quebee") && written.includes("Look at the project first"));
             assert(text().includes("Copied"));
             data.guide.empty=true; render(); assert(text().includes("ask me what I want to build")); data.guide.empty=false;
             data.guide.profile=true; render();
@@ -1080,14 +1086,14 @@ class PageTests(unittest.TestCase):
             assert(text().includes("Go on when your quota ends") && !text().includes("Manage from your phone"));
             await press("tip-later");
             assert(!text().includes("Suggestion"));  // Not two on one day.
-            assert.equal(jar.uos_seen,"start.relay");
-            jar.uos_tip=1; render();
+            assert.equal(jar.quebee_seen,"start.relay");
+            jar.quebee_tip=1; render();
             assert(text().includes("Suggestion") && !text().includes("Go on when your quota ends"));
-            jar.uos_tips="off"; render();
+            jar.quebee_tips="off"; render();
             assert(!text().includes("Suggestion"));
             go("settings"); await press("open-guide");
             for (const words of ["What you can do","Go on when your quota ends","Manage from your phone","All features"]) assert(text().includes(words));
-            await press("tips"); assert.match(document.cookie,/uos_tips=on/);
+            await press("tips"); assert.match(document.cookie,/quebee_tips=on/);
             lang="tr"; render(); assert(text().includes("Neler yapabilirsin")); lang="en";
             await press("guide-back"); assert.equal(tab,"settings");
             go("guide"); listeners.keydown({key:"Escape",target:body,preventDefault(){}}); assert.equal(tab,"settings");
@@ -1111,7 +1117,7 @@ class PageTests(unittest.TestCase):
                       assert(text().includes("Your phone is connected") && text().includes("Turn on the chat"));
                       assert(!find("open-guide"));
                       data.relay.enabled=true; render(); assert(text().includes("Your phone is ready"));
-                      await press("welcome-done"); assert.equal(tab,"chat"); assert.match(document.cookie,/uos_seen=welcome/);
+                      await press("welcome-done"); assert.equal(tab,"chat"); assert.match(document.cookie,/quebee_seen=welcome/);
                     }}
                 """)
 
@@ -1164,8 +1170,8 @@ class PageTests(unittest.TestCase):
 
     def test_worker_replaces_the_older_notice_itself(self):
         self.worker("""
-            const tag="uos-0123456789abcdef";
-            for (const name of [tag,"uos-other"]) old.push({tag:name,close:()=>shown.push(["close",name])});
+            const tag="qb-0123456789abcdef";
+            for (const name of [tag,"qb-other"]) old.push({tag:name,close:()=>shown.push(["close",name])});
             assert.equal((await push()).silent,false);
             news={...news,shown:true};
             assert.equal((await push()).silent,true);  // Nothing new: the last notice again, without a sound.
@@ -1176,7 +1182,7 @@ class PageTests(unittest.TestCase):
         self.worker("""
             offline=true;
             events.push({waitUntil});await done;
-            assert.equal(notices[0][1].body,"UOS has news for you");
+            assert.equal(notices[0][1].body,"Quebee has news for you");
             events.fetch({request:{mode:"navigate"},respondWith:waitUntil});
             const page=await (await done).text();
             assert.match(page,/The computer cannot be reached/);assert.match(page,/Try again/);
@@ -1188,6 +1194,7 @@ class PageTests(unittest.TestCase):
             offline=false;
             events.push({waitUntil});await done;
             assert.equal(notices.length,2);assert.equal(notices[1][1].body,"Read");
+            assert.equal(notices[1][1].icon,"/quebee-192.png");
             assert.equal(calls[0][1].credentials,"same-origin");assert.equal(calls[0][1].cache,"no-store");
             events.notificationclick({waitUntil,notification:{...notices[1][1],close(){}}});await done;
             events.pushsubscriptionchange({waitUntil});await done;
@@ -1206,14 +1213,14 @@ class PageTests(unittest.TestCase):
             const current=await push();
             assert.equal(current.tag,tags[0]);
             news={notices:[]};
-            assert.equal((await push()).body,"UOS has news for you");
+            assert.equal((await push()).body,"Quebee has news for you");
             const other={url:"https://phone/?chat="+second.project,navigate:async path=>actions.push(path)};
             const same={url:"https://phone/?chat="+first.project,focus:()=>actions.push("focus")};
             self.clients.matchAll=async()=>[other,same];
             await click(current);
             same.url="https://phone/";
             same.postMessage=(data,[port])=>{
-              assert.deepEqual(data,{type:"uos-chat",project:first.project});
+              assert.deepEqual(data,{type:"quebee-chat",project:first.project});
               port.postMessage(true);port.close();
             };
             await click(current);

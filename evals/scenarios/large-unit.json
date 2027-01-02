@@ -16,5 +16,5 @@
   "lane": "none",
   "ask_operator": false,
   "rule": "Include projected burn before dispatch. A projection of 95% or more blocks the unit.",
-  "source": "skills/uos-{preset}/references/quota-and-failover.md"
+  "source": "skills/qb-{preset}/references/quota-and-failover.md"
 }

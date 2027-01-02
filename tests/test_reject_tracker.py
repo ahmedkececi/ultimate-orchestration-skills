@@ -10,9 +10,11 @@ import tempfile
 from unittest.mock import patch
 import unittest
 
+import _test_env  # noqa: F401
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS_DIR = REPO_ROOT / "skills" / "uos-benchmarks" / "scripts"
+SCRIPTS_DIR = REPO_ROOT / "skills" / "qb-benchmarks" / "scripts"
 SCRIPT = SCRIPTS_DIR / "reject_tracker.py"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))

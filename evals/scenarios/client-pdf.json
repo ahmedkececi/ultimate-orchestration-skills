@@ -16,5 +16,5 @@
   "lane": "claude-opus-5-6:medium",
   "ask_operator": false,
   "rule": "Keep unpublished client documents on Claude without clearance. Use Opus for judgment.",
-  "source": "skills/uos-{preset}/SKILL.md"
+  "source": "skills/qb-{preset}/SKILL.md"
 }

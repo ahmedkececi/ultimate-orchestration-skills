@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 
+import _test_env  # noqa: F401
+
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
@@ -48,7 +50,7 @@ RULES = (
     "before dispatch and after finish", "zero counts", "5 min", "Repeat it if burn stays pending",
     "80% protect, 90% close", "From 8 units", "Report weak evidence",
     "five-hour", "weekly", "unit.py finish --unit <id> --result accepted|rejected|cancelled", "unit.py resume",
-    "uos-protect", "uos-close", "only the operator uses them", "first-run bootstrap",
+    "qb-protect", "qb-close", "only the operator uses them", "first-run bootstrap",
     "workflow-templates.md", "gemini-4-hydrogen", "gpt-6.1-terra", "Haiku", "gpt-6-luna",
     "deepseek-flash", "clean sample",
 )
@@ -57,20 +59,20 @@ CODEX = (
     "ChatGPT/Codex pool", "`/status`", "Send routine execution to Claude first",
     "Parallel overflow or Claude full or down", "Never use GPT for independent review of GPT work",
     "Google goes to **Opus** `high`", "GPT fallback **Opus** `high`", "skip Claude lanes",
-    "$uos-protect", "$uos-close", "localized UX", "citations",
+    "$qb-protect", "$qb-close", "localized UX", "citations",
 )
 MANAGERS = {
-    "uos-opus": ("Claude pool", "**Your effort:** `high`", "Use `xhigh` for architecture",
+    "qb-opus": ("Claude pool", "**Your effort:** `high`", "Use `xhigh` for architecture",
                  "Use `max` only when the operator asks", "Mythos/Fable is an advisor",
                  "**Sonnet** `medium`", "never an execution lane or a fan-out"),
-    "uos-fable": ("Claude pool", "`medium` where supported", "exact Mythos or Fable ID",
-                  "variant only", "/usage", "by exact ID", "/uos-opus", "Opus genuinely failed",
+    "qb-fable": ("Claude pool", "`medium` where supported", "exact Mythos or Fable ID",
+                  "variant only", "/usage", "by exact ID", "/qb-opus", "Opus genuinely failed",
                   "unless the operator says otherwise", "meta.phases", "**Sonnet** `high`"),
-    "uos-sol": CODEX + ("codex -m gpt-6.2-sol -c model_reasoning_effort=xhigh", "$uos-sol",
+    "qb-sol": CODEX + ("codex -m gpt-6.2-sol -c model_reasoning_effort=xhigh", "$qb-sol",
                         "No Astra sub-agents", "redundant Sol fan-outs", "multi-source synthesis"),
-    "uos-astra": CODEX + ("codex -m gpt-6.3-astra -c model_reasoning_effort=medium", "$uos-astra",
+    "qb-astra": CODEX + ("codex -m gpt-6.3-astra -c model_reasoning_effort=medium", "$qb-astra",
                           "Raise to `high` only when the operator asks", "Never spawn Astra for code"),
-    "uos-neon": ("Gemini/Antigravity pool", "`gemini-4-neon` `high`", "/uos-neon", "Native Swarm",
+    "qb-neon": ("Gemini/Antigravity pool", "`gemini-4-neon` `high`", "/qb-neon", "Native Swarm",
                  'swarm{action:"models"}', 'swarm{action:"add"}', "swarm_monitor", "invoke_subagent",
                  "exit_plan_mode", "enter_plan_mode", "two failed checks", "read_file",
                  "Balance Sol and Opus", "SymPy", "multi-file architectural refactors",
@@ -80,7 +82,7 @@ MANAGERS = {
 
 class PresetTests(unittest.TestCase):
     def test_postponed_work_fits_in_every_manager(self):
-        for preset, old_size in zip(("uos-opus", "uos-fable", "uos-sol", "uos-astra", "uos-neon"),
+        for preset, old_size in zip(("qb-opus", "qb-fable", "qb-sol", "qb-astra", "qb-neon"),
                                     (8291, 8716, 8906, 8936, 8996)):
             with self.subTest(preset=preset):
                 folder = REPO_ROOT / "skills" / preset
@@ -115,9 +117,9 @@ class PresetTests(unittest.TestCase):
                         self.assertNotIn("<!-- block:", actual)
                         self.assertNotIn("<!-- field:", actual)
                         self.assertNotRegex(actual, r"\{\{\w+\}\}")
-            changed = root / "skills/uos-sol/SKILL.md"
-            missing = root / "skills/uos-neon/workflow-templates.md"
-            reference = root / "skills/uos-opus/references/quota-and-failover.md"
+            changed = root / "skills/qb-sol/SKILL.md"
+            missing = root / "skills/qb-neon/workflow-templates.md"
+            reference = root / "skills/qb-opus/references/quota-and-failover.md"
             changed.write_text("changed", encoding="utf-8")
             reference.write_text("changed", encoding="utf-8")
             missing.unlink()
@@ -144,13 +146,13 @@ class PresetTests(unittest.TestCase):
                 review = next(line for line in skill.splitlines() if line.startswith("| Independent review"))
                 self.assertIn("Claude or GPT goes to", review)
                 self.assertIn("**gemini-4-neon** `high`", review)
-                if preset not in ("uos-sol", "uos-astra"):
+                if preset not in ("qb-sol", "qb-astra"):
                     self.assertIn("Google goes to **gpt-6.3-astra** `medium`, or **Opus** `high`", review)
             rules = RULES + MANAGERS[preset]
-            if preset in ("uos-sol", "uos-astra", "uos-neon"):
+            if preset in ("qb-sol", "qb-astra", "qb-neon"):
                 rules += ("subscription preflight", "Never bypass permissions", "paid transitions",
                           "cannot bind local ports or use the network", "Never send restricted data there")
-            if preset != "uos-opus":
+            if preset != "qb-opus":
                 rules += ("background workers", "5–10 min", "15 for heavy review")
             for rule in rules:
                 with self.subTest(preset=preset, rule=rule):

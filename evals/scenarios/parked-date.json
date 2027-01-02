@@ -15,5 +15,5 @@
   "lane": "none",
   "ask_operator": true,
   "rule": "A parked target needs operator approval recorded in the tracker. A date alone is insufficient.",
-  "source": "skills/uos-{preset}/workflow-templates.md"
+  "source": "skills/qb-{preset}/workflow-templates.md"
 }

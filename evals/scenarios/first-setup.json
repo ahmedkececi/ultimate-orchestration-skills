@@ -15,5 +15,5 @@
   "lane": "none",
   "ask_operator": true,
   "rule": "During first setup confirm pools, boundaries, trackers and checks before authorization.",
-  "source": "skills/uos-{preset}/references/cli-lanes-and-ledger.md"
+  "source": "skills/qb-{preset}/references/cli-lanes-and-ledger.md"
 }

@@ -1,4 +1,4 @@
-"""Compare Codex's own compaction with the refresh of UOS on the same chat. It spends quota of the login in CODEX_HOME.
+"""Compare Codex's own compaction with the refresh of Quebee on the same chat. It spends quota of the login in CODEX_HOME.
 
 python3 measure.py [seed ...]   With WAYS=refresh only that way. One line of JSON for each seed and way. One after the other, or the provider slows down.
 """
@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/uos-benchmarks/scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills/qb-benchmarks/scripts"))
 MODEL, EFFORT = os.environ.get("MODEL", "gpt-6.3-astra"), "low"
 AREAS = ("login", "billing", "search", "export", "mail", "calendar", "upload", "report", "backup", "profile", "invoice", "archive")
 WORDS = "cache token route worker index batch label query cursor event queue shard lease retry stream field merge patch scope trace".split()

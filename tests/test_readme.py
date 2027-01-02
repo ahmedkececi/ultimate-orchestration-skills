@@ -7,12 +7,14 @@ import sys
 import unittest
 from urllib.parse import unquote, urlsplit
 
+import _test_env  # noqa: F401
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_skills import REPO_ROOT, extract_markdown_heading_anchors, strip_fenced_code_blocks
 from api_accounts import PROVIDERS
 
 
-SITE = "https://ahmedkececi.github.io/ultimate-orchestration-skills/"
+SITE = "https://ahmedkececi.github.io/quebee/"
 READMES = {"en": "README.md", "tr": "README.tr.md"}
 FEATURES = {"en": "docs/features.md", "tr": "docs/features.tr.md"}
 
@@ -75,7 +77,7 @@ class ReadmeTests(unittest.TestCase):
                 ordered.append([destination(link) for link in entries])
             flat = [guide for group in ordered for guide in group]
             self.assertEqual(len(flat), 48, FEATURES[lang])
-            self.assertEqual(flat.count("../skills/uos-awake/SKILL.md"), 1)
+            self.assertEqual(flat.count("../skills/qb-awake/SKILL.md"), 1)
             return ordered
 
         self.assertEqual(guides("en"), guides("tr"))

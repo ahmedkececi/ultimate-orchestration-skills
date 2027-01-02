@@ -11,6 +11,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import _test_env  # noqa: F401
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import test_web_panel as web  # noqa: E402
@@ -98,8 +100,8 @@ const stored={}, sessionStorage={getItem:k=>stored[k] ?? null, setItem:(k,v)=>{s
 const location={hash:"#"+LANG,pathname:"/token/"}, navigator={language:LANG};
 let sent=[], answer=null, pages=[], reads=[];
 const fetch=async(route,options)=>{
-  if (route==="data" && options.headers["X-UOS-Chat"]) {
-    reads.push(options.headers["X-UOS-Chat"]);
+  if (route==="data" && options.headers["X-Quebee-Chat"]) {
+    reads.push(options.headers["X-Quebee-Chat"]);
     return {ok:true,status:200,headers:{get:()=>"application/json"},json:async()=>pages.shift()};
   }
   if (route==="data") return {ok:true,status:200,headers:{get:()=>"application/json"},json:async()=>structuredClone(DATA)};
@@ -252,7 +254,7 @@ class RelayPanelTests(unittest.TestCase):
             seen.append(self.act(**dict(data, request="wrong"))[0])
             seen.append(self.act(**data)[0])
             seen.append(self.act(**data)[0])
-        with patch.dict(os.environ, UOS_RELAY_HOME=str(self.root / "relay"), CI="", CLAUDE_CODE_ENTRYPOINT="cli"), \
+        with patch.dict(os.environ, QUEBEE_RELAY_HOME=str(self.root / "relay"), CI="", CLAUDE_CODE_ENTRYPOINT="cli"), \
                 patch.object(self.reader, "relay", REAL), patch.object(REAL, "candidates", return_value=[]), \
                 patch("notify.send", side_effect=respond), patch.object(hook, "PERMISSION_WAIT", 5):
             (self.ws / ".orchestration/project-profile.md").touch()
@@ -269,14 +271,14 @@ class RelayPanelTests(unittest.TestCase):
 
     def test_waiting_page_gets_the_answer_ahead_of_the_dashboard(self):
         self.serve(False)
-        with patch.dict(os.environ, UOS_RELAY_HOME=str(self.root / "relay")), \
+        with patch.dict(os.environ, QUEBEE_RELAY_HOME=str(self.root / "relay")), \
                 patch.object(self.reader, "relay", REAL), patch.object(REAL, "candidates", return_value=[]):
             (self.ws / ".orchestration/project-profile.md").touch()
             REAL.set_enabled(self.ws, True)
             REAL.save_state(self.ws, phase="watching", beat=REAL.utc_now())
             row = REAL.post(self.ws, "user", "message", "go", place="panel")
             def get(after):
-                return self.request(self.path + "data", headers=[("X-UOS-Chat", str(after))])
+                return self.request(self.path + "data", headers=[("X-Quebee-Chat", str(after))])
             self.assertEqual(get("bad")[0], 400)
             def reply(_):
                 REAL.post(self.ws, "manager", "message", "yes", _source="private")
@@ -288,7 +290,7 @@ class RelayPanelTests(unittest.TestCase):
             answer = json.loads(body)["relay"]["chat"][-1]
             self.assertEqual(answer["text"], "yes")
             with patch.object(self.reader, "relay_snapshot", side_effect=AssertionError):
-                headers = [("X-UOS-Chat", str(row["id"])), ("X-UOS-Chat-Only", "1")]
+                headers = [("X-Quebee-Chat", str(row["id"])), ("X-Quebee-Chat-Only", "1")]
                 status, _, body = self.request(self.path + "data", headers=headers)
                 self.assertEqual((status, json.loads(body)["chat"][-1]), (200, answer))
                 self.assertNotIn("private", body)
@@ -299,14 +301,14 @@ class RelayPanelTests(unittest.TestCase):
                 wait.assert_called_once()
             question = REAL.post(self.ws, "manager", "question", "Which?", options=["A", "B"])
             REAL.save_state(self.ws, question=question["id"])
-            headers = [("X-UOS-Chat", str(answer["id"])), ("X-UOS-Chat-Only", "1")]
+            headers = [("X-Quebee-Chat", str(answer["id"])), ("X-Quebee-Chat-Only", "1")]
             status, _, body = self.request(self.path + "data", headers=headers)
             self.assertEqual((status, json.loads(body)["relay"]["question"]["id"]), (200, question["id"]))
 
     def test_phone_wait_uses_only_the_selected_project_reader(self):
         import phone_server
 
-        handler = unittest.mock.Mock(headers={"X-UOS-Chat": "7", "X-UOS-Page": "new"})
+        handler = unittest.mock.Mock(headers={"X-Quebee-Chat": "7", "X-Quebee-Page": "new"})
         key = "a" * 16
         reader = web_panel.Reader(self.ws, False)
         handler.project = lambda *args: web_panel.Handler.project(handler, *args)
@@ -433,7 +435,7 @@ class RelayPanelTests(unittest.TestCase):
 
     def test_the_real_relay_state_keeps_the_contract(self):
         with tempfile.TemporaryDirectory() as home, patch.object(web_panel, "relay_state", REAL), \
-                patch.dict(os.environ, HOME=home, USERPROFILE=home, UOS_RELAY_HOME=str(Path(home).resolve() / "relay")):
+                patch.dict(os.environ, HOME=home, USERPROFILE=home, QUEBEE_RELAY_HOME=str(Path(home).resolve() / "relay")):
             reader = web_panel.Reader(self.ws, False)
             reader.starter = subprocess.Popen([sys.executable, "-c", ""])  # start_relay is replaced in these tests.
             reader.starter.wait()
@@ -695,12 +697,12 @@ class RelayPanelTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
     def test_project_list_is_as_wide_as_the_chosen_name(self):
         page = """
-            choices={a:"UOS",b:"a-much-longer-project-name"}; current="a"; render();
+            choices={a:"Quebee",b:"a-much-longer-project-name"}; current="a"; render();
             const shown=()=>$("#project").childNodes[0].getAttribute("data-name");
             out.push(shown()); current="b"; render(); out.push(shown());
-            choices={a:"UOS"}; render(); out.push($("#project").childNodes[0].getAttribute("data-name") ?? null);
+            choices={a:"Quebee"}; render(); out.push($("#project").childNodes[0].getAttribute("data-name") ?? null);
         """
-        self.assertEqual(self.run_page(page), ["UOS", "a-much-longer-project-name", None])
+        self.assertEqual(self.run_page(page), ["Quebee", "a-much-longer-project-name", None])
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
     def test_api_manager_controls_and_cost(self):
@@ -1191,7 +1193,7 @@ class RelayPanelTests(unittest.TestCase):
     def test_a_draft_never_answers_a_question_that_came_later(self):
         out = self.run_page('''go("chat"); const field=find("relay-text"); field.value="Yes"; field.oninput({target:field});
             DATA.relay.at+=1; DATA.relay.question={...DATA.relay.question,id:77}; await load(); answer=[true,{message:"Sent."}];
-            await press("relay-send"); out.push(sent.length,$("#toast").textContent,JSON.parse(stored["uos-draft-/token/"])); await press("relay-send");
+            await press("relay-send"); out.push(sent.length,$("#toast").textContent,JSON.parse(stored["quebee-draft-/token/"])); await press("relay-send");
             out.push(sent[0][1],Object.keys(stored).length);''')
         # A page that loads again in the same window gets the text back with its question.
         self.assertEqual(out, [0, "There is a new question. Read it, then send again.", ["Yes", 77],

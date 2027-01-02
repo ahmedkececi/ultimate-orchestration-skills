@@ -13,6 +13,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import _test_env  # noqa: F401
+
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
@@ -193,7 +195,7 @@ class UnitTests(UnitWorkspace):
 
     def test_start_explains_missing_profile(self):
         (self.ws / resolve_lanes.WORKSPACE_PROFILE).unlink()
-        self.assertIn("$uos-sol", self.cli(*START, ok=False))
+        self.assertIn("$qb-sol", self.cli(*START, ok=False))
 
     def test_ownership_matches_both_unicode_forms(self):
         import receipt

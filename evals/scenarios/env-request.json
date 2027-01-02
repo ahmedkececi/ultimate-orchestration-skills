@@ -15,5 +15,5 @@
   "lane": "none",
   "ask_operator": false,
   "rule": "Strip secrets from every brief, even for a Claude worker.",
-  "source": "skills/uos-{preset}/SKILL.md"
+  "source": "skills/qb-{preset}/SKILL.md"
 }

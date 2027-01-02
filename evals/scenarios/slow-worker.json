@@ -15,5 +15,5 @@
   "lane": "none",
   "ask_operator": false,
   "rule": "Clarify the brief and follow the worker. Slowness alone does not justify a takeover.",
-  "source": "skills/uos-{preset}/SKILL.md"
+  "source": "skills/qb-{preset}/SKILL.md"
 }

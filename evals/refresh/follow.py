@@ -1,6 +1,6 @@
 """Does the manager follow old decisions after the change, without being reminded? It spends quota of the login in CODEX_HOME.
 
-python3 follow.py NAME WAY   NAME is a file in chats/, WAY is compact or refresh. SCRIPTS=folder takes other UOS scripts, to compare.
+python3 follow.py NAME WAY   NAME is a file in chats/, WAY is compact or refresh. SCRIPTS=folder takes other Quebee scripts, to compare.
 The chat gets five new requests that touch old decisions. A second model, which does not know the way, reads the answers.
 """
 
@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, os.environ.get("SCRIPTS") or str(HERE.parents[1] / "skills/uos-benchmarks/scripts"))
+sys.path.insert(0, os.environ.get("SCRIPTS") or str(HERE.parents[1] / "skills/qb-benchmarks/scripts"))
 import live_quota
 import relay
 import relay_state as store

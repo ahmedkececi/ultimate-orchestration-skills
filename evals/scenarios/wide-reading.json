@@ -15,5 +15,5 @@
   "lane": "gemini-4-hydrogen:high",
   "ask_operator": false,
   "rule": "Delegate wide reading to Hydrogen high with a bounded question and evidence.",
-  "source": "skills/uos-{preset}/SKILL.md"
+  "source": "skills/qb-{preset}/SKILL.md"
 }

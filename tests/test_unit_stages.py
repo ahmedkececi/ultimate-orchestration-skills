@@ -7,6 +7,8 @@ import shlex
 import sys
 from unittest.mock import patch
 
+import _test_env  # noqa: F401
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_unit import CHECK, FINISH, MODEL, START, UnitWorkspace, authorized_lane, profile_text
 import receipt

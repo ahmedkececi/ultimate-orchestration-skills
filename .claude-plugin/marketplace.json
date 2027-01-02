@@ -1,26 +1,26 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
-  "name": "ultimate-orchestration-skills",
+  "name": "quebee",
   "owner": {
     "name": "Ahmed Kececi",
     "url": "https://ahmedkececi.com"
   },
   "metadata": {
-    "description": "Portable multi-agent orchestration skills with capability-based routing, proactive subscription quota balancing, and cross-family review.",
+    "description": "Quebee lets your AIs take turns. When one runs out of quota, another can carry on.",
     "version": "4.10.1"
   },
   "plugins": [
     {
-      "name": "ultimate-orchestration-skills",
+      "name": "quebee",
       "source": "./",
-      "description": "Coordinator presets (Opus, Mythos/Fable, Sol, Astra, Neon), live benchmark updater, and provider onboarding skills for zero-proxy multi-agent orchestration.",
+      "description": "Quebee lets your AIs take turns. When one runs out of quota, another can carry on. Includes coordinator presets, model scores and provider setup.",
       "version": "4.10.1",
       "author": {
         "name": "Ahmed Kececi",
         "url": "https://ahmedkececi.com"
       },
-      "homepage": "https://github.com/ahmedkececi/ultimate-orchestration-skills",
-      "repository": "https://github.com/ahmedkececi/ultimate-orchestration-skills",
+      "homepage": "https://github.com/ahmedkececi/quebee",
+      "repository": "https://github.com/ahmedkececi/quebee",
       "license": "MIT",
       "keywords": [
         "agent-skills",
@@ -31,17 +31,17 @@
       ],
       "category": "productivity",
       "skills": [
-        "./skills/uos-opus",
-        "./skills/uos-fable",
-        "./skills/uos-overnight",
-        "./skills/uos-benchmarks",
-        "./skills/uos-update",
-        "./skills/uos-add-provider",
-        "./skills/uos-memory",
-        "./skills/uos-protect",
-        "./skills/uos-close",
-        "./skills/uos-panel",
-        "./skills/uos-awake"
+        "./skills/qb-opus",
+        "./skills/qb-fable",
+        "./skills/qb-overnight",
+        "./skills/qb-benchmarks",
+        "./skills/qb-update",
+        "./skills/qb-add-provider",
+        "./skills/qb-memory",
+        "./skills/qb-protect",
+        "./skills/qb-close",
+        "./skills/qb-panel",
+        "./skills/qb-awake"
       ]
     }
   ]

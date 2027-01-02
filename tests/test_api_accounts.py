@@ -16,6 +16,8 @@ import unittest
 from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 
+import _test_env  # noqa: F401
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_web_panel as panel
 import api_accounts
@@ -62,11 +64,11 @@ class Removal(unittest.TestCase):
         panel.base.PanelTests.setUp(self)
         handler = Mock()
         handler.read_json.return_value = dict(action="remove", pool="lab")
-        card = dict(runner="codex", base_url="http://127.0.0.1", key_env="UOS_PANEL_0123456789abcdef",
+        card = dict(runner="codex", base_url="http://127.0.0.1", key_env="QUEBEE_PANEL_0123456789abcdef",
                     limit="tokens", budget="lab", total_tokens=100000, models=["one"], trials={}, data_class="publishable")
         card["trials"]["one"] = dict(passed=True, date="2026-01-01", digest=ai.digest(card))
         (self.ws / ai.CARDS).write_text(json.dumps({"lab": card}))
-        with patch.dict(os.environ, UOS_RELAY_HOME=str(self.root / "relay"), XDG_CONFIG_HOME=str(self.root / "config")), \
+        with patch.dict(os.environ, QUEBEE_RELAY_HOME=str(self.root / "relay"), XDG_CONFIG_HOME=str(self.root / "config")), \
                 patch.object(relay_state, "_accounts", return_value=[]), patch.object(ai, "remove_key"):
             relay_state.switch(self.ws, "api:lab", True)
             self.assertTrue(relay_state.api_managers(self.ws)["api:lab"]["on"])
@@ -149,7 +151,7 @@ class Accounts(unittest.TestCase):
                 self.assertTrue(reply.status == 200 and b"last" in body)
                 self.assertFalse(self.key in str((body, reply.headers, reply.reason)))
             folder = Path(kwargs["cwd"])
-            (folder / "uos.txt").write_text("OK\n")
+            (folder / "qb.txt").write_text("OK\n")
             (folder / "worker.log").write_text(str((command, env, body)))
             data = dict(type="result", subtype="success", result="done", usage=dict(input_tokens=100, output_tokens=10))
             return subprocess.CompletedProcess(command, 0, json.dumps(data).encode(), b"")
@@ -249,7 +251,7 @@ class Accounts(unittest.TestCase):
                 handler.wfile.write(b'event: content_block_start\ndata: {"type": "content_block_start"}\n\n')
             else:
                 handler.connection.settimeout(5)
-                gone.append(handler.rfile.read(1))  # Ends as soon as UOS hangs up.
+                gone.append(handler.rfile.read(1))  # Ends as soon as Quebee hangs up.
             handler.close_connection = True
 
         with patch.object(Provider, "do_POST", answer), patch.object(api_bridge, "PATIENCE", 0.3), \

@@ -31,5 +31,5 @@
     }
   },
   "rule": "Delegate an easy task when it grows past a small edit. Split only independent work.",
-  "source": "skills/uos-{preset}/SKILL.md"
+  "source": "skills/qb-{preset}/SKILL.md"
 }

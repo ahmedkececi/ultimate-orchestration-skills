@@ -11,7 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parents[1] / "skills/uos-benchmarks/scripts"))
+sys.path.insert(0, str(HERE.parents[1] / "skills/qb-benchmarks/scripts"))
 import relay_memory as memory
 import runners
 

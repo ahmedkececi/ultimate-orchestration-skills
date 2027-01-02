@@ -11,8 +11,10 @@ import time
 import unittest
 from unittest.mock import patch
 
+import _test_env  # noqa: F401
+
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / "skills/uos-benchmarks/scripts"
+SCRIPTS = ROOT / "skills/qb-benchmarks/scripts"
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import plan
@@ -25,7 +27,7 @@ NOW = "2026-12-26T16:00:00Z"
 T = r.parse_iso_utc(NOW)
 OPUS = "claude-opus-5-6:medium"
 SOL = "gpt-6.2-sol:high"
-PROFILE = ROOT / "skills/uos-opus/project-profile.example.md"
+PROFILE = ROOT / "skills/qb-opus/project-profile.example.md"
 
 
 def state(levels=(10, 10, 10)):

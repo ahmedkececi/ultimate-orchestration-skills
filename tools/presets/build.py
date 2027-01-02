@@ -54,7 +54,7 @@ def outputs():
             text = re.sub(r"\{\{(\w+)\}\}", lambda match: values[match[1]], template)
             if name != "SKILL.md":
                 text = NOTICE + text
-            yield ROOT / "skills" / f"uos-{preset}" / name, text
+            yield ROOT / "skills" / f"qb-{preset}" / name, text
 
 
 def main():

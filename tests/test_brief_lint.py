@@ -8,9 +8,11 @@ import sys
 import tempfile
 import unittest
 
+import _test_env  # noqa: F401
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS_DIR = REPO_ROOT / "skills" / "uos-benchmarks" / "scripts"
+SCRIPTS_DIR = REPO_ROOT / "skills" / "qb-benchmarks" / "scripts"
 SCRIPT = SCRIPTS_DIR / "brief_lint.py"
 REJECT_SCRIPT = SCRIPTS_DIR / "reject_tracker.py"
 

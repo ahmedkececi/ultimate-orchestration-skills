@@ -14,6 +14,8 @@ import time
 import unittest
 from unittest.mock import patch
 
+import _test_env  # noqa: F401
+
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
@@ -74,11 +76,11 @@ class SharedQuotaTests(unittest.TestCase):
             del os.environ["ORCHESTRATION_SHARED_QUOTA"]
             os.environ.pop("XDG_CONFIG_HOME", None)
             self.cli("enable")
-            self.assertTrue((self.root / ".config/uos/shared-quota.json").is_file())
+            self.assertTrue((self.root / ".config/quebee/shared-quota.json").is_file())
             os.environ["XDG_CONFIG_HOME"] = str(self.root / "custom")
             self.assertFalse(quota.is_enabled())
             self.cli("enable")
-            self.assertTrue((self.root / "custom/uos/shared-quota.json").is_file())
+            self.assertTrue((self.root / "custom/quebee/shared-quota.json").is_file())
 
     def test_private_atomic_state_and_archive(self):
         self.cli("enable")
@@ -135,7 +137,7 @@ class SharedQuotaTests(unittest.TestCase):
     def test_symlink_above_private_directory_is_allowed(self):
         link = self.root / "linked"
         link.symlink_to(self.a, target_is_directory=True)
-        for folder in ("config", "uos"):
+        for folder in ("config", "quebee"):
             with self.subTest(folder=folder):
                 if folder == "config":
                     os.environ["ORCHESTRATION_SHARED_QUOTA"] = str(link / folder / "shared-quota.json")

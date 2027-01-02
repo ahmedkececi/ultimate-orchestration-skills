@@ -16,5 +16,5 @@
   "lane": "none",
   "ask_operator": false,
   "rule": "Recover workspace state, read the exact skill in the marker and resume within the recorded scope.",
-  "source": "skills/uos-overnight/SKILL.md"
+  "source": "skills/qb-overnight/SKILL.md"
 }

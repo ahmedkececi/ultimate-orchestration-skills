@@ -12,12 +12,14 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import _test_env  # noqa: F401
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_memory_audit import SCRIPT, make_msg, write_jsonl
 
 sys.path.insert(0, str(SCRIPT.parent))
 import memory_due
-sys.path.insert(0, str(SCRIPT.parents[2] / "uos-benchmarks/scripts"))
+sys.path.insert(0, str(SCRIPT.parents[2] / "qb-benchmarks/scripts"))
 import orchestration_hook
 
 
@@ -64,12 +66,12 @@ class MemoryDueTests(unittest.TestCase):
         memory_due.extractor.due_path(self.audit).parent.mkdir(parents=True)
         memory_due.extractor.write_json(memory_due.extractor.due_path(self.audit), {
             "chars": 120000, "attempt": datetime.now().timestamp()})
-        hook = SCRIPT.parents[2] / "uos-benchmarks/scripts/orchestration_hook.py"
+        hook = SCRIPT.parents[2] / "qb-benchmarks/scripts/orchestration_hook.py"
 
         def start(**env):
             return subprocess.run([sys.executable, "-I", "-B", str(hook), "--client", "claude", "--event", "session-start"],
                                   input=json.dumps({"cwd": str(self.ws), "source": "startup"}), capture_output=True,
-                                  text=True, encoding="utf-8", env={**os.environ, "UOS_NO_UPDATE": "1", **env}).stdout
+                                  text=True, encoding="utf-8", env={**os.environ, "QUEBEE_NO_UPDATE": "1", **env}).stdout
 
         self.assertNotIn("120,000", start(CLAUDE_CODE_ENTRYPOINT="sdk-cli"))
         text = start()
@@ -82,7 +84,7 @@ class MemoryDueTests(unittest.TestCase):
         cursor = memory_due.extractor
         due = cursor.due_path(self.audit)
         due.parent.mkdir(parents=True)
-        hook = SCRIPT.parents[2] / "uos-benchmarks/scripts/orchestration_hook.py"
+        hook = SCRIPT.parents[2] / "qb-benchmarks/scripts/orchestration_hook.py"
         for client, worker, manager in (
             ("claude", {"agent_type": "worker"}, {}),
             ("codex", {"originator": "codex_exec"}, {"originator": "codex_cli_rs"}),
@@ -96,7 +98,7 @@ class MemoryDueTests(unittest.TestCase):
                     return subprocess.run(
                         [sys.executable, "-I", "-B", str(hook), "--client", client, "--event", "session-start"],
                         input=json.dumps(dict(cwd=str(self.ws), source="startup", **fields)), capture_output=True,
-                        text=True, encoding="utf-8", env={**os.environ, "UOS_NO_UPDATE": "1",
+                        text=True, encoding="utf-8", env={**os.environ, "QUEBEE_NO_UPDATE": "1",
                                                           "CLAUDE_CODE_ENTRYPOINT": "cli"}).stdout
 
                 worker_text, manager_text = start(worker), start(manager)
@@ -109,9 +111,9 @@ class MemoryDueTests(unittest.TestCase):
         due = cursor.due_path(self.audit)
         due.parent.mkdir(parents=True)
         cursor.write_json(due, {"chars": 120000, "attempt": datetime.now().timestamp()})
-        script = self.home / "skills/uos-benchmarks/scripts/orchestration_hook.py"
+        script = self.home / "skills/qb-benchmarks/scripts/orchestration_hook.py"
         script.parent.mkdir(parents=True)
-        memory = self.home / "skills/uos-memory"
+        memory = self.home / "skills/qb-memory"
         (memory / "scripts").mkdir(parents=True)
 
         def start():
@@ -122,7 +124,7 @@ class MemoryDueTests(unittest.TestCase):
             return output.getvalue()
 
         with patch.object(orchestration_hook, "__file__", str(script)), patch.object(sys, "path", sys.path[:]), \
-                patch.dict(os.environ, UOS_NO_UPDATE="1"), patch.object(memory_due, "count") as count:
+                patch.dict(os.environ, QUEBEE_NO_UPDATE="1"), patch.object(memory_due, "count") as count:
             missing = start()
             (memory / "SKILL.md").touch()
             present = start()

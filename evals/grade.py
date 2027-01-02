@@ -33,7 +33,7 @@ def measurements(rows):
 def grade(data, excluded=()):
     preset = data["preset"]
     runs = data["runs"]
-    print("without UOS" if data.get("baseline") else "with UOS")
+    print("without Quebee" if data.get("baseline") else "with Quebee")
     dependent = set(data.get("preset_dependent", preset_dependent(data["scenarios"])))
     if not excluded:
         print(f"preset-dependent scenarios {len(dependent)}/{len(data['scenarios'])}")

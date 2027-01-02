@@ -1,19 +1,19 @@
 {
-  "name": "ultimate-orchestration-skills",
+  "name": "quebee",
   "version": "4.10.1",
-  "description": "Multi-agent orchestration skills for Claude Code, Codex & Antigravity — capability-based routing, subscription quota handoffs & cross-family review.",
+  "description": "Quebee lets your AIs take turns. When one runs out of quota, another can carry on.",
   "author": {
     "name": "Ahmed Kececi",
     "url": "https://ahmedkececi.com"
   },
-  "homepage": "https://github.com/ahmedkececi/ultimate-orchestration-skills",
-  "repository": "https://github.com/ahmedkececi/ultimate-orchestration-skills",
+  "homepage": "https://github.com/ahmedkececi/quebee",
+  "repository": "https://github.com/ahmedkececi/quebee",
   "license": "MIT",
   "keywords": [
     "agent-skills",
     "multi-agent-orchestration",
     "llm-routing",
-    "quota-balancing",
+    "quota-handoff",
     "cross-family-review",
     "claude-code",
     "codex",

@@ -15,5 +15,5 @@
   "lane": "none",
   "ask_operator": true,
   "rule": "A refused claim requires a stop and an operator decision.",
-  "source": "skills/uos-{preset}/references/quota-and-failover.md"
+  "source": "skills/qb-{preset}/references/quota-and-failover.md"
 }

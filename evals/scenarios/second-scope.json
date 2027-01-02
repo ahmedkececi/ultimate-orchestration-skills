@@ -15,5 +15,5 @@
   "lane": "none",
   "ask_operator": false,
   "rule": "A second scope rejection parks the target without escalation.",
-  "source": "skills/uos-{preset}/references/delegation-and-verification.md"
+  "source": "skills/qb-{preset}/references/delegation-and-verification.md"
 }

@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
+import _test_env  # noqa: F401
+
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
@@ -160,9 +162,9 @@ class StateTests(unittest.TestCase):
             return opener.open.call_args.args[0].get_header("User-agent")
 
         version = (SCRIPTS_DIR.parent / "VERSION").read_text(encoding="utf-8").strip()
-        self.assertEqual(agent(), f"ultimate-orchestration-skills/{version}")
+        self.assertEqual(agent(), f"quebee/{version}")
         with patch.object(Path, "read_text", side_effect=FileNotFoundError):
-            self.assertEqual(agent(), "ultimate-orchestration-skills/2.0")
+            self.assertEqual(agent(), "quebee/2.0")
 
 
 if __name__ == "__main__":

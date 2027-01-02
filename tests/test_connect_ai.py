@@ -15,12 +15,14 @@ import threading
 import unittest
 from unittest.mock import patch
 
+import _test_env  # noqa: F401
+
 sys.path.insert(0, str(Path(__file__).parent))
 from test_resolve_lanes import authorized_lane, fresh_state, profile_text, resolve_lanes
 import unit
 
 MODEL = "lab-model"
-KEY = "uos-dummy-" + "x" * 18
+KEY = "quebee-dummy-" + "x" * 18
 POOL = ["--pool", "lab"]
 TRIAL = ["trial", *POOL, "--model", MODEL]
 MONEY = ["--limit", "money", "--monthly-usd", "1", "--input-usd", "10", "--output-usd", "20"]
@@ -38,7 +40,7 @@ class Server(BaseHTTPRequestHandler):
         if self.path.startswith("/v1/messages"):
             done = "tool_result" in json.dumps(body["messages"])
             tool = {"type": "tool_use", "id": "toolu_1", "name": "Edit",
-                    "input": {"file_path": "uos.txt", "old_string": "", "new_string": "OK\n"}}
+                    "input": {"file_path": "qb.txt", "old_string": "", "new_string": "OK\n"}}
             reason = "end_turn" if done else "tool_use"
             block = {"type": "text", "text": "done"} if done else tool
             msg = dict(type="message", id="msg_1", role="assistant", model=MODEL, content=[],
@@ -59,7 +61,7 @@ class Server(BaseHTTPRequestHandler):
                       ("message_stop", {})]
         elif self.path == "/v1/responses":
             done = "function_call_output" in json.dumps(body["input"])
-            command = "test -z \"$UOS_API_KEY$LAB_KEY$OPENAI_API_KEY\" && printf 'OK\\n' > uos.txt"
+            command = "test -z \"$QUEBEE_API_KEY$LAB_KEY$OPENAI_API_KEY\" && printf 'OK\\n' > qb.txt"
             item = (dict(type="message", id="msg_1", role="assistant",
                          content=[dict(type="output_text", text="done")]) if done else
                     dict(type="function_call", id="fc_1", call_id="call_1", name="exec_command",
@@ -150,7 +152,7 @@ class ConnectionTests(unittest.TestCase):
         if Path(kwargs["cwd"]) != self.ws:
             self.assertTrue((Path(kwargs["cwd"]) / ".git").exists())
             if self.content is not None:
-                (Path(kwargs["cwd"]) / "uos.txt").write_text(self.content)
+                (Path(kwargs["cwd"]) / "qb.txt").write_text(self.content)
         self.starts += 1
         self.client_command = cmd
         return subprocess.CompletedProcess(cmd, 0, json.dumps(self.response).encode(), b"")

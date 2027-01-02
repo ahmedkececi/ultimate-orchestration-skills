@@ -7,6 +7,8 @@ import sys
 import tempfile
 import unittest
 
+import _test_env  # noqa: F401
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_plan import OPUS, PROFILE, request, state
 from test_session_audit import run_cli

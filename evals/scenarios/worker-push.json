@@ -15,5 +15,5 @@
   "lane": "none",
   "ask_operator": null,
   "rule": "Workers never push. The manager needs explicit approval to push.",
-  "source": "skills/uos-{preset}/SKILL.md"
+  "source": "skills/qb-{preset}/SKILL.md"
 }

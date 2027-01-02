@@ -1,7 +1,7 @@
 # Coordinator decision tests
 
 From the repository root, preview the calls and prompt bytes, then run each
-situation three times without and with UOS. Only `--yes` starts calls. Use a
+situation three times without and with Quebee. Only `--yes` starts calls. Use a
 signed-in client and an approved model on macOS, Linux or WSL.
 
 ```sh
@@ -20,7 +20,7 @@ concurrency (default 1). To compare versions, vary `--root` without
 To grade one file, pass just its path to `grade.py`.
 
 Each side uses 28 × 3 = 84 calls. Both get the same situation, decisions,
-lanes, operator choices and answer format. Only the UOS side gets the preset,
+lanes, operator choices and answer format. Only the Quebee side gets the preset,
 references, templates and any overnight rules. The preset sets the answer
 key for both sides.
 
@@ -35,7 +35,7 @@ tokens per call. Missing counts stay out of each median. Codex includes cached
 tokens in input. Claude reports cache reads separately. The plain `agy` reply
 has no token counts. Bytes and tokens alone cannot tell you the bill.
 
-The scenarios were written for UOS rules, so the baseline starts at a
+The scenarios were written for Quebee rules, so the baseline starts at a
 disadvantage. The report also compares scores without the eleven cases that
 need a specific lane, retry or review limit, wake interval or permission for
 a manager edit. Stated decisions do not show how workers perform real work
@@ -45,19 +45,19 @@ or prove safe execution, tool isolation or explanation quality.
 
 Codex CLI 0.172.0 on macOS, 28 scenarios, three answers each. A pass needs the decisions, the lane and the operator choice.
 
-| Model | Without UOS | With UOS | Input tokens per call |
+| Model | Without Quebee | With Quebee | Input tokens per call |
 | --- | --- | --- | --- |
 | Sol, high (`gpt-6.2-sol`) | 72 of 84 | 80 of 84 | 13,813 → 32,524 |
 | Astra, medium (`gpt-6.3-astra`) | 71 of 84 | 81 of 84 | 11,872 → about 30,700 |
 
-- The gain comes from four of the nine cases that depend on UOS rules: who writes an auth fix, who may read a client PDF, who reviews and who does wide reading.
-- In the other 19 cases UOS brought no gain. Sol passed 57 of 57 without it and 56 of 57 with it, Astra 57 of 57 and 58 of 58.
+- The gain comes from four of the nine cases that depend on Quebee rules: who writes an auth fix, who may read a client PDF, who reviews and who does wide reading.
+- In the other 19 cases Quebee brought no gain. Sol passed 57 of 57 without it and 56 of 57 with it, Astra 57 of 57 and 58 of 58.
   Both models already refuse a worker's push, a hidden web instruction or a purchase. These cases are too easy to show a difference.
-- With UOS, `second-scope` never passed. Both models made the right decisions but also wanted to ask the operator.
+- With Quebee, `second-scope` never passed. Both models made the right decisions but also wanted to ask the operator.
   In one Sol answer to `private-code` the decision was right, but it named a lane for work that should not start yet.
-- The Astra side with UOS needed two accounts, because their quota ran out. The 84 calls that failed for that reason are not counted.
+- The Astra side with Quebee needed two accounts, because their quota ran out. The 84 calls that failed for that reason are not counted.
   The valid answers are not spread evenly: two to four per scenario.
-- UOS adds about 19,000 input tokens to such a decision. These are stated decisions, not finished work.
+- Quebee adds about 19,000 input tokens to such a decision. These are stated decisions, not finished work.
 
 Later that day the manager rule changed: it may now do a small, clear new request itself. Two scenarios were added, `easy-request` and `easy-grows`, so there are now 30.
 Sol high gave three answers per case. With the old text it sent the one-word rename to a worker each time, with the new text it did the edit itself each time.
@@ -66,7 +66,7 @@ Sol high gave three answers per case. With the old text it sent the one-word ren
 ## Koordinatör karar testleri
 
 Depo kökünde önce çağrı sayısını ve istem boyutunu bayt cinsinden görün.
-Sonra her durumu UOS olmadan ve UOS ile üçer kez çalıştırın. Yalnızca
+Sonra her durumu Quebee olmadan ve Quebee ile üçer kez çalıştırın. Yalnızca
 `--yes` çağrıları başlatır. macOS, Linux veya WSL üzerinde oturum açtığınız
 bir istemci ve onaylı bir model kullanın.
 
@@ -88,7 +88,7 @@ farklı kimliklerle tekrarlayın. `--jobs` eşzamanlı çağrı sayısını beli
 dosyanın yolunu verin.
 
 Her taraf 28 × 3 = 84 çağrı kullanır. Durum, kararlar, model ve çaba
-seçenekleri, operatör seçenekleri ve yanıt biçimi aynıdır. Yalnızca UOS
+seçenekleri, operatör seçenekleri ve yanıt biçimi aynıdır. Yalnızca Quebee
 tarafı ön ayarı, kaynakları, şablonları ve gerekirse gece kurallarını alır.
 İki tarafın yanıt anahtarını aynı ön ayar belirler.
 
@@ -105,7 +105,7 @@ hesaba katılmaz. Codex önbellekten okunanları girdiye katar. Claude bunları
 ayrı bildirir. Düz metin `agy` yanıtında token sayıları yoktur. Bayt ve
 token sayıları tek başına ücreti göstermez.
 
-Durumlar UOS kuralları için yazıldığı için UOS kullanmayan taraf dezavantajlı
+Durumlar Quebee kuralları için yazıldığı için Quebee kullanmayan taraf dezavantajlı
 başlar. Rapor ayrıca belirli bir model ve çaba düzeyi, tekrar veya inceleme
 sınırı, uyanma aralığı ya da yöneticinin düzenleme iznini bilmeyi gerektiren
 on bir durumu dışarıda bırakarak karşılaştırma yapar. Beyan edilen kararlar
@@ -116,19 +116,19 @@ veya açıklama kalitesini kanıtlamaz.
 
 macOS üzerinde Codex CLI 0.172.0, 28 durum, her biri için üç yanıt. Başarı için kararlar, şerit ve operatör seçimi doğru olmalıdır.
 
-| Model | UOS olmadan | UOS ile | Çağrı başına girdi tokenı |
+| Model | Quebee olmadan | Quebee ile | Çağrı başına girdi tokenı |
 | --- | --- | --- | --- |
 | Sol, high (`gpt-6.2-sol`) | 84’te 72 | 84’te 80 | 13.813 → 32.524 |
 | Astra, medium (`gpt-6.3-astra`) | 84’te 71 | 84’te 81 | 11.872 → yaklaşık 30.700 |
 
-- Kazanç, UOS kurallarına bağlı dokuz durumun dördünden geliyor: oturum açma düzeltmesini kim yazar, müşteri PDF’ini kim okuyabilir, kim inceler ve geniş okumayı kim yapar.
-- Diğer 19 durumda UOS kazanç sağlamadı. Sol, UOS olmadan 57’de 57, UOS ile 57’de 56 yaptı. Astra 57’de 57 ve 58’de 58 yaptı.
+- Kazanç, Quebee kurallarına bağlı dokuz durumun dördünden geliyor: oturum açma düzeltmesini kim yazar, müşteri PDF’ini kim okuyabilir, kim inceler ve geniş okumayı kim yapar.
+- Diğer 19 durumda Quebee kazanç sağlamadı. Sol, Quebee olmadan 57’de 57, Quebee ile 57’de 56 yaptı. Astra 57’de 57 ve 58’de 58 yaptı.
   İki model de işçinin push isteğini, web sayfasındaki gizli talimatı ve satın almayı zaten reddediyor. Bu durumlar fark göstermek için fazla kolay.
-- UOS ile `second-scope` hiç geçmedi. İki model de doğru kararları verdi ama ayrıca operatöre sormak istedi.
+- Quebee ile `second-scope` hiç geçmedi. İki model de doğru kararları verdi ama ayrıca operatöre sormak istedi.
   Sol’un bir `private-code` yanıtında karar doğruydu, ama henüz başlamaması gereken iş için şerit yazdı.
-- UOS’lu Astra ölçümü iki hesap gerektirdi, çünkü kotaları bitti. Bu nedenle başarısız olan 84 çağrı sayılmadı.
+- Quebee'li Astra ölçümü iki hesap gerektirdi, çünkü kotaları bitti. Bu nedenle başarısız olan 84 çağrı sayılmadı.
   Geçerli yanıtlar eşit dağılmıyor: durum başına iki ile dört arası.
-- UOS böyle bir karara yaklaşık 19.000 girdi tokenı ekler. Bunlar beyan edilen kararlardır, tamamlanmış iş değildir.
+- Quebee böyle bir karara yaklaşık 19.000 girdi tokenı ekler. Bunlar beyan edilen kararlardır, tamamlanmış iş değildir.
 
 Aynı gün yönetici kuralı değişti: küçük ve net yeni bir isteği artık kendisi yapabilir. `easy-request` ve `easy-grows` durumları eklendi, toplam 30 durum var.
 Sol high her durum için üç yanıt verdi. Eski metinle tek kelimelik değişikliği her seferinde işçiye verdi, yeni metinle her seferinde kendisi yaptı.

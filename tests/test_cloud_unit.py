@@ -12,6 +12,8 @@ import sys
 import unittest
 from unittest.mock import patch
 
+import _test_env  # noqa: F401
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_unit import FINISH, MODEL, START, Workspace, authorized_lane, profile_text
 import cloud_unit
@@ -367,15 +369,15 @@ class CloudTests(Workspace):
         self.assertEqual(command[:2], [runner, "--cloud" if runner == "claude" else "--remote-agent"])
         self.assertEqual(len(command), 3)
         self.assertTrue(command[2].startswith(self.prompt.read_text()))
-        self.assertIn("uos/u1", command[2])
+        self.assertIn("quebee/u1", command[2])
         self.assertIn("waiting", self.cli("status"))
         self.cli(*COMMAND, runner, ok=False)
         self.cli("attach", "--unit", "u1", "--ref", "HEAD", ok=False)
-        self.cli("attach", "--unit", "u1", "--ref", "origin/uos/u1")
+        self.cli("attach", "--unit", "u1", "--ref", "origin/quebee/u1")
         status = self.cli("status")
         self.assertIn("git fetch origin", status)
         self.assertNotIn("ready", status)
-        self.track("uos/u1", self.snapshot("returned", "-p", self.base))
+        self.track("quebee/u1", self.snapshot("returned", "-p", self.base))
         self.assertIn("ready", self.cli("status"))
         self.cli(*FETCH)
         self.assertEqual((self.ws / "src/file").read_text(), "returned\n")
@@ -388,13 +390,13 @@ class CloudTests(Workspace):
         fork = self.snapshot("old", "-p", self.base, other="teammate")
         self.track("main", fork)
         self.cli(*COMMAND, "claude")
-        self.cli("attach", "--unit", "u1", "--ref", "origin/uos/u1")
+        self.cli("attach", "--unit", "u1", "--ref", "origin/quebee/u1")
         self.track("main", self.snapshot("old", "-p", fork, other="later"))
         worker = self.snapshot("returned", "-p", fork, other="worker")
-        self.track("uos/u1", worker)
+        self.track("quebee/u1", worker)
         self.assertIn("OTHER.md", self.cli(*FETCH, ok=False))
         self.assertEqual((self.ws / "src/file").read_text(), "old\n")
-        self.track("uos/u1", self.snapshot("returned", "-p", worker, other="teammate"))
+        self.track("quebee/u1", self.snapshot("returned", "-p", worker, other="teammate"))
         self.cli(*FETCH)
         self.assertEqual((self.ws / "src/file").read_text(), "returned\n")
         self.assertFalse((self.ws / "OTHER.md").exists())

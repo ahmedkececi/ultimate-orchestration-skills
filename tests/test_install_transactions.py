@@ -11,6 +11,8 @@ import tarfile
 import tempfile
 import unittest
 
+import _test_env  # noqa: F401
+
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "install.sh"
@@ -92,9 +94,9 @@ while [ $# -gt 0 ]; do
   shift
 done
 case "$url" in
-  https://api.github.com/repos/ahmedkececi/ultimate-orchestration-skills/releases/latest) ;;
-  https://github.com/ahmedkececi/ultimate-orchestration-skills/releases/download/v*/uos-*.tar.gz) ;;
-  https://github.com/ahmedkececi/ultimate-orchestration-skills/releases/download/v*/SHA256SUMS) ;;
+  https://api.github.com/repos/ahmedkececi/quebee/releases/latest) ;;
+  https://github.com/ahmedkececi/quebee/releases/download/v*/quebee-*.tar.gz) ;;
+  https://github.com/ahmedkececi/quebee/releases/download/v*/SHA256SUMS) ;;
   *) exit 1 ;;
 esac
 cp "${url##*/}" "$out"
@@ -103,9 +105,9 @@ cp "${url##*/}" "$out"
 
     def release(self, extra=None):
         self.fake_github()
-        archive = self.root / "uos-4.3.2.tar.gz"
+        archive = self.root / "quebee-4.3.2.tar.gz"
         with tarfile.open(archive, "w:gz") as bundle:
-            bundle.add(self.source, arcname="uos-4.3.2")
+            bundle.add(self.source, arcname="quebee-4.3.2")
             if extra:
                 bundle.addfile(extra)
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -115,34 +117,34 @@ cp "${url##*/}" "$out"
 
     def test_release_upgrades_old_layout_and_preserves_local_files(self):
         old = "update-orchestration-skills"
-        self.write_skill(self.source / "skills", "uos-opus", "old coordinator")
+        self.write_skill(self.source / "skills", "qb-opus", "old coordinator")
         self.fake_github("v4.3.1")
-        first = self.run_installer(self.alpha, "--skills", "uos-opus", injected=True)
+        first = self.run_installer(self.alpha, "--skills", "qb-opus", injected=True)
         self.assertEqual(first.returncode, 0, first.stderr)
         self.write_skill(self.alpha, old, f"---\nname: {old}\n---\n")
         (self.alpha / old / "local.md").write_text("legacy", encoding="utf-8")
-        (self.alpha / "uos-opus/local.md").write_text("current", encoding="utf-8")
-        state = self.root / ".orchestration/skill-local/uos-benchmarks.md"
+        (self.alpha / "qb-opus/local.md").write_text("current", encoding="utf-8")
+        state = self.root / ".orchestration/skill-local/qb-benchmarks.md"
         state.parent.mkdir(parents=True)
         state.write_text("project", encoding="utf-8")
-        for name in ("uos-opus", "uos-benchmarks", "uos-protect", "uos-close", "uos-panel", "uos-awake"):
+        for name in ("qb-opus", "qb-benchmarks", "qb-protect", "qb-close", "qb-panel", "qb-awake"):
             shutil.copytree(ROOT / "skills" / name, self.source / "skills" / name, dirs_exist_ok=True)
         self.release()
-        done = self.run_installer(self.alpha, "--skills", f"uos-opus {old}", injected=True)
+        done = self.run_installer(self.alpha, "--skills", f"qb-opus {old}", injected=True)
         self.assertEqual(done.returncode, 0, done.stderr)
         calls = (self.root / "calls").read_text()
-        self.assertIn("/releases/download/v4.3.2/uos-4.3.2.tar.gz", calls)
+        self.assertIn("/releases/download/v4.3.2/quebee-4.3.2.tar.gz", calls)
         self.assertIn("/releases/download/v4.3.2/SHA256SUMS", calls)
         self.assertEqual(calls.count("git clone"), 1)
         self.assertFalse((self.alpha / old / "SKILL.md").exists())
         self.assertTrue((self.alpha / old / "scripts/resolve_lanes.py").is_file())
-        self.assertEqual(self.marker(self.alpha, "uos-opus"), self.marker(ROOT / "skills", "uos-opus"))
-        self.assertEqual(self.marker(self.alpha, "uos-benchmarks"), self.marker(ROOT / "skills", "uos-benchmarks"))
+        self.assertEqual(self.marker(self.alpha, "qb-opus"), self.marker(ROOT / "skills", "qb-opus"))
+        self.assertEqual(self.marker(self.alpha, "qb-benchmarks"), self.marker(ROOT / "skills", "qb-benchmarks"))
         self.assertEqual(state.read_text(), "project")
         self.assertEqual(self.marker(self.alpha, "second"), "alpha second")
         backups = self.alpha.parent / "skill-backups"
         self.assertEqual(next(backups.glob(f"renamed/*/{old}/local.md")).read_text(), "legacy")
-        self.assertEqual(next(backups.glob("by-target/alpha/*/uos-opus/local.md")).read_text(), "current")
+        self.assertEqual(next(backups.glob("by-target/alpha/*/qb-opus/local.md")).read_text(), "current")
 
     def test_reproducible_tagged_assets_install_with_wget(self):
         from unittest.mock import patch
@@ -161,28 +163,34 @@ cp "${url##*/}" "$out"
         for folder in (self.root, self.root / "another"):
             result = subprocess.run([*cmd, str(folder)], cwd=self.root, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-        archive = self.root / "uos-4.3.2.tar.gz"
+        archive = self.root / "quebee-4.3.2.tar.gz"
         self.assertEqual(archive.read_bytes(), (self.root / "another" / archive.name).read_bytes())
         self.assertEqual(archive.read_bytes()[4:8], bytes(4))  # No build time in the gzip header.
         self.assertEqual((self.root / "SHA256SUMS").read_text(),
                          f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n")
-        tracked = subprocess.check_output(["git", "ls-tree", "-r", "--name-only", "HEAD"], cwd=ROOT, text=True)
+        tracked = subprocess.check_output(
+            ["git", "ls-tree", "-r", "--name-only", "HEAD"], cwd=ROOT, text=True).splitlines()
         with tarfile.open(archive) as bundle:
             self.assertEqual(bundle.pax_headers["comment"], head.decode().strip())
             self.assertEqual({m.name for m in bundle if m.isfile()},
-                             {"uos-4.3.2/" + path for path in tracked.splitlines()})
-            self.assertEqual(bundle.extractfile("uos-4.3.2/README.md").read(),
+                             {"quebee-4.3.2/" + path for path in tracked})
+            self.assertEqual(bundle.extractfile("quebee-4.3.2/README.md").read(),
                              subprocess.check_output(["git", "show", "HEAD:README.md"], cwd=ROOT))
 
-        self.fake_github()
+        # The tag above tests the committed tree, which can predate a working-copy rename.
+        if "skills/qb-opus/SKILL.md" in tracked:
+            self.fake_github()
+        else:
+            self.write_skill(self.source / "skills", "qb-opus", "release coordinator")
+            self.release()
         (self.bin / "curl").unlink()
         for name in "sh python3 dirname basename date mktemp mkdir cp mv rm rmdir stat find grep sed tr cat".split():
             (self.bin / name).symlink_to(shutil.which(name))
         with patch.dict(os.environ, PATH=str(self.bin)):
-            done = self.run_installer(self.alpha, "--skills", "uos-opus", injected=True)
+            done = self.run_installer(self.alpha, "--skills", "qb-opus", injected=True)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual((self.root / "calls").read_text().count("wget "), 3)
-        self.assertTrue((self.alpha / "uos-opus/SKILL.md").is_file())
+        self.assertTrue((self.alpha / "qb-opus/SKILL.md").is_file())
 
     def test_legacy_releases_clone_only_the_published_tag(self):
         for tag in ("v3.10.9", "v4.2.10", "v4.3.1"):
@@ -236,9 +244,9 @@ cp "${url##*/}" "$out"
                 self.assert_release_refused()
 
     def test_unsafe_members_after_valid_skills_are_rejected(self):
-        for path, kind in (("uos-4.3.2/../escaped", tarfile.REGTYPE), ("other", tarfile.REGTYPE),
+        for path, kind in (("quebee-4.3.2/../escaped", tarfile.REGTYPE), ("other", tarfile.REGTYPE),
                            (str(self.root / "absolute"), tarfile.REGTYPE),
-                           ("uos-4.3.2/link", tarfile.SYMTYPE), ("uos-4.3.2/hard", tarfile.LNKTYPE)):
+                           ("quebee-4.3.2/link", tarfile.SYMTYPE), ("quebee-4.3.2/hard", tarfile.LNKTYPE)):
             with self.subTest(path=path):
                 member = tarfile.TarInfo(path)
                 member.type = kind
@@ -258,7 +266,7 @@ cp "${url##*/}" "$out"
                  "--skills", "opus-orchestration update-orchestration-skills"], capture_output=True, text=True)
             self.assertEqual(done.returncode, 0, done.stderr)
             loaded = {path.parent.name for path in target.glob("*/SKILL.md")}
-            self.assertEqual(loaded, {"mine", "uos-opus", "uos-benchmarks", "uos-protect", "uos-close", "uos-panel", "uos-awake"})
+            self.assertEqual(loaded, {"mine", "qb-opus", "qb-benchmarks", "qb-protect", "qb-close", "qb-panel", "qb-awake"})
             hook = target / "update-orchestration-skills/scripts/resolve_lanes.py"
             shown = subprocess.run([sys.executable, "-I", "-B", str(hook), "--help"], capture_output=True, text=True)
             self.assertEqual(shown.returncode, 0, shown.stderr)
@@ -276,8 +284,33 @@ cp "${url##*/}" "$out"
                                    "--skills", "opus-orchestration"], capture_output=True, text=True)
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertFalse((target / "opus-orchestration").is_symlink())
-            self.assertTrue((target / "uos-opus/SKILL.md").is_file())
+            self.assertTrue((target / "qb-opus/SKILL.md").is_file())
             self.assertTrue((store / "SKILL.md").is_file())
+
+    def test_rename_backs_up_only_known_old_skills(self):
+        owned = {"uos-opus", "uos-memory"}
+        for name in owned | {"uos-mine"}:
+            self.write_skill(self.alpha, name, f"---\nname: {name}\n---\n")
+        self.write_skill(self.alpha, "uos-panel", "---\nname: someone-else\n---\n")
+        args = ("--source", str(ROOT), "--skills", "qb-opus")
+        preview = self.run_installer(self.alpha, *args, "--dry-run")
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertIn("uos-memory", preview.stdout)
+        self.assertTrue((self.alpha / "uos-memory").is_dir())
+        done = self.run_installer(self.alpha, *args)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual({p.name for p in self.alpha.glob("uos-*")}, {"uos-mine", "uos-panel"})
+        self.assertTrue((self.alpha / "qb-memory/SKILL.md").is_file())
+        renamed = self.alpha.parent.glob("skill-backups/by-target/alpha/*/.renamed/*/SKILL.md")
+        self.assertEqual({p.parent.name for p in renamed}, owned)
+
+    def test_rename_restores_old_folder_if_activation_fails(self):
+        self.write_skill(self.alpha, "uos-opus", "---\nname: uos-opus\n---\n")
+        self.inject("mv", '[ "${2##*/}" = qb-memory ] && [ "$3" = "$TEST_TARGET/qb-memory" ]', 'exit 47')
+        result = self.run_installer(self.alpha, "--source", str(ROOT), "--skills", "qb-opus qb-memory", injected=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue((self.alpha / "uos-opus/SKILL.md").is_file())
+        self.assertFalse((self.alpha / "qb-opus").exists())
 
     def test_29_sibling_targets_roll_back_to_their_own_contents(self):
         for target in (self.alpha, self.beta):
@@ -349,12 +382,12 @@ cp "${url##*/}" "$out"
             with self.subTest(flag=flag):
                 target = self.root / f"astra {flag}"
                 result = self.run_installer(
-                    None, "--client", "claude", "--skills", "uos-astra",
+                    None, "--client", "claude", "--skills", "qb-astra",
                     "--source", str(ROOT), flag, str(target),
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("  $uos-astra ", result.stdout)
-                self.assertNotIn("$uos-sol", result.stdout)
+                self.assertIn("  $qb-astra ", result.stdout)
+                self.assertNotIn("$qb-sol", result.stdout)
                 self.assertTrue(result.stdout.startswith(
                     f"Destination: {target.resolve()}\n--skills overrides --client claude\n"
                 ), result.stdout)
@@ -363,33 +396,33 @@ cp "${url##*/}" "$out"
         for flag in ("--dir", "--target"):
             with self.subTest(flag=flag):
                 result = self.run_installer(
-                    None, "--skills", "uos-fable", "--source", str(ROOT),
+                    None, "--skills", "qb-fable", "--source", str(ROOT),
                     flag, str(self.root / f"fable {flag}"),
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("  /uos-fable ", result.stdout)
-                self.assertNotIn("/uos-opus", result.stdout)
+                self.assertIn("  /qb-fable ", result.stdout)
+                self.assertNotIn("/qb-opus", result.stdout)
 
     def test_31_memory_audit_only_prints_helper_usage(self):
         for flag in ("--dir", "--target"):
             with self.subTest(flag=flag):
                 target = self.root / f"memory {flag}"
                 result = self.run_installer(
-                    None, "--skills", "uos-memory", "--source", str(ROOT),
+                    None, "--skills", "qb-memory", "--source", str(ROOT),
                     flag, str(target),
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                for command in ("$uos-sol", "$uos-astra",
-                                "/uos-neon", "/uos-opus",
-                                "/uos-fable"):
+                for command in ("$qb-sol", "$qb-astra",
+                                "/qb-neon", "/qb-opus",
+                                "/qb-fable"):
                     self.assertNotIn(command, result.stdout)
-                script = target.resolve() / "uos-memory" / "scripts" / "extract_transcripts.py"
+                script = target.resolve() / "qb-memory" / "scripts" / "extract_transcripts.py"
                 self.assertIn(f"  python3 -I -B '{script}' --help\n", result.stdout)
 
     def test_31_preview_reports_skills_override_and_resolved_destination(self):
         target = self.root.resolve() / ".agents" / "skills"
         result = self.run_installer(
-            None, "--client", "claude", "--skills", "uos-astra",
+            None, "--client", "claude", "--skills", "qb-astra",
             "--source", str(ROOT), "--dry-run",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -397,7 +430,7 @@ cp "${url##*/}" "$out"
         self.assertIn("--skills overrides --client claude", result.stdout)
         self.assertLess(result.stdout.index("--skills overrides --client claude"),
                         result.stdout.index("Skills:\n"))
-        self.assertIn("  - uos-astra\n", result.stdout)
+        self.assertIn("  - qb-astra\n", result.stdout)
         self.assertNotIn(".claude/skills", result.stdout)
-        self.assertNotIn("uos-opus", result.stdout)
+        self.assertNotIn("qb-opus", result.stdout)
         self.assertFalse(target.exists())

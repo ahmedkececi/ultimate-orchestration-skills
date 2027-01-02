@@ -8,8 +8,10 @@ import tempfile
 import unittest
 from unittest import mock
 
+import _test_env  # noqa: F401
 
-SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "skills" / "uos-benchmarks" / "scripts"
+
+SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "skills" / "qb-benchmarks" / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
@@ -293,18 +295,18 @@ class DecisionTests(unittest.TestCase):
 
     def test_turning_off_review_always_needs_operator_approval(self):
         os.environ["ORCHESTRATION_ALLOW_ACTIONS"] = "review-off"
-        for text in ("uos review off", "uos.cmd --lang en --workspace project review off",
+        for text in ("qb review off", "qb.cmd --lang en --workspace project review off",
                      "python3 -I -B scripts/unit.py finish --unit u1 --result accepted --review-waived 'checked locally'",
                      "python unit.py --workspace project finish --review-waived=checked",
                      "python unit.py finish --review-w checked",
                      "python3 -I -B scripts/unit.py --workspace project review-mode off",
-                     "python3 unit.py review-mode off --workspace project", "python uos.py review off",
-                     "python3 unit.py review-mode --workspace project off", "uos review --workspace project off"):
+                     "python3 unit.py review-mode off --workspace project", "python qb.py review off",
+                     "python3 unit.py review-mode --workspace project off", "qb review --workspace project off"):
             with self.subTest(text=text):
                 self.assertEqual(self.decide(text)[0], "ask")
-        for text in ("uos review on", "uos review", "python3 unit.py review-mode status",
+        for text in ("qb review on", "qb review", "python3 unit.py review-mode status",
                      "python3 unit.py finish --unit u1 --result accepted --check test",
-                     "echo uos review off", "python3 other.py review-mode off"):
+                     "echo qb review off", "python3 other.py review-mode off"):
             with self.subTest(text=text):
                 self.assertEqual(self.decide(text)[0], "allow")
 

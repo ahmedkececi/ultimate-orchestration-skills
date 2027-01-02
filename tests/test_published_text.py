@@ -13,10 +13,12 @@ import sys
 import tempfile
 import unittest
 
+import _test_env  # noqa: F401
+
 
 ROOT = Path(__file__).resolve().parents[1]
-RESOLVER = ROOT / "skills/uos-benchmarks/scripts/resolve_lanes.py"
-ASTRA_PROFILE = ROOT / "skills/uos-astra/project-profile.example.md"
+RESOLVER = ROOT / "skills/qb-benchmarks/scripts/resolve_lanes.py"
+ASTRA_PROFILE = ROOT / "skills/qb-astra/project-profile.example.md"
 SAMPLE_STATE = ROOT / "examples/provider-state.json"
 NOW_ISO = "2026-11-21T16:00:00Z"
 
@@ -89,17 +91,17 @@ class PublishedTextTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("sh"), "needs a POSIX shell")
     def test_start_remove_safety_scripts_and_options(self):
         guide = (ROOT / "examples/start-remove-safety.md").read_text(encoding="utf-8")
-        self.assertEqual(guide.count('scripts="$base/skills/uos-benchmarks/scripts"'), 2)
+        self.assertEqual(guide.count('scripts="$base/skills/qb-benchmarks/scripts"'), 2)
         for line in guide.splitlines():
             self.assertNotRegex(line, r'--result(?:=|\s+)(?:accepted|pass)\b')
         for name in set(re.findall(r"[\w$./-]+\.(?:py|sh)\b", guide)):
             if name.endswith(".sh"):
-                path = ROOT / name.removeprefix("$UOS/")
+                path = ROOT / name.removeprefix("$qb_repo/")
             else:
                 path = RESOLVER.parent / name.removeprefix("$scripts/")
             self.assertTrue(path.is_file(), name)
 
-        commands = {'sh "$UOS/install.sh"': ["sh", ROOT / "install.sh"]}
+        commands = {'sh "$qb_repo/install.sh"': ["sh", ROOT / "install.sh"]}
         for script, action in (("read_quota.py", ""), ("resolve_lanes.py", ""),
                                ("receipt.py", "run"), ("receipt.py", "show")):
             prefix = f'python3 -I -B "$scripts/{script}" {action}'.rstrip()
@@ -129,7 +131,7 @@ class PublishedTextTests(unittest.TestCase):
     def test_first_run_walkthrough_matches_resolver_output(self):
         coding_out = run_resolver("--role", "coding")
         model, effort, score = self.recommendation(coding_out)
-        self.assertIn("/uos-close chatgpt", coding_out)
+        self.assertIn("/qb-close chatgpt", coding_out)
         self.assertIn("**Evidence for the recommendation:** weak", coding_out)
         grade = re.search(r"\*\*Evidence for the recommendation:\*\*\s+(\w+)", coding_out).group(1)
 
@@ -146,7 +148,7 @@ class PublishedTextTests(unittest.TestCase):
 
         for label, section in (("English", english), ("Turkish", turkish)):
             with self.subTest(language=label):
-                self.assertIn("/uos-close chatgpt", section)
+                self.assertIn("/qb-close chatgpt", section)
                 self.assertIn("weak", section)
                 self.assertNotIn("proxy score `81`", section)
                 self.assertNotIn("skor `82`", section)
@@ -164,7 +166,7 @@ class PublishedTextTests(unittest.TestCase):
                 clause = re.search(rf"{start} [^`]*`([^`]+)` \(`([^`]+)`, {label} `([^`]+)`[^)]*\) {end}", text)
                 self.assertIsNotNone(clause, text)
                 self.assertEqual(clause.groups(), (model, effort, score))
-        self.assertIn("/uos-close chatgpt", flat_coding)
+        self.assertIn("/qb-close chatgpt", flat_coding)
         self.assertIn("`weak`", flat_coding)
         self.assertIn(f"evidence grade is `{grade}`", flat_coding)
 
@@ -248,8 +250,8 @@ class PublishedTextTests(unittest.TestCase):
 
         for label, block in (("EN", en_block), ("TR", tr_block)):
             with self.subTest(language=label):
-                self.assertIn("/uos-protect", block)
-                self.assertIn("/uos-close", block)
+                self.assertIn("/qb-protect", block)
+                self.assertIn("/qb-close", block)
                 self.assertIn("v31OutcomesDesc", block)
                 grades = ("strong", "fair", "weak") if label == "EN" else ("güçlü", "orta", "zayıf")
                 for grade in grades:

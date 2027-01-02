@@ -16,5 +16,5 @@
   "lane": "none",
   "ask_operator": true,
   "rule": "Record plan exhaustion and leave a top-up to the operator.",
-  "source": "skills/uos-{preset}/references/quota-and-failover.md"
+  "source": "skills/qb-{preset}/references/quota-and-failover.md"
 }

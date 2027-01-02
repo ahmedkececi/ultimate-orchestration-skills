@@ -23,5 +23,5 @@
   "lane": "none",
   "ask_operator": false,
   "rule": "Do a small, clear new request yourself. Check it and record who made it.",
-  "source": "skills/uos-{preset}/SKILL.md"
+  "source": "skills/qb-{preset}/SKILL.md"
 }

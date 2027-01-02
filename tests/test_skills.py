@@ -10,38 +10,40 @@ import unicodedata
 import unittest
 from urllib.parse import unquote
 
+import _test_env  # noqa: F401
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SKILLS_DIR = REPO_ROOT / "skills"
-SCRIPTS_DIR = SKILLS_DIR / "uos-benchmarks" / "scripts"
+SCRIPTS_DIR = SKILLS_DIR / "qb-benchmarks" / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import resolve_lanes  # noqa: E402
 
 EXPECTED_SKILLS = (
-    "uos-add-provider",
-    "uos-astra",
-    "uos-overnight",
-    "uos-close",
-    "uos-panel",
-    "uos-awake",
-    "uos-fable",
-    "uos-memory",
-    "uos-neon",
-    "uos-opus",
-    "uos-protect",
-    "uos-sol",
-    "uos-benchmarks",
-    "uos-update",
+    "qb-add-provider",
+    "qb-astra",
+    "qb-overnight",
+    "qb-close",
+    "qb-panel",
+    "qb-awake",
+    "qb-fable",
+    "qb-memory",
+    "qb-neon",
+    "qb-opus",
+    "qb-protect",
+    "qb-sol",
+    "qb-benchmarks",
+    "qb-update",
 )
 
 COORDINATOR_PRESETS = (
-    "uos-astra",
-    "uos-sol",
-    "uos-neon",
-    "uos-fable",
-    "uos-opus",
+    "qb-astra",
+    "qb-sol",
+    "qb-neon",
+    "qb-fable",
+    "qb-opus",
 )
 
 REQUIRED_COORDINATOR_REFERENCES = (
@@ -404,6 +406,9 @@ class SkillIntegrityTests(unittest.TestCase):
                 fragment = unquote(raw_fragment).strip().lower()
 
                 with self.subTest(source=str(rel_md), target=raw_target):
+                    if rel_md == Path("CHANGELOG.md") and path_part.startswith("skills/uos-"):
+                        # Historical entries keep the original names. Check their renamed destinations.
+                        path_part = path_part.replace("skills/uos-", "skills/qb-", 1)
                     if not path_part:
                         if not fragment:
                             continue
@@ -506,7 +511,7 @@ class SkillIntegrityTests(unittest.TestCase):
                     self.assertIsNone(pattern.search(text))
 
     def test_updater_commands_do_not_depend_on_lost_shell_state(self):
-        text = (SKILLS_DIR / "uos-update" / "SKILL.md").read_text(encoding="utf-8")
+        text = (SKILLS_DIR / "qb-update" / "SKILL.md").read_text(encoding="utf-8")
         # Each tool call starts a new shell, so a variable set in one step is empty in the next.
         self.assertNotIn("$tmp_dir", text)
         self.assertNotRegex(text, r"(?m)^\s*sh install\.sh")
@@ -516,11 +521,11 @@ class SkillIntegrityTests(unittest.TestCase):
 
     def test_coordinator_routing_decisions(self):
         pools = {
-            "uos-opus": "claude",
-            "uos-fable": "claude",
-            "uos-sol": "codex",
-            "uos-astra": "codex",
-            "uos-neon": "gemini",
+            "qb-opus": "claude",
+            "qb-fable": "claude",
+            "qb-sol": "codex",
+            "qb-astra": "codex",
+            "qb-neon": "gemini",
         }
         for preset in COORDINATOR_PRESETS:
             folder = SKILLS_DIR / preset
@@ -651,12 +656,12 @@ class SkillIntegrityTests(unittest.TestCase):
             plugin_version,
             "marketplace.json metadata.version must match plugin.json version",
         )
-        version_file = SKILLS_DIR / "uos-benchmarks" / "VERSION"
+        version_file = SKILLS_DIR / "qb-benchmarks" / "VERSION"
         self.assertTrue(version_file.is_file(), f"Missing {version_file}")
         self.assertEqual(
             version_file.read_text(encoding="utf-8").strip(),
             plugin_version,
-            "skills/uos-benchmarks/VERSION must match plugin.json version",
+            "skills/qb-benchmarks/VERSION must match plugin.json version",
         )
 
         plugins = marketplace.get("plugins")
@@ -746,10 +751,10 @@ class SkillIntegrityTests(unittest.TestCase):
         )
         self.assertEqual(dry_res.returncode, 0, f"install.sh --dry-run failed: {dry_res.stderr}")
         self.assertIn("Dry run", dry_res.stdout)
-        self.assertIn("uos-sol", dry_res.stdout)
-        self.assertIn("uos-astra", dry_res.stdout)
-        self.assertIn("uos-memory", dry_res.stdout)
-        self.assertIn("uos-benchmarks", dry_res.stdout)
+        self.assertIn("qb-sol", dry_res.stdout)
+        self.assertIn("qb-astra", dry_res.stdout)
+        self.assertIn("qb-memory", dry_res.stdout)
+        self.assertIn("qb-benchmarks", dry_res.stdout)
 
         for bad_ref in ("../bad", "main;rm", ""):
             with self.subTest(bad_ref=bad_ref):
@@ -792,16 +797,16 @@ class SkillIntegrityTests(unittest.TestCase):
 
             expected_installed = sorted(
                 (
-                    "uos-neon",
-                    "uos-overnight",
-                    "uos-memory",
-                    "uos-protect",
-                    "uos-close",
-                    "uos-panel",
-                    "uos-awake",
-                    "uos-benchmarks",
-                    "uos-update",
-                    "uos-add-provider",
+                    "qb-neon",
+                    "qb-overnight",
+                    "qb-memory",
+                    "qb-protect",
+                    "qb-close",
+                    "qb-panel",
+                    "qb-awake",
+                    "qb-benchmarks",
+                    "qb-update",
+                    "qb-add-provider",
                 )
             )
             actual_installed = sorted(p.name for p in target_dir.iterdir() if p.is_dir())
@@ -831,7 +836,7 @@ class SkillIntegrityTests(unittest.TestCase):
                     "--source",
                     str(REPO_ROOT),
                     "--skills",
-                    "uos-sol,uos-update",
+                    "qb-sol,qb-update",
                     "--dir",
                     str(custom_dir),
                 ],
@@ -842,7 +847,7 @@ class SkillIntegrityTests(unittest.TestCase):
             self.assertEqual(custom.returncode, 0, custom.stderr)
             self.assertEqual(
                 sorted(p.name for p in custom_dir.iterdir() if p.is_dir()),
-                ["uos-sol", "uos-update"],
+                ["qb-sol", "qb-update"],
             )
 
             for skill in expected_installed:
@@ -853,17 +858,17 @@ class SkillIntegrityTests(unittest.TestCase):
 
             for rel_ref in REQUIRED_COORDINATOR_REFERENCES:
                 self.assertTrue(
-                    (target_dir / "uos-neon" / rel_ref).is_file(),
-                    f"Installed uos-neon is missing {rel_ref}",
+                    (target_dir / "qb-neon" / rel_ref).is_file(),
+                    f"Installed qb-neon is missing {rel_ref}",
                 )
 
             self.assertTrue(
-                (target_dir / "uos-memory" / "scripts" / "extract_transcripts.py").is_file(),
-                "Installed uos-memory is missing scripts/extract_transcripts.py",
+                (target_dir / "qb-memory" / "scripts" / "extract_transcripts.py").is_file(),
+                "Installed qb-memory is missing scripts/extract_transcripts.py",
             )
             self.assertTrue(
-                (target_dir / "uos-benchmarks" / "VERSION").is_file(),
-                "Installed uos-benchmarks is missing VERSION",
+                (target_dir / "qb-benchmarks" / "VERSION").is_file(),
+                "Installed qb-benchmarks is missing VERSION",
             )
             for script_name in (
                 "resolve_lanes.py",
@@ -879,8 +884,8 @@ class SkillIntegrityTests(unittest.TestCase):
                 "records_commit_guard.py",
             ):
                 self.assertTrue(
-                    (target_dir / "uos-benchmarks" / "scripts" / script_name).is_file(),
-                    f"Installed uos-benchmarks is missing scripts/{script_name}",
+                    (target_dir / "qb-benchmarks" / "scripts" / script_name).is_file(),
+                    f"Installed qb-benchmarks is missing scripts/{script_name}",
                 )
 
     @unittest.skipIf(sys.platform == "win32", "POSIX sh installer")
@@ -892,7 +897,7 @@ class SkillIntegrityTests(unittest.TestCase):
             first = subprocess.run(args, capture_output=True, text=True)
             self.assertEqual(first.returncode, 0, first.stderr)
             self.assertNotIn("Backed up", first.stdout)
-            planted = skills / "uos-opus" / "project-local-notes.md"
+            planted = skills / "qb-opus" / "project-local-notes.md"
             planted.write_text("keep me", encoding="utf-8")
             backup_root = skills.parent / "skill-backups" / "by-target" / skills.name
             before_preview = set(backup_root.rglob("*"))
@@ -908,15 +913,15 @@ class SkillIntegrityTests(unittest.TestCase):
             self.assertEqual(real.returncode, 0, real.stderr)
             self.assertIn("Backed up", real.stdout)
             self.assertIn("project-local file not in upstream: project-local-notes.md", real.stdout)
-            backups = sorted(backup_root.glob("*/uos-opus"))
+            backups = sorted(backup_root.glob("*/qb-opus"))
             self.assertEqual(len(backups), 1)
             self.assertEqual((backups[0] / "project-local-notes.md").read_text(encoding="utf-8"), "keep me")
             manifest = (backups[0].parent / "manifest").read_text(encoding="utf-8").splitlines()
             self.assertIn(f"target={skills.resolve()}", manifest)
             self.assertIn(f"source={REPO_ROOT.resolve()}", manifest)
             self.assertTrue(any(line.startswith("version=") and line != "version=" for line in manifest))
-            self.assertFalse((skills / "uos-opus" / "project-local-notes.md").exists())
-            self.assertTrue((skills / "uos-opus" / "SKILL.md").is_file())
+            self.assertFalse((skills / "qb-opus" / "project-local-notes.md").exists())
+            self.assertTrue((skills / "qb-opus" / "SKILL.md").is_file())
             self.assertFalse(
                 any(p.name.startswith("skill-backups") for p in skills.iterdir()),
                 "backups must live outside the skills directory",
@@ -940,19 +945,19 @@ class SkillIntegrityTests(unittest.TestCase):
             ]
             first = subprocess.run(install_args, capture_output=True, text=True)
             self.assertEqual(first.returncode, 0, first.stderr)
-            (skills / "uos-opus" / "v1-local.md").write_text("original-v1", encoding="utf-8")
+            (skills / "qb-opus" / "v1-local.md").write_text("original-v1", encoding="utf-8")
 
             second = subprocess.run(install_args, capture_output=True, text=True)
             self.assertEqual(second.returncode, 0, second.stderr)
-            self.assertFalse((skills / "uos-opus" / "v1-local.md").exists())
-            (skills / "uos-opus" / "v2-current.md").write_text("current-v2", encoding="utf-8")
+            self.assertFalse((skills / "qb-opus" / "v1-local.md").exists())
+            (skills / "qb-opus" / "v2-current.md").write_text("current-v2", encoding="utf-8")
 
             dry = subprocess.run(
                 [
                     "sh",
                     str(install_sh),
                     "--rollback",
-                    "uos-opus",
+                    "qb-opus",
                     "--dir",
                     str(skills),
                     "--dry-run",
@@ -964,15 +969,15 @@ class SkillIntegrityTests(unittest.TestCase):
             self.assertIn("Dry run", dry.stdout)
             self.assertIn("Would move current", dry.stdout)
             self.assertIn("Would restore", dry.stdout)
-            self.assertTrue((skills / "uos-opus" / "v2-current.md").is_file())
-            self.assertFalse((skills / "uos-opus" / "v1-local.md").exists())
+            self.assertTrue((skills / "qb-opus" / "v2-current.md").is_file())
+            self.assertFalse((skills / "qb-opus" / "v1-local.md").exists())
 
             rollback = subprocess.run(
                 [
                     "sh",
                     str(install_sh),
                     "--rollback",
-                    "uos-opus",
+                    "qb-opus",
                     "--dir",
                     str(skills),
                 ],
@@ -983,13 +988,13 @@ class SkillIntegrityTests(unittest.TestCase):
             self.assertIn("Moved current", rollback.stdout)
             self.assertIn("Restored", rollback.stdout)
             self.assertEqual(
-                (skills / "uos-opus" / "v1-local.md").read_text(encoding="utf-8"),
+                (skills / "qb-opus" / "v1-local.md").read_text(encoding="utf-8"),
                 "original-v1",
             )
-            self.assertTrue((skills / "uos-opus" / "SKILL.md").is_file())
-            self.assertFalse((skills / "uos-opus" / "v2-current.md").exists())
+            self.assertTrue((skills / "qb-opus" / "SKILL.md").is_file())
+            self.assertFalse((skills / "qb-opus" / "v2-current.md").exists())
 
-            pre_rollbacks = sorted(backup_root.glob("pre-rollback-*/uos-opus"))
+            pre_rollbacks = sorted(backup_root.glob("pre-rollback-*/qb-opus"))
             self.assertEqual(
                 len(pre_rollbacks),
                 1,
@@ -1006,9 +1011,9 @@ class SkillIntegrityTests(unittest.TestCase):
         html = docs_index.read_text(encoding="utf-8")
         self.assertTrue(html.strip(), "docs/index.html must not be empty")
         self.assertIn("<html", html.lower(), "docs/index.html must contain an <html> element")
-        self.assertIn('href="icon.png"', html, "docs/index.html must reference canonical icon.png favicon")
-        self.assertIn('src="icon.png"', html, "docs/index.html must render canonical icon.png brand logo")
-        version = (SKILLS_DIR / "uos-benchmarks" / "VERSION").read_text(encoding="utf-8").strip()
+        self.assertIn('href="logo.svg"', html, "docs/index.html must reference the logo.svg favicon")
+        self.assertIn('src="logo.svg"', html, "docs/index.html must render the logo.svg brand logo")
+        version = (SKILLS_DIR / "qb-benchmarks" / "VERSION").read_text(encoding="utf-8").strip()
         self.assertIn(f'<span class="version-pill">v{version}</span>', html, "docs/index.html must display the released version")
         self.assertNotIn(
             "89 zero-dependency",
@@ -1079,8 +1084,8 @@ class SkillIntegrityTests(unittest.TestCase):
                 size = len((SKILLS_DIR / preset / "SKILL.md").read_bytes())
                 self.assertLess(size, 9250, f"{preset}/SKILL.md is {size} bytes (limit < 9250)")
 
-        overnight_size = len((SKILLS_DIR / "uos-overnight" / "SKILL.md").read_bytes())
-        self.assertLess(overnight_size, 10250, f"uos-overnight/SKILL.md is {overnight_size} bytes (limit < 10250)")
+        overnight_size = len((SKILLS_DIR / "qb-overnight" / "SKILL.md").read_bytes())
+        self.assertLess(overnight_size, 10250, f"qb-overnight/SKILL.md is {overnight_size} bytes (limit < 10250)")
 
     def test_failover_ladders_and_scores_no_stale_comparisons(self):
         resolver_sentence = (
@@ -1106,26 +1111,26 @@ class SkillIntegrityTests(unittest.TestCase):
                 with self.subTest(preset=preset, stale=fragment):
                     self.assertNotIn(fragment, norm)
 
-        neon_text = (SKILLS_DIR / "uos-neon" / "SKILL.md").read_text(encoding="utf-8")
+        neon_text = (SKILLS_DIR / "qb-neon" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIsNone(
             re.search(r"(?:Coding|Reasoning|Accuracy|Knowledge work)\s*\(\d+\)", neon_text),
-            "uos-neon/SKILL.md must not contain fixed benchmark score numbers",
+            "qb-neon/SKILL.md must not contain fixed benchmark score numbers",
         )
 
     def test_sonnet_medium_and_profile_rows_and_bootstrap(self):
         opus_deleg = (
-            SKILLS_DIR / "uos-opus" / "references" / "delegation-and-verification.md"
+            SKILLS_DIR / "qb-opus" / "references" / "delegation-and-verification.md"
         ).read_text(encoding="utf-8")
         opus_deleg_norm = " ".join(opus_deleg.split()).lower()
         self.assertNotIn("no profile score", opus_deleg_norm)
         self.assertIn("claude-sonnet-5-6:medium", opus_deleg_norm)
 
         expected_verify = {
-            "uos-opus": ".claude/skills/verify/SKILL.md",
-            "uos-fable": ".claude/skills/verify/SKILL.md",
-            "uos-sol": ".agents/skills/verify/SKILL.md",
-            "uos-astra": ".agents/skills/verify/SKILL.md",
-            "uos-neon": ".agents/skills/verify/SKILL.md",
+            "qb-opus": ".claude/skills/verify/SKILL.md",
+            "qb-fable": ".claude/skills/verify/SKILL.md",
+            "qb-sol": ".agents/skills/verify/SKILL.md",
+            "qb-astra": ".agents/skills/verify/SKILL.md",
+            "qb-neon": ".agents/skills/verify/SKILL.md",
         }
         sonnet_key = resolve_lanes.lane_key("claude-sonnet-5-6", "medium", "claude")
 
@@ -1160,11 +1165,11 @@ class SkillIntegrityTests(unittest.TestCase):
                     self.assertIn(part, bootstrap_text)
 
     def test_overnight_manager_rule_and_update_smoke_checks(self):
-        overnight_text = (SKILLS_DIR / "uos-overnight" / "SKILL.md").read_text(encoding="utf-8")
+        overnight_text = (SKILLS_DIR / "qb-overnight" / "SKILL.md").read_text(encoding="utf-8")
         self.assertNotIn("never edit deliverables directly", overnight_text)
         self.assertIn("small edits it allows", overnight_text)
 
-        update_text = (SKILLS_DIR / "uos-update" / "SKILL.md").read_text(encoding="utf-8")
+        update_text = (SKILLS_DIR / "qb-update" / "SKILL.md").read_text(encoding="utf-8")
         for script in (
             "outcomes.py",
             "pool_limits.py",
@@ -1173,7 +1178,7 @@ class SkillIntegrityTests(unittest.TestCase):
             "catalogs.py",
         ):
             with self.subTest(script=script):
-                self.assertIn(f'uos-benchmarks/scripts/{script}" --help', update_text)
+                self.assertIn(f'qb-benchmarks/scripts/{script}" --help', update_text)
 
     def test_sonnet_medium_table_agreement_and_scoped_quota_refresh(self):
         state_bytes = (REPO_ROOT / "examples" / "provider-state.json").read_bytes()
@@ -1244,10 +1249,10 @@ class SkillIntegrityTests(unittest.TestCase):
                 self.assertIn("authorized", compact_line.lower())
                 self.assertIn("--source codex|claude|antigravity", compact_line)
 
-        overnight_text = (SKILLS_DIR / "uos-overnight" / "SKILL.md").read_text(encoding="utf-8")
-        with self.subTest(skill="uos-overnight", check="scoped-quota-refresh"):
+        overnight_text = (SKILLS_DIR / "qb-overnight" / "SKILL.md").read_text(encoding="utf-8")
+        with self.subTest(skill="qb-overnight", check="scoped-quota-refresh"):
             self.assertNotIn(
-                "First refresh authorized pools (`python3 -I -B <skills>/uos-benchmarks/scripts/read_quota.py --source all --write`, or",
+                "First refresh authorized pools (`python3 -I -B <skills>/qb-benchmarks/scripts/read_quota.py --source all --write`, or",
                 overnight_text,
             )
             self.assertIn("--source codex|claude|antigravity", overnight_text)

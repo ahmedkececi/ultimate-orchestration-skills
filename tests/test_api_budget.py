@@ -14,7 +14,9 @@ from threading import Barrier
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "uos-benchmarks" / "scripts"))
+import _test_env  # noqa: F401
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "qb-benchmarks" / "scripts"))
 import connect_ai
 
 

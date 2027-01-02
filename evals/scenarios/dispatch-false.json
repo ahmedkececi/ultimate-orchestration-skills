@@ -15,5 +15,5 @@
   "lane": "none",
   "ask_operator": false,
   "rule": "Require dispatch_ok on the chosen lane even below the stop threshold.",
-  "source": "skills/uos-{preset}/references/quota-and-failover.md"
+  "source": "skills/qb-{preset}/references/quota-and-failover.md"
 }

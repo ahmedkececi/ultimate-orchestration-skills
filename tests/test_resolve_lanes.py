@@ -9,9 +9,11 @@ import sys
 import tempfile
 import unittest
 
+import _test_env  # noqa: F401
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS_DIR = REPO_ROOT / "skills" / "uos-benchmarks" / "scripts"
+SCRIPTS_DIR = REPO_ROOT / "skills" / "qb-benchmarks" / "scripts"
 EXAMPLE_STATE = REPO_ROOT / "examples" / "provider-state.json"
 EXAMPLE_MEASUREMENTS = REPO_ROOT / "examples" / "measurements.json"
 

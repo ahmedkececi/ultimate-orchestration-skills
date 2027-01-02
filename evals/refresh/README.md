@@ -1,10 +1,10 @@
 # Refresh or compact?
 
-When a chat gets long, UOS can **refresh** it: the chat goes on in a new conversation, and UOS hands over the last messages, the note, the open work and the place of the old conversation. Or the app can **compact** it: a model reads the whole chat once more and shortens it. We measured what each way costs and what the chat still knows afterwards.
+When a chat gets long, Quebee can **refresh** it: the chat goes on in a new conversation, and Quebee hands over the last messages, the note, the open work and the place of the old conversation. Or the app can **compact** it: a model reads the whole chat once more and shortens it. We measured what each way costs and what the chat still knows afterwards.
 
 ## Result
 
-31 December 2026, Codex 0.180.0, Astra 6.3 at the lowest thinking level, three invented chats of about 113,000 tokens on three accounts. Average of the three. The last column is what UOS does now: it also hands over a list of older decisions and old messages that fit the request.
+31 December 2026, Codex 0.180.0, Astra 6.3 at the lowest thinking level, three invented chats of about 113,000 tokens on three accounts. Average of the three. The last column is what Quebee does now: it also hands over a list of older decisions and old messages that fit the request.
 
 | | Compact | Refresh without old decisions | Refresh |
 |---|---:|---:|---:|
@@ -32,7 +32,7 @@ All four failures came from one chat. The list and the search were also tested a
 ## What to know about these numbers
 
 - Almost all tokens of the compaction came from the provider's cache, which counts less. After a long break the cache is gone and compacting costs more.
-- The refreshed chat did not remember the old command output. It searched the old conversation for it, as UOS tells it to. You pay this only when an old detail is needed. The compacted chat found nothing.
+- The refreshed chat did not remember the old command output. It searched the old conversation for it, as Quebee tells it to. You pay this only when an old detail is needed. The compacted chat found nothing.
 - The chats are invented: 12 rounds, each with a short request, a long command output and a short report. A real chat can differ. With only a few long messages, the handover holds less of them.
 - A small model writes the list of decisions, about 20 seconds in the background per 150 messages. Its tokens are not in the table.
 - This was measured with Codex only. Claude Code was tried for real, but its cost was not measured. Antigravity has no refresh.

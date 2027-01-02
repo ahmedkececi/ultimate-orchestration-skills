@@ -11,9 +11,11 @@ import tempfile
 import unittest
 from unittest import mock
 
+import _test_env  # noqa: F401
+
 
 HERE = Path(__file__).resolve().parent
-SCRIPT = HERE.parent / "skills" / "uos-benchmarks" / "scripts" / "receipt.py"
+SCRIPT = HERE.parent / "skills" / "qb-benchmarks" / "scripts" / "receipt.py"
 sys.path.insert(0, str(SCRIPT.parent))
 import receipt  # noqa: E402
 

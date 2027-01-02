@@ -9,6 +9,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import _test_env  # noqa: F401
+
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
@@ -95,7 +97,7 @@ class MetricEditionTests(unittest.TestCase):
 
     def test_legacy_rubric_selects_the_only_matching_cohort(self):
         from test_resolve_lanes_benchmarks import observation, workspace_candidates
-        label = "uos-rubric-2026-12"
+        label = "quebee-rubric-2026-12"
         rows = workspace_candidates(observation("gpt-6.2-sol", 86, cohort=label + ":a"))
         result = resolve_lanes.resolve_lanes(rows, {}, cohort=label)
         self.assertEqual(result["score_basis"], "workspace")

@@ -14,7 +14,9 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "skills/uos-benchmarks/scripts"
+import _test_env  # noqa: F401
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills/qb-benchmarks/scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import manager_lock
@@ -97,7 +99,7 @@ class RelayTests(unittest.TestCase):
         self.home = root / "home"
         self.home.mkdir()
         env = dict(HOME=str(self.home), USERPROFILE=str(self.home), XDG_CONFIG_HOME=str(self.home),
-                   UOS_RELAY_HOME=str(self.home / "relay"), PATH=os.environ["PATH"])
+                   QUEBEE_RELAY_HOME=str(self.home / "relay"), PATH=os.environ["PATH"])
         self.wake = stack.enter_context(patch.object(relay, "wake_codex"))
         for name in ("SYSTEMROOT", "TEMP", "TMP", "WINDIR", "PATHEXT"):
             if name in os.environ:
@@ -187,7 +189,7 @@ class RelayTests(unittest.TestCase):
 
     def api(self, client="claude"):
         ai = relay.connect_ai
-        card = dict(runner=client, models=["deepseek-one"], trials={}, key_env="UOS_PANEL_0123456789abcdef",
+        card = dict(runner=client, models=["deepseek-one"], trials={}, key_env="QUEBEE_PANEL_0123456789abcdef",
                     base_url="http://127.0.0.1:1234", data_class="publishable", limit="tokens", budget="lab", total_tokens=100000)
         card["trials"]["deepseek-one"] = dict(passed=True, date="2026-01-01", digest=ai.digest(card))
         ai.register_budget(self.ws, card, None)
@@ -264,9 +266,9 @@ class RelayTests(unittest.TestCase):
             spec = call.args[0]
             self.assertIn(b"# Sol main loop", spec.stdin)
             self.assertEqual(spec.argv[-1], "-")
-            self.assertIn('model_providers.uos.base_url="http://127.0.0.1:1235"', spec.argv)
+            self.assertIn('model_providers.quebee.base_url="http://127.0.0.1:1235"', spec.argv)
             self.assertIn('sandbox_mode="read-only"', spec.argv)
-            self.assertEqual(spec.env["UOS_API_KEY"], "temporary")
+            self.assertEqual(spec.env["QUEBEE_API_KEY"], "temporary")
             for word in ("resume", "model_reasoning_effort", "invented", "private-login"):
                 self.assertNotIn(word, str((spec.argv, spec.env)))
         self.assertEqual(relay.connect_ai.budgets(self.ws)[0]["spent"], 180)
@@ -290,7 +292,7 @@ class RelayTests(unittest.TestCase):
             self.assertEqual(self.watcher.client([], 0)[0], "asked")
             self.assertEqual(run.call_count, 5)
 
-    def test_every_new_manager_gets_the_uos_guide_of_its_model(self):
+    def test_every_new_manager_gets_the_quebee_guide_of_its_model(self):
         (self.ws / ".orchestration/project-profile.md").write_text("Short answers only.", encoding="utf-8")
         self.steps("quota", "quota", reply(), reply())
         self.post("start here", place="chat")
@@ -312,11 +314,11 @@ class RelayTests(unittest.TestCase):
                              ("claude-fable-5-2", "Mythos/Fable"), ("gemini-4-hydrogen", "Neon")):
             self.assertIn(f"# {title} main loop", relay.guide(self.ws, model))
         self.assertEqual(relay.guide(self.ws, "other"), "")
-        with patch.object(relay, "__file__", str(self.ws / ".claude/skills/uos-benchmarks/scripts/relay.py")):
+        with patch.object(relay, "__file__", str(self.ws / ".claude/skills/qb-benchmarks/scripts/relay.py")):
             self.assertEqual(relay.guide(self.ws, "gpt-6.3-astra"), "")  # The relay works without it.
-            path = self.ws / ".agents/skills/uos-astra/SKILL.md"
+            path = self.ws / ".agents/skills/qb-astra/SKILL.md"
             path.parent.mkdir(parents=True)
-            path.write_text("---\nname: uos-astra\n---\n\n# Mine\n\n## Running a session\n\nLocks\n", encoding="utf-8")
+            path.write_text("---\nname: qb-astra\n---\n\n# Mine\n\n## Running a session\n\nLocks\n", encoding="utf-8")
             text = relay.guide(self.ws, "gpt-6.3-astra")
             self.assertIn("# Mine", text)
             self.assertNotIn("Locks", text)
@@ -722,7 +724,7 @@ class RelayTests(unittest.TestCase):
         card = store.snapshot(self.ws)["question"]
         self.assertEqual(card["id"], state["question"])
         self.assertEqual((card["kind"], card["who"], card["options"]), ("question", "One", QUESTION["options"]))
-        self.notify.assert_called_with("UOS", QUESTION["text"], question=card["id"])
+        self.notify.assert_called_with("Quebee", QUESTION["text"], question=card["id"])
         self.assertIn("Checking the rest.", [row["text"] for row in store.chat(self.ws)])
         self.assertEqual(self.tick()["question"], card["id"])
         self.assertIn("Tests passed.", self.calls()[-1][2])
@@ -786,7 +788,7 @@ class RelayTests(unittest.TestCase):
                 while self.tick()["phase"] == "running":
                     pass
                 self.assertEqual(store.chat(self.ws)[-1]["text"], "Fine, and you?")
-                self.notify.assert_called_with("UOS", "Fine, and you?")
+                self.notify.assert_called_with("Quebee", "Fine, and you?")
             self.post("Save the file.")
             while self.tick()["phase"] == "running":
                 pass
@@ -871,7 +873,7 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(view["approval"]["approve"],
                          dict(do="commit", message="Add a", files=["a.py"], count=1, lines=[2, 0], checked=True))
         self.assertIsNone(view["question"])
-        self.notify.assert_called_with("UOS", "May I save this work (commit)?", question=view["approval"]["id"])
+        self.notify.assert_called_with("Quebee", "May I save this work (commit)?", question=view["approval"]["id"])
         self.tick()  # The check went on without the answer.
         self.assertIn("Tests passed.", self.calls()[-1][2])
         self.tick()
@@ -1029,7 +1031,7 @@ class RelayTests(unittest.TestCase):
         state = self.tick()
         self.assertIn("Nothing runs", self.calls()[1][2])
         self.assertEqual(state["phase"], "stopped")
-        self.notify.assert_called_with("UOS", state["reason"][0])
+        self.notify.assert_called_with("Quebee", state["reason"][0])
         self.tick()
         self.assertEqual(len(self.calls()), 2)
         self.post("Add the title", place="panel")
@@ -1248,7 +1250,7 @@ class RelayTests(unittest.TestCase):
         stopped = self.tick()
         self.assertEqual((stopped["phase"], stopped["empty"]), ("stopped", 3))
         self.assertEqual(self.tick()["phase"], "stopped")
-        self.notify.assert_called_with("UOS", stopped["reason"][0])
+        self.notify.assert_called_with("Quebee", stopped["reason"][0])
 
     def test_accepted_unit_resets_counter(self):
         self.steps("quota", "quota", DONE)
@@ -1479,7 +1481,7 @@ class RelayTests(unittest.TestCase):
     def test_open_antigravity_before_the_hook_update_gets_only_a_call(self):
         child, sent = self.antigravity()
         config = json.loads((self.home / ".gemini/config/config.json").read_text(encoding="utf-8"))
-        self.assertEqual(config, dict(plugins=dict(mine=dict(enabled=False)), sidecars={"uos-panel": dict(enabled=True)}))
+        self.assertEqual(config, dict(plugins=dict(mine=dict(enabled=False)), sidecars={"qb-panel": dict(enabled=True)}))
         with patch.object(runners, "run", side_effect=AssertionError):
             self.desktop("antigravity", home=str(self.home))  # The app restarted, so the old PID has gone.
             text = "- Türkçe \"alıntı\"\nikinci satır"
@@ -1659,7 +1661,7 @@ class RelayTests(unittest.TestCase):
             config={"model_reasoning_effort": "low"})))
         item, = call.args[2]["items"]
         text = item["content"][0]["text"]
-        for part in ("uos-sol", "Use port 4417.", "The login page is next.", str(old)):
+        for part in ("qb-sol", "Use port 4417.", "The login page is next.", str(old)):
             self.assertIn(part, text)
         self.assertNotIn("Not read yet.", text)
         self.assertEqual(store.chat(self.ws)[-1]["text"], "Context refreshed. The chat goes on in a new conversation.")
@@ -1696,7 +1698,7 @@ class RelayTests(unittest.TestCase):
             self.watcher.learning.join(10)
         spec = ask.call_args.args[0]
         self.assertEqual(command.call_args.args[:3], ("codex", "gpt-6-luna", "low"))
-        self.assertEqual((spec.env["CODEX_HOME"], spec.env["UOS_RELAY_TURN"]), (turn["home"], "learn"))
+        self.assertEqual((spec.env["CODEX_HOME"], spec.env["QUEBEE_RELAY_TURN"]), (turn["home"], "learn"))
         self.assertIn("Never use red.", spec.stdin.decode())
         text = relay.handover(self.ws, turn)
         data = json.loads(text.split("Project data (JSON)\n", 1)[1])
@@ -1713,7 +1715,7 @@ class RelayTests(unittest.TestCase):
         self.assertLess(len(text.encode()), 36 * 1024)
         self.assertIn("Message 119", text)
         self.assertGreater(json.loads(text.split("Project data (JSON)\n", 1)[1])["older_user_messages"], 100)
-        self.assertIn("uos-opus", text)
+        self.assertIn("qb-opus", text)
         note = json.loads(text.split("Project data (JSON)\n", 1)[1])["note"]  # It can name a manager of an earlier day.
         self.assertEqual(note["text"], "n" * 6000)
         self.assertRegex(note["saved"], r"^\d{4}-\d\d-\d\dT.*Z$")
@@ -1896,9 +1898,9 @@ class RelayTests(unittest.TestCase):
         (self.home / ".gemini/antigravity").mkdir(parents=True)
         self.assertTrue(link.install())
         config = self.home / ".gemini/config/config.json"
-        config.write_text('{"sidecars": {"uos-panel": {"enabled": false}}}', encoding="utf-8")
+        config.write_text('{"sidecars": {"qb-panel": {"enabled": false}}}', encoding="utf-8")
         link.install()
-        self.assertFalse(json.loads(config.read_text(encoding="utf-8"))["sidecars"]["uos-panel"]["enabled"])
+        self.assertFalse(json.loads(config.read_text(encoding="utf-8"))["sidecars"]["qb-panel"]["enabled"])
         self.assertIsNone(link.beat())
         self.assertIs(link.send("desk", "text", wait=0.2), False)
         self.assertEqual(os.listdir(link.folder() / "mail"), [])
@@ -1914,7 +1916,7 @@ class RelayTests(unittest.TestCase):
         self.post("from phone", place="panel")
         with patch("relay.runners.run") as launch:
             self.tick()
-            self.assertIn("UOS", task.communicate(timeout=10)[0])
+            self.assertIn("Quebee", task.communicate(timeout=10)[0])
             self.assertNotEqual(store.delivery(self.ws)["wait"], "antigravity")
             self.watcher.next_send = 0
             self.tick()  # The chat did not wake up.
@@ -2172,7 +2174,7 @@ sys.exit(hook.main(["--client", sys.argv[2], "--event", "permission-request"]))
     def test_failed_background_turn_does_not_hold_later_messages(self):
         def fake(spec, on_start, **kwargs):
             self.assertTrue(on_start(12345))
-            with patch.dict(os.environ, UOS_RELAY_TURN=spec.env["UOS_RELAY_TURN"]):
+            with patch.dict(os.environ, QUEBEE_RELAY_TURN=spec.env["QUEBEE_RELAY_TURN"]):
                 self.desk_hook("claude", "user-prompt-submit", spec.stdin.decode())
             return runners.Result(exit_code=1, stderr="HTTP 503")
         self.desktop()
@@ -2189,12 +2191,12 @@ sys.exit(hook.main(["--client", sys.argv[2], "--event", "permission-request"]))
     def test_write_protection_needs_no_lock_and_covers_an_overtaken_turn(self):
         write = dict(tool_name="Write", tool_input=dict(file_path=str(self.ws / "a.py"), content="x"))
         self.desktop(background="token", overlap=True)
-        with patch.dict(os.environ, UOS_RELAY_TURN="token"):
+        with patch.dict(os.environ, QUEBEE_RELAY_TURN="token"):
             self.assertEqual(self.desk_hook("claude", "pre-tool-use", **write)[0], relay.orchestration_hook.STOPPED)
             self.assertIsNone(self.desk_hook("claude", "pre-tool-use", tool_name="Read", tool_input=dict(file_path="a.py"))[0])
         self.assertIsNone(self.desk_hook("claude", "pre-tool-use", **write)[0])
         turns = [dict(store.interactive(self.ws), overlap=late) for late in (False, True)]
-        with patch.dict(os.environ, UOS_RELAY_TURN="token"), patch.object(store, "interactive", side_effect=turns):
+        with patch.dict(os.environ, QUEBEE_RELAY_TURN="token"), patch.object(store, "interactive", side_effect=turns):
             self.assertEqual(self.desk_hook("claude", "pre-tool-use", **write)[0], relay.orchestration_hook.STOPPED)
         store.save_state(self.ws, phase="running", manager=relay.manager(self.pools[0]))
         with patch.object(store, "_locked", side_effect=store.RelayError(store.BROKEN)):
@@ -2295,7 +2297,7 @@ sys.exit(hook.main(["--client", sys.argv[2], "--event", "permission-request"]))
         current = self.tick()
         self.assertEqual(current["phase"], "running")
         self.assertEqual(current["handovers"][-1]["why"], "hang")
-        self.assertEqual(manager_lock.get_status(self.ws)["lock"]["holder"], "UOS relay")
+        self.assertEqual(manager_lock.get_status(self.ws)["lock"]["holder"], "Quebee relay")
 
     def test_turning_back_on_uses_the_current_chat_as_first_manager(self):
         self.interactive()
@@ -2562,7 +2564,7 @@ sys.exit(hook.main(["--client", sys.argv[2], "--event", "permission-request"]))
         for flag in ("--copy", "--restricted-data", "--high-stakes", "--check=pytest", "--check=npm test"):
             self.assertIn(flag, args)
         self.assertNotIn("--review", args)
-        self.assertEqual(launch.call_args.kwargs["env"]["UOS_AUTO_LAND"], "1")
+        self.assertEqual(launch.call_args.kwargs["env"]["QUEBEE_AUTO_LAND"], "1")
         for bad in (dict(START, review="no"), dict(START, high_stakes=1), dict(START, extra=True)):
             with self.assertRaises(ValueError):
                 relay.validate(self.ws, bad)
@@ -2577,8 +2579,8 @@ sys.exit(hook.main(["--client", sys.argv[2], "--event", "permission-request"]))
         with redirect_stdout(output):
             self.assertEqual(relay.main(["--workspace", str(self.ws), "--lang", "tr"]), 0)
         self.assertIn("kanca", output.getvalue().lower())
-        self.assertIn("--client codex", output.getvalue())  # No UOS folder for Codex here yet.
-        script = self.ws / ".agents/skills/uos-benchmarks/scripts/auto_update.py"
+        self.assertIn("--client codex", output.getvalue())  # No Quebee folder for Codex here yet.
+        script = self.ws / ".agents/skills/qb-benchmarks/scripts/auto_update.py"
         script.parent.mkdir(parents=True)
         script.touch()
         with redirect_stdout(output):
@@ -2758,7 +2760,7 @@ r.watch(Path.cwd().resolve(), "en")
         self.assertAlmostEqual(sum(pauses[1:]), 300, delta=20)
         state = store.state(self.ws)
         self.assertEqual(state["phase"], "stopped")
-        self.notify.assert_called_once_with("UOS", state["reason"][0])
+        self.notify.assert_called_once_with("Quebee", state["reason"][0])
         self.assertEqual(store.chat(self.ws)[-1]["text"], state["reason"][0])
 
     def test_second_watch_exits_without_stealing_lock(self):

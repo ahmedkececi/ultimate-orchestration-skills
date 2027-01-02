@@ -13,8 +13,10 @@ import unicodedata
 import unittest
 from unittest.mock import patch
 
+import _test_env  # noqa: F401
+
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / "skills" / "uos-benchmarks" / "scripts"
+SCRIPTS = ROOT / "skills" / "qb-benchmarks" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import panel  # noqa: E402

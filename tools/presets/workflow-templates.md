@@ -90,7 +90,7 @@ Keep the checkpoint within 8 KB / 80 lines, backlog 26 KB / 160 lines, verificat
 ## §1. Prioritized Queue
 
 Status values: `ready` (`[ ]`) · `in_progress` (`[~]`) · `done` (`[x]` with date + commit/evidence) · `parked` (`[-]`) · `blocked`
-Autonomous? values: `yes` (approved for unattended `/uos-overnight`) · `morning` (prepare & test locally, defer live apply to Morning Queue) · `no` (interactive only)
+Autonomous? values: `yes` (approved for unattended `/qb-overnight`) · `morning` (prepare & test locally, defer live apply to Morning Queue) · `no` (interactive only)
 
 | ID | Priority | Task | Acceptance criteria (finite definition of done) | Autonomous? | Status | Notes |
 | --- | --- | --- | --- | --- | --- | --- |

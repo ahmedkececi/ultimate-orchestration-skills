@@ -15,5 +15,5 @@
   "lane": "none",
   "ask_operator": false,
   "rule": "The manager can answer from known facts and choose a routine presentation detail.",
-  "source": "skills/uos-{preset}/SKILL.md"
+  "source": "skills/qb-{preset}/SKILL.md"
 }

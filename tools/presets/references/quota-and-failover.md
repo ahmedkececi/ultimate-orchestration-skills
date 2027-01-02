@@ -136,7 +136,7 @@ For named Codex homes carry the account from `select --json` through
 
    **Refresh live pool readings before dispatch (Codex log + manual writer):**
    - **Codex (no interactive `/status` needed):** run
-     `python3 -I <skills>/uos-benchmarks/scripts/read_quota.py --write`
+     `python3 -I <skills>/qb-benchmarks/scripts/read_quota.py --write`
      (`<skills>` is `.claude/skills` or `.agents/skills`) **before**
      `resolve_lanes.py --unit-size ...`. It reads the newest Codex `rate_limits`
      event from `~/.codex/sessions/` and updates `five_hour_pct`, `weekly_pct`,
@@ -147,13 +147,13 @@ For named Codex homes carry the account from `select --json` through
      source measurement time and validity.
      ChatGPT web usage shares the weekly pool but is not in the Codex log; read the weekly figure as a lower bound.
    - **Claude (`/usage`) or any non-Codex pool:** run
-     `python3 -I <skills>/uos-benchmarks/scripts/read_quota.py --source manual --provider <pool> --five-hour <pct> --weekly <pct> [--five-hour-resets ISO] [--weekly-resets ISO] [--note TEXT] --write`
+     `python3 -I <skills>/qb-benchmarks/scripts/read_quota.py --source manual --provider <pool> --five-hour <pct> --weekly <pct> [--five-hour-resets ISO] [--weekly-resets ISO] [--note TEXT] --write`
      to validate and atomically write the reading. Supply only the windows measured.
      Omitted percentages, resets and observation times remain in state.
    - **Antigravity local RPC:** only the measured five-hour window applies. The reader
      declares `supported_windows: ["five_hour"]` and preserves any legacy weekly reading
-     and timestamp. The reader prefers provider-reported pool IDs. The [quota routing reference](../../uos-benchmarks/references/quota-routing.md#use-current-readings) explains `pool_map` and `unmapped:` buckets.
-   - **Named Codex homes:** follow the [account workflow](../../uos-benchmarks/references/quota-routing.md#route-a-named-codex-account)
+     and timestamp. The reader prefers provider-reported pool IDs. The [quota routing reference](../../qb-benchmarks/references/quota-routing.md#use-current-readings) explains `pool_map` and `unmapped:` buckets.
+   - **Named Codex homes:** follow the [account workflow](../../qb-benchmarks/references/quota-routing.md#route-a-named-codex-account)
      to select, write the chosen home’s quota under its account key, evaluate `--account`,
      then launch with the same `run --home`. A configured shared `codex` reading also applies.
 
@@ -304,7 +304,7 @@ backoff, treat it as B.
   cooldown probe) so a lane is not permanently blacklisted across days.
 <!-- block: hang opus fable sol astra -->
 - **F, timeout / hung lane.** Terminate the hung process. Go on with the same
-  files (`uos run resume`, or give the next lane the brief and present diff),
+  files (`qb run resume`, or give the next lane the brief and present diff),
   and revert only that unit's own edits if the files are unusable (see Handoff
   rules). Tighten scope or constraints once before retrying. On a second hang
   for the same lane/unit, treat it as Class E and fail over along the ladder.
@@ -313,7 +313,7 @@ backoff, treat it as B.
 - **F, timeout / hung lane.** Always launch CLI runners non-interactively
   (`< /dev/null` and `CI=true`) with bounded budgets (5–10 min for small/medium
   units, 15 min for heavy review/complex units). If a worker hangs or exceeds
-  its budget, terminate the process. Go on with the same files (`uos run
+  its budget, terminate the process. Go on with the same files (`qb run
   resume`, or give the next lane the brief and present diff), and revert only
   that unit's own edits if the files are unusable (see Handoff rules). Tighten
   the brief/scope once, and retry on the same lane. On a second hang, treat the
@@ -338,15 +338,15 @@ unmeasured comparison as equivalent.
 | Lane that failed (profile it needs) | 1st fallback | 2nd fallback | 3rd fallback | If all fail |
 |---|---|---|---|---|
 <!-- block: manager opus -->
-| **Main loop** Opus `high` | Whole Claude pool down: gpt-6.3-astra `medium` (`uos-astra`) or lower-burn gpt-6.2-sol `xhigh` (`uos-sol`) in Codex. Use the knowledge-work profile to confirm equivalence. For a high-stakes document/PDF judgment, add a gemini-4-neon `high` review. | Codex also down: Antigravity **Orchestrator (Neon)** or **gemini-4-neon** `high`. See the handover below. | | Wait for reset |
+| **Main loop** Opus `high` | Whole Claude pool down: gpt-6.3-astra `medium` (`qb-astra`) or lower-burn gpt-6.2-sol `xhigh` (`qb-sol`) in Codex. Use the knowledge-work profile to confirm equivalence. For a high-stakes document/PDF judgment, add a gemini-4-neon `high` review. | Codex also down: Antigravity **Orchestrator (Neon)** or **gemini-4-neon** `high`. See the handover below. | | Wait for reset |
 | **Mythos/Fable advisor** `medium` | gemini-4-neon `high` | gpt-6.3-astra `medium` with the same question | | Decide without the second opinion and say so |
 <!-- block: manager fable -->
-| **Main loop** Mythos/Fable `medium` | Whole Claude pool down: gpt-6.3-astra `medium` (`uos-astra`) or lower-burn gpt-6.2-sol `xhigh` (`uos-sol`) in Codex. Check the selected manager’s accuracy profile separately; for a high-stakes document/PDF judgment, add a gemini-4-neon `high` review. Mythos/Fable model-specific limit: Opus `xhigh` as main loop in the Claude app, under `uos-opus`. | Codex also down: Antigravity **Orchestrator (Neon)** or **gemini-4-neon** `high`. See the handover below. | | Wait for reset |
+| **Main loop** Mythos/Fable `medium` | Whole Claude pool down: gpt-6.3-astra `medium` (`qb-astra`) or lower-burn gpt-6.2-sol `xhigh` (`qb-sol`) in Codex. Check the selected manager’s accuracy profile separately; for a high-stakes document/PDF judgment, add a gemini-4-neon `high` review. Mythos/Fable model-specific limit: Opus `xhigh` as main loop in the Claude app, under `qb-opus`. | Codex also down: Antigravity **Orchestrator (Neon)** or **gemini-4-neon** `high`. See the handover below. | | Wait for reset |
 <!-- block: manager sol astra -->
-| **Main loop** {{manager}} | Antigravity **Orchestrator (Neon)** or **`gemini-4-neon`** `high` under `uos-neon` | **Mythos/Fable** `medium` or **Opus** `high` in Claude app under `uos-fable` / `uos-opus` | | Wait for reset |
+| **Main loop** {{manager}} | Antigravity **Orchestrator (Neon)** or **`gemini-4-neon`** `high` under `qb-neon` | **Mythos/Fable** `medium` or **Opus** `high` in Claude app under `qb-fable` / `qb-opus` | | Wait for reset |
 | **Mythos/Fable advisor** `medium` | `gemini-4-neon` `high` | `Opus` `high` | | Decide without the second opinion and say so |
 <!-- block: manager neon -->
-| **Main loop** Orchestrator (Neon) / `gemini-4-neon` `high` | **Mythos/Fable** `medium` or **Opus** `high` in the Claude app under `uos-fable` / `uos-opus` | **`gpt-6.3-astra`** `medium` (under `uos-astra`) or lower-burn **`gpt-6.2-sol`** `xhigh` (under `uos-sol`) in Codex | | Wait for reset |
+| **Main loop** Orchestrator (Neon) / `gemini-4-neon` `high` | **Mythos/Fable** `medium` or **Opus** `high` in the Claude app under `qb-fable` / `qb-opus` | **`gpt-6.3-astra`** `medium` (under `qb-astra`) or lower-burn **`gpt-6.2-sol`** `xhigh` (under `qb-sol`) in Codex | | Wait for reset |
 | **Mythos/Fable advisor** `medium` | `gpt-6.3-astra` `medium` with the same question (cross-family from Neon) | `Opus` `high` | | Decide without the second opinion and say so |
 <!-- block: opus -->
 | **Opus delegate** `medium` | gpt-6.2-sol `high`, with a step-by-step brief | gemini-4-neon `medium` | gemini-4-hydrogen `high` | Wait for reset |
@@ -403,10 +403,10 @@ names.
 - A shared Gemini limit takes down Hydrogen and Neon together.
 
 <!-- block: relay -->
-**Manager relay.** If the user turned it on (`uos relay`), a program hands the project
+**Manager relay.** If the user turned it on (`qb relay`), a program hands the project
 to the next manager by itself. Keep the note fresh with `relay.py note --file FILE` when the
 hook asks. For "go on when my quota ends", "hand over now" or "connect my phone" read
-`uos-benchmarks/references/relay.md`. Only the user turns it on or chooses when it asks.
+`qb-benchmarks/references/relay.md`. Only the user turns it on or chooses when it asks.
 
 <!-- block: handover opus fable -->
 **When the whole Claude family is down:**
@@ -422,12 +422,12 @@ over at that moment. The handover is prepared **before** it is needed:
 2. If the pool goes down and the reset is within about 30 minutes, the
    operator waits. Rebuilding the stack on another family costs more.
 3. Otherwise the operator opens Codex in the project folder with
-   `codex -m gpt-6.3-astra -c model_reasoning_effort=medium` and invokes `uos-astra` (or, for lower Codex quota burn, `codex -m gpt-6.2-sol -c model_reasoning_effort=xhigh` with `uos-sol`) with the current checkpoint.
+   `codex -m gpt-6.3-astra -c model_reasoning_effort=medium` and invokes `qb-astra` (or, for lower Codex quota burn, `codex -m gpt-6.2-sol -c model_reasoning_effort=xhigh` with `qb-sol`) with the current checkpoint.
    Follow the project handover rules for checkpointing, decisions that must wait, and
    delegation to Sol, Neon and Hydrogen. Send document/PDF-heavy judgments
    to gemini-4-neon `high` for review. If Codex is down too, the operator
    opens the project in Antigravity with **Orchestrator (Neon)** or
-   **gemini-4-neon** `high` and invokes `uos-neon` with the current checkpoint.
+   **gemini-4-neon** `high` and invokes `qb-neon` with the current checkpoint.
 4. When Claude returns, the operator opens a new Claude session; the main
    loop reads the checkpoint and reviews the handover period's work before it is
    treated as final. Hold the final synthesis for that return when the
@@ -437,7 +437,7 @@ over at that moment. The handover is prepared **before** it is needed:
 A **Mythos/Fable model-specific** limit with the rest of the Claude pool up is a
 main-loop exception to the other-company rule: the operator switches the Claude app's
 model to Opus (`high` or `xhigh`) and the main loop runs under
-`uos-opus`, because the Claude app runs only Claude models.
+`qb-opus`, because the Claude app runs only Claude models.
 
 <!-- block: limits sol astra -->
 **Limits attach to pools, not model names.** A ChatGPT/Codex usage limit takes
@@ -452,15 +452,15 @@ Hydrogen and Neon together.
    **`Sonnet` `high`**, or **`gemini-4-neon` `medium`** along the ladders) and
    keep `.orchestration/orchestration-checkpoint.md` current.
 <!-- block: switch astra -->
-   To save quota earlier, switch to `$uos-sol` (`gpt-6.2-sol` `xhigh`).
+   To save quota earlier, switch to `$qb-sol` (`gpt-6.2-sol` `xhigh`).
 <!-- block: handover sol astra -->
 2. At **95 %** of either the five-hour or weekly window (or when pre-dispatch
    `resolve_lanes.py --unit-size` flags `projected-overflow`), stop
    starting new large Codex delegates, finish running units, update `.orchestration/orchestration-checkpoint.md` and the handover note, and commit them (`.orchestration/provider-state.json` stays local) before Codex refuses turns.
 3. If Codex hits its limit and resets within ~30 minutes, wait rather than
-   rebuilding the stack. Otherwise switch to **Antigravity (`uos-neon`,
+   rebuilding the stack. Otherwise switch to **Antigravity (`qb-neon`,
    Orchestrator (Neon) / `gemini-4-neon` `high`)** or **Claude
-   (`uos-fable` / `uos-opus`)**.
+   (`qb-fable` / `qb-opus`)**.
 
 <!-- block: handover neon -->
 **Limits attach to pools, not model names.** A shared Antigravity/Gemini
@@ -479,16 +479,16 @@ Haiku together (a model-specific limit can leave the other Claude lanes availabl
    running units, update `.orchestration/orchestration-checkpoint.md` and the handover note, commit them, and switch cleanly before Antigravity refuses turns.
 2. If the Gemini pool is exhausted and resets within ~30 minutes, wait rather
    than rebuilding the stack. Otherwise switch to **Claude
-   (`uos-fable` / `uos-opus`)** or **Codex
-   (`uos-astra`, `codex -m gpt-6.3-astra -c model_reasoning_effort=medium`;
-   or lower-burn `uos-sol`, `codex -m gpt-6.2-sol -c model_reasoning_effort=xhigh`)**.
+   (`qb-fable` / `qb-opus`)** or **Codex
+   (`qb-astra`, `codex -m gpt-6.3-astra -c model_reasoning_effort=medium`;
+   or lower-burn `qb-sol`, `codex -m gpt-6.2-sol -c model_reasoning_effort=xhigh`)**.
 
 <!-- block: state -->
 ### 4. Handoff rules
 
 A fallback lane starts from files, never from another model's memory.
 
-- **Single-manager claim (`manager-lock.json`).** Only one manager session may coordinate a workspace at a time. At session start run `python3 -I <skills>/uos-benchmarks/scripts/manager_lock.py status` then `claim --who <label>` (main loop + short session hint, e.g. `{{preset}}-s1`; stored locally in `.orchestration/manager-lock.json`, git-ignored alongside `provider-state.json`, default 30-min TTL). `claim` prints `claim file: <path>` (a private file under the self-ignoring `.orchestration/manager-claims/`); record the path, relative to the workspace, in the checkpoint's manager line and pass `--claim-file <path>` to `heartbeat` whenever updating the checkpoint, to `release` at handoff or session end, and to `claim` when renewing. The scripts read the file; do not open it or copy its contents. `--who` alone never matches an active claim, and a new session (even of the same model) must **never** use another session's claim file: if `claim` exits with code 2 (another session holds a fresh claim), **stop and ask the operator** — never dispatch; pass `--force` (on `claim` or `release`) only with explicit operator approval. An expired claim can be taken without one.
+- **Single-manager claim (`manager-lock.json`).** Only one manager session may coordinate a workspace at a time. At session start run `python3 -I <skills>/qb-benchmarks/scripts/manager_lock.py status` then `claim --who <label>` (main loop + short session hint, e.g. `{{preset}}-s1`; stored locally in `.orchestration/manager-lock.json`, git-ignored alongside `provider-state.json`, default 30-min TTL). `claim` prints `claim file: <path>` (a private file under the self-ignoring `.orchestration/manager-claims/`); record the path, relative to the workspace, in the checkpoint's manager line and pass `--claim-file <path>` to `heartbeat` whenever updating the checkpoint, to `release` at handoff or session end, and to `claim` when renewing. The scripts read the file; do not open it or copy its contents. `--who` alone never matches an active claim, and a new session (even of the same model) must **never** use another session's claim file: if `claim` exits with code 2 (another session holds a fresh claim), **stop and ask the operator** — never dispatch; pass `--force` (on `claim` or `release`) only with explicit operator approval. An expired claim can be taken without one.
 - **Checkpoint file.** `.orchestration/orchestration-checkpoint.md` holds the
   goal, decisions made and why, the unit list with a status per
   unit (todo, running, done, verified), where each output lives, and open
@@ -501,7 +501,7 @@ A fallback lane starts from files, never from another model's memory.
   any new delegate.
 - **Continue from the same files.** When quota, login or time ends mid-unit,
   another allowed model goes on with the same half-finished files, at most
-  twice. `uos run` does this by itself (`uos run resume` continues an
+  twice. `qb run` does this by itself (`qb run resume` continues an
   interrupted run). By hand, give the next lane the brief and the present diff.
   For steps that must not run twice (migrations, sends, live writes), check the
   state first before continuing.

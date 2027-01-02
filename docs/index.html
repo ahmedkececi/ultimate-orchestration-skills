@@ -7,13 +7,13 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; media-src 'self' https://github.com https://release-assets.githubusercontent.com; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta http-equiv="x-dns-prefetch-control" content="off">
-  <title>UOS · Your quota runs out. Your work goes on.</title>
-  <meta name="description" content="Turn your AI accounts into one team. Pick a manager, run jobs in parallel and have a second pair of eyes check risky code. Add as many accounts as you like.">
-  <meta property="og:title" content="UOS · Your quota runs out. Your work goes on.">
-  <meta property="og:description" content="Turn your AI accounts into one team. Pick a manager, run jobs in parallel and have a second pair of eyes check risky code. Add as many accounts as you like.">
-  <link rel="icon" type="image/png" href="icon.png">
+  <title>Quebee · Your quota runs out. Your work goes on.</title>
+  <meta name="description" content="Quebee lets your AIs work in parallel as one team. When one runs out of quota, another carries on.">
+  <meta property="og:title" content="Quebee · Your quota runs out. Your work goes on.">
+  <meta property="og:description" content="Quebee lets your AIs work in parallel as one team. When one runs out of quota, another carries on.">
+  <link rel="icon" type="image/svg+xml" sizes="any" href="logo.svg">
   <style>
-    /* Same surfaces, provider colors and segmented meters as the UOS panel. */
+    /* Same surfaces, provider colors and segmented meters as the Quebee panel. */
     :root {
       color-scheme:dark;
       --page:#0b1317; --nav:#101b20; --card:#142227; --hover:#1e3036; --on:#283e45;
@@ -422,9 +422,9 @@
   </svg>
   <header id="top">
     <nav class="wrap row" id="nav" aria-label="Menu">
-      <a class="brand" href="#top"><img src="icon.png" width="33" height="33" alt="">UOS</a>
+      <a class="brand" href="#top"><img src="logo.svg" width="33" height="33" alt="">Quebee</a>
       <div class="inline">
-        <a class="github" href="https://github.com/ahmedkececi/ultimate-orchestration-skills">GitHub<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+        <a class="github" href="https://github.com/ahmedkececi/quebee">GitHub<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
         <a class="action" href="#install" data-i18n="install">Install</a>
         <div class="segment interactive" id="languages" role="group" aria-label="Language">
           <button data-lang="en" lang="en" aria-label="English" aria-pressed="true">EN</button>
@@ -440,7 +440,7 @@
   <main class="wrap" id="intro">
     <div class="intro">
       <h1 data-i18n="headline">Your quota runs out. Your work goes on.</h1>
-      <p><strong data-i18n="lead">Turn your AI accounts into one team.</strong> <span data-i18n="leadWork">You pick the manager. It hands out the work, the team works in parallel, and a second pair of eyes checks risky code. Add as many accounts as you like.</span></p>
+      <p><strong data-i18n="lead">Quebee (say Q-bee): your AIs take turns. When one runs out, the next one carries on.</strong> <span data-i18n="leadWork">You pick the manager. It hands out the work, the team works in parallel, and a second pair of eyes checks risky code.</span></p>
     </div>
     <section id="sim" class="interactive" aria-labelledby="tag">
       <div class="sim-head">
@@ -582,7 +582,7 @@
       </div>
       <div lang="tr">
         <h2>Kotan biter, işin sürer.</h2>
-        <p><strong>Yapay zekâ hesaplarından bir ekip kur.</strong> Yöneticiyi sen seç. O işi dağıtır, ekip aynı anda çalışır, riskli kodu ikinci bir göz kontrol eder. Kaç hesabın varsa ekibin o kadar büyük.</p>
+        <p><strong>Quebee (kyubi diye okunur): yapay zekâların sırayla çalışır. Birinin kotası bitince diğeri devam eder.</strong> Yöneticiyi sen seç. O işi dağıtır, ekip aynı anda çalışır, riskli kodu ikinci bir göz kontrol eder.</p>
         <ol id="tr-story">
           <li><b>Ödeme sayfasını yap.</b> Kodu Claude yazacak, Gemini inceleyecek. Aynı anda ikinci Codex hesabın aramayla uğraşıyor, Kimi çevirileri yapıyor, Qwen de adres formunun testlerini yazıyor. Kupa 10 ₺, kitap 20 ₺, lamba 30 ₺.</li>
           <li><b>Codex işi Claude’a veriyor.</b> Testin 60 ₺ bekliyor. Henüz toplam yok. checkout.py · test_checkout_total</li>
@@ -627,10 +627,10 @@
           </div>
         </article>
         <article class="gain card">
-          <p data-i18n="plansTitle">One plan runs out while others sit idle.</p>
-          <h3 data-i18n="plansText">For example, three equal plans give you close to 3 times the quota of one.</h3>
+          <p data-i18n="plansTitle">An AI reaches its limit.</p>
+          <h3 data-i18n="plansText">Another AI takes its turn and keeps the work going.</h3>
           <div class="sample">
-            <div class="row"><b class="estimate" data-i18n="multiple">2.7–2.85×</b><span class="pill" data-i18n="estimate">Estimate</span></div>
+            <div class="row"><b class="estimate" data-i18n="handoff">Handoff</b><span class="pill" data-i18n="inProgress">In progress</span></div>
             <div class="row" aria-hidden="true">
               <span class="track claude"><i style="width:90%"></i></span>
               <span class="track codex"><i style="width:92%"></i></span>
@@ -667,15 +667,15 @@
         </article>
       </div>
       <div class="links sources small">
-        <a href="https://github.com/ahmedkececi/ultimate-orchestration-skills/blob/main/skills/uos-benchmarks/references/quota-routing.md#use-current-readings" data-i18n="quotaSource">Quota estimate ↗</a>
-        <a href="https://github.com/ahmedkececi/ultimate-orchestration-skills/blob/main/evals/README.md" data-i18n="decisionTest">Written decision tests ↗</a>
-        <a href="https://github.com/ahmedkececi/ultimate-orchestration-skills/blob/main/evals/refresh/README.md" data-i18n="refreshTest">Refreshing a long Codex chat ↗</a>
+        <a href="https://github.com/ahmedkececi/quebee/blob/main/skills/qb-benchmarks/references/quota-routing.md#use-current-readings" data-i18n="quotaSource">Current quota readings ↗</a>
+        <a href="https://github.com/ahmedkececi/quebee/blob/main/evals/README.md" data-i18n="decisionTest">Written decision tests ↗</a>
+        <a href="https://github.com/ahmedkececi/quebee/blob/main/evals/refresh/README.md" data-i18n="refreshTest">Refreshing a long Codex chat ↗</a>
       </div>
-      <a class="action" id="features" href="https://github.com/ahmedkececi/ultimate-orchestration-skills/blob/main/docs/features.md" data-i18n="features">See all 48 features ↗</a>
+      <a class="action" id="features" href="https://github.com/ahmedkececi/quebee/blob/main/docs/features.md" data-i18n="features">See all 48 features ↗</a>
     </section>
     <section class="section" id="panelShot">
       <div class="row section-head">
-        <h2 id="gallery" data-i18n="gallery">Inside the UOS panel</h2>
+        <h2 id="gallery" data-i18n="gallery">Inside the Quebee panel</h2>
         <div class="switch interactive" role="group" aria-labelledby="gallery">
           <button data-view="general" data-i18n="general">General</button>
           <button data-view="managers" data-i18n="managers">Managers</button>
@@ -686,7 +686,7 @@
       <figure>
         <figcaption id="caption" aria-live="polite">See which accounts have quota left, which jobs are running and what needs your approval.</figcaption>
         <a id="fullImage" href="panel-general-dark.en.webp">
-          <img id="panelImage" src="panel-general-dark.en.webp" loading="eager" width="1500" height="900" alt="General view of the UOS panel with sample accounts and jobs">
+          <img id="panelImage" src="panel-general-dark.en.webp" loading="eager" width="1500" height="900" alt="General view of the Quebee panel with sample accounts and jobs">
         </a>
       </figure>
     </section>
@@ -704,11 +704,11 @@
         <div>
           <p data-i18n="need">Choose your app. You’ll need Python 3.9 or newer and a Git project with at least one commit.</p>
           <p data-i18n="installNote">For Codex or Antigravity, inspect the installer first. Run it in your project folder with sh (Git Bash on Windows). It verifies the release archive.</p>
-          <p data-i18n="hooks">The installer sets up UOS hooks automatically. They check actions and connect your chat to the panel. Use --no-hooks to skip them. In Codex, open /hooks once and trust the UOS hooks. The Claude Code plugin includes its own.</p>
-          <p data-i18n="apiSetup">API and local models run through Claude Code or Codex. On your computer, choose “Add with an API key” in General. API calls cost money, even for trials. UOS estimates spending, so set a hard limit with your provider.</p>
+          <p data-i18n="hooks">The installer sets up Quebee hooks automatically. They check actions and connect your chat to the panel. Use --no-hooks to skip them. In Codex, open /hooks once and trust the Quebee hooks. The Claude Code plugin includes its own.</p>
+          <p data-i18n="apiSetup">API and local models run through Claude Code or Codex. On your computer, choose “Add with an API key” in General. API calls cost money, even for trials. Quebee estimates spending, so set a hard limit with your provider.</p>
           <div class="links">
-            <a href="https://github.com/ahmedkececi/ultimate-orchestration-skills/blob/main/install.sh" data-i18n="readInstall">Inspect the installer ↗</a>
-            <a id="guide" href="https://github.com/ahmedkececi/ultimate-orchestration-skills/blob/main/README.md#quick-install" data-i18n="guide">More options, including npx ↗</a>
+            <a href="https://github.com/ahmedkececi/quebee/blob/main/install.sh" data-i18n="readInstall">Inspect the installer ↗</a>
+            <a id="guide" href="https://github.com/ahmedkececi/quebee/blob/main/README.md#quick-install" data-i18n="guide">More options, including npx ↗</a>
           </div>
         </div>
         <div class="instructions card">
@@ -718,35 +718,35 @@
             <button data-client="antigravity" aria-pressed="false">Antigravity</button>
           </div>
           <div class="row"><h3 id="place">Claude Code chat</h3><button class="copy interactive" data-for="command" data-i18n="copy">Copy</button></div>
-          <code id="command" dir="ltr">/plugin install ultimate-orchestration-skills --marketplace ahmedkececi/ultimate-orchestration-skills</code>
+          <code id="command" dir="ltr">/plugin install quebee --marketplace ahmedkececi/quebee</code>
           <div class="row"><h3 data-i18n="newChat">New project chat</h3><button class="copy interactive" data-for="prompt" data-i18n="copy">Copy</button></div>
-          <code id="prompt" dir="ltr">/uos-opus Set up UOS. Show accounts, allowed files and checks. Wait for approval before saving.</code>
+          <code id="prompt" dir="ltr">/qb-opus Set up Quebee. Show accounts, allowed files and checks. Wait for approval before saving.</code>
           <p data-i18n="confirm">Sign in yourself. Approve only the accounts and paths you want. Setup saves your choices in .orchestration/project-profile.md.</p>
-          <p id="launcher" data-i18n="launcher">Run /uos-panel in chat once to set up the uos terminal command.</p>
+          <p id="launcher" data-i18n="launcher">Run /qb-panel in chat once to set up the qb terminal command.</p>
           <span id="copied" class="sr" role="status"></span>
         </div>
       </div>
       <details>
         <summary data-i18n="everyday">Everyday commands</summary>
         <dl>
-          <dt><code>uos</code> · <code>uos t</code></dt><dd data-i18n="openPanel">Open the panel in a browser or terminal. Keep the link private.</dd>
-          <dt><code>uos doctor</code></dt><dd data-i18n="doctor">Check your setup.</dd>
-          <dt><code>uos why --role coding --unit-size m</code></dt><dd data-i18n="why">Preview who could take a coding task.</dd>
-          <dt><code>uos todo</code> · <code>uos status</code></dt><dd data-i18n="status">Show the task list, or list jobs and their next step.</dd>
-          <dt><code>uos review</code></dt><dd data-i18n="reviewCmd">Check the review setting for risky work.</dd>
-          <dt><code>uos undo --unit NAME</code></dt><dd data-i18n="undoCmd">Return a job to its undo point.</dd>
+          <dt><code>qb</code> · <code>qb t</code></dt><dd data-i18n="openPanel">Open the panel in a browser or terminal. Keep the link private.</dd>
+          <dt><code>qb doctor</code></dt><dd data-i18n="doctor">Check your setup.</dd>
+          <dt><code>qb why --role coding --unit-size m</code></dt><dd data-i18n="why">Preview who could take a coding task.</dd>
+          <dt><code>qb todo</code> · <code>qb status</code></dt><dd data-i18n="status">Show the task list, or list jobs and their next step.</dd>
+          <dt><code>qb review</code></dt><dd data-i18n="reviewCmd">Check the review setting for risky work.</dd>
+          <dt><code>qb undo --unit NAME</code></dt><dd data-i18n="undoCmd">Return a job to its undo point.</dd>
         </dl>
-        <p data-i18n="protect">In chat, /uos-protect claude saves Claude for jobs others can’t do. /uos-close claude stops new assignments. In Codex, use $ in place of /.</p>
+        <p data-i18n="protect">In chat, /qb-protect claude saves Claude for jobs others can’t do. /qb-close claude stops new assignments. In Codex, use $ in place of /.</p>
       </details>
     </section>
     <section class="section" id="method">
-      <h2 data-i18n="method">How UOS decides</h2>
+      <h2 data-i18n="method">How Quebee decides</h2>
       <div class="reading">
-        <div><p data-i18n="selection">UOS checks which models you allow for the file, how well they fit the job and how much quota they have left. If none fits, the job waits.</p><p data-i18n="limits">At 90% actual or projected use, UOS looks for another account. At 95% it stops assigning new work to that account.</p></div>
+        <div><p data-i18n="selection">Quebee checks which models you allow for the file, how well they fit the job and how much quota they have left. If none fits, the job waits.</p><p data-i18n="limits">At 90% actual or projected use, Quebee looks for another model you allow. At 95% it stops giving the current one new work.</p></div>
         <div>
           <p data-i18n="v31OutcomesDesc">Repeated failures in your project can move a model down when a healthy alternative is available.</p>
-          <p data-i18n="v31EvidenceDesc">UOS rates the evidence for a recommendation as strong, fair or weak based on past results and the age and source of the scores.</p>
-          <a href="https://github.com/ahmedkececi/ultimate-orchestration-skills/blob/main/skills/uos-benchmarks/references/quota-routing.md" data-i18n="rules">Read the selection rules ↗</a>
+          <p data-i18n="v31EvidenceDesc">Quebee rates the evidence for a recommendation as strong, fair or weak based on past results and the age and source of the scores.</p>
+          <a href="https://github.com/ahmedkececi/quebee/blob/main/skills/qb-benchmarks/references/quota-routing.md" data-i18n="rules">Read the selection rules ↗</a>
         </div>
       </div>
       <details>
@@ -754,27 +754,27 @@
         <p data-i18n="boundaries">Use trusted projects and providers. They can receive your chat and files. Leave secrets out of instructions, tests and Git. Hooks can miss risky actions. Keep the panel link and local logs private.</p>
         <p data-i18n="approval">“Ask me” is the default. This example uses “Approve for me”, so the manager can commit locally and needs your permission to upload. The test runner itself never commits or uploads.</p>
         <p data-i18n="undoLimits">Undo restores files to their state before the first attempt. Back up files Git ignores separately.</p>
-        <a href="https://github.com/ahmedkececi/ultimate-orchestration-skills/blob/main/SECURITY.md" data-i18n="policy">Security policy ↗</a>
+        <a href="https://github.com/ahmedkececi/quebee/blob/main/SECURITY.md" data-i18n="policy">Security policy ↗</a>
       </details>
       <details>
         <summary data-i18n="maintain">Updates and removal</summary>
-        <p data-i18n="update">Update the plugin in Claude Code. For copied skills, use /uos-update in chat or $uos-update in Codex. You can review changes first.</p>
-        <p data-i18n="remove">Stop work and back up .orchestration/. Uninstall the plugin. If you copied the skills, take out the UOS hooks first, then delete the UOS skill folders. Keep the shared command if other projects use it.</p>
-        <a id="checklist" href="https://github.com/ahmedkececi/ultimate-orchestration-skills/blob/main/examples/start-remove-safety.md#3-remove-uos" data-i18n="checklist">Removal checklist ↗</a>
+        <p data-i18n="update">Update the plugin in Claude Code. For copied skills, use /qb-update in chat or $qb-update in Codex. You can review changes first.</p>
+        <p data-i18n="remove">Stop work and back up .orchestration/. Uninstall the plugin. If you copied the skills, take out the Quebee hooks first, then delete the Quebee skill folders. Keep the shared command if other projects use it.</p>
+        <a id="checklist" href="https://github.com/ahmedkececi/quebee/blob/main/examples/start-remove-safety.md#3-remove-quebee" data-i18n="checklist">Removal checklist ↗</a>
       </details>
     </section>
   </main>
   <footer class="wrap row">
     <div>
-      <strong>UOS</strong> <small>Ultimate Orchestration Skills</small>
+      <strong>Quebee</strong> <small>Q-bee</small>
       <p data-i18n="footerLeft">Bundled scores · Dec 26, 2026 · Artificial Analysis</p>
     </div>
     <div class="links">
-      <a href="https://github.com/ahmedkececi/ultimate-orchestration-skills">GitHub</a>
-      <a href="https://github.com/ahmedkececi/ultimate-orchestration-skills/blob/main/README.md" lang="en">English</a>
-      <a href="https://github.com/ahmedkececi/ultimate-orchestration-skills/blob/main/README.tr.md" lang="tr">Türkçe</a>
-      <a href="https://github.com/ahmedkececi/ultimate-orchestration-skills/blob/main/LICENSE">MIT</a>
-      <a href="https://github.com/ahmedkececi/ultimate-orchestration-skills/blob/main/CHANGELOG.md"><span data-i18n="release">Release notes</span> <span class="version-pill">v4.10.1</span></a>
+      <a href="https://github.com/ahmedkececi/quebee">GitHub</a>
+      <a href="https://github.com/ahmedkececi/quebee/blob/main/README.md" lang="en">English</a>
+      <a href="https://github.com/ahmedkececi/quebee/blob/main/README.tr.md" lang="tr">Türkçe</a>
+      <a href="https://github.com/ahmedkececi/quebee/blob/main/LICENSE">MIT</a>
+      <a href="https://github.com/ahmedkececi/quebee/blob/main/CHANGELOG.md"><span data-i18n="release">Release notes</span> <span class="version-pill">v4.10.1</span></a>
     </div>
   </footer>
   <script>
@@ -788,8 +788,8 @@
       dark: "Use dark theme",
       light: "Use light theme",
       headline: "Your quota runs out. Your work goes on.",
-      lead: "Turn your AI accounts into one team.",
-      leadWork: "You pick the manager. It hands out the work, the team works in parallel, and a second pair of eyes checks risky code. Add as many accounts as you like.",
+      lead: "Quebee (say Q-bee): your AIs take turns. When one runs out, the next one carries on.",
+      leadWork: "You pick the manager. It hands out the work, the team works in parallel, and a second pair of eyes checks risky code.",
       tag: "Simulation · sample numbers",
       manager: "Who manages?",
       writer: "Who writes first?",
@@ -802,7 +802,7 @@
       address: "writes tests for the address form",
       complete: "Done",
       summary: "Checkout is ready and the other three jobs are done too.",
-      quotaSource: "Quota estimate ↗",
+      quotaSource: "Current quota readings ↗",
       decisionTest: "Written decision tests ↗",
       refreshTest: "Refreshing a long Codex chat ↗",
       connections: "Claude Code · Codex · Antigravity (Gemini) · DeepSeek · Kimi · GLM · MiniMax · Qwen · OpenRouter · Mistral · xAI · EVREN · any compatible address · local models",
@@ -836,7 +836,7 @@
       right: "$60 right",
       saved: "Undo point saved",
       before: "No total yet",
-      failed: "UOS ran your test · failed",
+      failed: "Quebee ran your test · failed",
       passed: "Same test · passed",
       checked: "Review complete · no issue found",
       restored: "Original file restored",
@@ -887,7 +887,7 @@
       privateWait: "No allowed model can continue.",
       privateReason: "The job waits. Only {first} may see checkout.py, so I won’t send it to anyone else.",
       allWait: "Every account is out of quota.",
-      fullReason: "The job waits for quota. UOS buys no credits.",
+      fullReason: "The job waits for quota. Quebee buys no credits.",
       handover: "{next} takes over the chat.",
       handoverNote: "{previous} ran out too. I’m next in your Managers list. I read the handover note and {last} is finishing checkout.py.",
       undoTitle: "You restore the original file.",
@@ -906,10 +906,10 @@
       filesText: "Another account goes on from the same files.",
       mainTitle: "One chat does one thing at a time.",
       mainText: "One manager, several jobs at the same time.",
-      plansTitle: "One plan runs out while others sit idle.",
-      plansText: "For example, three equal plans give you close to 3 times the quota of one.",
-      multiple: "2.7–2.85×",
-      estimate: "Estimate",
+      plansTitle: "An AI reaches its limit.",
+      plansText: "Another AI takes its turn and keeps the work going.",
+      handoff: "Handoff",
+      inProgress: "In progress",
       testTitle: "The AI says “done” and you hope so.",
       testText: "Your own test decides, before and after the work.",
       reviewTitle: "The author checks its own payment code.",
@@ -918,7 +918,7 @@
       budgetTitle: "An API bill surprises you.",
       budgetText: "You set a limit in dollars or tokens.",
       features: "See all 48 features ↗",
-      gallery: "Inside the UOS panel",
+      gallery: "Inside the Quebee panel",
       general: "General",
       managers: "Managers",
       desktop: "Chat on computer",
@@ -927,7 +927,7 @@
       managersCaption: "Choose which account takes over your chat next and how much quota to keep in reserve.",
       chatCaption: "Read the manager’s reply and check the destination and files before approving an upload.",
       phoneCaption: "Answer the same chat from your phone while your computer stays on.",
-      generalAlt: "General view of the UOS panel with sample accounts and jobs",
+      generalAlt: "General view of the Quebee panel with sample accounts and jobs",
       managersAlt: "Managers with the current account, the next account and the handover order",
       chatAlt: "Chat showing a request to upload to GitHub from the computer",
       phoneAlt: "The permission request in Chat on a phone",
@@ -938,17 +938,17 @@
       installTitle: "Start with one account.",
       need: "Choose your app. You’ll need Python 3.9 or newer and a Git project with at least one commit.",
       installNote: "For Codex or Antigravity, inspect the installer first. Run it in your project folder with sh (Git Bash on Windows). It verifies the release archive.",
-      hooks: "The installer sets up UOS hooks automatically. They check actions and connect your chat to the panel. Use --no-hooks to skip them. In Codex, open /hooks once and trust the UOS hooks. The Claude Code plugin includes its own.",
-      apiSetup: "API and local models run through Claude Code or Codex. On your computer, choose “Add with an API key” in General. API calls cost money, even for trials. UOS estimates spending, so set a hard limit with your provider.",
+      hooks: "The installer sets up Quebee hooks automatically. They check actions and connect your chat to the panel. Use --no-hooks to skip them. In Codex, open /hooks once and trust the Quebee hooks. The Claude Code plugin includes its own.",
+      apiSetup: "API and local models run through Claude Code or Codex. On your computer, choose “Add with an API key” in General. API calls cost money, even for trials. Quebee estimates spending, so set a hard limit with your provider.",
       readInstall: "Inspect the installer ↗",
       guide: "More options, including npx ↗",
       client: "Choose your app",
       plugin: "Claude Code chat",
       shell: "Project terminal",
       newChat: "New project chat",
-      promptText: "Set up UOS. Show accounts, allowed files and checks. Wait for approval before saving.",
+      promptText: "Set up Quebee. Show accounts, allowed files and checks. Wait for approval before saving.",
       confirm: "Sign in yourself. Approve only the accounts and paths you want. Setup saves your choices in .orchestration/project-profile.md.",
-      launcher: "Run /uos-panel in chat once to set up the uos terminal command.",
+      launcher: "Run /qb-panel in chat once to set up the qb terminal command.",
       copy: "Copy",
       copied: "Copied",
       select: "Selected · copy now",
@@ -959,12 +959,12 @@
       status: "Show the task list, or list jobs and their next step.",
       reviewCmd: "Check the review setting for risky work.",
       undoCmd: "Return a job to its undo point.",
-      protect: "In chat, /uos-protect claude saves Claude for jobs others can’t do. /uos-close claude stops new assignments. In Codex, use $ in place of /.",
-      method: "How UOS decides",
-      selection: "UOS checks which models you allow for the file, how well they fit the job and how much quota they have left. If none fits, the job waits.",
-      limits: "At 90% actual or projected use, UOS looks for another account. At 95% it stops assigning new work to that account.",
+      protect: "In chat, /qb-protect claude saves Claude for jobs others can’t do. /qb-close claude stops new assignments. In Codex, use $ in place of /.",
+      method: "How Quebee decides",
+      selection: "Quebee checks which models you allow for the file, how well they fit the job and how much quota they have left. If none fits, the job waits.",
+      limits: "At 90% actual or projected use, Quebee looks for another model you allow. At 95% it stops giving the current one new work.",
       v31OutcomesDesc: "Repeated failures in your project can move a model down when a healthy alternative is available.",
-      v31EvidenceDesc: "UOS rates the evidence for a recommendation as strong, fair or weak based on past results and the age and source of the scores.",
+      v31EvidenceDesc: "Quebee rates the evidence for a recommendation as strong, fair or weak based on past results and the age and source of the scores.",
       rules: "Read the selection rules ↗",
       safety: "Safety and undo limits",
       boundaries: "Use trusted projects and providers. They can receive your chat and files. Leave secrets out of instructions, tests and Git. Hooks can miss risky actions. Keep the panel link and local logs private.",
@@ -972,8 +972,8 @@
       undoLimits: "Undo restores files to their state before the first attempt. Back up files Git ignores separately.",
       policy: "Security policy ↗",
       maintain: "Updates and removal",
-      update: "Update the plugin in Claude Code. For copied skills, use /uos-update in chat or $uos-update in Codex. You can review changes first.",
-      remove: "Stop work and back up .orchestration/. Uninstall the plugin. If you copied the skills, take out the UOS hooks first, then delete the UOS skill folders. Keep the shared command if other projects use it.",
+      update: "Update the plugin in Claude Code. For copied skills, use /qb-update in chat or $qb-update in Codex. You can review changes first.",
+      remove: "Stop work and back up .orchestration/. Uninstall the plugin. If you copied the skills, take out the Quebee hooks first, then delete the Quebee skill folders. Keep the shared command if other projects use it.",
       checklist: "Removal checklist ↗",
       footerLeft: "Bundled scores · Dec 26, 2026 · Artificial Analysis",
       release: "Release notes"
@@ -984,8 +984,8 @@
       dark: "Koyu temaya geç",
       light: "Açık temaya geç",
       headline: "Kotan biter, işin sürer.",
-      lead: "Yapay zekâ hesaplarından bir ekip kur.",
-      leadWork: "Yöneticiyi sen seç. O işi dağıtır, ekip aynı anda çalışır, riskli kodu ikinci bir göz kontrol eder. Kaç hesabın varsa ekibin o kadar büyük.",
+      lead: "Quebee (kyubi diye okunur): yapay zekâların sırayla çalışır. Birinin kotası bitince diğeri devam eder.",
+      leadWork: "Yöneticiyi sen seç. O işi dağıtır, ekip aynı anda çalışır, riskli kodu ikinci bir göz kontrol eder.",
       tag: "Simülasyon · örnek değerler",
       manager: "Kim yönetsin?",
       writer: "Kodu önce kim yazsın?",
@@ -998,7 +998,7 @@
       address: "adres formunun testlerini yazar",
       complete: "Bitti",
       summary: "Ödeme sayfası hazır, diğer üç iş de bitti.",
-      quotaSource: "Kota tahmini ↗",
+      quotaSource: "Güncel kota okumaları ↗",
       decisionTest: "Yazılı karar testleri ↗",
       refreshTest: "Uzun bir Codex sohbetini tazeleme ↗",
       connections: "Claude Code · Codex · Antigravity (Gemini) · DeepSeek · Kimi · GLM · MiniMax · Qwen · OpenRouter · Mistral · xAI · EVREN · uyumlu her adres · yerel modeller",
@@ -1032,7 +1032,7 @@
       right: "60 ₺ doğru",
       saved: "Geri alma noktası hazır",
       before: "Henüz toplam yok",
-      failed: "UOS testi çalıştırdı · geçmedi",
+      failed: "Quebee testi çalıştırdı · geçmedi",
       passed: "Aynı test · geçti",
       checked: "İnceleme bitti · sorun bulunmadı",
       restored: "Dosya eski hâline döndü",
@@ -1083,7 +1083,7 @@
       privateWait: "Dosyayı devralabilecek izinli model yok.",
       privateReason: "İş bekliyor. checkout.py dosyasını yalnızca {first} görebilir. Başka birine göndermeyeceğim.",
       allWait: "Tüm hesapların kotası bitti.",
-      fullReason: "Kota yenilenene kadar iş bekliyor. UOS kredi satın almaz.",
+      fullReason: "Kota yenilenene kadar iş bekliyor. Quebee kredi satın almaz.",
       handover: "Sohbeti {next} devralıyor.",
       handoverNote: "{previous} hesabının da kotası bitti. Yöneticiler’de sıra bende. Devir notunu okudum. checkout.py dosyasını {last} tamamlıyor.",
       undoTitle: "Dosyayı eski hâline döndürdün.",
@@ -1102,10 +1102,10 @@
       filesText: "Başka bir hesap aynı dosyalardan devam eder.",
       mainTitle: "Tek sohbet, aynı anda tek iş.",
       mainText: "Tek yönetici, aynı anda birçok iş.",
-      plansTitle: "Bir aboneliğin biter, diğerleri boş durur.",
-      plansText: "Örneğin üç eşit abonelik, tek aboneliğin 3 katına yakın kota verir.",
-      multiple: "2,7–2,85 kat",
-      estimate: "Tahmin",
+      plansTitle: "Bir yapay zekânın kotası biter.",
+      plansText: "Sıradaki yapay zekâ işi sürdürür.",
+      handoff: "Devir",
+      inProgress: "Sürüyor",
       testTitle: "Yapay zekâ “bitti” der, sen inanmak zorunda kalırsın.",
       testText: "İşten önce de sonra da senin testin karar verir.",
       reviewTitle: "Ödeme kodunu yazan, kendini kontrol eder.",
@@ -1114,7 +1114,7 @@
       budgetTitle: "API faturası seni şaşırtır.",
       budgetText: "Dolar veya token olarak sınırı sen koyarsın.",
       features: "48 özelliğin tümünü gör ↗",
-      gallery: "UOS paneli",
+      gallery: "Quebee paneli",
       general: "Genel",
       managers: "Yöneticiler",
       desktop: "Bilgisayarda sohbet",
@@ -1123,7 +1123,7 @@
       managersCaption: "Sohbeti sırada hangi hesabın devralacağını ve ne kadar kotayı yedek tutacağını seç.",
       chatCaption: "Yöneticinin yanıtını oku, yüklemeye izin vermeden önce hedefi ve dosyaları kontrol et.",
       phoneCaption: "Bilgisayarın açıkken aynı sohbete telefonundan yanıt ver.",
-      generalAlt: "Örnek hesaplar ve işlerle UOS panelinin Genel sayfası",
+      generalAlt: "Örnek hesaplar ve işlerle Quebee panelinin Genel sayfası",
       managersAlt: "Yöneticiler sayfasında şu anki hesap, sıradaki hesap ve devir sırası",
       chatAlt: "Bilgisayardaki sohbette GitHub’a yükleme izni isteniyor",
       phoneAlt: "Telefondaki Sohbet sayfasında aynı izin isteği",
@@ -1134,17 +1134,17 @@
       installTitle: "Tek hesapla başla.",
       need: "Uygulamanı seç. Python 3.9 veya üstü ve en az bir commit içeren bir Git projesi gerekiyor.",
       installNote: "Codex veya Antigravity için önce kurulum betiğini incele. Sürüm arşivini doğrulayan bu betiği proje klasöründe sh ile çalıştır. Windows’ta Git Bash kullan.",
-      hooks: "Kurulum betiği UOS kancalarını otomatik olarak kurar. Kancalar işlemleri denetler ve sohbetini panele bağlar. Bu adımı atlamak için --no-hooks ekle. Codex’te bir kez /hooks yazıp UOS kancalarına izin ver. Claude Code eklentisi kendi kancalarıyla gelir.",
-      apiSetup: "API ve yerel modeller Claude Code veya Codex üzerinden çalışır. Bilgisayarında Genel sayfasından “API anahtarıyla ekle”yi seç. API kullanımı ücretlidir. Deneme bile ücretli olabilir. UOS harcamayı tahmin eder, kesin sınırı sağlayıcıda belirle.",
+      hooks: "Kurulum betiği Quebee kancalarını otomatik olarak kurar. Kancalar işlemleri denetler ve sohbetini panele bağlar. Bu adımı atlamak için --no-hooks ekle. Codex’te bir kez /hooks yazıp Quebee kancalarına izin ver. Claude Code eklentisi kendi kancalarıyla gelir.",
+      apiSetup: "API ve yerel modeller Claude Code veya Codex üzerinden çalışır. Bilgisayarında Genel sayfasından “API anahtarıyla ekle”yi seç. API kullanımı ücretlidir. Deneme bile ücretli olabilir. Quebee harcamayı tahmin eder, kesin sınırı sağlayıcıda belirle.",
       readInstall: "Kurulum betiğini incele ↗",
       guide: "npx ve diğer seçenekler ↗",
       client: "Uygulamanı seç",
       plugin: "Claude Code sohbeti",
       shell: "Proje terminali",
       newChat: "Projede yeni sohbet",
-      promptText: "UOS’u ayarla. Hesapları, izin verilen dosyaları ve kontrolleri göster. Kaydetmeden önce onayımı bekle.",
+      promptText: "Quebee'yi ayarla. Hesapları, izin verilen dosyaları ve kontrolleri göster. Kaydetmeden önce onayımı bekle.",
       confirm: "Hesaplarına kendin giriş yap. Yalnızca istediğin hesap ve dosyalara izin ver. Seçimlerin .orchestration/project-profile.md dosyasına kaydedilir.",
-      launcher: "Terminalde uos komutunu kullanabilmek için sohbette bir kez /uos-panel yaz.",
+      launcher: "Terminalde qb komutunu kullanabilmek için sohbette bir kez /qb-panel yaz.",
       copy: "Kopyala",
       copied: "Kopyalandı",
       select: "Seçildi · şimdi kopyala",
@@ -1155,12 +1155,12 @@
       status: "Yapılacaklar listesini gör veya işleri ve sıradaki adımı listele.",
       reviewCmd: "Riskli işlerin inceleme ayarına bak.",
       undoCmd: "İşi geri alma noktasına döndür.",
-      protect: "Sohbette /uos-protect claude ile Claude’u başkalarının yapamadığı işlere ayır. /uos-close claude yeni işleri durdurur. Codex’te / yerine $ kullan.",
-      method: "UOS nasıl karar verir?",
-      selection: "UOS dosyayı hangi modellerin görebileceğine, işe ne kadar uygun olduklarına ve kalan kotalarına bakar. Uygun model yoksa iş bekler.",
-      limits: "Gerçek veya tahmini kullanım %90’a ulaştığında UOS başka bir hesap arar. %95’te o hesaba yeni iş vermeyi bırakır.",
+      protect: "Sohbette /qb-protect claude ile Claude’u başkalarının yapamadığı işlere ayır. /qb-close claude yeni işleri durdurur. Codex’te / yerine $ kullan.",
+      method: "Quebee nasıl karar verir?",
+      selection: "Quebee dosyayı hangi modellerin görebileceğine, işe ne kadar uygun olduklarına ve kalan kotalarına bakar. Uygun model yoksa iş bekler.",
+      limits: "Gerçek veya tahmini kullanım %90’a ulaştığında Quebee izin verdiğin başka bir model arar. %95’te mevcut modele yeni iş vermez.",
       v31OutcomesDesc: "Projende sık sık başarısız olan bir model, sağlıklı bir alternatif varsa sıralamada geriye düşebilir.",
-      v31EvidenceDesc: "UOS geçmiş sonuçlara, puanların güncelliğine ve kaynağına bakarak öneriyi destekleyen verileri güçlü, orta veya zayıf diye niteler.",
+      v31EvidenceDesc: "Quebee geçmiş sonuçlara, puanların güncelliğine ve kaynağına bakarak öneriyi destekleyen verileri güçlü, orta veya zayıf diye niteler.",
       rules: "Seçim kurallarını oku ↗",
       safety: "Güvenlik ve geri almanın sınırları",
       boundaries: "Güvendiğin proje ve sağlayıcıları kullan. Sohbetin ve dosyaların sağlayıcıya gidebilir. Talimatlara, testlere ve Git’e gizli bilgi ekleme. Kancalar riskli işlemleri kaçırabilir. Panel bağlantını ve yerel kayıtlarını paylaşma.",
@@ -1168,8 +1168,8 @@
       undoLimits: "Geri alma, dosyaları ilk denemeden önceki hâline döndürür. Git’in yok saydığı dosyaları ayrıca yedekle.",
       policy: "Güvenlik politikası ↗",
       maintain: "Güncelleme ve kaldırma",
-      update: "Eklentiyi Claude Code’dan güncelle. Kopyalanan beceriler için sohbette /uos-update, Codex’te $uos-update yaz. Önce değişiklikleri inceleyebilirsin.",
-      remove: "İşleri durdur ve .orchestration/ klasörünü yedekle. Eklentiyi kaldır. Becerileri kopyaladıysan önce UOS kancalarını çıkar, sonra UOS beceri klasörlerini sil. Başka projeler kullanıyorsa ortak komutu koru.",
+      update: "Eklentiyi Claude Code’dan güncelle. Kopyalanan beceriler için sohbette /qb-update, Codex’te $qb-update yaz. Önce değişiklikleri inceleyebilirsin.",
+      remove: "İşleri durdur ve .orchestration/ klasörünü yedekle. Eklentiyi kaldır. Becerileri kopyaladıysan önce Quebee kancalarını çıkar, sonra Quebee beceri klasörlerini sil. Başka projeler kullanıyorsa ortak komutu koru.",
       checklist: "Kaldırma listesi ↗",
       footerLeft: "Paketle gelen puanlar · 26 Aralık 2026 · Artificial Analysis",
       release: "Sürüm notları"
@@ -1329,7 +1329,7 @@
   const phone = matchMedia("(max-width: 600px)");
   const sim = byId("sim");
   const play = byId("play");
-  const repo = "https://github.com/ahmedkececi/ultimate-orchestration-skills/blob/main/";
+  const repo = "https://github.com/ahmedkececi/quebee/blob/main/";
   const make = (tag, cls, value) => {
     const el = document.createElement(tag);
     if (cls) el.className = cls;
@@ -1620,7 +1620,7 @@
   });
 
   const plugin = byId("command").textContent;
-  const prompts = {claude:"/uos-opus",codex:"$uos-sol",antigravity:"/uos-neon"};
+  const prompts = {claude:"/qb-opus",codex:"$qb-sol",antigravity:"/qb-neon"};
   function showInstall() {
     const client = state.client;
     const claude = client === "claude";
@@ -1628,10 +1628,10 @@
     label(byId("clients"),text("client"));
     byId("place").textContent = text(claude ? "plugin" : "shell");
     byId("command").textContent = claude ? plugin :
-      "curl -fsSL https://raw.githubusercontent.com/ahmedkececi/ultimate-orchestration-skills/main/install.sh | sh -s -- --client " + client;
+      "curl -fsSL https://raw.githubusercontent.com/ahmedkececi/quebee/main/install.sh | sh -s -- --client " + client;
     byId("prompt").textContent = prompts[client] + " " + text("promptText");
     byId("launcher").hidden = !claude;
-    byId("checklist").href = repo + "examples/start-remove-safety.md" + (state.lang === "tr" ? "#3-uosu-kaldır" : "#3-remove-uos");
+    byId("checklist").href = repo + "examples/start-remove-safety.md" + (state.lang === "tr" ? "#3-quebeeyi-kaldır" : "#3-remove-quebee");
     byId("guide").href = repo + (state.lang === "tr" ? "README.tr.md#hızlı-kurulum" : "README.md#quick-install");
     all(".copy").forEach(b => b.textContent = text("copy"));
   }
@@ -1673,7 +1673,7 @@
 
   function render() {
     document.documentElement.lang = state.lang;
-    document.title = "UOS · " + text("headline");
+    document.title = "Quebee · " + text("headline");
     for (const [id,key] of Object.entries({nav:"menu", languages:"language", accounts:"quota", dots:"steps", swap:"swap"}))
       label(byId(id),text(key));
     pressed("[data-lang]","lang",state.lang);

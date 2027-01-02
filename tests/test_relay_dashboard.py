@@ -10,7 +10,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "uos-benchmarks" / "scripts"))
+import _test_env  # noqa: F401
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "qb-benchmarks" / "scripts"))
 
 import dashboard
 
@@ -32,7 +34,7 @@ class RelayDashboardTests(unittest.TestCase):
         (self.ws / ".orchestration/project-profile.md").touch()
         self.home.mkdir()
         self.patch(patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home), PATH=str(self.home),
-                              UOS_RELAY_HOME=str(root / "relay"), XDG_CONFIG_HOME=str(root / "config")))
+                              QUEBEE_RELAY_HOME=str(root / "relay"), XDG_CONFIG_HOME=str(root / "config")))
         self.patch(patch.object(relay, "_accounts", return_value=[("codex:sample", None, False),
                                                                  ("claude", self.home, True)]))
         self.patch(patch.object(relay.shutil, "which", return_value="fake-client"))

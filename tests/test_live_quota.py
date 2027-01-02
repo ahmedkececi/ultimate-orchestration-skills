@@ -10,7 +10,9 @@ from datetime import datetime, timedelta, timezone
 from contextlib import suppress
 from unittest.mock import Mock, patch
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "uos-benchmarks" / "scripts"
+import _test_env  # noqa: F401
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "qb-benchmarks" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import dashboard

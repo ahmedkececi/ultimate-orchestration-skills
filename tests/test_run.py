@@ -18,6 +18,8 @@ import time
 import unittest
 from unittest.mock import patch
 
+import _test_env  # noqa: F401
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
@@ -1290,7 +1292,7 @@ class RunTests(unittest.TestCase):
             return check(runner, *args, **kwargs)
 
         self.plan(writes("good"))
-        with patch.dict(os.environ, UOS_AUTO_LAND="1"):
+        with patch.dict(os.environ, QUEBEE_AUTO_LAND="1"):
             self.interrupt("turn", unittest.mock.Mock(side_effect=KeyboardInterrupt), *self.arguments("--copy"))
         self.interrupt("check", stop_in_project, "resume", "--unit", "u1")
         with patch.object(run.workcopy, "land") as land:
@@ -1303,7 +1305,7 @@ class RunTests(unittest.TestCase):
 
     def test_parallel_start_without_accept_lands_and_waits(self):
         self.plan(writes("good"))
-        with patch.dict(os.environ, UOS_AUTO_LAND="1"):
+        with patch.dict(os.environ, QUEBEE_AUTO_LAND="1"):
             text = self.start("--copy")
         self.assertNotIn("land --unit", text)
         self.assertIn("finish --unit u1", text)

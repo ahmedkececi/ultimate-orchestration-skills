@@ -16,9 +16,11 @@ import time
 import unittest
 from unittest import mock
 
+import _test_env  # noqa: F401
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS_DIR = REPO_ROOT / "skills" / "uos-benchmarks" / "scripts"
+SCRIPTS_DIR = REPO_ROOT / "skills" / "qb-benchmarks" / "scripts"
 HOOK_SCRIPT = SCRIPTS_DIR / "orchestration_hook.py"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
@@ -50,7 +52,7 @@ class CompiledFilesTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.home = Path(self._tmp.name).resolve()
-        self.cache = self.home / ".cache/uos/python"
+        self.cache = self.home / ".cache/quebee/python"
         self.skill = self.home / "skill"  # Other tests may compile files in the repository.
         shutil.copytree(SCRIPTS_DIR.parent, self.skill, ignore=shutil.ignore_patterns("__pycache__"))
         script = mock.patch.object(sys.modules[__name__], "HOOK_SCRIPT", self.skill / "scripts" / HOOK_SCRIPT.name)
@@ -145,6 +147,7 @@ class CompiledFilesTests(unittest.TestCase):
 
     def test_an_update_during_the_wait_keeps_the_checks(self):
         env = {**os.environ, "HOME": str(self.home), "USERPROFILE": str(self.home)}
+        env.pop("ORCHESTRATION_ALLOW_PUSH", None)
         with subprocess.Popen([sys.executable, "-I", "-B", str(HOOK_SCRIPT), "--client", "claude", "--event", "pre-tool-use"],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as hook:
             time.sleep(2)
@@ -179,11 +182,11 @@ class CompiledFilesTests(unittest.TestCase):
                     self.assertIn("could not check", result.stderr)
 
     def test_agents_cannot_change_the_compiled_files(self):
-        for command in ("cp x.code ~/.cache/uos/python/x.code", "echo x > ~/.cache/uos/python/a.code",
-                        "rm -rf ~/.cache/uos/python"):
+        for command in ("cp x.code ~/.cache/quebee/python/x.code", "echo x > ~/.cache/quebee/python/a.code",
+                        "rm -rf ~/.cache/quebee/python"):
             with self.subTest(command=command):
                 self.assertEqual(self.hook("pre-tool-use", command).returncode, 2)
-        self.assertEqual(self.hook("pre-tool-use", "ls ~/.cache/uos/python").returncode, 0)
+        self.assertEqual(self.hook("pre-tool-use", "ls ~/.cache/quebee/python").returncode, 0)
 
 
 class PreToolUseHookTests(unittest.TestCase):
@@ -469,9 +472,9 @@ class ShellGuardTests(unittest.TestCase):
             f"python3 -Bc 'open(\"{settings}\", \"w\")'", f"python3 -c'open(\"{settings}\", \"w\")'",
             f"perl -pi -e 's/a/b/' {settings}", f"ruby -ne 'File.write(\"{settings}\", $_)' x",
         ))
-        self.check("allow", ("python3 -I -B scripts/auto_update.py", "./install.sh", "uos update",
+        self.check("allow", ("python3 -I -B scripts/auto_update.py", "./install.sh", "qb update",
                              f'python3 -I -B "{HOOK_SCRIPT}" --help >/dev/null', f'python3 -W ignore "{HOOK_SCRIPT}"'))
-        for name in ("skills/uos-benchmarks/scripts/action_gate.py", "orchestration_hook.py",
+        for name in ("skills/qb-benchmarks/scripts/action_gate.py", "orchestration_hook.py",
                      ".orchestration/orchestration-checkpoint.md", ".orchestration/project-profile.md"):
             self.assertEqual(self.action(name, "Write", "file_path"), "allow")
             self.assertEqual(self.action("echo x > " + name), "allow")
@@ -1460,7 +1463,7 @@ class HookConfigFilesTests(unittest.TestCase):
 
     def run_panel_module(self, script):
         """Run hooks/panel.ts without its types and with a stand-in for Claude Code."""
-        source = (REPO_ROOT / "skills/uos-benchmarks/hooks/panel.ts").read_text(encoding="utf-8")
+        source = (REPO_ROOT / "skills/qb-benchmarks/hooks/panel.ts").read_text(encoding="utf-8")
         source = re.sub(r"^(?:import )?type .*\n", "", source.replace("import type", "type"), flags=re.M)
         source = re.sub(r": (?:EngineInterface|Register|Fold|Plan|string)( \| undefined)?(?=[,) \n])", "", source)
         source = re.sub(r"<string(?:, Fold)?>| as (?:Fold|RenderElement)\b|(?<=\])!(?=\.)|^export ", "", source, flags=re.M)
@@ -1508,7 +1511,7 @@ class HookConfigFilesTests(unittest.TestCase):
             };
             (async () => console.log(JSON.stringify([await run("c"), await run("a"), await run("zz"), await run("c", {late: [row("n", "typed")]}),
               await run("c", {surface: "terminal"})])))();''')
-        box, line = {"type": "Box", "children": []}, lambda text: {"type": "Button", "key": "uos-fold", "plain": True, "children": [text]}
+        box, line = {"type": "Box", "children": []}, lambda text: {"type": "Button", "key": "quebee-fold", "plain": True, "children": [text]}
         cut, first, unknown, late, terminal = out
         self.assertEqual(cut["log"], [{"messages": [{"uuid": "a", "text": "one"}, {"uuid": "b", "text": "ok"}]}, "new"])
         self.assertEqual(cut["shut"], ["row", line("▸ Edited"), box, "row", box, box, "row"])
@@ -1521,7 +1524,7 @@ class HookConfigFilesTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
     def test_claude_module_submits_the_panel_message_for_the_plugin_and_for_a_copy(self):
-        skill = REPO_ROOT / "skills/uos-benchmarks"
+        skill = REPO_ROOT / "skills/qb-benchmarks"
         for folder in (REPO_ROOT, skill):
             self.assertTrue((folder / ".claude-plugin/plugin.json").is_file())
             module, = json.loads((folder / "hooks/hooks.json").read_text())["modules"]
@@ -1548,12 +1551,12 @@ class HookConfigFilesTests(unittest.TestCase):
             };
             (async () => {
               await run("/plugin", [[0, '{"text": "Ye', 's"}']]);
-              await run("C:\\\\x\\\\uos-benchmarks", [[null], [0]]);
-              await run("C:\\\\x\\\\uos-benchmarks", [[9009], [0]]);
-              await run("C:\\\\x\\\\uos-benchmarks", [["SIGTERM"]]);
+              await run("C:\\\\x\\\\qb-benchmarks", [[null], [0]]);
+              await run("C:\\\\x\\\\qb-benchmarks", [[9009], [0]]);
+              await run("C:\\\\x\\\\qb-benchmarks", [["SIGTERM"]]);
               await run("/plugin", [[0]], {agentId: "a1"});
               await run("/plugin", [[0, '{"want": {"model": "claude-fable-5-2", "effort": "low", "compact": "now"}}'], [0]]);
-              for (const root of ["/plugin", "C:\\\\x\\\\uos-benchmarks"]) {
+              for (const root of ["/plugin", "C:\\\\x\\\\qb-benchmarks"]) {
                 const hooks = {}, log = [], codes = [1, 0];
                 register((name, ...rest) => { hooks[name] = rest.at(-1); });
                 const $ = {process: {hookEnv: async () => ({CLAUDE_PLUGIN_ROOT: root}),
@@ -1565,15 +1568,15 @@ class HookConfigFilesTests(unittest.TestCase):
               console.log(JSON.stringify(out));
             })();''')
         sent = {"session_id": "s1", "cwd": "/work", "module": True, "tune": True, "fresh": True, "window": 200000, "fixed": False}
-        plugin = ["python3", "/plugin/skills/uos-benchmarks/scripts/orchestration_hook.py", sent]
-        copy = "C:\\x\\uos-benchmarks/scripts/orchestration_hook.py"
+        plugin = ["python3", "/plugin/skills/qb-benchmarks/scripts/orchestration_hook.py", sent]
+        copy = "C:\\x\\qb-benchmarks/scripts/orchestration_hook.py"
         self.assertEqual(out, [
             [plugin, {"text": "Yes", "asUser": True}],
             *[[["python3", copy, sent], ["python", copy, sent]]] * 2, [["python3", copy, sent]], [],
             [plugin, {"command": "model", "args": "claude-fable-5-2"}, {"command": "effort", "args": "low"},
              {"command": "compact", "args": "Keep the open work, running units, decisions, approvals and the next step."}, plugin],
             *[[[python, folder + "/scripts/live_quota.py", "heard", '[{"kind":"seven_day"}]'] for python in ("python3", "python")]
-              for folder in ("/plugin/skills/uos-benchmarks", "C:\\x\\uos-benchmarks")]])
+              for folder in ("/plugin/skills/qb-benchmarks", "C:\\x\\qb-benchmarks")]])
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
     def test_claude_module_hands_over_to_the_new_conversation_once(self):
@@ -1600,14 +1603,14 @@ class HookConfigFilesTests(unittest.TestCase):
               out.push([log, await context(), await context(), kept.size]);
             };
             (async () => { await run(true); await run(true, true); await run(false); console.log(JSON.stringify(out)); })();''')
-        handed = [["old", "clear", "new"], [{"name": "uosHandover", "text": "the open work"}], [], 0]
+        handed = [["old", "clear", "new"], [{"name": "quebeeHandover", "text": "the open work"}], [], 0]
         self.assertEqual(out, [handed, handed, [["old", "clear", "old"], [], [], 0]])
 
     def test_codex_windows_commands_pass_input_arguments_and_exit_status(self):
         hooks = json.loads((REPO_ROOT / "examples/hooks/codex-hooks.json").read_text())["hooks"]
         with tempfile.TemporaryDirectory(prefix="hook test ") as tmp:
             root = Path(tmp).resolve()
-            script = root / ".agents/skills/uos-benchmarks/scripts/orchestration_hook.py"
+            script = root / ".agents/skills/qb-benchmarks/scripts/orchestration_hook.py"
             script.parent.mkdir(parents=True)
             script.write_text("import json, sys\nprint(json.dumps([sys.argv[1:], sys.stdin.read()]))\nsys.exit(2)\n")
             sub = root / "sub"

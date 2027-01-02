@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 
+import _test_env  # noqa: F401
+
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
@@ -29,7 +31,7 @@ ROLES = ("coding", "reasoning", "accuracy", "knowledge", "review")
 
 
 def example_profile(name):
-    return ROOT / "skills" / f"uos-{name}" / "project-profile.example.md"
+    return ROOT / "skills" / f"qb-{name}" / "project-profile.example.md"
 
 
 class ExampleProfileTests(unittest.TestCase):
@@ -102,9 +104,9 @@ class BrowserSimulatorTests(unittest.TestCase):
         self.assertRegex(decisions, r"Sol, high .*?\| 72 of 84 \| 80 of 84")
         self.assertIn("124,645 | 12,893 | 13,341", refresh)
         self.assertIn("20 of 20 | 16 of 20 | 20 of 20", refresh)
-        for name, phrases in (("README.md", ("**80 of 84** answers with UOS and in 72 without",
+        for name, phrases in (("README.md", ("**80 of 84** answers with Quebee and in 72 without",
                                              "about 90% fewer tokens", "20 of 20 decisions")),
-                              ("README.tr.md", ("**84 cevabın 80’inde**, UOS olmadan 72’sinde",
+                              ("README.tr.md", ("**84 cevabın 80’inde**, Quebee olmadan 72’sinde",
                                                 "yaklaşık %90 daha az token", "20 kararın 20’sini"))):
             text = (ROOT / name).read_text(encoding="utf-8")
             for phrase in phrases:
@@ -119,7 +121,7 @@ class BrowserSimulatorTests(unittest.TestCase):
 
         pcts = []
         for name in EXAMPLE_FAMILIES:
-            folder = ROOT / "skills" / f"uos-{name}"
+            folder = ROOT / "skills" / f"qb-{name}"
             skill = size(folder / "SKILL.md")
             refs = sum(size(path) for path in (folder / "references").glob("*.md"))
             pcts.append(round(100 * refs / (skill + refs), 1))

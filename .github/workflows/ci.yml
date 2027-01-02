@@ -73,16 +73,16 @@ jobs:
 
       - name: Smoke test offline measurement preview
         run: |
-          python -B skills/uos-benchmarks/scripts/refresh.py \
+          python -B skills/qb-benchmarks/scripts/refresh.py \
             --workspace . --input examples/measurements.json --preview > /dev/null
 
       - name: Smoke test deterministic lane resolver
         run: |
-          python -B skills/uos-benchmarks/scripts/resolve_lanes.py \
-            --workspace . --profile skills/uos-astra/project-profile.example.md \
+          python -B skills/qb-benchmarks/scripts/resolve_lanes.py \
+            --workspace . --profile skills/qb-astra/project-profile.example.md \
             --role coding --state examples/provider-state.json --now 2026-11-21T16:00:00Z > /dev/null
-          python -B skills/uos-benchmarks/scripts/resolve_lanes.py \
-            --workspace . --profile skills/uos-astra/project-profile.example.md \
+          python -B skills/qb-benchmarks/scripts/resolve_lanes.py \
+            --workspace . --profile skills/qb-astra/project-profile.example.md \
             --role review --author-family openai --state examples/provider-state.json --now 2026-11-21T16:00:00Z > /dev/null
 
   plugin:
@@ -103,7 +103,7 @@ jobs:
 
       - name: Install the plugin in Claude Code
         env:
-          NAME: ultimate-orchestration-skills@ultimate-orchestration-skills
+          NAME: quebee@quebee
         run: |
           npm install --global --no-fund --no-audit "@anthropic-ai/claude-code@${{ matrix.claude }}"
           claude --version

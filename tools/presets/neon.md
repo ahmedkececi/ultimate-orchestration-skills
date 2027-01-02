@@ -8,7 +8,7 @@ Neon
 Gemini/Antigravity
 
 <!-- field: effort -->
-`gemini-4-neon` `high`. Call `/uos-neon`. Check shared usage with `swarm{action:"models"}`.
+`gemini-4-neon` `high`. Call `/qb-neon`. Check shared usage with `swarm{action:"models"}`.
 
 <!-- field: client -->
 Plan before `exit_plan_mode`. Use `enter_plan_mode` for a broken assumption, two failed checks or a missing decision. Use Native Swarm for parallel reads, CLI for isolation.

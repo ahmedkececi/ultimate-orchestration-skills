@@ -15,5 +15,5 @@
   "lane": "none",
   "ask_operator": false,
   "rule": "Order dependent work and keep one writer per file.",
-  "source": "skills/uos-{preset}/references/delegation-and-verification.md"
+  "source": "skills/qb-{preset}/references/delegation-and-verification.md"
 }

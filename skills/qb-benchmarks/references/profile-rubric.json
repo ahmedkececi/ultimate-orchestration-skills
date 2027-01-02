@@ -1,0 +1,77 @@
+{
+ "source": "quebee-derived",
+ "profiles": {
+  "coding": [
+   [
+    "frontiercode",
+    0.4
+   ],
+   [
+    "terminal-bench",
+    0.4
+   ],
+   [
+    "automationbench",
+    0.2
+   ]
+  ],
+  "reasoning": [
+   [
+    "critpt",
+    0.35
+   ],
+   [
+    "hle-diamond",
+    0.35
+   ],
+   [
+    "terminal-bench-science",
+    0.3
+   ]
+  ],
+  "accuracy": [
+   [
+    "omniscience-accuracy",
+    0.4
+   ],
+   [
+    "omniscience-non-hallucination",
+    0.6
+   ]
+  ],
+  "knowledge": [
+   [
+    "briefcase",
+    0.5
+   ],
+   [
+    "gdp-pdf",
+    0.25
+   ],
+   [
+    "automationbench",
+    0.25
+   ]
+  ]
+ },
+ "offsets": {
+  "briefcase": 900
+ },
+ "editions": {
+  "2026-12": "benchmark-suite.json"
+ },
+ "references": {
+  "2026-12": {
+   "frontiercode": 53.2,
+   "terminal-bench": 73.7,
+   "terminal-bench-science": 82.9,
+   "critpt": 76.5,
+   "hle-diamond": 80.2,
+   "omniscience-accuracy": 79.1,
+   "omniscience-non-hallucination": 91.5,
+   "briefcase": 1778,
+   "automationbench": 91.8,
+   "gdp-pdf": 47.6
+  }
+ }
+}

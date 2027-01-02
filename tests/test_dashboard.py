@@ -13,6 +13,8 @@ import sys
 import unittest
 from unittest.mock import patch
 
+import _test_env  # noqa: F401
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import test_panel as base  # noqa: E402
@@ -380,7 +382,7 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(self.screen().reasons("codex"), [])  # Another tool can keep these rows fresh.
             screen = self.screen(now=later)
             text = " ".join(self.text(screen, now=later).split())
-            self.assertIn("UOS cannot read pc1, pc2, pc3, private again", text)
+            self.assertIn("Quebee cannot read pc1, pc2, pc3, private again", text)
             self.assertIn("Signed in on this computer: main, pc1, pc2.", text)
             self.assertIn("“Codex hesaplarımı bu projeye ekle”", " ".join(self.screen("tr", now=later).reasons("codex")))
         with patch.object(dashboard.logins, "find", return_value=found[:1]):
@@ -392,7 +394,7 @@ class DashboardTests(unittest.TestCase):
         self.pools["codex-former"] = reading(5, 5)
         base.write(self.state, "provider-state.json", self.pools)
         reasons = self.screen(now=NOW + timedelta(days=8)).reasons("codex")
-        self.assertEqual(reasons, ["UOS does not read former again, because it is not on this project's list of Codex accounts."])
+        self.assertEqual(reasons, ["Quebee does not read former again, because it is not on this project's list of Codex accounts."])
 
     def test_a_connection_is_not_a_codex_seat(self):
         base.write(self.state, "ai-connections.json", {"codex-gateway": base.connection(name="Office gateway")})
@@ -429,18 +431,18 @@ class DashboardTests(unittest.TestCase):
             return [call.args for call in send.call_args_list]
 
         self.log_unit("private-name", "rejected")
-        self.assertEqual(notices(), [("UOS · alpha", "private-name is done: rejected")])
+        self.assertEqual(notices(), [("Quebee · alpha", "private-name is done: rejected")])
         self.log_unit("u3", "accepted")
         self.log_unit("u4", "accepted")
         base.write(self.state, "target-rejects.json", {"db": {"status": "PARKED", "rejects": [], "events": []}})
-        self.assertEqual(notices(), [("UOS · alpha", "db is waiting for you"), ("UOS · alpha", "u3 is done: accepted  stale"),
-                                     ("UOS · alpha", "u4 is done: accepted  stale")])
+        self.assertEqual(notices(), [("Quebee · alpha", "db is waiting for you"), ("Quebee · alpha", "u3 is done: accepted  stale"),
+                                     ("Quebee · alpha", "u4 is done: accepted  stale")])
         self.log_unit("u5")
-        self.assertEqual(notices(), [("UOS · alpha", "u5 is done: To be checked")])
+        self.assertEqual(notices(), [("Quebee · alpha", "u5 is done: To be checked")])
         unit.append_event(self.ws / unit.LOG, "u5", "note", high_stakes=True)  # Another list, but no news.
         self.assertEqual(notices(), [])
         unit.append_event(self.ws / unit.LOG, "u5", "result", time=base.READ, result="rejected")
-        self.assertEqual(notices(), [("UOS · alpha", "u5 is done: rejected")])
+        self.assertEqual(notices(), [("Quebee · alpha", "u5 is done: rejected")])
 
     @unittest.skipIf(os.name == "nt", "the command is for a POSIX shell")
     def test_the_next_command_can_be_copied_from_the_screen(self):
@@ -522,11 +524,11 @@ class DashboardTests(unittest.TestCase):
             send.assert_not_called()
             self.log_unit("u2", "rejected")
             screen.update(NOW)
-            send.assert_called_once_with("UOS · alpha", "u2 is done: rejected", cwd=self.ws)
+            send.assert_called_once_with("Quebee · alpha", "u2 is done: rejected", cwd=self.ws)
             self.log_unit("u3", "accepted")
             self.log_unit("u4", "accepted")
             screen.update(NOW)
-            send.assert_called_with("UOS · alpha", "u4 is done: accepted  stale", cwd=self.ws)
+            send.assert_called_with("Quebee · alpha", "u4 is done: accepted  stale", cwd=self.ws)
         self.assertTrue(dashboard.load_settings()["notify"])
         with patch.object(notify, "send", return_value=False):
             other = self.screen()
@@ -537,13 +539,13 @@ class DashboardTests(unittest.TestCase):
 
     def test_notification_text_is_never_part_of_a_script(self):
         text = '"; touch /tmp/x; $(id)'
-        argv, _ = notify.command("UOS", text, "darwin")
-        self.assertEqual(argv[-2:], ["UOS", text])
-        argv, env = notify.command("UOS", text, "win32")
+        argv, _ = notify.command("Quebee", text, "darwin")
+        self.assertEqual(argv[-2:], ["Quebee", text])
+        argv, env = notify.command("Quebee", text, "win32")
         self.assertNotIn(text, " ".join(argv))
-        self.assertEqual(env["UOS_NOTIFY_BODY"], text)
+        self.assertEqual(env["QUEBEE_NOTIFY_BODY"], text)
         with patch.object(notify.shutil, "which", return_value=None):
-            self.assertIsNone(notify.command("UOS", text, "linux"))
+            self.assertIsNone(notify.command("Quebee", text, "linux"))
 
     def test_while_you_were_away(self):
         self.log_unit("u1", "accepted")

@@ -14,6 +14,8 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
+import _test_env  # noqa: F401
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import test_panel as base  # noqa: E402
@@ -154,7 +156,7 @@ class WebPanelTests(unittest.TestCase):
         todo.startup(self.ws, "codex", manager=lambda: True)
         action = {"action": "open", "number": 1, "client": "codex"}
         with patch("shutil.which", side_effect=lambda name: name if name in ("claude", "codex") else None), \
-                patch("uos.window", return_value=True) as window:
+                patch("qb.window", return_value=True) as window:
             self.assertEqual(self.reader.snapshot(base.NOW)["todo"]["clients"], ["codex", "claude"])
             self.assertGreaterEqual(self.post(dict(action, client="agy"))[0], 400)
             self.assertEqual(self.post(action)[0], 200)
@@ -167,7 +169,7 @@ class WebPanelTests(unittest.TestCase):
 
     def test_demo_todo_changes_only_memory(self):
         before = base.tree(self.root)
-        with patch.object(todo, "panel_list", side_effect=AssertionError), patch("uos.window", side_effect=AssertionError):
+        with patch.object(todo, "panel_list", side_effect=AssertionError), patch("qb.window", side_effect=AssertionError):
             self.serve()
             self.assertTrue(self.reader.snapshot(base.NOW)["todo"]["open"])
             self.assertEqual(self.post({"action": "add", "text": "Sample only"})[0], 200)
@@ -349,14 +351,14 @@ class WebPanelTests(unittest.TestCase):
         state = json.loads(body)
         marks = state.pop("marks")
         self.assertEqual(state.keys(), marks.keys())
-        have = ("X-UOS-Have", ",".join("=".join(row) for row in marks.items()))
+        have = ("X-Quebee-Have", ",".join("=".join(row) for row in marks.items()))
         self.assertEqual(json.loads(self.request(self.path + "data", headers=[have])[2]), {"marks": marks})
         data = self.reader.snapshot(base.NOW + timedelta(seconds=1))
         data["queue"] = [{"id": "new", "after": []}]
         self.server.publish(data)
         self.assertEqual(json.loads(self.request(self.path + "data", headers=[have])[2])["queue"], data["queue"])
         self.assertNotIn("words", json.loads(self.request(self.path + "data", headers=[have])[2]))
-        _, headers, packed = self.request(self.path + "data", headers=[("Accept-Encoding", "gzip, br"), ("X-UOS-Have", "odd,=,a=b=c")])
+        _, headers, packed = self.request(self.path + "data", headers=[("Accept-Encoding", "gzip, br"), ("X-Quebee-Have", "odd,=,a=b=c")])
         self.assertEqual(headers["Content-Encoding"], "gzip")
         self.assertEqual(json.loads(gzip.decompress(packed))["queue"], data["queue"])
 
@@ -489,7 +491,7 @@ class WebPanelTests(unittest.TestCase):
 
     def test_page_remembers_the_view_and_loads_nothing_from_outside(self):
         page = web_panel.Path(web_panel.__file__).with_suffix(".html").read_text(encoding="utf-8")
-        self.assertIn("uos_view", page)
+        self.assertIn("quebee_view", page)
         self.assertNotIn("localStorage", page)  # It would forget the choice with each new port.
         self.assertEqual(page.count("fetch("), 1)
         self.assertNotRegex(page, r"@import|url\(|<link|<img|<iframe|eval\(|new Function")

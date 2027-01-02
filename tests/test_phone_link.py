@@ -11,7 +11,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "uos-benchmarks" / "scripts"))
+import _test_env  # noqa: F401
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "qb-benchmarks" / "scripts"))
 import phone_link as phone
 
 
@@ -22,7 +24,7 @@ class PhoneTests(unittest.TestCase):
         env = patch.dict(os.environ, HOME=folder.name, USERPROFILE=folder.name, XDG_CONFIG_HOME=folder.name)
         env.start()
         self.addCleanup(env.stop)
-        self.path = Path(folder.name) / "uos" / "phone.json"
+        self.path = Path(folder.name) / "quebee" / "phone.json"
 
     def test_two_phones_reopen_and_revoke_independently(self):
         keys = []

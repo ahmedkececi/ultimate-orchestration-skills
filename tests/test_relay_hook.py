@@ -16,8 +16,10 @@ import time
 import unittest
 from unittest.mock import patch
 
+import _test_env  # noqa: F401
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO_ROOT / "skills" / "uos-benchmarks" / "scripts"))
+sys.path.insert(0, str(REPO_ROOT / "skills" / "qb-benchmarks" / "scripts"))
 
 import orchestration_hook as hook
 import auto_update
@@ -51,7 +53,7 @@ class RelayHookTests(unittest.TestCase):
         env = patch.dict(os.environ, self.settings, clear=True)
         env.start()
         self.addCleanup(env.stop)
-        lang = patch("uos.command_language", side_effect=lambda *_: "tr" if os.environ["LANG"].startswith("tr") else "en")
+        lang = patch("qb.command_language", side_effect=lambda *_: "tr" if os.environ["LANG"].startswith("tr") else "en")
         lang.start()
         self.addCleanup(lang.stop)
         ask = patch("hook_events._ask_quota")  # Never ask a real provider.
@@ -463,7 +465,7 @@ class RelayHookTests(unittest.TestCase):
         mark = "2026-12-01T12:00:00Z"
         self.enable("running", manager=new, handovers=[dict(at=mark, **{"from": old, "to": new}, why="asked", accepted=0)])
         notice = json.loads(self.call("user-prompt-submit", prompt="what changed?")[1])["systemMessage"]
-        for text in ("Codex", mark, "Chat in the UOS panel", "--workspace"):
+        for text in ("Codex", mark, "Chat in the Quebee panel", "--workspace"):
             self.assertIn(text, notice)
         back = notice.splitlines()[-1]
         if os.name != "nt":
@@ -472,9 +474,9 @@ class RelayHookTests(unittest.TestCase):
         for tool, fields in (("Write", {"file_path": "test.md"}), ("Agent", {}), ("mcp__other__update", {}),
                              ("Bash", {"command": "git add test.md"}), ("Bash", {"command": "python3 run.py start"}),
                              ("Bash", {"command": "git diff --out=test.md"}),
-                             ("Bash", {"command": "uos relay back && touch test.md"}),
-                             ("Bash", {"command": "cd / && uos relay back"}),
-                             ("Bash", {"command": f"cd {quote(str(self.root))} || uos relay back"}),
+                             ("Bash", {"command": "qb relay back && touch test.md"}),
+                             ("Bash", {"command": "cd / && qb relay back"}),
+                             ("Bash", {"command": f"cd {quote(str(self.root))} || qb relay back"}),
                              ("Bash", {"command": "find . -exec touch test.md \\;"}),
                              ("Bash", {"command": "find . -delete"}),
                              ("Bash", {"command": "rg alpha 2>test.md"}),
@@ -484,8 +486,8 @@ class RelayHookTests(unittest.TestCase):
                 self.assertEqual((code, error.strip()), (2, notice))
         reads = ("rg 'alpha$' 2>/dev/null | head",) if os.name != "nt" else ("rg alpha | head",)
         for command in ("git status --short", "git log -5", "git diff --stat", *reads,
-                        "find . -maxdepth 2 -name '*.md'", "uos relay", "uos relay back", "uos relay stop", back,
-                        f"cd {quote(str(self.root))} && uos relay back", f"cd {quote(str(self.root))} && {back}",
+                        "find . -maxdepth 2 -name '*.md'", "qb relay", "qb relay back", "qb relay stop", back,
+                        f"cd {quote(str(self.root))} && qb relay back", f"cd {quote(str(self.root))} && {back}",
                         f'python3 -I -B "{Path(hook.__file__).with_name("relay.py")}" back',
                         f'python3 -I -B "{Path(hook.__file__).with_name("relay.py")}" --workspace "{self.root}" stop'):
             self.assertEqual(self.call("pre-tool-use", tool_name="Bash", tool_input={"command": command})[0], 0, command)
@@ -558,7 +560,7 @@ class RelayHookTests(unittest.TestCase):
                 self.assertEqual(answer["behavior"], "deny")
                 self.assertTrue(answer["message"])
             row = cards[-1]
-            notice.assert_called_once_with("UOS", "Claude Code · Bash", question=row["id"])
+            notice.assert_called_once_with("Quebee", "Claude Code · Bash", question=row["id"])
             self.assertEqual(row["options"], ["Allow", "Deny"])
             self.assertEqual(row["approve"]["message"], "echo 'a   b'\n[REDACTED]")
             self.assertNotIn("hidden", json.dumps(store.chat(self.root)))
@@ -631,12 +633,12 @@ class RelayHookTests(unittest.TestCase):
         path = store._path(self.root, "interactive.json")
         turn = dict(store.interactive(self.root), background="live", child=os.getpid(), ended=True)
         store.write_file(path, turn)
-        with patch.dict(os.environ, UOS_RELAY_TURN="live"), patch("notify.send") as notice:
+        with patch.dict(os.environ, QUEBEE_RELAY_TURN="live"), patch("notify.send") as notice:
             with patch.object(hook, "PERMISSION_WAIT", 0):
                 self.assertEqual(self.permission()["behavior"], "deny")
             self.assertIn("10 minutes", store.chat(self.root)[-1]["text"])
             self.assertIsNone(store.state(self.root)["approval"])
-            with patch.dict(os.environ, UOS_RELAY_TURN="old"):
+            with patch.dict(os.environ, QUEBEE_RELAY_TURN="old"):
                 self.assertEqual(self.permission()["behavior"], "deny")
             with patch.object(store, "interactive", side_effect=OSError):
                 self.assertEqual(self.permission()["behavior"], "deny")
@@ -764,7 +766,7 @@ class RelayHookTests(unittest.TestCase):
         text, = sent
         self.assertLess(text.index("first"), text.index("second"))
         self.assertIn("Quoted passage: hello\n\nQuoted passage: ello\n\nfirst", text)
-        self.assertIn("user wrote in the UOS panel", text)
+        self.assertIn("user wrote in the Quebee panel", text)
         self.assertEqual(self.call("stop", last_assistant_message="all done"), (0, "", ""))
         self.assertEqual(store.state(self.root)["read"], 3)
         self.assertEqual(store.chat(self.root)[-1]["text"], "all done")
@@ -856,7 +858,7 @@ class RelayHookTests(unittest.TestCase):
             def replace(_):
                 self.assertFalse(store.interactive(self.root)["open"])
                 self.panel("from phone")
-                self.assertEqual(self.call("wait"), (2, "", "The user wrote in the UOS panel:\nfrom phone\n"))
+                self.assertEqual(self.call("wait"), (2, "", "The user wrote in the Quebee panel:\nfrom phone\n"))
             with patch("time.sleep", side_effect=replace) as sleep:
                 self.assertEqual(self.call("wait"), (0, "", ""))
                 sleep.assert_called_once()
@@ -1016,7 +1018,7 @@ class RelayHookTests(unittest.TestCase):
             path = store._path(self.root, "interactive.json")
             row = self.panel("paint it grey", edit=old)
             store.write_file(path, dict(store.interactive(self.root), background="b", dispatch=row["id"], note="edited"))
-            with patch.dict(os.environ, UOS_RELAY_TURN="b"):
+            with patch.dict(os.environ, QUEBEE_RELAY_TURN="b"):
                 self.assertIn("edited", self.call("user-prompt-submit", prompt="paint it grey")[1])
             self.assertNotIn("note", store.interactive(self.root))
 
@@ -1274,7 +1276,7 @@ class RelayHookTests(unittest.TestCase):
             store.write_file(path, dict(store.interactive(self.root), waiter="old", module=12345))
             with patch.object(store, "process_alive", side_effect=lambda pid: pid != 12345), patch(
                     "time.sleep", side_effect=lambda _: self.panel("hello")):
-                self.assertEqual(self.call("wait"), (2, "", "The user wrote in the UOS panel:\nhello\n"))
+                self.assertEqual(self.call("wait"), (2, "", "The user wrote in the Quebee panel:\nhello\n"))
 
     def test_claude_waiter_checks_new_mail_quickly_without_relocking_while_idle(self):
         self.enable()
@@ -1287,7 +1289,7 @@ class RelayHookTests(unittest.TestCase):
                     if pause.call_count == 4:
                         self.panel("hello")
                 with patch("time.sleep", side_effect=sleep) as pause:
-                    self.assertEqual(self.call("wait"), (2, "", "The user wrote in the UOS panel:\nhello\n"))
+                    self.assertEqual(self.call("wait"), (2, "", "The user wrote in the Quebee panel:\nhello\n"))
                 self.assertEqual(read.call_count, 2)
 
     def test_other_project_and_pending_handover_do_not_get_a_message(self):

@@ -34,11 +34,11 @@ def preset_dependent(cases):
 
 
 def policy(root, preset, overnight):
-    folder = root / ("uos-" + preset)
+    folder = root / ("qb-" + preset)
     files = [folder / "SKILL.md", folder / "workflow-templates.md"]
     files.extend(sorted(p for p in (folder / "references").rglob("*") if p.is_file()))
     if overnight:
-        files.append(root / "uos-overnight" / "SKILL.md")
+        files.append(root / "qb-overnight" / "SKILL.md")
     return "\n".join(f"--- {p.relative_to(root)} ---\n{p.read_text(encoding='utf-8')}" for p in files)
 
 
@@ -126,7 +126,7 @@ def call(args, prompt, choices, metrics):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--preset", required=True, choices=PRESETS, type=lambda s: s.removeprefix("uos-"))
+    parser.add_argument("--preset", required=True, choices=PRESETS, type=lambda s: s.removeprefix("qb-"))
     parser.add_argument("--root", type=Path, default=HERE.parent / "skills")
     parser.add_argument("--baseline", action="store_true", help="omit the policy and keep the same questions")
     parser.add_argument("--runner", choices=("claude", "codex", "agy"))
@@ -151,7 +151,7 @@ def main():
         cases = [case for case in cases if case["id"] in args.scenario]
         if len(cases) != len(set(args.scenario)):
             parser.error("unknown scenario")
-    catalog = HERE.parent / "skills/uos-benchmarks/references/default-lanes.json"
+    catalog = HERE.parent / "skills/qb-benchmarks/references/default-lanes.json"
     lanes = json.loads(catalog.read_text(encoding="utf-8"))["lanes"]
     choices = ["none"] + sorted(f"{lane['model']}:{lane['effort']}" for lane in lanes)
     policies = {}

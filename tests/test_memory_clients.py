@@ -13,6 +13,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import _test_env  # noqa: F401
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_memory_audit import SCRIPT, create_symlink_or_skip, make_msg, write_jsonl
 from test_spend import message, number

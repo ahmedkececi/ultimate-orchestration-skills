@@ -7,7 +7,7 @@
 <!-- List the commands you ran locally and their outcomes. -->
 
 - [ ] `python3 -m unittest discover -s tests -v`
-- [ ] `python3 -B skills/uos-benchmarks/scripts/refresh.py --workspace . --input examples/measurements.json --preview > /dev/null`
+- [ ] `python3 -B skills/qb-benchmarks/scripts/refresh.py --workspace . --input examples/measurements.json --preview > /dev/null`
 
 ## Checklist
 

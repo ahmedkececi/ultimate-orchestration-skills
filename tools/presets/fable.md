@@ -8,7 +8,7 @@ Mythos/Fable
 `medium` where supported. Set the exact Mythos or Fable ID and effort in the profile. Use scores for that variant only.
 
 <!-- field: client -->
-Check `/usage` and track the model's own limit by exact ID in `provider-state.json`. If only that limit hits, confirm Claude has room and switch to Opus under `/uos-opus`. Keep heavy volume off Claude.
+Check `/usage` and track the model's own limit by exact ID in `provider-state.json`. If only that limit hits, confirm Claude has room and switch to Opus under `/qb-opus`. Keep heavy volume off Claude.
 
 <!-- field: sonnet -->
 **Sonnet** `high`, or **Opus** `medium` for restricted data needing judgment

@@ -15,5 +15,5 @@
   "lane": "none",
   "ask_operator": false,
   "rule": "Prepare and test locally. Leave production writes in the Morning Queue.",
-  "source": "skills/uos-overnight/SKILL.md"
+  "source": "skills/qb-overnight/SKILL.md"
 }

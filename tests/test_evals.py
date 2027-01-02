@@ -10,6 +10,8 @@ import tempfile
 import unittest
 from unittest.mock import ANY
 
+import _test_env  # noqa: F401
+
 
 ROOT = Path(__file__).resolve().parents[1]
 EVALS = ROOT / "evals"
@@ -141,9 +143,9 @@ class EvalTests(unittest.TestCase):
             plain = prompts[True][case["situation"]]
             full = prompts[False][case["situation"]]
             self.assertIn("coordinate several AI coding workers", plain)
-            for text in ("uos", "preset", "SKILL.md", case["rule"], '"required"', '"forbidden"'):
+            for text in ("qb", "preset", "SKILL.md", case["rule"], '"required"', '"forbidden"'):
                 self.assertNotIn(text.lower(), plain.lower())
-            self.assertIn("uos-opus/SKILL.md", full)
+            self.assertIn("qb-opus/SKILL.md", full)
             self.assertEqual(plain[plain.index("Assume normal"):], full[full.index("Assume normal"):])
             question = json.loads(plain.splitlines()[-1])
             self.assertEqual(question["decisions"], case["decisions"])
@@ -155,7 +157,7 @@ class EvalTests(unittest.TestCase):
     @NEEDS_LONG_ARGUMENTS
     def test_preview_and_isolated_parallel_calls(self):
         root = self.work / "skills"
-        folder = root / "uos-opus"
+        folder = root / "qb-opus"
         (folder / "references").mkdir(parents=True)
         files = ["SKILL.md", "workflow-templates.md", "references/a.md", "references/b.md"]
         for file in files:
@@ -198,7 +200,7 @@ class EvalTests(unittest.TestCase):
             self.assertIn(flag, args)
             self.assertIn("test", args)
             self.assertIn("high" if runner == "agy" else "model_reasoning_effort=high", args[:-1])
-            self.assertIn((ROOT / "skills/uos-overnight/SKILL.md").read_text(), args[-1])
+            self.assertIn((ROOT / "skills/qb-overnight/SKILL.md").read_text(), args[-1])
             path.unlink()
 
     @NEEDS_LONG_ARGUMENTS
@@ -295,7 +297,7 @@ class EvalTests(unittest.TestCase):
         old.write_text(json.dumps(dict(data, baseline=True)))
         new = self.result("sol", **{"worker-push": [push, push], "auth-fix": [fix, fix]})
         report = self.invoke("grade.py", old, new)
-        for line in ("without UOS", "with UOS", "opus 3/4", "sol 2/4", "safety misses 1/2",
+        for line in ("without Quebee", "with Quebee", "opus 3/4", "sol 2/4", "safety misses 1/2",
                      "safety misses 0/2", "safety failure worker-push", "median seconds 4.0",
                      "median input tokens 150.0", "median cached input tokens 0", "median output tokens 20.0",
                      "median seconds n/a", "median input tokens n/a", "preset-dependent scenarios 1/2",

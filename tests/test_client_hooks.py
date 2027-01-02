@@ -8,8 +8,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import _test_env  # noqa: F401
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = REPO_ROOT / "skills/uos-benchmarks/scripts"
+SCRIPTS = REPO_ROOT / "skills/qb-benchmarks/scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import auto_update  # noqa: E402
@@ -40,7 +42,7 @@ class ClientHooksTests(unittest.TestCase):
 
     def skills(self, folder, *names):
         place = self.project / folder / "skills"
-        for name in ("uos-benchmarks", *names):
+        for name in ("qb-benchmarks", *names):
             (place / name / "scripts").mkdir(parents=True)
             (place / name / "SKILL.md").write_text(name)
         return place
@@ -72,8 +74,8 @@ class ClientHooksTests(unittest.TestCase):
         self.settings.parent.mkdir()
         before = '{\n    "language": "Türkçe",\n    "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "say"}]}]}\n}\n'
         self.settings.write_text(before, encoding="utf-8")
-        out = self.install(".claude", "uos-opus uos-benchmarks")
-        self.assertIn("Set up the UOS hooks in .claude/settings.json", out)
+        out = self.install(".claude", "qb-opus qb-benchmarks")
+        self.assertIn("Set up the Quebee hooks in .claude/settings.json", out)
         self.assertEqual(ours(self.settings, "claude"), sorted(arg for _, arg in client_hooks.EVENTS["claude"]))
         text = self.settings.read_text(encoding="utf-8")
         self.assertIn('\n    "language": "Türkçe"', text)
@@ -81,12 +83,12 @@ class ClientHooksTests(unittest.TestCase):
         copy, = (self.project / ".claude/skill-backups/auto-update").glob("claude-hooks-*.json")
         self.assertEqual(copy.read_text(encoding="utf-8"), before)
 
-        out = self.install(".agents", "uos-sol uos-benchmarks")
+        out = self.install(".agents", "qb-sol qb-benchmarks")
         self.assertIn("type /hooks", out)
         self.assertEqual(ours(self.project / ".codex/hooks.json", "codex"),
                          sorted(arg for _, arg in client_hooks.EVENTS["codex"]))
         self.assertFalse((self.project / ".agents/hooks.json").exists())
-        self.install(".agents", "uos-neon uos-benchmarks")
+        self.install(".agents", "qb-neon qb-benchmarks")
         self.assertEqual(ours(self.project / ".agents/hooks.json", "antigravity"),
                          sorted(arg for _, arg in client_hooks.EVENTS["antigravity"]))
 
@@ -94,43 +96,43 @@ class ClientHooksTests(unittest.TestCase):
         data = json.loads(text)
         del data["hooks"]["PostToolUse"]
         self.settings.write_text(json.dumps(data))
-        self.assertNotIn("Set up the UOS hooks", self.install(".claude", "uos-opus uos-benchmarks"))
+        self.assertNotIn("Set up the Quebee hooks", self.install(".claude", "qb-opus qb-benchmarks"))
         self.assertNotIn("post-tool-use", ours(self.settings, "claude"))
         self.settings.unlink()
-        self.install(".claude", "uos-opus uos-benchmarks")
+        self.install(".claude", "qb-opus qb-benchmarks")
         self.assertFalse(self.settings.exists())
 
     def test_the_user_can_refuse_and_change_their_mind(self):
-        self.assertIn("hooks are off", self.install(".claude", "uos-opus uos-benchmarks", "--no-hooks"))
-        self.install(".claude", "uos-opus uos-benchmarks")  # An update later.
+        self.assertIn("hooks are off", self.install(".claude", "qb-opus qb-benchmarks", "--no-hooks"))
+        self.install(".claude", "qb-opus qb-benchmarks")  # An update later.
         self.assertFalse(self.settings.exists())
-        script = [sys.executable, "-I", "-B", str(self.project / ".claude/skills/uos-benchmarks/scripts/auto_update.py"), "hooks"]
+        script = [sys.executable, "-I", "-B", str(self.project / ".claude/skills/qb-benchmarks/scripts/auto_update.py"), "hooks"]
         subprocess.run([*script, "on"], env=self.env, check=True, stdout=subprocess.DEVNULL)
         data = json.loads(self.settings.read_text())
         data["model"] = "opus"
         self.settings.write_text(json.dumps(data))
         subprocess.run([*script, "off"], env=self.env, check=True, stdout=subprocess.DEVNULL)
         self.assertEqual(json.loads(self.settings.read_text()), {"model": "opus"})
-        preview = self.install(".agents", "uos-sol uos-benchmarks", "--dry-run")
-        self.assertIn("Would add missing UOS hooks", preview)
+        preview = self.install(".agents", "qb-sol qb-benchmarks", "--dry-run")
+        self.assertIn("Would add missing Quebee hooks", preview)
         self.assertFalse((self.project / ".codex").exists())
 
     def test_going_back_takes_out_only_what_the_old_version_does_not_know(self):
         old = self.project.parent / "old"
         old.mkdir()
         shutil.copy(REPO_ROOT / "install.sh", old / "install.sh")
-        for name in ("uos-opus", "uos-benchmarks"):
+        for name in ("qb-opus", "qb-benchmarks"):
             shutil.copytree(REPO_ROOT / "skills" / name, old / "skills" / name)
-        scripts = old / "skills/uos-benchmarks/scripts"
+        scripts = old / "skills/qb-benchmarks/scripts"
         (scripts / "client_hooks.py").unlink()
         (scripts / "hook_events.py").write_text('EVENTS = ("pre-tool-use", "session-start", "user-prompt-submit", "stop")')
-        self.install(".claude", "uos-opus uos-benchmarks", source=old)
+        self.install(".claude", "qb-opus qb-benchmarks", source=old)
         self.assertFalse(self.settings.exists())
-        self.install(".claude", "uos-opus uos-benchmarks")
+        self.install(".claude", "qb-opus qb-benchmarks")
         self.assertIn("wait", ours(self.settings, "claude"))
         self.install(".claude", "", "--rollback")
         self.assertEqual(ours(self.settings, "claude"), ["pre-tool-use", "session-start", "stop", "user-prompt-submit"])
-        self.install(".claude", "uos-opus uos-benchmarks")
+        self.install(".claude", "qb-opus qb-benchmarks")
         self.assertEqual(len(ours(self.settings, "claude")), len(client_hooks.EVENTS["claude"]))
 
     @unittest.skipIf(os.name == "nt", "These commands are for a POSIX shell. CI runs the Windows command in test_hooks")
@@ -165,7 +167,7 @@ class ClientHooksTests(unittest.TestCase):
         import hook_events
 
         for action, expected in (("off", "ask"), ("never", "ask"), ("on", "allow"), ("setup", "allow")):
-            command = f'cd . && python3 -I -B ".claude/skills/uos-benchmarks/scripts/auto_update.py" hooks {action}'
+            command = f'cd . && python3 -I -B ".claude/skills/qb-benchmarks/scripts/auto_update.py" hooks {action}'
             payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(self.project)}
             self.assertEqual(hook_events.evaluate_pre_tool_use(payload, self.project)[0], expected, action)
 
@@ -173,7 +175,7 @@ class ClientHooksTests(unittest.TestCase):
         skills = self.skills(".claude")
         state = {}
         (self.home / ".claude").mkdir()
-        (self.home / ".claude/settings.json").write_text('{"enabledPlugins": {"ultimate-orchestration-skills@x": true}}')
+        (self.home / ".claude/settings.json").write_text('{"enabledPlugins": {"quebee@x": true}}')
         self.assertEqual(client_hooks.complete_hooks(self.project, state, skills), [])
         (self.home / ".claude/settings.json").unlink()
         for text in ("{broken", "[]", '{"hooks": []}', '{"hooks": {"Stop": {}}}'):
@@ -202,6 +204,29 @@ class ClientHooksTests(unittest.TestCase):
         self.assertEqual(len(ours(local, "claude")), len(client_hooks.EVENTS["claude"]) - 1)
         for _, hook in client_hooks._hook_events(json.loads(local.read_text()), "claude"):
             self.assertTrue(hook["command"].startswith("/my/python "))
+
+    def test_replaces_old_hooks_and_keeps_current_hooks_and_other_entries(self):
+        for client, folder, preset in (("claude", ".claude", "qb-opus"), ("codex", ".agents", "qb-sol"),
+                                       ("antigravity", ".agents", "qb-neon")):
+            with self.subTest(client=client):
+                skills = self.project / folder / "skills"
+                (skills / preset).mkdir(parents=True)
+                (skills / preset / "SKILL.md").touch()
+                data = client_hooks.template(client)
+                old = json.loads(json.dumps(data).replace("qb-benchmarks", "uos-benchmarks"))
+                foreign = {"type": "command", "command": "echo keep me"}
+                client_hooks.add(old, client, "Stop", foreign)
+                client_hooks.add(old, client, "Stop", client_hooks._hook(client, "stop"))
+                path = self.project / client_hooks.FILES[client][0]
+                path.parent.mkdir(exist_ok=True)
+                path.write_text(json.dumps(old))
+                state = {}
+                self.assertIn(client, client_hooks.complete_hooks(self.project, state, skills))
+                saved = path.read_text()
+                self.assertNotIn("uos-benchmarks", saved)
+                self.assertIn("echo keep me", saved)
+                self.assertEqual(ours(path, client), sorted(arg for _, arg in client_hooks.EVENTS[client]))
+                self.assertNotIn(client, client_hooks.complete_hooks(self.project, state, skills))
 
 
 if __name__ == "__main__":

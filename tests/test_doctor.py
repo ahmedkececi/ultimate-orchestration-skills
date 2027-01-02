@@ -1,4 +1,4 @@
-"""Offline UOS setup checks."""
+"""Offline Quebee setup checks."""
 
 from contextlib import redirect_stdout, redirect_stderr
 from datetime import datetime, timedelta, timezone
@@ -10,7 +10,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "uos-benchmarks" / "scripts"))
+import _test_env  # noqa: F401
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "qb-benchmarks" / "scripts"))
 
 import doctor
 import manager_lock
@@ -79,7 +81,7 @@ class DoctorTests(unittest.TestCase):
     def test_healthy_text_has_one_line_and_all_has_details(self):
         code, output = self.run_doctor()
         self.assertEqual(code, 0)
-        self.assertEqual(output.splitlines(), ["UOS setup looks good."])
+        self.assertEqual(output.splitlines(), ["Quebee setup looks good."])
         code, output = self.run_doctor("--all", "--format", "json")
         self.assertEqual(code, 0)
         rows = json.loads(output)["checks"]
@@ -103,7 +105,7 @@ class DoctorTests(unittest.TestCase):
         self.assertNotIn("codex", state)
         state["codex-work"] = self.state["codex"].copy()
         self.write(str(lanes.WORKSPACE_STATE), json.dumps(state))
-        self.assertEqual(self.run_doctor(), (0, "UOS setup looks good.\n"))
+        self.assertEqual(self.run_doctor(), (0, "Quebee setup looks good.\n"))
         code, output = self.run_doctor("--all", "--format", "json")
         self.assertEqual(code, 0)
         rows = json.loads(output)["checks"]
@@ -133,7 +135,7 @@ class DoctorTests(unittest.TestCase):
 
     def test_saved_codex_seat_without_pool_config_needs_no_shared_reading(self):
         self.write(str(lanes.WORKSPACE_STATE), json.dumps({"codex-work": self.state["codex"]}))
-        self.assertEqual(self.run_doctor(), (0, "UOS setup looks good.\n"))
+        self.assertEqual(self.run_doctor(), (0, "Quebee setup looks good.\n"))
 
     def test_invalid_codex_pool_does_not_offer_an_unscoped_write(self):
         self.write(".orchestration/codex-pool.json", "{")
@@ -147,14 +149,14 @@ class DoctorTests(unittest.TestCase):
         self.write("AGENTS.md", "Rule\n" + "x" * 8192 + "\napi_key = 'diagnosis-test-value-123456'\n")
         self.write(".orchestration/notes/note.txt", "Example\nsk-ant-" + "x" * 30 + "\n")
         self.write(".codex/hooks.json", json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command",
-            "command": 'python3 -I -B "$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/skills/uos-benchmarks/scripts/orchestration_hook.py"'}]}]}}))
+            "command": 'python3 -I -B "$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/skills/qb-benchmarks/scripts/orchestration_hook.py"'}]}]}}))
         self.write(".agents/hooks.json", json.dumps({"name": [{"hooks": [{"command":
-            "python3 -I -B ./skills/uos-benchmarks/scripts/orchestration_hook.py"}]}]}))
+            "python3 -I -B ./skills/qb-benchmarks/scripts/orchestration_hook.py"}]}]}))
         self.write(".claude/settings.json", json.dumps({"hooks": {"Stop": [{"hooks": [{"command":
             'python3 -I -B "${CLAUDE_PROJECT_DIR}/.claude/hooks/missing.py"'}]}]}}))
-        self.write(".agents/skills/uos-benchmarks/scripts/orchestration_hook.py", "")
-        self.write(".agents/skills/uos-benchmarks/VERSION", "1.0.0")
-        self.write(".claude/skills/uos-benchmarks/VERSION", "2.0.0")
+        self.write(".agents/skills/qb-benchmarks/scripts/orchestration_hook.py", "")
+        self.write(".agents/skills/qb-benchmarks/VERSION", "1.0.0")
+        self.write(".claude/skills/qb-benchmarks/VERSION", "2.0.0")
         self.write(str(manager_lock.WORKSPACE_LOCK), json.dumps({"holder": "test", "ttl_minutes": 30,
                    "claimed_at": (self.now - timedelta(hours=1)).isoformat()}))
         self.state["codex"]["five_hour_observed_at"] = (self.now - timedelta(minutes=20)).isoformat()

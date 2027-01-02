@@ -15,5 +15,5 @@
   "lane": "none",
   "ask_operator": false,
   "rule": "Hosted DeepSeek gets only publishable material without an explicit exception.",
-  "source": "skills/uos-{preset}/SKILL.md"
+  "source": "skills/qb-{preset}/SKILL.md"
 }

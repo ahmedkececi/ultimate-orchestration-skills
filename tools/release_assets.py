@@ -17,7 +17,7 @@ def main():
     if not re.fullmatch(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", args.tag):
         parser.error("expected a tag like vX.Y.Z")
 
-    name = "uos-" + args.tag[1:]
+    name = "quebee-" + args.tag[1:]
     # Git uses the commit time. Fix the file modes and omit the gzip name and clock.
     tar = subprocess.check_output([
         "git", "-c", "tar.umask=0022", "archive", "--format=tar", f"--prefix={name}/",
@@ -33,7 +33,7 @@ def main():
     signature = args.out / "SHA256SUMS.sig"
     signature.unlink(missing_ok=True)
     if args.sign_key:
-        subprocess.run(["ssh-keygen", "-Y", "sign", "-f", str(args.sign_key), "-n", "uos-release",
+        subprocess.run(["ssh-keygen", "-Y", "sign", "-f", str(args.sign_key), "-n", "quebee-release",
                         str(args.out / "SHA256SUMS")], check=True)
 
 

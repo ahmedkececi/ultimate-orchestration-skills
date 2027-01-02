@@ -6,8 +6,10 @@ import sys
 import tempfile
 import unittest
 
+import _test_env  # noqa: F401
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "uos-benchmarks" / "scripts"
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "qb-benchmarks" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 

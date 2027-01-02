@@ -13,7 +13,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "uos-benchmarks" / "scripts"))
+import _test_env  # noqa: F401
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "qb-benchmarks" / "scripts"))
 
 import connect_ai as ai
 import relay_state as relay
@@ -43,7 +45,7 @@ class RelayTests(unittest.TestCase):
         self.orch.mkdir(parents=True)
         (self.orch / "project-profile.md").touch()
         env = patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home), PATH=str(self.home),
-                         UOS_RELAY_HOME=str(self.relay), XDG_CONFIG_HOME=str(root / "config"),
+                         QUEBEE_RELAY_HOME=str(self.relay), XDG_CONFIG_HOME=str(root / "config"),
                          GEMINI_DAEMON_DIR=str(self.home / "daemon"), CODEX_HOME="", CODEX_POOL_CONFIG="",
                          CLAUDE_CONFIG_DIR="")
         env.start()
@@ -98,8 +100,8 @@ class RelayTests(unittest.TestCase):
         ws = self.ws
         key = hashlib.sha256(str(ws.resolve()).encode()).hexdigest()[:16]
         self.assertEqual(relay.folder(ws), self.relay / key)
-        with patch.dict(os.environ, UOS_RELAY_HOME=""):
-            self.assertEqual(relay.folder(ws), self.home.parent / "config" / "uos" / "relay" / key)
+        with patch.dict(os.environ, QUEBEE_RELAY_HOME=""):
+            self.assertEqual(relay.folder(ws), self.home.parent / "config" / "quebee" / "relay" / key)
         self.assertEqual(relay.settings(ws), dict(version=1, enabled=False, handover=True, mode=None, adapt=False, picked=0, lang=None, order=[]))
         self.assertIsNone(relay.grants(ws))
         self.assertEqual(relay.state(ws), dict(version=1, generation=0, phase="off", manager=None, first=None,
@@ -125,7 +127,7 @@ class RelayTests(unittest.TestCase):
 
     def test_reject_links_and_in_project_storage(self):
         ws = self.ws
-        with patch.dict(os.environ, UOS_RELAY_HOME=str(self.orch)):
+        with patch.dict(os.environ, QUEBEE_RELAY_HOME=str(self.orch)):
             with self.assertRaises(relay.RelayError):
                 relay.folder(ws)
         root = relay.folder(ws)
@@ -135,7 +137,7 @@ class RelayTests(unittest.TestCase):
             (self.home / "link").symlink_to(root, target_is_directory=True)
         except OSError as error:
             self.skipTest(str(error))
-        with patch.dict(os.environ, UOS_RELAY_HOME=str(self.home / "link" / "child")):
+        with patch.dict(os.environ, QUEBEE_RELAY_HOME=str(self.home / "link" / "child")):
             with self.assertRaises(relay.RelayError):
                 relay.folder(ws)
         for name, call in (("settings.json", relay.settings), ("grants.json", relay.grants),
@@ -283,8 +285,8 @@ class RelayTests(unittest.TestCase):
         turn = dict(delivered=old["id"])
         relay.write_file(relay._path(ws, "interactive.json"), turn)
         new = relay.post(ws, "user", "message", "End", quote=[dict(parts[0], reply="New"), *parts[1:]], edit=2, place="panel")
-        for lang, title, label, reply in (("en", "The user wrote in the UOS panel", "Quoted passage", "Reply"),
-                                          ("tr", "Kullanıcı UOS panelinden yazdı", "Alıntı", "Yanıt")):
+        for lang, title, label, reply in (("en", "The user wrote in the Quebee panel", "Quoted passage", "Reply"),
+                                          ("tr", "Kullanıcı Quebee panelinden yazdı", "Alıntı", "Yanıt")):
             relay.set_lang(ws, lang)
             text = f"{label}: A\n\n{reply}: One\n\n{label}: B\n\n{label}: C\n\n{reply}: Three\n\nEnd"
             self.assertEqual(relay.panel_text(ws, [old]), title + ":\n" + text)
@@ -459,7 +461,7 @@ class RelayTests(unittest.TestCase):
 
     def api(self, name="lab", **values):
         card = dict(runner="claude", models=["deepseek-one", "two", "no"], trials={}, name=name.title(),
-                    key_env="UOS_PANEL_1234567890abcdef", base_url="http://127.0.0.1", data_class="publishable",
+                    key_env="QUEBEE_PANEL_1234567890abcdef", base_url="http://127.0.0.1", data_class="publishable",
                     limit="tokens", budget=name, total_tokens=100000)
         card.update(values)
         for model in card["models"][:2]:
@@ -716,7 +718,7 @@ class RelayTests(unittest.TestCase):
 
     def test_turning_on_needs_a_project_that_is_set_up(self):
         (self.orch / "project-profile.md").unlink()
-        with self.assertRaisesRegex(relay.RelayError, "Set up UOS"):
+        with self.assertRaisesRegex(relay.RelayError, "Set up Quebee"):
             relay.set_enabled(self.ws, True)
         relay.set_enabled(self.ws, False)
 

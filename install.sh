@@ -1,13 +1,13 @@
 #!/usr/bin/env sh
-# One-line installer for Ultimate Orchestration Skills (POSIX sh, no Node.js required).
+# One-line installer for Quebee (POSIX sh, no Node.js required).
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/ahmedkececi/ultimate-orchestration-skills/main/install.sh | sh -s -- --client codex
-#   curl -fsSL https://raw.githubusercontent.com/ahmedkececi/ultimate-orchestration-skills/main/install.sh | sh -s -- --client claude
-#   curl -fsSL https://raw.githubusercontent.com/ahmedkececi/ultimate-orchestration-skills/main/install.sh | sh -s -- --client antigravity
+#   curl -fsSL https://raw.githubusercontent.com/ahmedkececi/quebee/main/install.sh | sh -s -- --client codex
+#   curl -fsSL https://raw.githubusercontent.com/ahmedkececi/quebee/main/install.sh | sh -s -- --client claude
+#   curl -fsSL https://raw.githubusercontent.com/ahmedkececi/quebee/main/install.sh | sh -s -- --client antigravity
 
 set -eu
 
-REPO_URL="https://github.com/ahmedkececi/ultimate-orchestration-skills.git"
+REPO_URL="https://github.com/ahmedkececi/quebee.git"
 REF="main"
 REF_EXPLICIT=0
 CLIENT=""
@@ -24,7 +24,7 @@ NO_HOOKS=0
 
 usage() {
   cat <<'EOF'
-Ultimate Orchestration Skills — one-line installer
+Quebee — one-line installer
 
 Usage:
   install.sh [options]
@@ -39,7 +39,7 @@ Options:
                         sets the destination. In order: sol, astra, neon
                         (.agents/skills), then opus and fable (.claude/skills).
                         Helper-only installs use .agents/skills.
-  --with-provider     Also install uos-add-provider
+  --with-provider     Also install qb-add-provider
   --rollback [skill]  Restore the newest backup(s) scoped to the destination.
                         Moves current folders into a pre-rollback backup.
                         Supports --dir, --client and --dry-run.
@@ -49,18 +49,18 @@ Options:
                         main is the development state.
   --source <path>     Copy from a local clone instead of cloning from GitHub
   --no-hooks          Leave the client's settings alone. By default the installer
-                        adds the UOS hooks for the project to them and keeps
+                        adds the Quebee hooks for the project to them and keeps
                         every other entry. The choice holds for later updates.
   --dry-run           Print what would be installed or rolled back without writing files
   -h, --help          Show this help message
 
 Examples:
-  curl -fsSL https://raw.githubusercontent.com/ahmedkececi/ultimate-orchestration-skills/main/install.sh | sh -s -- --client codex
-  curl -fsSL https://raw.githubusercontent.com/ahmedkececi/ultimate-orchestration-skills/main/install.sh | sh -s -- --client claude --with-provider
-  curl -fsSL https://raw.githubusercontent.com/ahmedkececi/ultimate-orchestration-skills/main/install.sh | sh -s -- --client antigravity
-  curl -fsSL https://raw.githubusercontent.com/ahmedkececi/ultimate-orchestration-skills/main/install.sh | sh -s -- --preset sol
+  curl -fsSL https://raw.githubusercontent.com/ahmedkececi/quebee/main/install.sh | sh -s -- --client codex
+  curl -fsSL https://raw.githubusercontent.com/ahmedkececi/quebee/main/install.sh | sh -s -- --client claude --with-provider
+  curl -fsSL https://raw.githubusercontent.com/ahmedkececi/quebee/main/install.sh | sh -s -- --client antigravity
+  curl -fsSL https://raw.githubusercontent.com/ahmedkececi/quebee/main/install.sh | sh -s -- --preset sol
   sh install.sh --rollback --dir .claude/skills
-  sh install.sh --rollback uos-opus --dir .claude/skills
+  sh install.sh --rollback qb-opus --dir .claude/skills
 
 Backups live beside the destination under
 skill-backups/by-target/<destination name>/<UTC timestamp>-<sequence>/.
@@ -69,23 +69,40 @@ folders if activation fails. Unscoped legacy backups require manual inspection.
 EOF
 }
 
-# Skills had longer names before the uos- prefix. Both directions are used to move an old install over.
+# These names predate the short skill prefix.
 old_name() {
   case "$1" in
-    uos-opus|uos-fable|uos-sol|uos-astra|uos-neon) printf '%s-orchestration' "${1#uos-}" ;;
-    uos-benchmarks) printf 'update-orchestration-skills' ;;
-    uos-update) printf 'update-ultimate-orchestration-skills' ;;
-    uos-add-provider) printf 'add-provider-orchestration-skills' ;;
-    uos-overnight) printf 'autonomous-orchestration' ;;
-    uos-memory) printf 'memory-audit' ;;
+    qb-opus|qb-fable|qb-sol|qb-astra|qb-neon) printf '%s-orchestration' "${1#qb-}" ;;
+    qb-benchmarks) printf 'update-orchestration-skills' ;;
+    qb-add-provider) printf 'add-provider-orchestration-skills' ;;
+    qb-overnight) printf 'autonomous-orchestration' ;;
+    qb-memory) printf 'memory-audit' ;;
   esac
 }
 
 new_name() {
-  for candidate in uos-opus uos-fable uos-sol uos-astra uos-neon uos-benchmarks uos-update uos-add-provider uos-overnight uos-memory; do
+  for candidate in qb-opus qb-fable qb-sol qb-astra qb-neon qb-benchmarks qb-add-provider qb-overnight qb-memory; do
     if [ "$(old_name "$candidate")" = "$1" ]; then printf '%s' "$candidate"; return; fi
   done
   printf '%s' "$1"
+}
+
+previous_skill() {
+  case "$1" in
+    qb-add-provider|qb-astra|qb-awake|qb-benchmarks|qb-close|qb-fable|qb-memory|qb-neon|qb-opus|qb-overnight|qb-panel|qb-protect|qb-sol|qb-update)
+      printf 'uos-%s' "${1#qb-}" ;;
+  esac
+}
+
+named_skill() {
+  [ -n "$1" ] && [ -f "$TARGET_PATH/$1/SKILL.md" ] &&
+    awk -v name="$1" '
+      { sub(/\r$/, "") }
+      NR == 1 { if ($0 != "---") exit; next }
+      $0 == "---" { closed = 1; exit }
+      $0 == "name: " name { found = 1 }
+      END { exit !(found && closed) }
+    ' "$TARGET_PATH/$1/SKILL.md"
 }
 
 fail() {
@@ -197,7 +214,7 @@ if [ -n "$CUSTOM_SKILLS" ]; then
         ;;
     esac
     renamed=$(new_name "$skill")
-    # An updater from before the uos- prefix lists only what it knows, so bring the newer commands too.
+    # Earlier installers list only the commands they know.
     if [ "$renamed" != "$skill" ] && [ "$ROLLBACK" -eq 0 ]; then ADD_POOL_COMMANDS=1; fi
     skill=$renamed
     case " $SKILLS " in
@@ -207,27 +224,27 @@ if [ -n "$CUSTOM_SKILLS" ]; then
   done
   set +f
   if [ "${ADD_POOL_COMMANDS:-0}" -eq 1 ]; then
-    for skill in uos-protect uos-close uos-panel uos-awake; do
+    for skill in qb-protect qb-close qb-panel qb-awake; do
       case " $SKILLS " in *" $skill "*) ;; *) SKILLS="$SKILLS $skill" ;; esac
     done
   fi
   [ -n "$SKILLS" ] || fail "--skills must include at least one valid skill name"
 elif [ -n "$PRESET" ]; then
   case "$PRESET" in
-    sol|uos-sol|sol-orchestration)
-      SKILLS="uos-sol uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel uos-awake"
+    sol|qb-sol|sol-orchestration)
+      SKILLS="qb-sol qb-benchmarks qb-update qb-overnight qb-memory qb-protect qb-close qb-panel qb-awake"
       ;;
-    astra|uos-astra|astra-orchestration)
-      SKILLS="uos-astra uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel uos-awake"
+    astra|qb-astra|astra-orchestration)
+      SKILLS="qb-astra qb-benchmarks qb-update qb-overnight qb-memory qb-protect qb-close qb-panel qb-awake"
       ;;
-    neon|uos-neon|neon-orchestration)
-      SKILLS="uos-neon uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel uos-awake"
+    neon|qb-neon|neon-orchestration)
+      SKILLS="qb-neon qb-benchmarks qb-update qb-overnight qb-memory qb-protect qb-close qb-panel qb-awake"
       ;;
-    opus|uos-opus|opus-orchestration)
-      SKILLS="uos-opus uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel uos-awake"
+    opus|qb-opus|opus-orchestration)
+      SKILLS="qb-opus qb-benchmarks qb-update qb-overnight qb-memory qb-protect qb-close qb-panel qb-awake"
       ;;
-    fable|uos-fable|fable-orchestration)
-      SKILLS="uos-fable uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel uos-awake"
+    fable|qb-fable|fable-orchestration)
+      SKILLS="qb-fable qb-benchmarks qb-update qb-overnight qb-memory qb-protect qb-close qb-panel qb-awake"
       ;;
     *)
       fail "unsupported --preset: $PRESET (expected: sol, astra, opus, fable, or neon)"
@@ -237,13 +254,13 @@ else
   EFFECTIVE_CLIENT="${CLIENT:-codex}"
   case "$EFFECTIVE_CLIENT" in
     codex)
-      SKILLS="uos-sol uos-astra uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel uos-awake"
+      SKILLS="qb-sol qb-astra qb-benchmarks qb-update qb-overnight qb-memory qb-protect qb-close qb-panel qb-awake"
       ;;
     claude|claude-code)
-      SKILLS="uos-opus uos-fable uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel uos-awake"
+      SKILLS="qb-opus qb-fable qb-benchmarks qb-update qb-overnight qb-memory qb-protect qb-close qb-panel qb-awake"
       ;;
     antigravity|agy)
-      SKILLS="uos-neon uos-benchmarks uos-update uos-overnight uos-memory uos-protect uos-close uos-panel uos-awake"
+      SKILLS="qb-neon qb-benchmarks qb-update qb-overnight qb-memory qb-protect qb-close qb-panel qb-awake"
       ;;
     *)
       fail "unsupported --client: $EFFECTIVE_CLIENT (expected: codex, claude, or antigravity)"
@@ -253,23 +270,23 @@ fi
 
 if [ "$WITH_PROVIDER" -eq 1 ]; then
   case " $SKILLS " in
-    *" uos-add-provider "*) ;;
-    *) SKILLS="$SKILLS uos-add-provider" ;;
+    *" qb-add-provider "*) ;;
+    *) SKILLS="$SKILLS qb-add-provider" ;;
   esac
 fi
 
 STARTER_CMD=""
 DEFAULT_TARGET_DIR=".agents/skills"
 case " $SKILLS " in
-  *" uos-sol "*) STARTER_CMD='$uos-sol' ;;
-  *" uos-astra "*) STARTER_CMD='$uos-astra' ;;
-  *" uos-neon "*) STARTER_CMD='/uos-neon' ;;
-  *" uos-opus "*)
-    STARTER_CMD='/uos-opus'
+  *" qb-sol "*) STARTER_CMD='$qb-sol' ;;
+  *" qb-astra "*) STARTER_CMD='$qb-astra' ;;
+  *" qb-neon "*) STARTER_CMD='/qb-neon' ;;
+  *" qb-opus "*)
+    STARTER_CMD='/qb-opus'
     DEFAULT_TARGET_DIR=".claude/skills"
     ;;
-  *" uos-fable "*)
-    STARTER_CMD='/uos-fable'
+  *" qb-fable "*)
+    STARTER_CMD='/qb-fable'
     DEFAULT_TARGET_DIR=".claude/skills"
     ;;
 esac
@@ -327,7 +344,7 @@ if [ "$ROLLBACK" -eq 1 ] && [ -n "$ROLLBACK_SKILL" ]; then
     -*|*[!a-z0-9-]*) fail "invalid skill name for --rollback: $ROLLBACK_SKILL" ;;
   esac
   if [ "$TARGET_DIR_EXPLICIT" -eq 0 ] && [ -z "$CLIENT" ] && [ -z "$PRESET" ]; then
-    case "$ROLLBACK_SKILL" in uos-opus|uos-fable) TARGET_DIR=".claude/skills" ;; esac
+    case "$ROLLBACK_SKILL" in qb-opus|qb-fable) TARGET_DIR=".claude/skills" ;; esac
   fi
 fi
 
@@ -353,6 +370,15 @@ LOCK_HELD=0
 
 exists() { [ -e "$1" ] || [ -L "$1" ]; }
 
+if [ "$ROLLBACK" -eq 0 ]; then
+  for old_path in "$TARGET_PATH"/uos-*; do
+    old=${old_path##*/}
+    skill=qb-${old#uos-}
+    [ -n "$(previous_skill "$skill")" ] && named_skill "$old" || continue
+    case " $SKILLS " in *" $skill "*) ;; *) SKILLS="$SKILLS $skill" ;; esac
+  done
+fi
+
 download() {
   if command -v curl >/dev/null 2>&1; then
     curl -q -fsSL --proto '=https' --proto-redir '=https' -o "$2" "$1"
@@ -372,7 +398,7 @@ clone_ref() {
 
 fetch_release() {
   command -v python3 >/dev/null 2>&1 || fail "python3 is required to verify the release"
-  download "https://api.github.com/repos/ahmedkececi/ultimate-orchestration-skills/releases/latest" "$TMP_DIR/latest"
+  download "https://api.github.com/repos/ahmedkececi/quebee/releases/latest" "$TMP_DIR/latest"
   REF=$(python3 -I -B - "$TMP_DIR/latest" <<'PY'
 import json
 import re
@@ -395,7 +421,7 @@ PY
       ;;
   esac
 
-  name=uos-${REF#v}
+  name=quebee-${REF#v}
   url="${REPO_URL%.git}/releases/download/$REF"
   download "$url/SHA256SUMS" "$TMP_DIR/SHA256SUMS"
   download "$url/$name.tar.gz" "$TMP_DIR/$name.tar.gz"
@@ -554,6 +580,12 @@ recover_transaction() (
           mv -- "$prior" "$to" || return 1
         fi
       done
+      for prior in "$TXN/old/.renamed"/*; do
+        exists "$prior" || continue
+        to="$TARGET_PATH/${prior##*/}"
+        if exists "$to"; then return 1; fi
+        mv -- "$prior" "$to" || return 1
+      done
     fi
   fi
   rm -rf -- "$TXN"
@@ -671,7 +703,7 @@ if [ "$ROLLBACK" -eq 0 ]; then
     REPO_ROOT=$(physical_path "$SOURCE_DIR") || fail "invalid source: $SOURCE_DIR"
     validate_sources
   elif [ "$DRY_RUN" -eq 0 ]; then
-    TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/ultimate-orchestration-skills.XXXXXXXX")
+    TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/quebee.XXXXXXXX")
     if [ "$REF_EXPLICIT" -eq 1 ]; then clone_ref; else fetch_release; fi
     validate_sources
   elif [ "$REF_EXPLICIT" -eq 0 ]; then
@@ -686,8 +718,12 @@ if [ "$ROLLBACK" -eq 0 ]; then
     fi
     for skill in $SKILLS; do
       printf '  - %s\n' "$skill"
+      previous=$(previous_skill "$skill")
+      if named_skill "$previous"; then
+        printf 'Would back up %s/%s under %s\n' "$TARGET_PATH" "$previous" "$BACKUP_ROOT"
+      fi
       old=$(old_name "$skill")
-      if [ -n "$old" ] && [ -f "$TARGET_PATH/$old/SKILL.md" ]; then
+      if named_skill "$old"; then
         printf 'Would rename %s to %s and keep the old folder under %s/renamed\n' "$old" "$skill" "$BACKUP_PARENT"
       fi
       if exists "$TARGET_PATH/$skill"; then
@@ -698,8 +734,8 @@ if [ "$ROLLBACK" -eq 0 ]; then
       fi
     done
     case " $SKILLS " in
-      *" uos-benchmarks "*)
-        [ "$NO_HOOKS" -eq 1 ] || printf 'Would add missing UOS hooks to the client settings of the project and keep every other entry\n' ;;
+      *" qb-benchmarks "*)
+        [ "$NO_HOOKS" -eq 1 ] || printf 'Would add missing Quebee hooks to the client settings of the project and keep every other entry\n' ;;
     esac
     exit 0
   fi
@@ -750,6 +786,13 @@ for skill in $SELECTED; do
     mv -- "$dst" "$TXN/old/$skill" || fail "could not preserve '$skill'"
   fi
   mv -- "$from" "$dst" || fail "could not activate '$skill'"
+  if [ "$ROLLBACK" -eq 0 ]; then
+    previous=$(previous_skill "$skill")
+    if named_skill "$previous"; then
+      mkdir -p -- "$TXN/old/.renamed"
+      mv -- "$TARGET_PATH/$previous" "$TXN/old/.renamed/$previous" || fail "could not back up '$previous'"
+    fi
+  fi
 done
 mv -- "$TXN/old" "$commit" || fail "could not publish backup"
 
@@ -763,6 +806,10 @@ for skill in $SELECTED; do
     printf 'Restored %s -> %s/%s\n' "$backup" "$TARGET_PATH" "$skill"
   else
     printf 'Installed %s -> %s/%s\n' "$skill" "$TARGET_PATH" "$skill"
+    previous=$(previous_skill "$skill")
+    if [ -n "$previous" ] && exists "$commit/.renamed/$previous"; then
+      printf 'Backed up %s/%s -> %s/.renamed/%s\n' "$TARGET_PATH" "$previous" "$commit" "$previous"
+    fi
   fi
 done
 # An old name beside the new one would load the same skill twice.
@@ -770,8 +817,9 @@ if [ "$ROLLBACK" -eq 0 ]; then
   renamed_dir="$BACKUP_PARENT/renamed/$(date -u +%Y%m%dT%H%M%SZ)"
   for skill in $SKILLS; do
     old=$(old_name "$skill")
+    named_skill "$old" || continue
     # `npx skills` can link a skill from .agents/skills. Drop only the link; its files stay where they are.
-    if [ -n "$old" ] && [ -L "$TARGET_PATH/$old" ]; then
+    if [ -L "$TARGET_PATH/$old" ]; then
       rm "$TARGET_PATH/$old"
       printf 'Renamed %s to %s. Removed the old link\n' "$old" "$skill"
       if [ -d "$TARGET_PATH/$skill/scripts" ]; then
@@ -780,7 +828,7 @@ if [ "$ROLLBACK" -eq 0 ]; then
       fi
       continue
     fi
-    if [ -n "$old" ] && grep -qx "name: $old" "$TARGET_PATH/$old/SKILL.md" 2>/dev/null; then
+    if [ -d "$TARGET_PATH/$old" ]; then
       mkdir -p "$renamed_dir"
       mv "$TARGET_PATH/$old" "$renamed_dir/$old"
       printf 'Renamed %s to %s. The old folder is in %s\n' "$old" "$skill" "$renamed_dir"
@@ -793,16 +841,16 @@ if [ "$ROLLBACK" -eq 0 ]; then
     fi
   done
 fi
-# The hooks connect the client to UOS. Every install and update comes through here, so nobody is left without them.
+# The hooks connect the client to Quebee. Every install and update comes through here, so nobody is left without them.
 # After a step back, the newer script takes out the hooks that the older version does not know.
-updater="$TARGET_PATH/uos-benchmarks/scripts/auto_update.py"
+updater="$TARGET_PATH/qb-benchmarks/scripts/auto_update.py"
 if [ "$ROLLBACK" -eq 1 ]; then
   hooks="prune"
-  updater="$commit/uos-benchmarks/scripts/auto_update.py"
+  updater="$commit/qb-benchmarks/scripts/auto_update.py"
 elif [ "$NO_HOOKS" -eq 1 ]; then hooks="never"
 else hooks="setup"; fi
 case " $(printf '%s' "$SELECTED" | tr '\n' ' ') " in
-  *" uos-benchmarks "*)
+  *" qb-benchmarks "*)
     # Older versions have no such command, and Windows may offer a python3 that only opens the Store.
     if [ -f "${updater%/*}/client_hooks.py" ]; then
       ready=0
@@ -812,25 +860,25 @@ case " $(printf '%s' "$SELECTED" | tr '\n' ' ') " in
           break
         fi
       done
-      [ "$ready" -eq 1 ] || printf 'warning: the UOS hooks were not set up. Python 3.9 or newer is needed.\n' >&2
+      [ "$ready" -eq 1 ] || printf 'warning: the Quebee hooks were not set up. Python 3.9 or newer is needed.\n' >&2
     fi
     ;;
 esac
-# The short command `uos` opens the panel. The install is complete without it.
-opener="$TARGET_PATH/uos-benchmarks/scripts/uos.py"
+# The short command `qb` opens the panel. The install is complete without it.
+opener="$TARGET_PATH/qb-benchmarks/scripts/qb.py"
 if [ "$ROLLBACK" -eq 0 ] && [ -f "$opener" ] && command -v python3 >/dev/null 2>&1; then
   python3 -I -B "$opener" --setup 2>/dev/null || :
 fi
 if [ "$ROLLBACK" -eq 0 ] && [ -n "$STARTER_CMD" ]; then
   printf '\nDone! Open your client in this project root and paste:\n'
   printf '  %s Check my installed CLIs (claude, codex, agy) and sign-in status, guide me through installing or signing in to the ones I want to use, set up .orchestration/ if missing, and wait for me to give you a task to delegate.\n' "$STARTER_CMD"
-  printf '\nThen type uos in the project. The panel shows your next step.\n'
+  printf '\nThen type qb in the project. The panel shows your next step.\n'
 elif [ "$ROLLBACK" -eq 0 ]; then
   printf '\nDone! Usage for the installed skills:\n'
   for skill in $SKILLS; do
     case "$skill" in
-      uos-memory) example="scripts/extract_transcripts.py" ;;
-      uos-benchmarks) example="scripts/refresh.py" ;;
+      qb-memory) example="scripts/extract_transcripts.py" ;;
+      qb-benchmarks) example="scripts/refresh.py" ;;
       *) example="" ;;
     esac
     skill_dir="$TARGET_PATH/$skill"

@@ -6,6 +6,8 @@ import sys
 import tempfile
 import unittest
 
+import _test_env  # noqa: F401
+
 
 TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:
@@ -14,7 +16,7 @@ if str(TESTS_DIR) not in sys.path:
 from test_hooks import REPO_ROOT, run_hook  # noqa: E402
 
 
-CLOSE = REPO_ROOT / "skills/uos-close"
+CLOSE = REPO_ROOT / "skills/qb-close"
 RECORDS = CLOSE / "references/records.md"
 FOLDERS = ("decisions", "sources")
 
@@ -32,7 +34,7 @@ class RecordsTests(unittest.TestCase):
                 rows = [line for line in section.splitlines()
                         if line.startswith(f"| `.orchestration/{folder}/` |")]
                 self.assertEqual(len(rows), 1)
-                self.assertRegex(rows[0], rf"\[[^\]]+\]\(\.\./skills/uos-close/references/records\.md#{folder}\)")
+                self.assertRegex(rows[0], rf"\[[^\]]+\]\(\.\./skills/qb-close/references/records\.md#{folder}\)")
 
     def test_examples(self):
         records = RECORDS.read_text(encoding="utf-8")

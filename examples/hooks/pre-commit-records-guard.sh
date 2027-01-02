@@ -10,11 +10,11 @@ if [ -n "${ORCHESTRATION_SCRIPTS_DIR:-}" ] && [ -f "$ORCHESTRATION_SCRIPTS_DIR/r
   SCRIPT="$ORCHESTRATION_SCRIPTS_DIR/records_commit_guard.py"
 else
   for candidate in \
-    "$ROOT/.claude/skills/uos-benchmarks/scripts/records_commit_guard.py" \
-    "$ROOT/.agents/skills/uos-benchmarks/scripts/records_commit_guard.py" \
-    "$ROOT/skills/uos-benchmarks/scripts/records_commit_guard.py" \
-    "${HOME:-}/.claude/skills/uos-benchmarks/scripts/records_commit_guard.py" \
-    "${HOME:-}/.agents/skills/uos-benchmarks/scripts/records_commit_guard.py"; do
+    "$ROOT/.claude/skills/qb-benchmarks/scripts/records_commit_guard.py" \
+    "$ROOT/.agents/skills/qb-benchmarks/scripts/records_commit_guard.py" \
+    "$ROOT/skills/qb-benchmarks/scripts/records_commit_guard.py" \
+    "${HOME:-}/.claude/skills/qb-benchmarks/scripts/records_commit_guard.py" \
+    "${HOME:-}/.agents/skills/qb-benchmarks/scripts/records_commit_guard.py"; do
     if [ -f "$candidate" ]; then
       SCRIPT="$candidate"
       break

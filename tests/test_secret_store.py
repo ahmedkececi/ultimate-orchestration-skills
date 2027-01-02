@@ -10,7 +10,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/uos-benchmarks/scripts"))
+import _test_env  # noqa: F401
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/qb-benchmarks/scripts"))
 import secret_store as store
 
 
@@ -86,9 +88,9 @@ class StoreTests(unittest.TestCase):
             store.delete("example")
             self.assertFalse(path.exists())
 
-    @unittest.skipUnless(sys.platform == "darwin" and os.getenv("UOS_TEST_KEYCHAIN") == "1", "opt-in Keychain test")
+    @unittest.skipUnless(sys.platform == "darwin" and os.getenv("QUEBEE_TEST_KEYCHAIN") == "1", "opt-in Keychain test")
     def test_login_keychain(self):
-        name = "uos-test-" + secrets.token_hex(16)
+        name = "quebee-test-" + secrets.token_hex(16)
         try:
             store.save(name, self.value)
             self.assertTrue(store.load(name) == self.value)

@@ -11,11 +11,11 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
-import tempfile
 import time
+
+import _test_env  # noqa: F401
 
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -410,14 +410,7 @@ def main(argv=None):
         if requested == []:
             return 0
     prepare(TESTS_DIR.parent)
-    # A test that forgets its own home folder must not reach the user's chats, accounts or running phone server.
-    home = str(Path(tempfile.mkdtemp(prefix="uos-tests-")).resolve())
-    os.environ.update(HOME=home, USERPROFILE=home)
-    os.environ.pop("XDG_CONFIG_HOME", None)
-    try:
-        return run_suite(TESTS_DIR, jobs=args.jobs, requested=requested, shard=args.shard)
-    finally:
-        shutil.rmtree(home, ignore_errors=True)
+    return run_suite(TESTS_DIR, jobs=args.jobs, requested=requested, shard=args.shard)
 
 
 if __name__ == "__main__":

@@ -12,7 +12,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "skills/uos-benchmarks/scripts"
+import _test_env  # noqa: F401
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills/qb-benchmarks/scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import receipt
@@ -62,7 +64,7 @@ class Publishing(unittest.TestCase):
         home.mkdir()
         inherited = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
         env = patch.dict(os.environ, inherited, clear=True, HOME=str(home), USERPROFILE=str(home), XDG_CONFIG_HOME=str(home),
-                         UOS_RELAY_HOME=str(self.root / "relay"), GIT_CONFIG_NOSYSTEM="1",
+                         QUEBEE_RELAY_HOME=str(self.root / "relay"), GIT_CONFIG_NOSYSTEM="1",
                          GIT_CONFIG_GLOBAL=os.devnull, GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.invalid",
                          GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.invalid")
         env.start()
